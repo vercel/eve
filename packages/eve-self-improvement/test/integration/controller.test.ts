@@ -1,6 +1,15 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { config, experiment, candidate, evidence, BASE, HEAD, MERGED } from "./fixtures.js";
+import {
+  config,
+  experiment,
+  candidate,
+  evidence,
+  observation,
+  BASE,
+  HEAD,
+  MERGED,
+} from "./fixtures.js";
 import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
 
 const c = config();
@@ -18,6 +27,8 @@ let monitorStatus: Experiment["status"] = "shipped";
 let failJournal = false;
 let prState: Record<string, unknown> = { state: "open", draft: false };
 let inspectionChecks: Experiment["checks"] = [];
+let inspectionOutputs: { name: string; text: string; url?: string }[] = [];
+let observationWindow: { complete: boolean; values: unknown[] } = { complete: false, values: [] };
 let sandboxChecks: Experiment["checks"] = [];
 let previewChecks: Experiment["checks"] = [];
 let verified: string[] = [];
@@ -33,7 +44,7 @@ const db = {
     return [];
   },
   async observations() {
-    return { complete: false, values: [] };
+    return structuredClone(observationWindow);
   },
   async acquire() {
     return structuredClone(active);
@@ -78,7 +89,7 @@ mock.module("../../extension/lib/review.js", {
     ...review,
     inspectCandidate: async () => ({
       checks: inspectionChecks,
-      outputs: [],
+      outputs: structuredClone(inspectionOutputs),
       feedback,
       pr: prState,
     }),
@@ -119,7 +130,8 @@ mock.module("../../extension/lib/verify.js", {
     },
   },
 });
-const { prepare, advance, acceptReview } = await import("../../extension/lib/controller.js");
+const { prepare, advance, acceptReview, isSubDailyCron } =
+  await import("../../extension/lib/controller.js");
 const ctx = {
   toolName: "self-improvement__cycle",
   callId: "call",
@@ -166,6 +178,8 @@ function reset(e: Experiment) {
   failJournal = false;
   prState = { state: "open", draft: false };
   inspectionChecks = [];
+  inspectionOutputs = [];
+  observationWindow = { complete: false, values: [] };
   sandboxChecks = [];
   previewChecks = [];
   verified = [];
@@ -608,4 +622,282 @@ test("incomplete feedback cannot start a new deployment while resuming a merged 
   assert.deepEqual(writes, []);
   assert.equal(active.experiment!.release!.deployStartedAt, undefined);
   assert.match(active.experiment!.reason!, /omitted|truncated/i);
+});
+
+test("proposal mode does not loop on update-branch when main advances", async (t) => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "propose";
+  inspectionChecks = [{ name: "up-to-date branch", status: "pending", reason: "Main moved" }];
+  const apiCalls: string[] = [];
+  t.mock.method(GitHub.prototype, "api", async (path: string) => {
+    apiCalls.push(path);
+    return { id: 1, full_name: "fixture/agent" };
+  });
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+  const result = await advance(active.lease);
+  assert.equal(result.action, "done");
+  assert.equal(
+    apiCalls.some((path) => path.includes("update-branch")),
+    false,
+  );
+  assert.equal(active.experiment!.baseUpdate, undefined);
+});
+
+test("oversized check-run outputs stay bounded inside reviewPayload while preserving diff and failures", async () => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  inspectionChecks = [
+    { name: "failing-ci", status: "failed", reason: "Test failed" },
+    { name: "passing-ci", status: "passed", reason: "Passed" },
+  ];
+  inspectionOutputs = [
+    ...Array.from({ length: 60 }, (_, i) => ({
+      name: `passing-ci-${i}`,
+      text: "verbose passing log line\n".repeat(400),
+    })),
+    { name: "failing-ci", text: "AssertionError: expected 1 to equal 2" },
+    { name: "actual candidate diff", text: "modified agent/tool.ts\n@@ -1 +1 @@\n-old\n+fixed" },
+  ];
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const parsed = JSON.parse(result.payload!);
+  assert.ok(
+    parsed.outputs.some(
+      (output: { name: string; text: string }) =>
+        output.name === "actual candidate diff" && output.text.includes("+fixed"),
+    ),
+  );
+  assert.ok(
+    parsed.outputs.some(
+      (output: { name: string; text: string }) =>
+        output.name === "failing-ci" && output.text.includes("AssertionError"),
+    ),
+  );
+});
+
+test("partial observation windows in prepare still surface concrete tool failures", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  observationWindow = {
+    complete: false,
+    values: [
+      observation(1, { target: "search", outcome: "failed" }),
+      observation(2, { target: "search", outcome: "failed" }),
+    ],
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  assert.equal(active.experiment!.finding.target, "search");
+  assert.equal(active.experiment!.finding.metric, "failure");
+  assert.equal(JSON.parse(result.payload!).source.observationsComplete, false);
+});
+
+test("candidate diffs over 80KB with newlines, escapes and multibyte text stay verbatim or fail closed", async () => {
+  const unit = '+const note = "日本語\\\\line";\n';
+  const largeDiff = unit.repeat(2600);
+  assert.ok(Buffer.byteLength(JSON.stringify(largeDiff)) > 90_000);
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  inspectionChecks = [{ name: "failing-ci", status: "failed", reason: "Test failed" }];
+  inspectionOutputs = [
+    ...Array.from({ length: 40 }, (_, i) => ({
+      name: `passing-ci-${i}`,
+      text: "verbose log\n".repeat(400),
+    })),
+    { name: "failing-ci", text: "AssertionError: boom" },
+    { name: "actual candidate diff", text: largeDiff },
+  ];
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const parsed = JSON.parse(result.payload!);
+  const diffOutput = parsed.outputs.find(
+    (output: { name: string; text: string }) => output.name === "actual candidate diff",
+  );
+  assert.equal(diffOutput?.text, largeDiff, "Candidate diff must never be truncated or omitted");
+
+  const oversizedDiff = unit.repeat(6000);
+  assert.ok(Buffer.byteLength(JSON.stringify(oversizedDiff)) > 200_000);
+  inspectionOutputs = [{ name: "actual candidate diff", text: oversizedDiff }];
+  await assert.rejects(advance(active.lease), /Review evidence exceeds bounded model context/);
+});
+
+test("authenticated owner can start ad-hoc and personal-schedule cycles without colliding with daily reports, while non-owners and shared channels are denied", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const owner = {
+    authenticator: "basic",
+    principalId: "owner",
+    principalType: "user" as const,
+    attributes: {},
+  };
+  const stranger = {
+    authenticator: "basic",
+    principalId: "stranger",
+    principalType: "user" as const,
+    attributes: {},
+  };
+
+  records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, {
+    id: "daily:fixture",
+    date: new Date().toISOString().slice(0, 10),
+    status: "no-findings",
+    checks: [],
+    findings: [],
+  });
+
+  const deniedContexts = [
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c1",
+      session: { id: "s1", auth: { current: stranger, initiator: stranger } },
+      conversation: { space: { type: "direct", visibility: "private" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c2",
+      session: { id: "s2", auth: { current: owner, initiator: owner } },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c3",
+      session: { id: "s3", auth: { current: owner, initiator: stranger } },
+      conversation: { space: { type: "direct", visibility: "private" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c4",
+      session: { id: "s4", auth: { current: owner, initiator: owner } },
+      conversation: { space: undefined },
+    },
+  ];
+  for (const denied of deniedContexts) {
+    await assert.rejects(
+      prepare(denied as never),
+      /configured app schedule or an authenticated private session/,
+    );
+  }
+
+  const dmResult = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "c5",
+    session: { id: "owner-adhoc-1", auth: { current: owner, initiator: owner } },
+    conversation: { space: { type: "direct", visibility: "private" } },
+  } as never);
+  assert.equal(dmResult.action, "done");
+  assert.match(dmResult.report!.id, /^run:[^:]+:owner-adhoc-1$/);
+  assert.equal(records.get("occurrence:last"), undefined);
+
+  const personalScheduleResult = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "c6",
+    session: {
+      id: "owner-sched-1",
+      auth: { current: owner, initiator: owner },
+      schedule: { definition: "personal-workflows" },
+    },
+    conversation: {},
+  } as never);
+  assert.equal(personalScheduleResult.action, "done");
+  assert.match(personalScheduleResult.report!.id, /^run:[^:]+:owner-sched-1$/);
+  assert.equal(records.get("occurrence:last"), undefined);
+});
+
+test("sub-daily cron schedules run fresh analysis per session while daily schedules keep daily keys", async (t) => {
+  assert.equal(isSubDailyCron("0 10 * * *"), false);
+  assert.equal(isSubDailyCron("30 2 * * 1-5"), false);
+  assert.equal(isSubDailyCron("0 * * * *"), true);
+  assert.equal(isSubDailyCron("0 */4 * * *"), true);
+  assert.equal(isSubDailyCron("*/15 * * * *"), true);
+  assert.equal(isSubDailyCron("0 9,21 * * *"), true);
+
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const originalCron = c.cron;
+  c.cron = "0 * * * *";
+  try {
+    records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, {
+      id: "daily:stale",
+      date: new Date().toISOString().slice(0, 10),
+      status: "no-findings",
+      checks: [],
+      findings: [],
+    });
+    const hourly = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "hourly-run-1" },
+    } as never);
+    assert.equal(hourly.action, "done");
+    assert.match(hourly.report!.id, /^run:[^:]+:hourly-run-1$/);
+    assert.equal(hourly.report!.status, "insufficient-evidence");
+  } finally {
+    c.cron = originalCron;
+  }
+});
+
+test("host signals callback merges validated findings and degrades cleanly when it fails", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const originalSignals = c.signals;
+  try {
+    c.signals = async () => [
+      {
+        id: "thumbs-down-routing",
+        target: "router",
+        metric: "correction",
+        count: 6,
+        samples: 12,
+        principals: 4,
+        summary: "6 thumbs-down routing ratings from host feedback table",
+      },
+    ];
+    const result = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "signals-run-1" },
+    } as never);
+    assert.equal(result.action, "analyze");
+    assert.equal(active.experiment!.finding.id, "thumbs-down-routing");
+    assert.equal(active.experiment!.finding.target, "router");
+
+    reset(experiment());
+    active.experiment = null;
+    c.signals = async () => {
+      throw new Error("DB unreachable");
+    };
+    const degraded = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "signals-run-2" },
+    } as never);
+    assert.equal(degraded.action, "done");
+    assert.ok(
+      degraded.report!.checks.some(
+        (check) => check.name === "host signals" && check.status === "unavailable",
+      ),
+    );
+  } finally {
+    c.signals = originalSignals;
+  }
 });

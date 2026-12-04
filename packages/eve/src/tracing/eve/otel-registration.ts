@@ -22,18 +22,12 @@ import {
   conversationIdFromContext,
   traceSessionIdFromContext,
 } from "#tracing/eve/conversation-context.js";
+import { eveGlobal } from "#shared/eve-global.js";
 
 const REGISTRATION_SPAN_NAME = "eve.otel.registration";
 const REPLAY_DEDUPLICATION_LIMIT = 100_000;
 const PENDING_CHILD_SPAN_LIMIT = 10_000;
-const REPLAY_DEDUPLICATION_KEY = Symbol.for("eve.otel.replay-deduplication");
 const require = createRequire(import.meta.url);
-
-interface ReplayDeduplicationGlobal {
-  [REPLAY_DEDUPLICATION_KEY]?: Set<string>;
-}
-
-const replayDeduplicationGlobal = globalThis as typeof globalThis & ReplayDeduplicationGlobal;
 
 class RegistrationMarkerPropagator {
   #injected = false;
@@ -233,11 +227,7 @@ function privateSpanProcessors(processors: readonly SpanProcessorOrName[]): Span
 }
 
 function replayDeduplicationRegistry(): Set<string> {
-  const existing = replayDeduplicationGlobal[REPLAY_DEDUPLICATION_KEY];
-  if (existing !== undefined) return existing;
-  const created = new Set<string>();
-  replayDeduplicationGlobal[REPLAY_DEDUPLICATION_KEY] = created;
-  return created;
+  return eveGlobal("eve.otel.replay-deduplication", () => new Set<string>());
 }
 
 export interface RegisteredOtelPipeline {

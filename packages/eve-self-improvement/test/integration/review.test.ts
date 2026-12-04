@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GitHub, assertDeployment } from "../../extension/lib/providers.js";
+import { captureFiles } from "../../extension/lib/publish.js";
 import {
   inspectCandidate,
   mergeExact,
@@ -72,12 +73,19 @@ class FixtureGit extends GitHub {
           patch: "@@ -1 +1 @@\n-old\n+fixed",
         },
       ];
-    else if (path.includes("/git/trees/"))
+    else if (path.endsWith("/git/trees/tree-agent"))
       result = {
-        tree: [{ path: "agent/tool.ts", mode: "100644", sha: "blob", type: "blob" }],
+        tree: [{ path: "tool.ts", mode: "100644", sha: "blob", type: "blob" }],
         truncated: false,
       };
-    else if (path.includes("/git/ref/heads/")) result = { object: { sha: BASE } };
+    else if (path.includes("/git/trees/")) {
+      if (path.includes("recursive=1")) result = { tree: [], truncated: true };
+      else
+        result = {
+          tree: [{ path: "agent", mode: "040000", sha: "tree-agent", type: "tree" }],
+          truncated: false,
+        };
+    } else if (path.includes("/git/ref/heads/")) result = { object: { sha: BASE } };
     else if (path.endsWith("/merge")) result = { merged: true, sha: MERGED };
     else if (path.includes("/commits/")) result = { commit: { verification: { verified: true } } };
     else if (path.endsWith("/pulls/1"))
@@ -266,6 +274,14 @@ test("deployment ownership, source, environment and clean origin are checked bef
 test("dependency verification requires a clean install with an exact package manager", () => {
   assert.equal(installCommand({ packageManager: "npm@11.6.2" }), "npx --yes npm@11.6.2 ci");
   assert.match(installCommand({ packageManager: "pnpm@11.0.0" }), /--frozen-lockfile/);
+  assert.equal(
+    installCommand({ packageManager: "pnpm@12.21.0", name: "candidate-name" }, "agents/v", "v"),
+    "npx --yes pnpm@12.21.0 --filter 'v...' install --frozen-lockfile",
+  );
+  assert.equal(
+    installCommand({ packageManager: "pnpm@12.21.0", name: "bad;echo hi" }, "agents/v"),
+    "npx --yes pnpm@12.21.0 install --frozen-lockfile",
+  );
   for (const manager of [undefined, "npm@latest", "npm@11.6.2;echo unsafe"])
     assert.throws(() => installCommand({ packageManager: manager }));
 });
@@ -341,4 +357,133 @@ test("omitted or truncated warnings cannot authorize an exact-head merge", async
     await assert.rejects(mergeExact(c, candidate(), reviewed, git), /block merge/);
     assert.ok(!git.calls.some((call) => call.method === "PUT"));
   }
+});
+
+test("path-scoped tree lookups resolve nested files without recursive root fetches", async () => {
+  const c = config({ repository: { owner: "fixture", name: "monorepo", directory: "agents/v" } });
+  const calls: string[] = [];
+  class MonorepoGit extends GitHub {
+    truncatedDir = false;
+    override async api<T = any>(path: string): Promise<T> {
+      calls.push(path);
+      if (path.includes("recursive=1")) return { tree: [], truncated: true } as T;
+      if (path.endsWith(`/git/trees/${BASE}`))
+        return {
+          tree: [
+            { path: "agents", mode: "040000", sha: "tree-agents", type: "tree" },
+            { path: "link", mode: "120000", sha: "blob-link", type: "blob" },
+            { path: "README.md", mode: "100644", sha: "blob-readme", type: "blob" },
+          ],
+          truncated: false,
+        } as T;
+      if (path.endsWith("/git/trees/tree-agents"))
+        return {
+          tree: [{ path: "v", mode: "040000", sha: "tree-v", type: "tree" }],
+          truncated: false,
+        } as T;
+      if (path.endsWith("/git/trees/tree-v"))
+        return {
+          tree: [
+            { path: "a.ts", mode: "100644", sha: "blob-a", type: "blob" },
+            { path: "b.ts", mode: "100644", sha: "blob-b", type: "blob" },
+            { path: "run.sh", mode: "100755", sha: "blob-sh", type: "blob" },
+          ],
+          truncated: this.truncatedDir,
+        } as T;
+      throw new Error(`Unexpected tree request: ${path}`);
+    }
+  }
+  const git = new MonorepoGit(c);
+  const resolved = await git.tree(BASE, [
+    "agents/v/a.ts",
+    "agents/v/b.ts",
+    "agents/v/missing.ts",
+    "agents/v/new-dir/c.ts",
+    "link/file.ts",
+    "README.md",
+  ]);
+  assert.equal(resolved.get("agents/v/a.ts")?.sha, "blob-a");
+  assert.equal(resolved.get("agents/v/b.ts")?.sha, "blob-b");
+  assert.equal(resolved.get("README.md")?.sha, "blob-readme");
+  assert.equal(resolved.get("agents/v/missing.ts"), undefined);
+  assert.equal(resolved.get("agents/v/new-dir/c.ts"), undefined);
+  assert.equal(resolved.get("link/file.ts"), undefined);
+  assert.deepEqual(calls, [
+    `/repos/fixture/monorepo/git/trees/${BASE}`,
+    "/repos/fixture/monorepo/git/trees/tree-agents",
+    "/repos/fixture/monorepo/git/trees/tree-v",
+  ]);
+  const sandbox = {
+    async run() {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    async readBinaryFile({ path }: { path: string }) {
+      return path.endsWith("/a.ts") ? Buffer.from("updated") : null;
+    },
+  };
+  const captured = await captureFiles(c, { getSandbox: async () => sandbox }, git, BASE, [
+    "agents/v/a.ts",
+    "agents/v/b.ts",
+  ]);
+  assert.equal(captured.additions.length, 1);
+  assert.equal(captured.additions[0].path, "agents/v/a.ts");
+  assert.deepEqual(captured.deletions, [{ path: "agents/v/b.ts" }]);
+  await assert.rejects(
+    captureFiles(c, { getSandbox: async () => sandbox }, git, BASE, ["agents/v/run.sh"]),
+    /ordinary non-executable files/,
+  );
+  await assert.rejects(
+    captureFiles(c, { getSandbox: async () => sandbox }, git, BASE, ["agents/v/missing.ts"]),
+    /Deletion does not exist/,
+  );
+  git.truncatedDir = true;
+  await assert.rejects(git.tree(BASE, ["agents/v/a.ts"]), /GitHub tree incomplete/);
+});
+
+test("inspectCandidate skips annotation fetches for check runs reporting zero annotations", async () => {
+  const c = configured();
+  class MultiCheckGit extends FixtureGit {
+    override async api<T = any>(path: string, method = "GET", body?: unknown): Promise<T> {
+      if (path.includes("/check-runs?")) {
+        this.calls.push({ path, method, body });
+        return {
+          check_runs: [
+            {
+              id: 101,
+              name: "Zero Annotations",
+              head_sha: HEAD,
+              status: "completed",
+              conclusion: "success",
+              output: { summary: "Clean", annotations_count: 0 },
+            },
+            {
+              id: 102,
+              name: "Vercel Agent Review",
+              head_sha: HEAD,
+              status: "completed",
+              conclusion: "success",
+              output: { summary: "Has annotation", annotations_count: 1 },
+            },
+          ],
+        } as T;
+      }
+      return super.api(path, method, body);
+    }
+  }
+  const git = new MultiCheckGit(c);
+  const result = await inspectCandidate(c, candidate(), git);
+  assert.equal(
+    git.calls.some((call) => call.path.includes("/check-runs/101/annotations")),
+    false,
+  );
+  assert.equal(
+    git.calls.some((call) => call.path.includes("/check-runs/102/annotations")),
+    true,
+  );
+  assert.ok(result.outputs.some((o) => o.name === "Zero Annotations" && o.text === "Clean"));
+  assert.ok(
+    result.outputs.some(
+      (o) => o.name === "Vercel Agent Review" && o.text.includes("Inline setup diagnostic"),
+    ),
+  );
 });

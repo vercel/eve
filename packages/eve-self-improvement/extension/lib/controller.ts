@@ -2,12 +2,12 @@ import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 import extension from "../extension.js";
-import { digest, hmacSecret, namespace, type Config } from "./config.js";
+import { digest, hmacSecret, isOwnerPrivateSession, namespace, type Config } from "./config.js";
 import { rankFindings, summarizeUsage } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
-import { boundFeedback, GitHub, Vercel } from "./providers.js";
+import { boundFeedback, errorSummary, GitHub, Vercel } from "./providers.js";
 import {
   inspectCandidate,
   markReady,
@@ -18,7 +18,7 @@ import {
 } from "./review.js";
 import { receiptValid, verifyChange, verifyRelease } from "./verify.js";
 import { store } from "./store.js";
-import type { Active, Check, Experiment, Lease, Report } from "./types.js";
+import type { Active, Check, Evidence, Experiment, Finding, Lease, Report } from "./types.js";
 import { createRevert } from "./revert.js";
 import { reconcilePublication } from "./publish.js";
 import { monitorRelease } from "./monitor.js";
@@ -40,23 +40,43 @@ const reviewDecision = z.object({
   action: z.enum(["fix", "accept", "wait"]),
   reason: z.string().min(1).max(4000),
 });
+const hostFinding = z.object({
+  id: z.string().min(1).max(128),
+  target: z.string().min(1).max(128),
+  metric: z.enum(["correction", "failure", "latency", "redundancy"]),
+  count: z.number().int().positive(),
+  samples: z.number().int().nonnegative(),
+  principals: z.number().int().nonnegative(),
+  summary: z.string().min(1).max(1000),
+});
+const hostSignals = z.array(hostFinding).max(20);
 const terminal = new Set(["shipped", "merged", "superseded", "rejected", "rolled-back"]);
 const date = () => new Date().toISOString().slice(0, 10);
 function parseJson(text: string): unknown {
   return JSON.parse(text.replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, ""));
 }
-export function authorizeCycle(ctx: Pick<ToolContext, "session" | "toolName">): string {
+export function isSubDailyCron(cron: string): boolean {
+  const [minute = "", hour = ""] = cron.trim().split(/\s+/);
+  return !/^\d+$/.test(minute) || !/^\d+$/.test(hour);
+}
+export function authorizeCycle(ctx: Pick<ToolContext, "session" | "toolName" | "conversation">): {
+  prefix: string;
+  trigger: "schedule" | "owner";
+} {
   const prefix = ctx.toolName.slice(0, -"cycle".length);
-  if (
-    !ctx.toolName.endsWith("__cycle") ||
-    !isScheduleAuth(ctx.session.auth.current) ||
-    ctx.session.parent ||
-    ctx.session.schedule?.definition !== `${prefix}daily`
-  )
+  if (!ctx.toolName.endsWith("__cycle") || ctx.session.parent)
     throw new Error(
-      "Self-improvement requires its real app schedule; message claims do not authorize it",
+      "Self-improvement requires its configured app schedule or an authenticated private session with its configured owner; message claims do not authorize it",
     );
-  return prefix;
+  if (
+    isScheduleAuth(ctx.session.auth.current) &&
+    ctx.session.schedule?.definition === `${prefix}daily`
+  )
+    return { prefix, trigger: "schedule" };
+  if (isOwnerPrivateSession(extension.config, ctx)) return { prefix, trigger: "owner" };
+  throw new Error(
+    "Self-improvement requires its configured app schedule or an authenticated private session with its configured owner; message claims do not authorize it",
+  );
 }
 export async function bindings(c: Config): Promise<Check> {
   const git = new GitHub(c),
@@ -85,10 +105,13 @@ function reportFor(
   status: string,
   checks: Check[] = [],
   findings = experiment ? [experiment.finding] : [],
+  runId = experiment?.runId,
 ): Report {
   const id = experiment?.reason?.startsWith("URGENT:")
     ? `alert:${namespace(extension.config)}:${experiment.id}:rollback`
-    : `daily:${namespace(extension.config)}:${date()}`;
+    : runId
+      ? `run:${namespace(extension.config)}:${runId}`
+      : `daily:${namespace(extension.config)}:${date()}`;
   return {
     id,
     date: date(),
@@ -100,11 +123,17 @@ function reportFor(
           id: experiment.id,
           status: experiment.status,
           reason: experiment.reason,
+          hypothesis: experiment.hypothesis,
           candidate: experiment.candidate,
           release: experiment.release,
         }
       : undefined,
   };
+}
+function analysisStorageKey(report: Report): string {
+  return report.id.startsWith("run:")
+    ? `analysis:run:${report.id.slice(report.id.lastIndexOf(":") + 1)}`
+    : `analysis:${report.date}`;
 }
 async function save(c: Config, active: Active): Promise<void> {
   if (active.experiment?.feedback)
@@ -113,17 +142,22 @@ async function save(c: Config, active: Active): Promise<void> {
   await store(c).save(active.lease, active.experiment);
 }
 export async function prepare(
-  ctx: Pick<ToolContext, "session" | "toolName" | "callId">,
+  ctx: Pick<ToolContext, "session" | "toolName" | "callId" | "conversation">,
 ): Promise<Action> {
-  const prefix = authorizeCycle(ctx),
+  const { prefix, trigger } = authorizeCycle(ctx),
     c = extension.config,
-    db = store(c);
+    db = store(c),
+    runId = trigger === "owner" || isSubDailyCron(c.cron) ? ctx.session.id : undefined,
+    analysisId = runId ? `analysis:run:${runId}` : `analysis:${date()}`;
   hmacSecret(c);
   const active = await db.acquire(`${ctx.session.id}:${ctx.callId}`);
-  if (!active) return { action: "done", report: reportFor(null, "already-running") };
+  if (!active) return { action: "done", report: reportFor(null, "already-running", [], [], runId) };
+  let stage = "purge";
   try {
     await db.purge();
+    stage = "bindings";
     await bindings(c);
+    stage = "release-monitor";
 
     if (active.experiment?.status === "shipped" && active.experiment.release?.deployment)
       await db.put("release:last", active.experiment);
@@ -166,7 +200,7 @@ export async function prepare(
         return {
           action: "done",
           lease: active.lease,
-          report: reportFor(active.experiment, "recovery-blocked"),
+          report: reportFor(active.experiment, "recovery-blocked", [], undefined, runId),
         };
       }
       active.experiment = pending?.id !== active.experiment.id ? pending : null;
@@ -175,16 +209,18 @@ export async function prepare(
     }
     if (active.experiment) {
       active.experiment.rootSession = ctx.session.id;
+      active.experiment.runId = runId;
       active.experiment.coordinatorSession = undefined;
       active.experiment.writerSession = undefined;
       if (active.experiment.status === "coding" && active.experiment.publishIntent)
         await reconcilePublication(c, active as Active & { experiment: Experiment });
-      await db.put("occurrence:last", {
-        session: ctx.session.id,
-        definition: ctx.session.schedule!.definition,
-        analysisId: `analysis:${date()}`,
-        settled: false,
-      });
+      if (trigger === "schedule")
+        await db.put("occurrence:last", {
+          session: ctx.session.id,
+          definition: ctx.session.schedule!.definition,
+          analysisId,
+          settled: false,
+        });
       await save(c, active);
       const action =
         active.experiment.status === "analyzing"
@@ -194,21 +230,65 @@ export async function prepare(
             : "wait";
       return { action, lease: active.lease, prefix, payload: JSON.stringify(active.experiment) };
     }
-    const analysisId = `analysis:${date()}`;
     const existing = await db.get<Report>(analysisId);
     if (existing) {
       await db.release(active.lease);
       return { action: "done", report: existing };
     }
+    stage = "agent-runs";
     const end = Math.floor(Date.now() / 1000) - 120;
     const evidence = await readAgentRuns(c, { from: end - 86400, to: end });
+    stage = "observations";
     const observations = await db.observations((end - 86400) * 1000, end * 1000);
-    evidence.observations = observations.complete ? observations.values : [];
+    evidence.observations = observations.values;
     evidence.observationsComplete = observations.complete && observations.values.length > 0;
     if (!observations.complete) {
-      evidence.reasons.push("Turn telemetry query was truncated");
+      evidence.reasons.push(
+        observations.values.length > 0
+          ? "Turn telemetry query was partial or truncated"
+          : "Turn telemetry query was truncated",
+      );
     }
-    const findings = rankFindings(evidence);
+    let baseline: Evidence | undefined;
+    if (evidence.complete && evidence.observationsComplete) {
+      try {
+        const prior = await db.observations((end - 2 * 86400) * 1000, (end - 86400) * 1000);
+        if (prior.complete && prior.values.length > 0) {
+          baseline = {
+            window: { from: end - 2 * 86400, to: end - 86400 },
+            complete: true,
+            reasons: [],
+            runs: [],
+            observations: prior.values,
+            observationsComplete: true,
+          };
+        }
+      } catch {
+        baseline = undefined;
+      }
+    }
+    let extraFindings: Finding[] = [];
+    let signalsCheck: Check | undefined;
+    if (c.signals) {
+      try {
+        extraFindings = hostSignals.parse(await c.signals(evidence.window));
+        signalsCheck = {
+          name: "host signals",
+          status: "passed",
+          reason: `${extraFindings.length} validated host signal finding(s) merged`,
+        };
+      } catch (error) {
+        console.error("[self-improvement] host signals failed:", { error: errorSummary(error) });
+        signalsCheck = {
+          name: "host signals",
+          status: "unavailable",
+          reason:
+            "Host signal provider failed or returned invalid findings; inspect private setup logs",
+        };
+      }
+    }
+    stage = "rank-and-save";
+    const findings = rankFindings(evidence, baseline, extraFindings);
     const base = await new GitHub(c).main();
     let selected;
     for (const finding of findings)
@@ -216,36 +296,34 @@ export async function prepare(
         selected = finding;
         break;
       }
-    await db.put("occurrence:last", {
-      session: ctx.session.id,
-      definition: ctx.session.schedule!.definition,
-      analysisId,
-      settled: false,
-    });
+    if (trigger === "schedule")
+      await db.put("occurrence:last", {
+        session: ctx.session.id,
+        definition: ctx.session.schedule!.definition,
+        analysisId,
+        settled: false,
+      });
     if (!selected) {
       const status =
         !evidence.complete || (!evidence.observationsComplete && !findings.length)
           ? "insufficient-evidence"
           : "no-findings";
-      const report = reportFor(
-        null,
-        status,
-        [
-          {
-            name: "Agent Runs metadata",
-            status: evidence.complete ? "passed" : "unavailable",
-            reason:
-              evidence.reasons.join("; ") ||
-              "Complete fixed-window metadata query; no transcripts fetched",
-          },
-          {
-            name: "UX/turn evidence",
-            status: evidence.observationsComplete ? "passed" : "unavailable",
-            reason: `${observations.values.length} minimized observations; absence of feedback is not proof of task success`,
-          },
-        ],
-        findings,
-      );
+      const reportChecks: Check[] = [
+        {
+          name: "Agent Runs metadata",
+          status: evidence.complete ? "passed" : "unavailable",
+          reason:
+            evidence.reasons.join("; ") ||
+            "Complete fixed-window metadata query; no transcripts fetched",
+        },
+        {
+          name: "UX/turn evidence",
+          status: evidence.observationsComplete ? "passed" : "unavailable",
+          reason: `${observations.values.length} minimized observations; absence of feedback is not proof of task success`,
+        },
+      ];
+      if (signalsCheck) reportChecks.push(signalsCheck);
+      const report = reportFor(null, status, reportChecks, findings, runId);
       report.usage = summarizeUsage(evidence);
       await db.put(analysisId, report);
       await db.release(active.lease);
@@ -262,8 +340,9 @@ export async function prepare(
       attempts: 0,
       checks: [],
     };
+    if (runId) active.experiment.runId = runId;
     await save(c, active);
-    await db.put(analysisId, reportFor(active.experiment, "analyzing"));
+    await db.put(analysisId, reportFor(active.experiment, "analyzing", [], undefined, runId));
 
     return {
       action: "analyze",
@@ -284,18 +363,25 @@ export async function prepare(
         })),
       }),
     };
-  } catch {
+  } catch (error) {
+    console.error("[self-improvement] prepare failed:", { stage, error: errorSummary(error) });
     await db.release(active.lease);
     return {
       action: "done",
-      report: reportFor(active.experiment, "setup-blocked", [
-        {
-          name: "hosted setup",
-          status: "failed",
-          reason:
-            "Bindings, durable storage or metadata access failed; inspect private provider/setup logs. No authorization was bypassed.",
-        },
-      ]),
+      report: reportFor(
+        active.experiment,
+        "setup-blocked",
+        [
+          {
+            name: "hosted setup",
+            status: "failed",
+            reason:
+              "Bindings, durable storage or metadata access failed; inspect private provider/setup logs. No authorization was bypassed.",
+          },
+        ],
+        undefined,
+        runId,
+      ),
     };
   }
 }
@@ -578,6 +664,7 @@ export async function advance(lease: Lease): Promise<Action> {
           await save(c, active);
           return { action: "done", lease };
         }
+        if (c.policy.mode !== "ship") return { action: "done", lease };
         intent.startedAt = Date.now();
         intent.attempts++;
         await save(c, active);
@@ -658,14 +745,21 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "review", lease, payload: evidence };
   }
-  const main = await git.main();
-  if (main !== candidate.base && e.verifiedHead === candidate.head) {
-    e.baseUpdate = { expectedHead: candidate.head, base: main, startedAt: Date.now(), attempts: 1 };
-    await save(c, active);
-    await git.api(`/repos/${git.repo}/pulls/${candidate.pr}/update-branch`, "PUT", {
-      expected_head_sha: candidate.head,
-    });
-    return { action: "wait", lease };
+  if (c.policy.mode === "ship") {
+    const main = await git.main();
+    if (main !== candidate.base && e.verifiedHead === candidate.head) {
+      e.baseUpdate = {
+        expectedHead: candidate.head,
+        base: main,
+        startedAt: Date.now(),
+        attempts: 1,
+      };
+      await save(c, active);
+      await git.api(`/repos/${git.repo}/pulls/${candidate.pr}/update-branch`, "PUT", {
+        expected_head_sha: candidate.head,
+      });
+      return { action: "wait", lease };
+    }
   }
   const ready =
     e.verifiedHead === candidate.head &&
@@ -676,10 +770,17 @@ export async function advance(lease: Lease): Promise<Action> {
     e.status = "review";
     e.reason = "Awaiting exact-head checks, review resolution or missing executable evidence";
     await save(c, active);
+    const proposalSettled =
+      c.policy.mode !== "ship" &&
+      e.verifiedHead === candidate.head &&
+      e.reviewedDigest === e.reviewDigest &&
+      e.checks.every((check) => check.status === "passed" || check.name === "up-to-date branch");
     return {
-      action: e.checks.some((check) => check.status === "failed" || check.status === "unavailable")
-        ? "done"
-        : "wait",
+      action:
+        proposalSettled ||
+        e.checks.some((check) => check.status === "failed" || check.status === "unavailable")
+          ? "done"
+          : "wait",
       lease,
     };
   }
@@ -701,17 +802,69 @@ export async function advance(lease: Lease): Promise<Action> {
   await save(c, active);
   return { action: "wait", lease };
 }
+function boundOutputs(
+  outputs: Awaited<ReturnType<typeof inspectCandidate>>["outputs"],
+  checks: Check[],
+): Awaited<ReturnType<typeof inspectCandidate>>["outputs"] {
+  const priority = new Set(
+    checks.filter((check) => check.status !== "passed").map((check) => check.name),
+  );
+  const kept: {
+    index: number;
+    output: Awaited<ReturnType<typeof inspectCandidate>>["outputs"][number];
+  }[] = [];
+  const checkOutputs: {
+    index: number;
+    output: Awaited<ReturnType<typeof inspectCandidate>>["outputs"][number];
+  }[] = [];
+  let diffBytes = 0;
+  for (const [index, output] of outputs.entries()) {
+    if (output.name === "actual candidate diff") {
+      kept.push({ index, output });
+      diffBytes += Buffer.byteLength(JSON.stringify(output)) + 1;
+    } else {
+      checkOutputs.push({ index, output });
+    }
+  }
+  const orderedChecks = checkOutputs.sort(
+    (a, b) =>
+      Number(!priority.has(a.output.name)) - Number(!priority.has(b.output.name)) ||
+      a.index - b.index,
+  );
+  let remaining = Math.max(0, Math.min(80_000, 120_000 - diffBytes));
+  for (const { output, index } of orderedChecks) {
+    const text =
+      output.text.length > 2000
+        ? `${output.text.slice(0, 1800)}\n[Truncated; inspect the check run for full logs.]`
+        : output.text;
+    const bounded = { ...output, text };
+    const bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+    if (bytes > remaining) {
+      const summary = { ...output, text: "" };
+      const summaryBytes = Buffer.byteLength(JSON.stringify(summary)) + 1;
+      if (summaryBytes <= remaining) {
+        kept.push({ index, output: summary });
+        remaining -= summaryBytes;
+      }
+      continue;
+    }
+    kept.push({ index, output: bounded });
+    remaining -= bytes;
+  }
+  return kept.sort((a, b) => a.index - b.index).map((entry) => entry.output);
+}
 function reviewPayload(
   candidate: NonNullable<Experiment["candidate"]>,
   inspection: Awaited<ReturnType<typeof inspectCandidate>>,
   checks: Check[] = [],
 ): string {
+  const combinedChecks = [...checks, ...inspection.checks];
   const payload = JSON.stringify({
     kind: "review",
     candidate,
-    checks: [...checks, ...inspection.checks],
+    checks: combinedChecks,
     feedback: boundFeedback(inspection.feedback),
-    outputs: inspection.outputs,
+    outputs: boundOutputs(inspection.outputs, combinedChecks),
   });
   if (Buffer.byteLength(payload) > 200_000)
     throw new Error(
@@ -735,7 +888,8 @@ export async function finish(
       active?.experiment?.checks,
     );
   if (report.status === "already-running") return report;
-  await db.put(`analysis:${report.date}`, report);
+  const storageKey = analysisStorageKey(report);
+  await db.put(storageKey, report);
   const occurrence = await db.get<{ session: string; analysisId: string }>("occurrence:last");
   const session =
     rootSession ??
@@ -745,11 +899,7 @@ export async function finish(
     active.lease.until > Date.now()
       ? active.experiment?.rootSession
       : undefined);
-  if (
-    session &&
-    occurrence?.session === session &&
-    occurrence.analysisId === `analysis:${report.date}`
-  )
+  if (session && occurrence?.session === session && occurrence.analysisId === storageKey)
     await db.put("occurrence:last", {
       ...occurrence,
       settled: !["interrupted", "setup-blocked", "analyzing"].includes(report.status),
@@ -770,7 +920,7 @@ export async function finish(
         reason:
           "Delivery unconfirmed; reconcile the same report ID through the configured bot before retrying",
       });
-      await db.put(`analysis:${report.date}`, report);
+      await db.put(storageKey, report);
     }
   }
   return report;

@@ -1,4 +1,10 @@
-import { type AlsContext, contextStorage, loadContext } from "#context/container.js";
+import {
+  type AlsContext,
+  type ContextContainer,
+  contextStorage,
+  loadContext,
+} from "#context/container.js";
+import { ContextKey } from "#context/key.js";
 import {
   type ConnectionAuthorizationChallenge,
   ConnectionAuthorizationFailedError,
@@ -32,12 +38,31 @@ import { readSessionSchedule } from "#context/session-schedule.js";
 import {
   type AuthorizationDefinition,
   type ConnectionAuthorizationContext,
+  type ConnectionPrincipal,
   type InteractiveAuthorizationDefinition,
   supportsInteractiveAuthorization,
   type TokenResult,
 } from "#shared/connection-types.js";
 
 const LOCAL_HTTP_VERCEL_CONNECT_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "[::1]"]);
+
+type InFlightTokenMap = Map<string, Promise<TokenResult>>;
+
+const ConnectionAuthorizationInFlightTokensKey = new ContextKey<InFlightTokenMap>(
+  "eve.connectionAuthorizationInFlightTokens",
+);
+
+function inFlightTokenMap(ctx: AlsContext): InFlightTokenMap {
+  const existing = ctx.get(ConnectionAuthorizationInFlightTokensKey);
+  if (existing !== undefined) return existing;
+  const map: InFlightTokenMap = new Map();
+  (ctx as ContextContainer).setVirtualContext(ConnectionAuthorizationInFlightTokensKey, map);
+  return map;
+}
+
+function inFlightTokenKey(cacheScope: string, key: string): string {
+  return `${cacheScope}\0${key}`;
+}
 
 export interface ScopedAuthorization {
   readonly boundResponder?: SessionAuthContext;
@@ -47,6 +72,8 @@ export interface ScopedAuthorization {
   readonly connection: ConnectionAuthorizationContext;
 }
 
+const scopedCompletions = new WeakMap<object, Map<string, Promise<void>>>();
+
 export function createAuthorizationExecution(
   options: {
     readonly completeAuthorization?: typeof completeScopedAuthorization;
@@ -54,11 +81,17 @@ export function createAuthorizationExecution(
 ) {
   const justAuthorized = new Set<string>();
 
-  async function complete(scoped: ScopedAuthorization): Promise<void> {
+  async function complete(
+    scoped: ScopedAuthorization,
+    completeOptions?: { readonly afterComplete?: () => Promise<void> },
+  ): Promise<void> {
     const key = scoped.instanceId ?? scoped.scope;
     if (
       !justAuthorized.has(key) &&
-      (await (options.completeAuthorization ?? completeScopedAuthorization)(scoped))
+      (await (options.completeAuthorization ?? completeScopedAuthorization)(
+        scoped,
+        completeOptions,
+      ))
     ) {
       justAuthorized.add(key);
     }
@@ -249,9 +282,35 @@ export async function resolveScopedToken(input: ScopedAuthorization): Promise<To
   const cached = readCachedToken(ctx, cacheScope, key);
   if (cached !== undefined) return cached;
 
-  const result = await authorization.getToken({ connection, principal });
-  writeCachedToken(ctx, cacheScope, key, result);
-  return result;
+  const inflight = inFlightTokenMap(ctx);
+  const flightKey = inFlightTokenKey(cacheScope, key);
+  const existing = inflight.get(flightKey);
+  if (existing !== undefined) return await existing;
+
+  const flight = Promise.withResolvers<TokenResult>();
+  inflight.set(flightKey, flight.promise);
+  try {
+    const result = await authorization.getToken({ connection, principal });
+    if (
+      ctx.get(ConnectionAuthorizationInFlightTokensKey) === inflight &&
+      inflight.get(flightKey) === flight.promise
+    ) {
+      writeCachedToken(ctx, cacheScope, key, result);
+    }
+    flight.resolve(result);
+    return result;
+  } catch (error) {
+    flight.reject(error);
+    void flight.promise.catch(() => {});
+    throw error;
+  } finally {
+    if (
+      ctx.get(ConnectionAuthorizationInFlightTokensKey) === inflight &&
+      inflight.get(flightKey) === flight.promise
+    ) {
+      inflight.delete(flightKey);
+    }
+  }
 }
 
 export async function evictScopedToken(input: ScopedAuthorization): Promise<void> {
@@ -262,7 +321,9 @@ export async function evictScopedToken(input: ScopedAuthorization): Promise<void
   let principal;
   try {
     principal = resolveScopedPrincipal(input, ctx);
-    evictCachedToken(ctx, cacheScope, principalKey(principal));
+    const key = principalKey(principal);
+    ctx.get(ConnectionAuthorizationInFlightTokensKey)?.delete(inFlightTokenKey(cacheScope, key));
+    evictCachedToken(ctx, cacheScope, key);
   } catch {
     return;
   }
@@ -271,38 +332,101 @@ export async function evictScopedToken(input: ScopedAuthorization): Promise<void
   } catch {}
 }
 
-export async function completeScopedAuthorization(input: ScopedAuthorization): Promise<boolean> {
+export async function completeScopedAuthorization(
+  input: ScopedAuthorization,
+  options?: { readonly afterComplete?: () => Promise<void> },
+): Promise<boolean> {
   const { scope, authorization, connection } = input;
   if (!supportsInteractiveAuthorization(authorization)) return false;
 
-  const result = consumeAuthorizationResult(scope, input.instanceId);
-  if (result === undefined) return false;
-
   const ctx: AlsContext = loadContext();
   const report = ctx.get(SignInCompletedKey);
-  try {
-    if (result.callback.params.error === SIGN_IN_DECLINED)
-      throw new ConnectionAuthorizationFailedError(scope, {
-        message: `Sign-in to "${scope}" was declined.`,
-        reason: SIGN_IN_DECLINED,
-        retryable: false,
-      });
-    const interactive = authorization as InteractiveAuthorizationDefinition<JsonValue>;
-    const principal = result.principal ?? resolveScopedPrincipal(input, ctx);
-    const token = await interactive.completeAuthorization({
-      callbackUrl: result.hookUrl,
-      connection,
-      principal,
-      resume: result.resume,
-      callback: result.callback,
-    });
-    writeCachedToken(ctx, input.instanceId ?? scope, principalKey(principal), token);
-  } catch (error) {
-    await report?.(result, toError(error));
-    throw error;
+  const owner: object = report ?? ctx;
+  const result = consumeAuthorizationResult(scope, input.instanceId);
+  if (result === undefined) {
+    const completions = scopedCompletions.get(owner);
+    if (completions === undefined || completions.size === 0) return false;
+    const key = tryCompletionKey(input, ctx);
+    const pending = key === undefined ? undefined : completions.get(key);
+    if (pending === undefined) return false;
+    await pending;
+    return true;
   }
-  await report?.(result);
-  return true;
+
+  const key = tryCompletionKey(input, ctx, result.principal);
+  const run = async (): Promise<void> => {
+    try {
+      if (result.callback.params.error === SIGN_IN_DECLINED)
+        throw new ConnectionAuthorizationFailedError(scope, {
+          message: `Sign-in to "${scope}" was declined.`,
+          reason: SIGN_IN_DECLINED,
+          retryable: false,
+        });
+      const interactive = authorization as InteractiveAuthorizationDefinition<JsonValue>;
+      const principal = result.principal ?? resolveScopedPrincipal(input, ctx);
+      const token = await interactive.completeAuthorization({
+        callbackUrl: result.hookUrl,
+        connection,
+        principal,
+        resume: result.resume,
+        callback: result.callback,
+      });
+      const cacheScope = input.instanceId ?? scope;
+      const cacheKey = principalKey(principal);
+      ctx
+        .get(ConnectionAuthorizationInFlightTokensKey)
+        ?.delete(inFlightTokenKey(cacheScope, cacheKey));
+      writeCachedToken(ctx, cacheScope, cacheKey, token);
+    } catch (error) {
+      await report?.(result, toError(error));
+      throw error;
+    }
+    await report?.(result);
+    await options?.afterComplete?.();
+  };
+
+  if (key === undefined) {
+    await run();
+    return true;
+  }
+
+  let completions = scopedCompletions.get(owner);
+  if (completions === undefined) {
+    completions = new Map();
+    scopedCompletions.set(owner, completions);
+  }
+  const completion = run();
+  completion.catch(() => {});
+  completions.set(key, completion);
+  try {
+    await completion;
+    return true;
+  } finally {
+    if (report === undefined && completions.get(key) === completion) {
+      completions.delete(key);
+    }
+  }
+}
+
+function tryCompletionKey(
+  input: ScopedAuthorization,
+  ctx: AlsContext,
+  resolvedPrincipal?: ConnectionPrincipal,
+): string | undefined {
+  let principal = resolvedPrincipal;
+  if (principal === undefined) {
+    try {
+      principal = resolveConnectionPrincipalFromAuth(
+        input.scope,
+        input.authorization,
+        input.boundResponder ?? ctx.get(AuthKey),
+        ctx,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  return JSON.stringify([input.scope, input.instanceId ?? null, principalKey(principal)]);
 }
 
 async function startScopedAuthorization(

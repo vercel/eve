@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,10 +6,12 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import { compileAgentManifest } from "#compiler/normalize-manifest.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
+import { createAuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import {
   bundleAuthoredModuleCode,
   bundleAuthoredModuleForGeneration,
@@ -984,6 +986,193 @@ export const result = true;
     }
   });
 
+  it("keeps installed ES modules external across mounted extension bundles when reached through workspace source", async () => {
+    const app = await createApp({
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+        "agent/instructions.md": "Use the mounted tools.\n",
+        "agent/extensions/one.ts": 'export { default } from "@acme/ext";\n',
+        "agent/extensions/two.ts": 'export { default } from "@acme/ext";\n',
+      },
+      name: "workspace-extension-esm-dep",
+    });
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-workspace-extension-esm-dep-"));
+
+    try {
+      const logPath = join(workspaceRoot, "evaluations.log");
+      const fakeOrmRoot = join(
+        workspaceRoot,
+        "node_modules",
+        ".pnpm",
+        "fake-orm@1.0.0",
+        "node_modules",
+        "fake-orm",
+      );
+      const dbRoot = join(workspaceRoot, "packages", "db");
+      const extRoot = join(workspaceRoot, "packages", "ext");
+
+      await mkdir(fakeOrmRoot, { recursive: true });
+      await mkdir(join(dbRoot, "src"), { recursive: true });
+      await mkdir(join(dbRoot, "node_modules"), { recursive: true });
+      await mkdir(join(extRoot, "extension", "tools"), { recursive: true });
+      await mkdir(join(extRoot, "node_modules", "@acme"), { recursive: true });
+      await mkdir(join(app.appRoot, "node_modules", "@acme"), { recursive: true });
+
+      await writeFile(
+        join(fakeOrmRoot, "package.json"),
+        JSON.stringify({ main: "./index.js", name: "fake-orm", type: "module" }),
+      );
+      await writeFile(
+        join(fakeOrmRoot, "index.js"),
+        [
+          'import { appendFileSync } from "node:fs";',
+          `appendFileSync(${JSON.stringify(logPath)}, \`\${import.meta.url}\\n\`);`,
+          "export function table(name) { return { name }; }",
+          "",
+        ].join("\n"),
+      );
+
+      await writeFile(
+        join(dbRoot, "package.json"),
+        JSON.stringify({
+          exports: { ".": "./src/index.ts" },
+          name: "@acme/db",
+          type: "module",
+        }),
+      );
+      await writeFile(
+        join(dbRoot, "src", "index.ts"),
+        ['import { table } from "fake-orm";', 'export const users = table("users");', ""].join(
+          "\n",
+        ),
+      );
+      await symlink(fakeOrmRoot, join(dbRoot, "node_modules", "fake-orm"), "junction");
+
+      await writeFile(
+        join(extRoot, "package.json"),
+        JSON.stringify({
+          eve: { extension: { dist: "extension", source: "source" } },
+          exports: { ".": "./extension/extension.mjs" },
+          name: "@acme/ext",
+          type: "module",
+        }),
+      );
+      await writeFile(
+        join(extRoot, "extension", "_manifest.json"),
+        JSON.stringify({
+          builtWithEve: "0.0.0",
+          contractMajor: 0,
+          formatVersion: 3,
+          kind: "eve-extension",
+        }),
+      );
+      await writeFile(
+        join(extRoot, "extension", "extension.mjs"),
+        [
+          'import { defineExtension } from "eve/extension";',
+          "export default defineExtension({});",
+          "",
+        ].join("\n"),
+      );
+      for (const toolName of ["first", "second"]) {
+        await writeFile(
+          join(extRoot, "extension", "tools", `${toolName}.mjs`),
+          [
+            'import { users } from "@acme/db";',
+            `export default { description: \`${toolName}:\${users.name}\`, inputSchema: {}, execute: async () => users.name };`,
+            "",
+          ].join("\n"),
+        );
+      }
+      await symlink(dbRoot, join(extRoot, "node_modules", "@acme", "db"), "junction");
+      await symlink(extRoot, join(app.appRoot, "node_modules", "@acme", "ext"), "junction");
+
+      const compiled = await compileAgent({ startPath: app.appRoot });
+      expect(
+        compiled.manifest.tools
+          .filter((tool) => tool.name.startsWith("one__") || tool.name.startsWith("two__"))
+          .sort((left, right) => left.name.localeCompare(right.name))
+          .map((tool) => [tool.name, tool.description]),
+      ).toEqual([
+        ["one__first", "first:users"],
+        ["one__second", "second:users"],
+        ["two__first", "first:users"],
+        ["two__second", "second:users"],
+      ]);
+
+      const evaluations = (await readFile(logPath, "utf8")).trim().split("\n");
+      expect(evaluations).toEqual([
+        pathToFileURL(await realpath(join(fakeOrmRoot, "index.js"))).href,
+      ]);
+    } finally {
+      await rm(workspaceRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps CommonJS packages with dynamic exports bundled when reached through workspace source", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/check.ts": [
+          'import { checkEmpty } from "@repo/shared";',
+          "export const result = checkEmpty(null);",
+          "",
+        ].join("\n"),
+      },
+      name: "workspace-package-cjs-named-import",
+    });
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-workspace-cjs-named-import-"));
+
+    try {
+      const packageRoot = join(workspaceRoot, "packages", "shared");
+      const dependencyRoot = join(packageRoot, "node_modules", "dynamic-cjs-dep");
+      await mkdir(join(packageRoot, "src"), { recursive: true });
+      await mkdir(dependencyRoot, { recursive: true });
+      await writeFile(
+        join(packageRoot, "package.json"),
+        JSON.stringify({
+          exports: { ".": "./src/index.ts" },
+          name: "@repo/shared",
+          type: "module",
+        }),
+      );
+      await writeFile(
+        join(packageRoot, "src", "index.ts"),
+        [
+          'import { isNil } from "dynamic-cjs-dep";',
+          "export function checkEmpty(value: unknown) {",
+          "  return isNil(value);",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dependencyRoot, "package.json"),
+        JSON.stringify({ main: "index.js", name: "dynamic-cjs-dep" }),
+      );
+      await writeFile(
+        join(dependencyRoot, "index.js"),
+        [
+          "(function (root) {",
+          "  const api = {};",
+          '  api["is" + "Nil"] = function (v) { return v == null; };',
+          "  root.exports = api;",
+          "})(module);",
+          "",
+        ].join("\n"),
+      );
+      await mkdir(join(app.appRoot, "node_modules", "@repo"), { recursive: true });
+      await symlink(packageRoot, join(app.appRoot, "node_modules", "@repo", "shared"), "junction");
+
+      const moduleNamespace = await loadAuthoredModuleNamespace(
+        join(app.appRoot, "agent", "tools", "check.ts"),
+      );
+      expect(moduleNamespace.result).toBe(true);
+    } finally {
+      await rm(workspaceRoot, { force: true, recursive: true });
+    }
+  });
+
   async function createStoreSiblingInstall(input: {
     readonly appRoot: string;
     readonly storeRoot: string;
@@ -1182,6 +1371,87 @@ export const result = true;
     expect([...externalPackageRoots].sort()).toEqual(
       Object.keys(packages).map((name) => join(appNodeModules, name)),
     );
+  });
+
+  it("inlines CommonJS require dependencies of inlined packages for host bundles", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/use_cjs_sdk.ts": [
+          'import { mode } from "dual-pkg";',
+          'import sdk from "cjs-sdk";',
+          "",
+          "export const values = { mode, sdk };",
+          "",
+        ].join("\n"),
+      },
+      name: "host-bundle-inlined-cjs-requires",
+    });
+    const packages: Record<string, Record<string, string>> = {
+      "traced-ext": {
+        "index.cjs": 'module.exports = { traced: "traced-value" };\n',
+        "package.json": JSON.stringify({ name: "traced-ext", main: "index.cjs" }),
+      },
+      "plain-cjs": {
+        "index.cjs": 'module.exports = { plain: "plain-cjs-value" };\n',
+        "package.json": JSON.stringify({ name: "plain-cjs", main: "index.cjs" }),
+      },
+      "dual-pkg": {
+        "index.js": 'export const mode = "esm-import";\n',
+        "index.cjs": 'module.exports = { mode: "cjs-require" };\n',
+        "package.json": JSON.stringify({
+          name: "dual-pkg",
+          type: "module",
+          main: "./index.cjs",
+          module: "./index.js",
+          exports: { ".": { import: "./index.js", require: "./index.cjs" } },
+        }),
+      },
+      "cjs-sdk": {
+        "index.cjs": [
+          'const traced = require("traced-ext");',
+          'const plain = require("plain-cjs");',
+          'const dual = require("dual-pkg");',
+          "module.exports = { traced, plain, dual };",
+          "",
+        ].join("\n"),
+        "package.json": JSON.stringify({
+          name: "cjs-sdk",
+          main: "index.cjs",
+          dependencies: {
+            "traced-ext": "1.0.0",
+            "plain-cjs": "1.0.0",
+            "dual-pkg": "1.0.0",
+          },
+        }),
+      },
+    };
+    for (const [name, files] of Object.entries(packages)) {
+      const root = join(app.appRoot, "node_modules", name);
+      await mkdir(root, { recursive: true });
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(join(root, file), content);
+      }
+    }
+
+    const externalPackageRoots = new Set<string>();
+    const code = await bundleAuthoredModuleForGeneration(
+      join(app.appRoot, "agent", "tools", "use_cjs_sdk.ts"),
+      {
+        externalDependencies: ["traced-ext"],
+        hostBundle: { tracedDependencies: ["traced-ext"], externalPackageRoots },
+      },
+    );
+
+    expect(code).toContain('("traced-ext")');
+    expect(code).toContain("plain-cjs-value");
+    expect(code).toContain("cjs-require");
+    expect(code).not.toContain("esm-import");
+    expect(code).not.toMatch(/node_modules[/\\]+plain-cjs/);
+    expect(code).not.toMatch(/dual-pkg[/\\]+index\.cjs/);
+    expect(code).not.toMatch(/__require\((?:"|')(?:\/|[A-Za-z]:[\\/]|file:)/);
+    expect(code).toContain("node_modules/dual-pkg/index.js");
+    const appNodeModules = join(await realpath(app.appRoot), "node_modules");
+    expect([...externalPackageRoots]).toEqual([join(appNodeModules, "dual-pkg")]);
   });
 
   it("resolves store siblings for generation bundles entered at node_modules paths", async () => {
@@ -1953,6 +2223,349 @@ export const result = true;
       loadAuthoredModuleNamespace(join(app.appRoot, "agent", "tools", "use_native.ts")),
     ).rejects.toThrow(/build\.externalDependencies|asset import/);
   });
+
+  it("evaluates authored modules with named, default-plus-named, namespace, and barrel re-export imports from unanalyzable CommonJS packages", async () => {
+    const umdSource = [
+      "(function () {",
+      "  function runInContext() {",
+      "    function lib(value) { return `lib:${value}`; }",
+      "    lib.isNil = function isNil(value) { return value == null; };",
+      "    lib.upper = function upper(value) { return String(value).toUpperCase(); };",
+      '    lib.tag = "umd-cjs-sentinel";',
+      "    return lib;",
+      "  }",
+      "  var _ = runInContext();",
+      '  if (typeof module === "object" && module && module.exports) {',
+      "    (module.exports = _)._ = _;",
+      "  }",
+      "}).call(this);",
+      "",
+    ].join("\n");
+    const app = await createApp({
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'export default defineAgent({ model: "openai/gpt-5.4" });',
+          "",
+        ].join("\n"),
+        "agent/lib/reexport.ts": 'export * from "umd-lodash";\n',
+        "agent/tools/probe.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { isNil } from "umd-lodash";',
+          "",
+          'const value = isNil(undefined) ? "unset" : "set";',
+          "",
+          "export const evaluated = value;",
+          "export default defineTool({",
+          '  description: "Checks a UMD CommonJS named import.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute() {",
+          "    return { value };",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "agent/tools/forms.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import lib, { upper as toUpper } from "umd-lodash";',
+          'import * as all from "umd-lodash";',
+          'import { tag } from "../lib/reexport";',
+          'export { isNil as reexportedIsNil } from "umd-lodash";',
+          "",
+          "export const evaluated = {",
+          '  called: lib("ok"),',
+          '  upper: toUpper("hi"),',
+          "  fromNamespace: all.isNil(null),",
+          "  fromBarrel: tag,",
+          "};",
+          "export default defineTool({",
+          '  description: "Checks additional CommonJS import forms.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute() {",
+          "    return evaluated;",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "agent/tools/barrel_only.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { isNil, tag } from "../lib/reexport";',
+          "",
+          "export const evaluated = {",
+          "  fromBarrel: tag,",
+          "  isNilNull: isNil(null),",
+          "};",
+          "export default defineTool({",
+          '  description: "Consumes a CommonJS package solely through a barrel re-export.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute() {",
+          "    return evaluated;",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "agent/lib/reexport_only.ts": [
+          'export { isNil } from "umd-lodash";',
+          'export { default } from "umd-lodash";',
+          "",
+        ].join("\n"),
+        "agent/lib/reexport_analyzable.ts": 'export * from "analyzable-cjs";\n',
+        "node_modules/analyzable-cjs/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "analyzable-cjs",
+        }),
+        "node_modules/analyzable-cjs/index.cjs": "exports.answer = 42;\n",
+        "node_modules/umd-lodash/package.json": JSON.stringify({
+          main: "lodash.js",
+          name: "umd-lodash",
+        }),
+        "node_modules/umd-lodash/lodash.js": umdSource,
+      },
+      name: "commonjs-umd-named-imports",
+    });
+
+    const discovered = await discoverAgent({
+      agentRoot: join(app.appRoot, "agent"),
+      appRoot: app.appRoot,
+    });
+    const manifest = await compileAgentManifest(discovered.manifest);
+    expect(manifest.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["probe", "forms", "barrel_only"]),
+    );
+
+    const probePath = join(app.appRoot, "agent", "tools", "probe.ts");
+    const formsPath = join(app.appRoot, "agent", "tools", "forms.ts");
+    const barrelOnlyPath = join(app.appRoot, "agent", "tools", "barrel_only.ts");
+    const reexportOnlyPath = join(app.appRoot, "agent", "lib", "reexport_only.ts");
+    const reexportAnalyzablePath = join(app.appRoot, "agent", "lib", "reexport_analyzable.ts");
+    const graph = createAuthoredModuleGraph(
+      [probePath, formsPath, barrelOnlyPath, reexportOnlyPath, reexportAnalyzablePath],
+      { appRoot: app.appRoot },
+    );
+    const [
+      probeNamespace,
+      formsNamespace,
+      barrelOnlyNamespace,
+      graphBarrelOnlyNamespace,
+      reexportOnlyNamespace,
+      reexportAnalyzableNamespace,
+      graphReexportAnalyzableNamespace,
+      bundledProbeCode,
+    ] = await Promise.all([
+      loadAuthoredModuleNamespace(probePath),
+      loadAuthoredModuleNamespace(formsPath),
+      loadAuthoredModuleNamespace(barrelOnlyPath),
+      loadAuthoredModuleNamespace(barrelOnlyPath, { graph }),
+      loadAuthoredModuleNamespace(reexportOnlyPath),
+      loadAuthoredModuleNamespace(reexportAnalyzablePath),
+      loadAuthoredModuleNamespace(reexportAnalyzablePath, { graph }),
+      bundleAuthoredModuleCode(probePath),
+    ]);
+
+    expect(probeNamespace.evaluated).toBe("unset");
+    expect(formsNamespace.evaluated).toEqual({
+      called: "lib:ok",
+      fromBarrel: "umd-cjs-sentinel",
+      fromNamespace: true,
+      upper: "HI",
+    });
+    expect(barrelOnlyNamespace.evaluated).toEqual({
+      fromBarrel: "umd-cjs-sentinel",
+      isNilNull: true,
+    });
+    expect(graphBarrelOnlyNamespace.evaluated).toEqual({
+      fromBarrel: "umd-cjs-sentinel",
+      isNilNull: true,
+    });
+    expect((formsNamespace.reexportedIsNil as (value: unknown) => boolean)(undefined)).toBe(true);
+    expect((reexportOnlyNamespace.isNil as (value: unknown) => boolean)(undefined)).toBe(true);
+    expect((reexportOnlyNamespace.default as (value: string) => string)("ok")).toBe("lib:ok");
+    expect(reexportAnalyzableNamespace.answer).toBe(42);
+    expect(graphReexportAnalyzableNamespace.answer).toBe(42);
+    expect(bundledProbeCode).not.toContain("umd-cjs-sentinel");
+  });
+
+  it("evaluates used named imports from CommonJS packages listed in externalDependencies", async () => {
+    const app = await createApp({
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'export default defineAgent({ model: "openai/gpt-5.4", build: { externalDependencies: ["external-umd"] } });',
+          "",
+        ].join("\n"),
+        "agent/tools/use_external_cjs.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { readPayload } from "external-umd";',
+          "",
+          "export const result = readPayload();",
+          "export default defineTool({",
+          '  description: "Reads a payload via an external CommonJS dependency.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute() {",
+          "    return result;",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "node_modules/external-umd/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "external-umd",
+        }),
+        "node_modules/external-umd/payload.txt": "from-external-dirname\n",
+        "node_modules/external-umd/index.cjs": [
+          'const fs = require("node:fs");',
+          'const path = require("node:path");',
+          "function createExports() {",
+          "  return {",
+          '    readPayload() { return fs.readFileSync(path.join(__dirname, "payload.txt"), "utf8").trim(); },',
+          "  };",
+          "}",
+          "module.exports = createExports();",
+          "",
+        ].join("\n"),
+      },
+      name: "external-commonjs-named-import",
+    });
+
+    const moduleNamespace = await loadAuthoredModuleNamespace(
+      join(app.appRoot, "agent", "tools", "use_external_cjs.ts"),
+      { externalDependencies: ["external-umd"] },
+    );
+
+    expect(moduleNamespace.result).toBe("from-external-dirname");
+
+    const discovered = await discoverAgent({
+      agentRoot: join(app.appRoot, "agent"),
+      appRoot: app.appRoot,
+    });
+    const manifest = await compileAgentManifest(discovered.manifest);
+    const moduleMapPath = join(app.appRoot, ".eve", "compile", "external-cjs-map.mjs");
+    const { code } = await bundleAuthoredModuleMapForGeneration({
+      appRoot: app.appRoot,
+      manifest,
+      moduleMapPath,
+      resolveExternalPaths: true,
+    });
+    await mkdir(join(app.appRoot, ".eve", "compile"), { recursive: true });
+    await writeFile(moduleMapPath, code);
+    const loadedMap = (await import(pathToFileURL(moduleMapPath).href)) as {
+      readonly default: CompiledModuleMap;
+    };
+    const tool = manifest.tools.find((entry) => entry.name === "use_external_cjs")!;
+    const toolDefinition = loadedMap.default.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules[
+      tool.sourceId
+    ]?.default as {
+      execute(): Promise<string>;
+    };
+    await expect(toolDefinition.execute()).resolves.toBe("from-external-dirname");
+  });
+
+  it("preserves native ESM behavior for typeless .js packages with ESM syntax", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/valid_esm.ts": [
+          'import { answer } from "typeless-esm";',
+          "",
+          "export const result = answer;",
+          "",
+        ].join("\n"),
+        "agent/tools/missing_esm.ts": [
+          'import { missing } from "typeless-esm";',
+          "",
+          "export const result = missing;",
+          "",
+        ].join("\n"),
+        "node_modules/typeless-esm/package.json": JSON.stringify({
+          main: "index.js",
+          name: "typeless-esm",
+        }),
+        "node_modules/typeless-esm/index.js": "export const answer = 42;\n",
+      },
+      name: "typeless-esm-package",
+    });
+
+    const validNamespace = await loadAuthoredModuleNamespace(
+      join(app.appRoot, "agent", "tools", "valid_esm.ts"),
+    );
+    expect(validNamespace.result).toBe(42);
+
+    let thrown: unknown;
+    try {
+      await loadAuthoredModuleNamespace(join(app.appRoot, "agent", "tools", "missing_esm.ts"));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).cause).toMatchObject({
+      message: expect.stringContaining("does not provide an export named 'missing'"),
+    });
+  });
+
+  it("preserves Node ESM default and namespace semantics for __esModule CommonJS packages in typeless apps", async () => {
+    const app = await createApp({
+      files: {
+        "package.json": JSON.stringify({ name: "typeless-cjs-interop-app" }),
+        "agent/tools/check_interop.ts": [
+          'import pkg, { default as defAlias, named } from "esm-flagged-cjs";',
+          'import * as ns from "esm-flagged-cjs";',
+          'import * as fnNs from "fn-cjs";',
+          "",
+          "export const result = {",
+          "  defaultType: typeof pkg,",
+          "  defaultKeys: Object.keys(pkg),",
+          "  defaultSameAsAlias: pkg === defAlias,",
+          "  defaultSameAsNamespaceDefault: pkg === ns.default,",
+          "  named,",
+          "  namespaceNamed: ns.named,",
+          "  namespaceTag: Object.prototype.toString.call(ns),",
+          "  functionNamespaceIsFunction: fnNs instanceof Function,",
+          "  functionNamespaceTag: Object.prototype.toString.call(fnNs),",
+          "  functionNamespaceValue: fnNs.helper(),",
+          "};",
+          "",
+        ].join("\n"),
+        "node_modules/esm-flagged-cjs/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "esm-flagged-cjs",
+        }),
+        "node_modules/esm-flagged-cjs/index.cjs": [
+          'Object.defineProperty(exports, "__esModule", { value: true });',
+          'exports.default = function defaultFn() { return "default-fn"; };',
+          'exports.named = "named-value";',
+          "",
+        ].join("\n"),
+        "node_modules/fn-cjs/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "fn-cjs",
+        }),
+        "node_modules/fn-cjs/index.cjs": [
+          'function fn() { return "called"; }',
+          'fn.helper = function helper() { return "helper-value"; };',
+          "module.exports = fn;",
+          "",
+        ].join("\n"),
+      },
+      name: "typeless-esmodule-cjs-interop",
+    });
+
+    const moduleNamespace = await loadAuthoredModuleNamespace(
+      join(app.appRoot, "agent", "tools", "check_interop.ts"),
+    );
+
+    expect(moduleNamespace.result).toEqual({
+      defaultKeys: ["default", "named"],
+      defaultSameAsAlias: true,
+      defaultSameAsNamespaceDefault: true,
+      defaultType: "object",
+      functionNamespaceIsFunction: false,
+      functionNamespaceTag: "[object Module]",
+      functionNamespaceValue: "helper-value",
+      named: "named-value",
+      namespaceNamed: "named-value",
+      namespaceTag: "[object Module]",
+    });
+  });
 });
 
 describe("workspace member workflow ids", () => {
@@ -2036,10 +2649,6 @@ export async function run() { "use workflow"; return add(1); }
       directiveModules: [sharedModule("run.ts"), sharedModule("steps.ts")],
       workflowModules: [sharedModule("run.ts")],
     });
-    expect(generation.sourceModules).toEqual(
-      expect.arrayContaining([sharedModule("run.ts"), sharedModule("steps.ts")]),
-    );
-    expect(generation.sourceModules.some((id) => id.includes("/packages/shared/"))).toBe(false);
   });
 });
 

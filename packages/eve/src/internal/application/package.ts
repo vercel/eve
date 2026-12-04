@@ -10,6 +10,7 @@ let cachedPackageInfo: InstalledPackageInfo | undefined;
 let cachedPackageLocation: PackageLocation | undefined;
 const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "eve/workflow": "src/internal/workflow/index.ts",
+  "eve/experimental/workflow": "src/public/experimental/workflow/index.ts",
   workflow: "src/internal/workflow/index.ts",
   "eve/workflow/api": "src/public/workflow/api.ts",
   "workflow/api": "src/internal/workflow/runtime.ts",
@@ -285,6 +286,23 @@ export function resolvePackageDependencyPath(specifier: string): string {
         : resolveSourceCheckoutExport(packageRoot, specifier);
     if (sourcePath !== undefined) return sourcePath;
     throw error;
+  }
+}
+
+export function resolvePackageExportPath(specifier: string): string | undefined {
+  if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
+    return undefined;
+  }
+  if (resolvePackageBuildRoot() === null) {
+    const packageRoot = tryResolvePackageRoot();
+    if (packageRoot !== undefined && isSourceCheckout(packageRoot)) {
+      return resolveSourceCheckoutExport(packageRoot, specifier);
+    }
+  }
+  try {
+    return packageRequire.resolve(specifier);
+  } catch {
+    return undefined;
   }
 }
 

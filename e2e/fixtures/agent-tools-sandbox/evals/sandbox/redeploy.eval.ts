@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { defineEval } from "eve/evals";
@@ -44,8 +45,6 @@ const DYNAMIC_TURN_REPLAY_TOKEN = "dynamic-turn-replay-ok-V6N";
 const INSTRUCTIONS_PATH = resolve("agent", "instructions.md");
 const INSTRUCTIONS_MARKER = "redeploy-instructions-marker-T8B";
 
-const SKILLS_DIR = resolve("agent", "skills");
-const SKILL_PATH = resolve(SKILLS_DIR, "deploy-note.md");
 const SKILL_NAME = "deploy-note";
 const SKILL_TOKEN = "deploy-note-skill-ok-Q2H";
 const SKILL_MARKDOWN = `---
@@ -82,6 +81,21 @@ export default defineEval({
     }
 
     const originalInstructions = await readFile(INSTRUCTIONS_PATH, "utf8");
+    const updatedInstructions = `${originalInstructions}\nRedeploy marker: ${INSTRUCTIONS_MARKER}.\n`;
+
+    // Pre-build and deploy both immutable variants in parallel from isolated
+    // sibling copies while t0 runs; only `vercel alias set` runs at t1 and t1'.
+    const instructionsDeploy = buildAndDeployVariant(t, "instructions", async (dir) => {
+      await writeFile(join(dir, "agent", "instructions.md"), updatedInstructions);
+    });
+    const skillDeploy = buildAndDeployVariant(t, "skill", async (dir) => {
+      await writeFile(join(dir, "agent", "instructions.md"), updatedInstructions);
+      await mkdir(join(dir, "agent", "skills"), { recursive: true });
+      await writeFile(join(dir, "agent", "skills", "deploy-note.md"), SKILL_MARKDOWN);
+    });
+    void instructionsDeploy.catch(() => {});
+    void skillDeploy.catch(() => {});
+
     try {
       // Resolve a turn-scoped dynamic tool, then park that same turn inside a
       // workflow tool. Resuming after the deployment switch below must restore
@@ -105,11 +119,7 @@ export default defineEval({
       write.calledTool("bash");
 
       // t1: deployment update unrelated to the sandbox definition.
-      await writeFile(
-        INSTRUCTIONS_PATH,
-        `${originalInstructions}\nRedeploy marker: ${INSTRUCTIONS_MARKER}.\n`,
-      );
-      await deployToAlias(t, alias, "instructions");
+      await pointAlias(t, alias, await instructionsDeploy, "instructions");
       await waitForAliasToServe(t, INSTRUCTIONS_MARKER);
 
       const dynamicResumed = await dynamicSession.respondAll("approve");
@@ -129,9 +139,7 @@ export default defineEval({
       persist.messageIncludes(FILE_TOKEN);
 
       // t1': deployment update that adds a skill, rotating the sandbox key.
-      await mkdir(SKILLS_DIR, { recursive: true });
-      await writeFile(SKILL_PATH, SKILL_MARKDOWN);
-      await deployToAlias(t, alias, "skill");
+      await pointAlias(t, alias, await skillDeploy, "skill");
       await waitForAliasToServe(t, `"${SKILL_NAME}"`);
 
       // Direct provider resume intentionally rejects session A because its
@@ -153,51 +161,90 @@ export default defineEval({
       skill.calledSkill(SKILL_NAME);
       skill.messageIncludes(SKILL_TOKEN);
     } finally {
-      await writeFile(INSTRUCTIONS_PATH, originalInstructions);
-      await rm(SKILL_PATH, { force: true });
+      await Promise.allSettled([instructionsDeploy, skillDeploy]);
     }
   },
 });
 
-/** Builds the fixture and repoints the alias at the fresh deployment. */
-async function deployToAlias(t: EveEvalContext, alias: string, phase: string): Promise<void> {
-  // Mirror the workflow's build env. Sandbox templates key on
-  // VERCEL_PROJECT_ID, which is already present in the environment.
-  await execFileAsync("pnpm", ["exec", "eve", "build"], {
-    ...EXEC_OPTIONS,
-    env: {
-      ...process.env,
-      VERCEL: "1",
-      VERCEL_ENV: "preview",
-      VERCEL_TARGET_ENV: "preview",
-    },
-  });
+const VARIANT_COPY_ENTRIES = [
+  "agent",
+  "package.json",
+  "tsconfig.json",
+  ".vercel",
+  ".vercelignore",
+  ".env.local",
+] as const;
 
+/** Builds and deploys a mutated copy of the fixture without touching the repo tree. */
+async function buildAndDeployVariant(
+  t: EveEvalContext,
+  phase: string,
+  mutate: (dir: string) => Promise<void>,
+): Promise<string> {
+  const tempDir = resolve("..", `.redeploy-${phase}-${randomUUID().slice(0, 8)}`);
+  await mkdir(tempDir, { recursive: true });
+  try {
+    for (const entry of VARIANT_COPY_ENTRIES) {
+      await cp(resolve(entry), join(tempDir, entry), { recursive: true }).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      });
+    }
+    await symlink(resolve("node_modules"), join(tempDir, "node_modules"), "dir");
+    await mutate(tempDir);
+
+    // Mirror the workflow's build env. Sandbox templates key on
+    // VERCEL_PROJECT_ID, which is already present in the environment.
+    await execFileAsync("pnpm", ["exec", "eve", "build"], {
+      ...EXEC_OPTIONS,
+      cwd: tempDir,
+      env: {
+        ...process.env,
+        VERCEL: "1",
+        VERCEL_ENV: "preview",
+        VERCEL_TARGET_ENV: "preview",
+      },
+    });
+
+    const tokenArgs =
+      process.env.VERCEL_TOKEN === undefined ? [] : ["--token", process.env.VERCEL_TOKEN];
+    const deploymentEnvArgs = [
+      ...(process.env.EVE_E2E_MODEL === undefined
+        ? []
+        : ["--env", `EVE_E2E_MODEL=${process.env.EVE_E2E_MODEL}`]),
+      ...(process.env.EVE_SANDBOX_IMAGE_TAG === undefined
+        ? []
+        : ["--env", `EVE_SANDBOX_IMAGE_TAG=${process.env.EVE_SANDBOX_IMAGE_TAG}`]),
+    ];
+    const deploy = await execFileAsync(
+      "vercel",
+      ["deploy", "--prebuilt", "--yes", "--target=preview", ...deploymentEnvArgs, ...tokenArgs],
+      { ...EXEC_OPTIONS, cwd: tempDir },
+    );
+    const deploymentUrl = deploy.stdout.trim().split("\n").at(-1)?.trim();
+    if (deploymentUrl === undefined || !deploymentUrl.startsWith("https://")) {
+      throw new Error(`vercel deploy did not print a deployment URL; got: ${deploy.stdout}`);
+    }
+    t.log(`deployed ${deploymentUrl} (${phase})`);
+    return deploymentUrl;
+  } finally {
+    await rm(tempDir, { force: true, recursive: true });
+  }
+}
+
+/** Repoints the run-scoped alias at an already-deployed preview URL. */
+async function pointAlias(
+  t: EveEvalContext,
+  alias: string,
+  deploymentUrl: string,
+  phase: string,
+): Promise<void> {
   const tokenArgs =
     process.env.VERCEL_TOKEN === undefined ? [] : ["--token", process.env.VERCEL_TOKEN];
-  const deploymentEnvArgs = [
-    ...(process.env.EVE_E2E_MODEL === undefined
-      ? []
-      : ["--env", `EVE_E2E_MODEL=${process.env.EVE_E2E_MODEL}`]),
-    ...(process.env.EVE_SANDBOX_IMAGE_TAG === undefined
-      ? []
-      : ["--env", `EVE_SANDBOX_IMAGE_TAG=${process.env.EVE_SANDBOX_IMAGE_TAG}`]),
-  ];
   // vercel alias does not infer the team from the project link the way deploy
   // does, so pass the scope explicitly.
   const scopeArgs =
     process.env.VERCEL_ORG_ID === undefined ? [] : ["--scope", process.env.VERCEL_ORG_ID];
-  const deploy = await execFileAsync(
-    "vercel",
-    ["deploy", "--prebuilt", "--yes", "--target=preview", ...deploymentEnvArgs, ...tokenArgs],
-    EXEC_OPTIONS,
-  );
-  const deploymentUrl = deploy.stdout.trim().split("\n").at(-1)?.trim();
-  if (deploymentUrl === undefined || !deploymentUrl.startsWith("https://")) {
-    throw new Error(`vercel deploy did not print a deployment URL; got: ${deploy.stdout}`);
-  }
-  t.log(`deployed ${deploymentUrl} (${phase}); aliasing ${alias}`);
-
+  t.log(`aliasing ${alias} -> ${deploymentUrl} (${phase})`);
   await execFileAsync(
     "vercel",
     ["alias", "set", deploymentUrl, alias, ...tokenArgs, ...scopeArgs],

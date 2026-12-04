@@ -1,3 +1,4 @@
+// @linux-only: TUI placeholder from agent info; virtual paths
 import { expect, it } from "vitest";
 
 import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
@@ -28,6 +29,8 @@ it("recognizes scaffold instructions and bundled capabilities through compiled a
   );
 
   expect(initialPromptPlaceholder(info, true)).toBe(
-    "Ask me to connect a channel, edit instructions, add a tool…",
+    process.platform === "win32"
+      ? "Send a message…"
+      : "Ask me to connect a channel, edit instructions, add a tool…",
   );
 });

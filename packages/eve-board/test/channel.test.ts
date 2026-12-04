@@ -6,6 +6,7 @@ import { emptySessionView, foldEvents } from "eve/events";
 
 import {
   createBoardChannel,
+  drainMatches,
   endRenewal,
   keepBoardClaim,
   renewBeforeTask,
@@ -13,9 +14,11 @@ import {
   settleAfterCall,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
+import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
+import { defineBoardClaimTaskTool } from "../extension/lib/tools.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
-import { recorder, startBoard } from "./helpers.ts";
+import { recorder, runTool, startBoard } from "./helpers.ts";
 
 const settings = () => ({ profile: "helper" });
 const client = () => createBoardClient(settings());
@@ -101,8 +104,8 @@ test("the wake route answers at once and drains matches in the background, one d
   });
   const posted = (await as("alice", "/messages", { channel: "incidents", text: "Down." })).message;
   const { deliveries, from } = recorder();
-  const wake = compiled().routes.find((route) => route.path === "/board/wake")!;
-  const request = () => new Request("https://agent.test/board/wake", { method: "POST" });
+  const wake = compiled().routes.find((route) => route.path === "/eve/v1/board/wake")!;
+  const request = () => new Request("https://agent.test/eve/v1/board/wake", { method: "POST" });
 
   const pending: Promise<unknown>[] = [];
   const args = { from, waitUntil: (promise: Promise<unknown>) => void pending.push(promise) };
@@ -123,6 +126,51 @@ test("the wake route answers at once and drains matches in the background, one d
   assert.deepEqual(
     deliveries.map((entry) => [entry.address, entry.message, entry.options.state?.watch]),
     [[`w-wake01:thread:${posted.thread}`, "Down.", "w-wake01"]],
+  );
+});
+
+test("the default channel also serves legacy POST /board/wake, and a custom route replaces both", async () => {
+  const { as } = await startBoard();
+  await createWatch({
+    action: { type: "converse" },
+    client: client(),
+    id: "w-legacy",
+    instructions: "Summarize it.",
+    tail: "incidents",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const posted = (await as("alice", "/messages", { channel: "incidents", text: "Legacy wake." }))
+    .message;
+  const { deliveries, from } = recorder();
+  const defaultRoutes = compiled().routes;
+  assert.deepEqual(
+    defaultRoutes.map((route) => `${route.method} ${route.path}`),
+    ["POST /eve/v1/board/wake", "POST /eve/v1/board/:board/wake", "POST /board/wake"],
+  );
+  const legacy = defaultRoutes.find((route) => route.path === "/board/wake")!;
+  const pending: Promise<unknown>[] = [];
+  const args = { from, waitUntil: (promise: Promise<unknown>) => void pending.push(promise) };
+  for (let attempt = 0; attempt < 10 && deliveries.length === 0; attempt += 1) {
+    pending.length = 0;
+    const response = await legacy.handler(
+      new Request("https://agent.test/board/wake", { method: "POST" }),
+      args,
+    );
+    assert.equal(response.status, 202);
+    await Promise.all(pending);
+    if (deliveries.length === 0) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.deepEqual(
+    deliveries.map((entry) => entry.address),
+    [`w-legacy:thread:${posted.thread}`],
+  );
+
+  const customFromSettings = compiledOf(
+    createBoardChannel(() => ({ ...settings(), route: "/eve/v1/team-board/" })),
+  );
+  assert.deepEqual(
+    customFromSettings.routes.map((route) => `${route.method} ${route.path}`),
+    ["POST /eve/v1/team-board/wake", "POST /eve/v1/team-board/:board/wake"],
   );
 });
 
@@ -388,4 +436,125 @@ test("the end of a turn stops renewing even with a call still open", async (t) =
   await tick();
   assert.equal(renewalsOf(calls, task.id), 0);
   assert.notEqual(state.task, null);
+});
+
+test("release_task is never settled by the board channel for watch-claimed tasks", async () => {
+  const { as } = await startBoard();
+  const { state, task } = await claimedTask(as);
+  const { board, notes } = noteRecorder();
+
+  await settleAfterCall(client(), { board, state }, viewWithCall("c-1", "board__release_task"), {
+    callId: "c-1",
+    outcome: "completed",
+    output: { settled: "released", task: task.id },
+  });
+
+  assert.notEqual(state.task, null);
+  assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
+  assert.deepEqual(notes, []);
+});
+
+test("drainMatches sets schedule_id and self_schedule on self-scheduled wakes, only schedule_id on other actors' schedules, and never self_schedule on claim dispatches", async () => {
+  const { as } = await startBoard();
+  const board = client();
+  await createWatch({
+    action: { type: "converse" },
+    client: board,
+    id: "w-sched1",
+    instructions: "Handle check-ins.",
+    tail: "incidents",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  await createWatch({
+    action: { queue: { channel: "work/", from: ["vercel:user:alice"] }, type: "claim" },
+    client: board,
+    id: "w-claim1",
+    instructions: "Work the claimed task.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+
+  const root = await board.post("incidents", { text: "Watching CI." });
+  const soon = new Date(Date.now() + 30).toISOString();
+  const selfSched = await board.schedule(
+    { re: root.id },
+    { at: soon, noSync: true, text: "Self check-in." },
+  );
+  const aliceSched = (
+    await as("alice", "/schedules", {
+      at: soon,
+      noSync: true,
+      re: root.id,
+      text: "Alice check-in.",
+    })
+  ).schedule;
+  await as("alice", "/tasks", { channel: "work/a", text: "Claimed task." });
+
+  const { deliveries, from } = recorder();
+  for (let pull = 0; pull < 40 && deliveries.length < 3; pull += 1) {
+    await drainMatches({ from, settings: settings(), wait: 25 });
+    if (deliveries.length < 3) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  const byText = new Map(deliveries.map((entry) => [entry.message, entry]));
+  const selfDelivery = byText.get("Self check-in.");
+  const aliceDelivery = byText.get("Alice check-in.");
+  const claimDelivery = byText.get("Claimed task.");
+
+  assert.ok(selfDelivery, "self-scheduled wake should be delivered");
+  assert.equal(selfDelivery.options.auth?.attributes.schedule_id, selfSched.id);
+  assert.equal(selfDelivery.options.auth?.attributes.self_schedule, "true");
+
+  assert.ok(aliceDelivery, "other actor's scheduled wake should be delivered");
+  assert.equal(aliceDelivery.options.auth?.attributes.schedule_id, aliceSched.id);
+  assert.equal("self_schedule" in (aliceDelivery.options.auth?.attributes ?? {}), false);
+
+  assert.ok(claimDelivery, "claim dispatch should be delivered");
+  assert.equal("self_schedule" in (claimDelivery.options.auth?.attributes ?? {}), false);
+});
+
+test("the claims hook renews a tool-claimed task across parallel calls, clears it when lost, and recovers if its board disappears", async (t) => {
+  const { as, calls } = await startBoard({ leaseCap: 300 });
+  const { task } = await as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const tick = fakeIntervals(t);
+
+  await runTool(
+    defineBoardClaimTaskTool(settings),
+    { id: String(task.id) },
+    { callId: "cl1", channelKind: "channel:slack" },
+  );
+  const initialUntil = readSessionClaim()!.claim.until;
+  let currentSettings: Record<string, unknown> = settings();
+  const hook = createBoardClaimsHook(() => currentSettings as ReturnType<typeof settings>);
+  const events = hook.events as Record<
+    string,
+    (event: unknown, ctx: unknown) => Promise<void> | void
+  >;
+
+  await events["call.started"]!({ data: { callId: "c-1" } }, {});
+  await events["call.started"]!({ data: { callId: "c-2" } }, {});
+  await tick();
+  assert.equal(renewalsOf(calls, String(task.id)), 1);
+  await events["call.settled"]!({ data: { callId: "c-1" } }, {});
+  assert.ok(Date.parse(readSessionClaim()!.claim.until) > Date.parse(initialUntil));
+  await events["call.settled"]!({ data: { callId: "c-2" } }, {});
+
+  const heldClaim = readSessionClaim()!.claim;
+  await client().held(heldClaim).release();
+  await events["call.started"]!({ data: { callId: "c-3", taskId: "sub-1" } }, {});
+  assert.equal(readSessionClaim(), null);
+  await events["turn.settled"]!({}, {});
+
+  await runTool(
+    defineBoardClaimTaskTool(settings),
+    { id: String(task.id) },
+    { callId: "cl2", channelKind: "channel:slack" },
+  );
+  assert.notEqual(readSessionClaim(), null);
+  currentSettings = {
+    boards: { renamed: { name: "other" } },
+    profile: "helper",
+  };
+  await events["turn.started"]!({}, {});
+  assert.equal(readSessionClaim(), null);
 });

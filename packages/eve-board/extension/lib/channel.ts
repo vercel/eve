@@ -14,6 +14,14 @@ export function boardChannel(config: BoardChannelConfig = {}): BoardChannel {
 }
 
 export type {
+  BoardAuthorize,
+  BoardAuthorizeAction,
+  BoardAuthorizeRequest,
+  BoardClaimAuthorize,
+  BoardClaimAuthorizeAction,
+  BoardClaimAuthorizeRequest,
+} from "./authorize.ts";
+export type {
   BoardChannel,
   BoardChannelConfig,
   BoardChannelMetadata,

@@ -1,3 +1,4 @@
+import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
@@ -51,9 +52,7 @@ import { setChannelContext } from "#execution/channel-context.js";
 import { isBetweenTurns, storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import {
   currentProjection,
-  enterSessionProjection,
   enterSessionProjectionAt,
-  nextLinePosition,
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
@@ -100,6 +99,7 @@ import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
 import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
+import { forgetSessionLive } from "#definitions/state.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { CallbackBaseUrlKey, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import {
@@ -125,7 +125,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
 import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
-import { runModelCallBatch } from "#execution/model-call-batching.js";
+import { canContinueModelCallBatch, runModelCallBatch } from "#execution/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,
@@ -142,8 +142,50 @@ export type { TurnStepInput };
 const log = createLogger("execution.turn-step");
 
 interface PendingStepAttributes {
+  lastWritten?: Record<string, EveAttributeValue>;
   title?: Promise<void>;
-  usage?: Promise<void>;
+  usage?: Record<string, EveAttributeValue>;
+  usageWrite?: Promise<void>;
+}
+
+function sameAttributes(
+  a: Record<string, EveAttributeValue>,
+  b: Record<string, EveAttributeValue> | undefined,
+): boolean {
+  if (b === undefined) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function recordPendingUsage(
+  pending: PendingStepAttributes,
+  attributes: Record<string, EveAttributeValue>,
+): void {
+  const next: Record<string, EveAttributeValue> = { ...pending.usage };
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value !== undefined) next[key] = value;
+  }
+  pending.usage = next;
+}
+
+function writePendingUsage(pending: PendingStepAttributes, host: SessionStepHost): Promise<void> {
+  const usage = pending.usage;
+  if (usage !== undefined) {
+    pending.usage = undefined;
+    const previous = pending.usageWrite;
+    pending.usageWrite = (async () => {
+      await previous;
+      if (sameAttributes(usage, pending.lastWritten)) return;
+      await host.setAttributes(usage);
+      pending.lastWritten = usage;
+    })().catch(() => {});
+  }
+  return pending.usageWrite ?? Promise.resolve();
 }
 
 export interface SessionStepHost {
@@ -174,11 +216,19 @@ async function runSessionStep(
   host: SessionStepHost,
 ): Promise<DurableStepResult> {
   const pendingAttributes: PendingStepAttributes = {};
+  let keepLive = false;
   try {
-    return await runSessionStepBody(input, pendingAttributes, host);
+    const result = await runSessionStepBody(input, pendingAttributes, host);
+    keepLive = result.action === "continue" || result.action === "paused";
+    return result;
   } finally {
-    await pendingAttributes.title;
-    await pendingAttributes.usage;
+    if (!keepLive) forgetSessionLive(input.sessionState.sessionId);
+    const usageWrite = writePendingUsage(pendingAttributes, host);
+    try {
+      await pendingAttributes.title;
+    } finally {
+      await usageWrite;
+    }
   }
 }
 
@@ -193,23 +243,25 @@ async function runSessionStepBody(
 
   let durableSession = readDurableSession(input.sessionState);
   const ctx = await deserializeContext(input.serializedContext);
-  enterSessionProjection(ctx, durableSession.state);
+  const checkpointProjection = storedProjection(durableSession.state);
   const orphaned = await readOrphanedLines({
     sessionId: durableSession.sessionId,
-    position: nextLinePosition(ctx),
+    position: checkpointProjection.view.position,
     sessionWritable: input.sessionWritable,
     rerun: input.recover !== undefined || input.rerun,
   });
   const interrupted =
     orphaned.length > 0 || input.recover !== undefined
-      ? readInterruptedAttempt(nextLinePosition(ctx), orphaned)
+      ? readInterruptedAttempt(checkpointProjection.view.position, orphaned)
       : undefined;
-  if (orphaned.length > 0) {
-    enterSessionProjectionAt(ctx, foldOrphanedLines(currentProjection(ctx), orphaned));
-  }
+  enterSessionProjectionAt(ctx, foldOrphanedLines(checkpointProjection, orphaned));
   const adapter = ctx.require(ChannelKey);
   const agent = sessionAgent(ctx);
   const bundle = requireCompiledBundle(ctx);
+  assertDynamicSubagentConfigSelected(
+    bundle.turnAgent.configResolver,
+    input.serializedContext["eve.dynamicSubagentAgentConfig"],
+  );
 
   if (host.callbackBaseUrl !== undefined) ctx.set(CallbackBaseUrlKey, host.callbackBaseUrl);
 
@@ -224,7 +276,7 @@ async function runSessionStepBody(
       const baseUrl = ctx.get(CallbackBaseUrlKey);
       if (baseUrl !== undefined && host.deliver !== undefined) {
         const own = ownCallbacks(durableSession.sessionId, baseUrl);
-        const tables = storedProjection(durableSession.state).view;
+        const tables = checkpointProjection.view;
         await settleSignIns(
           signInDelivery(host.deliver),
           matches.flatMap(({ challenge, result }) => {
@@ -242,7 +294,7 @@ async function runSessionStepBody(
         );
       }
       ctx.set(PendingAuthorizationResultKey, authResults);
-      const view = sessionView(storedProjection(durableSession.state), durableSession.state);
+      const view = sessionView(checkpointProjection, durableSession.state);
       const transition = matchSignIns(view, { attemptIds: matchedAttemptIds });
       if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
       durableSession = saveTransition(durableSession, transition);
@@ -266,13 +318,13 @@ async function runSessionStepBody(
   const previousAuth = ctx.get(AuthKey);
   const previousSteeredBy = ctx.get(SteeredByKey);
   const hadInitiator = ctx.has(InitiatorAuthKey);
-  const initialEmissionState = turnPosition(currentProjection(ctx));
-  const startedBetweenTurns = isBetweenTurns(currentProjection(ctx));
+  const initialEmissionState = turnPosition(checkpointProjection);
+  const startedBetweenTurns = isBetweenTurns(checkpointProjection);
   const hasMessagePayload =
     delivery?.payloads.some((payload) => payload.message !== undefined) === true;
   const hasOpenApproval =
     !startedBetweenTurns &&
-    openRequests(currentProjection(ctx).view).some((row) => row.request.kind === "approval");
+    openRequests(checkpointProjection.view).some((row) => row.request.kind === "approval");
   const deferCallerSteeredClear =
     hasOpenApproval &&
     hasMessagePayload &&
@@ -574,7 +626,14 @@ async function runSessionStepBody(
       await contextStorage.run(ctx, () => publish(received));
     };
 
-    if (delivery !== undefined && resolved === undefined && startedBetweenTurns) {
+    if (
+      delivery !== undefined &&
+      resolved === undefined &&
+      startedBetweenTurns &&
+      isBetweenTurns(currentProjection(ctx)) &&
+      interrupted?.settledTurn === undefined &&
+      interrupted?.sessionEnded === undefined
+    ) {
       await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
       await instrumentation?.flush();
       const aliased = saveSessionProjection(
@@ -600,7 +659,12 @@ async function runSessionStepBody(
         try {
           const revision = await agent.revision();
           await contextStorage.run(ctx, () =>
-            restoreDefinitions(ctx, { abortSignal, conversation: session.history, revision }),
+            restoreDefinitions(ctx, {
+              abortSignal,
+              conversation: session.history,
+              restoreLive: !startedBetweenTurns,
+              revision,
+            }),
           );
         } catch (error) {
           await instrumentation?.flush();
@@ -675,6 +739,7 @@ async function runSessionStepBody(
       lifecycleSession: HarnessSession,
       stepInput: HarnessStepInput | undefined,
       signInCompletions: readonly AuthorizationChallenge[] | undefined,
+      lastCall: boolean,
     ): Promise<StepResult> => {
       const step = createExecutionNodeStep({
         steeringSignal: input.steeringSignal,
@@ -696,11 +761,8 @@ async function runSessionStepBody(
         node: effectiveNode,
         sessionUsageLimit,
         setAttributes: async (attributes) => {
-          const previous = pendingAttributes.usage ?? pendingAttributes.title;
-          pendingAttributes.usage = (async () => {
-            await previous?.catch(() => {});
-            await host.setAttributes(attributes);
-          })().catch(() => {});
+          recordPendingUsage(pendingAttributes, attributes);
+          if (lastCall) void writePendingUsage(pendingAttributes, host);
         },
       });
       return step(lifecycleSession, stepInput);
@@ -716,7 +778,7 @@ async function runSessionStepBody(
         initialInput: resolved,
         initialSession,
         modelCallsPerStep,
-        runStep: async ({ firstCall, session, stepInput }) => {
+        runStep: async ({ firstCall, lastCall, session, stepInput }) => {
           const result = await runStep(
             ctx,
             session,
@@ -750,7 +812,22 @@ async function runSessionStepBody(
                 firstCall && completedAuths !== undefined
                   ? completedAuths.map(({ challenge }) => challenge)
                   : undefined;
-              const harnessResult = await runHarnessStep(schemaSession, stepInput, completions);
+              const harnessResult = await runHarnessStep(
+                schemaSession,
+                stepInput,
+                completions,
+                lastCall,
+              );
+              if (
+                !canContinueModelCallBatch({
+                  lastCall,
+                  steeringSignal: input.steeringSignal,
+                  result: harnessResult,
+                  projection: currentProjection(ctx),
+                })
+              ) {
+                void writePendingUsage(pendingAttributes, host);
+              }
               await publisher.finish({ announce: stoppedForPerson(harnessResult) });
               return harnessResult;
             },
@@ -764,6 +841,7 @@ async function runSessionStepBody(
         },
       });
     } catch (error) {
+      void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
         await instrumentation?.flush();
         throw error;
@@ -782,6 +860,7 @@ async function runSessionStepBody(
       });
     }
 
+    void writePendingUsage(pendingAttributes, host);
     await publisher.drain();
     const aliased = saveSessionProjection(
       dropClosedRecords(

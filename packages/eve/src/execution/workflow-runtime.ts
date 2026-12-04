@@ -16,6 +16,7 @@ import {
 import type {
   DispatchContinuationInput,
   DispatchSessionInput,
+  LineStreamOptions,
   SessionStreamOptions,
   RunHandle,
   RunInput,
@@ -26,10 +27,12 @@ import type {
 import {
   buildSessionAttributes,
   buildSubagentRootAttributes,
+  EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
   readParentLineage,
 } from "#execution/eve-workflow-attributes.js";
+import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
@@ -52,6 +55,8 @@ import {
   readSessionRecordHistory,
   readSessionRecords,
   readSessionStreamTailIndex,
+  readSessionStreamTailInfo,
+  readSessionStreamVersion,
 } from "#execution/session-event-stream.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
@@ -151,6 +156,7 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
     const attributes = {
       ...sessionAttributes,
       [EVE_PREWARM_ATTRIBUTE]: "1",
+      [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       ...(input.externalInvocation === undefined
         ? {}
         : buildInvocationAttributes(input.externalInvocation)),
@@ -272,9 +278,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
 
     async getLineStream(
       sessionId: string,
-      options?: SessionStreamOptions,
+      options?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
-      if (options?.follow === false) return readSessionRecordHistory(sessionId, options.startIndex);
+      if (options?.follow === false)
+        return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
       const records = readSessionRecords(sessionId, options?.startIndex);
       try {
         await assertFollowableSession(sessionId);
@@ -287,6 +294,14 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
 
     async getStreamTailIndex(sessionId: string): Promise<number> {
       return await readSessionStreamTailIndex(sessionId);
+    },
+
+    async getStreamTailInfo(sessionId: string) {
+      return await readSessionStreamTailInfo(sessionId);
+    },
+
+    async getStreamVersion(sessionId: string): Promise<string | undefined> {
+      return await readSessionStreamVersion(sessionId);
     },
 
     async readChildBinding(sessionId: string, childSessionId: string) {
@@ -375,7 +390,7 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-async function assertFollowableSession(sessionId: string): Promise<void> {
+export async function assertFollowableSession(sessionId: string): Promise<void> {
   try {
     await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
@@ -500,7 +515,7 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
     const pinned = pinRunId(await getWorld(), startOptions);
     const run = await start(workflow, args, {
       ...startOptions,
-      experimental_hook: claim(pinned.runId),
+      hook: claim(pinned.runId),
       world: pinned.world,
     });
     if (run.runId !== pinned.runId) {
@@ -513,7 +528,7 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
   });
 }
 
-async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
+export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   const deploymentId =
     process.env.VERCEL_DEPLOYMENT_ID?.trim() || (await (await getWorld()).getDeploymentId());
   if (deploymentId.length === 0 || deploymentId === "latest") {

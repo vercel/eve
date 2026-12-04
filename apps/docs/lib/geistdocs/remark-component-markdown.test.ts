@@ -2,11 +2,13 @@ import { createProcessor } from "@mdx-js/mdx";
 import { toMarkdown, type Options } from "mdast-util-to-markdown";
 import { describe, expect, it } from "vitest";
 import config from "../../source.config";
+import { remarkComponentMarkdown } from "./remark-component-markdown";
 
 async function configuredProcessor() {
   const options =
     typeof config.mdxOptions === "function" ? await config.mdxOptions() : config.mdxOptions;
-  const plugins = options?.remarkPlugins;
+  const rawPlugins = options?.remarkPlugins;
+  const plugins = typeof rawPlugins === "function" ? rawPlugins([]) : rawPlugins;
   if (!Array.isArray(plugins)) throw new Error("Expected configured remark plugins");
   return createProcessor({ remarkPlugins: plugins });
 }
@@ -21,7 +23,7 @@ describe("component Markdown export", () => {
       "",
       "<Callout>Keep this content.</Callout>",
       "",
-      '<EveCodeBenchmark dataset="deepswe-lean" />',
+      '<EveBenchmark dataset="deepswe-lean" />',
       "",
       "```mdx",
       "<AgentRuntimeDiagram />",
@@ -58,7 +60,7 @@ describe("component Markdown export", () => {
     expect(markdown).toContain("`/workspace`");
     expect(markdown).toContain("`from agent/sandbox/workspace/**`");
     expect(markdown).toContain(
-      "| Harness | Resolved | 95% interval | Median latency | p90 latency | Measured |",
+      "| Harness | Tier | Resolved | 95% interval | pass@3 / pass^3 | Latency (p50 / p90) | Tokens (in / out) | Cache hit | Step 1 prompt | Steps / tools | Cost |",
     );
     expect(markdown).toContain("<Callout>");
     expect(markdown).toContain("Keep this content.");
@@ -129,5 +131,86 @@ describe("component Markdown export", () => {
       "- **Meet employees where they work**: One agent serves Slack and your own web apps. See [Channels](/docs/channels/overview).",
     );
     expect(markdown).not.toMatch(/<(UseCase|Template|Capabilit)/);
+  });
+
+  it.each(["<EveBenchmark />", '<EveBenchmark dataset={"example"} />'])(
+    "rejects unsupported EveBenchmark dataset attributes: %s",
+    (source) => {
+      const processor = createProcessor({ remarkPlugins: [remarkComponentMarkdown] });
+      const tree = processor.parse(source);
+      expect(() =>
+        toMarkdown(tree, {
+          extensions: (processor.data() as { toMarkdownExtensions?: Options[] })
+            .toMarkdownExtensions,
+        }),
+      ).toThrow("EveBenchmark Markdown export requires a literal dataset string.");
+    },
+  );
+
+  it("exports EveBenchmark results without changing HTML components or fenced examples", async () => {
+    const processor = await configuredProcessor();
+    const tree = processor.parse(
+      [
+        '<EveBenchmark dataset="deepswe-lean" />',
+        "",
+        "<EveBenchmark",
+        '  className="wide"',
+        "  dataset='not-published'",
+        "/>",
+        "",
+        "<Callout>Keep this content.</Callout>",
+        "",
+        "```mdx",
+        '<EveBenchmark dataset="deepswe-lean" />',
+        "```",
+      ].join("\n"),
+    );
+    const markdown = toMarkdown(tree, {
+      extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
+    });
+
+    expect(markdown).toContain(
+      "| Harness | Tier | Resolved | 95% interval | pass@3 / pass^3 | Latency (p50 / p90) | Tokens (in / out) | Cache hit | Step 1 prompt | Steps / tools | Cost |",
+    );
+    expect(markdown).toContain("No published not-published results yet.");
+    expect(markdown).toContain("<Callout>Keep this content.</Callout>");
+    expect(markdown).toContain('```mdx\n<EveBenchmark dataset="deepswe-lean" />\n```');
+    expect(markdown.match(/<EveBenchmark/g)).toHaveLength(1);
+    expect(
+      tree.children.filter(
+        (node) => node.type === "mdxJsxFlowElement" && node.name === "EveBenchmark",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("exports code mode interactive components as readable Markdown without raw JSX", async () => {
+    const processor = await configuredProcessor();
+    const source = [
+      "<CodeModeLoopCompare />",
+      "",
+      "<CodeModeLifecycleExplorer />",
+      "",
+      "<CodeModeHarnessMatrix />",
+      "",
+      "```mdx",
+      "<CodeModeLoopCompare />",
+      "```",
+    ].join("\n");
+    const tree = processor.parse(source);
+    const markdown = toMarkdown(tree, {
+      extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
+    });
+
+    expect(markdown).toContain("**Release readiness**");
+    expect(markdown).toContain("**Batched Promise.all**");
+    expect(markdown).toContain("```js");
+    expect(markdown).toContain("| Feature | Standard loop | Stateless runner | eve code mode |");
+    expect(markdown).toContain("```mdx\n<CodeModeLoopCompare />\n```");
+    expect(markdown.match(/<CodeMode/g)).toHaveLength(1);
+    expect(
+      tree.children.filter(
+        (node) => node.type === "mdxJsxFlowElement" && node.name?.startsWith("CodeMode"),
+      ),
+    ).toHaveLength(3);
   });
 });

@@ -1,9 +1,30 @@
-import type { LanguageModel } from "ai";
+import type { LanguageModel, ModelMessage } from "ai";
 
+import {
+  openaiNativeCompaction,
+  openaiUnreadableWarning,
+  supportsOpenAICompaction,
+  withoutOpenAICompaction,
+} from "#harness/compaction/openai.js";
 import type {
   AgentPromptCacheDefinition,
   AnthropicPromptCacheTtl,
 } from "#shared/agent-definition.js";
+import type { NativeCompaction } from "#shared/compaction-strategy.js";
+import type { JsonObject } from "#shared/json.js";
+
+type ProviderOptions = Record<string, JsonObject> | undefined;
+
+export interface NativeCompactionProfile extends NativeCompaction {
+  readonly isTrigger: (
+    providerOptions: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
+  ) => boolean;
+  readonly prepare: (request: {
+    readonly gateway: boolean;
+    readonly messages: readonly ModelMessage[];
+    readonly providerOptions: ProviderOptions;
+  }) => { readonly messages: ModelMessage[]; readonly providerOptions: ProviderOptions };
+}
 
 export interface ModelProfile {
   readonly gateway: boolean;
@@ -11,6 +32,17 @@ export interface ModelProfile {
   readonly anthropicCache: { readonly ttl: AnthropicPromptCacheTtl } | undefined;
   readonly filesOutsideToolResults: boolean;
   readonly googleSearchDropsTools: boolean;
+  readonly nativeCompaction: NativeCompactionProfile | undefined;
+  readonly rejectsAssistantFinalPrompt: boolean;
+}
+
+export function modelIdentity(model: LanguageModel): {
+  readonly provider: string;
+  readonly modelId: string;
+} {
+  return typeof model === "string"
+    ? { provider: "gateway", modelId: model }
+    : { provider: model.provider, modelId: model.modelId };
 }
 
 export function resolveModelProfile(
@@ -28,7 +60,9 @@ export function resolveModelProfile(
       filesOutsideToolResults: false,
       gateway: true,
       googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+      nativeCompaction: nativeCompactionFor({ modelId, provider }),
       provider: vendor,
+      rejectsAssistantFinalPrompt: vendor === "anthropic",
     };
   }
   const anthropic =
@@ -37,11 +71,46 @@ export function resolveModelProfile(
     (provider.includes("bedrock") && modelId.includes("anthropic"));
   return {
     anthropicCache: anthropic ? { ttl: promptCache?.anthropic?.ttl ?? "5m" } : undefined,
-    filesOutsideToolResults: provider.endsWith(".chat"),
+    filesOutsideToolResults: provider.endsWith(".chat") || provider.includes("openai-compatible"),
     gateway: false,
     googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+    nativeCompaction: nativeCompactionFor({ modelId, provider }),
     provider: topLevelProvider,
+    rejectsAssistantFinalPrompt: anthropic,
   };
+}
+
+export function prepareNativeCompactionRequest(
+  profile: ModelProfile,
+  request: {
+    readonly messages: readonly ModelMessage[];
+    readonly providerOptions: ProviderOptions;
+  },
+): { readonly messages: ModelMessage[]; readonly providerOptions: ProviderOptions } {
+  if (profile.nativeCompaction === undefined) {
+    return {
+      messages: withoutOpenAICompaction(request.messages),
+      providerOptions: request.providerOptions,
+    };
+  }
+  return profile.nativeCompaction.prepare({ ...request, gateway: profile.gateway });
+}
+
+export function unreadableCompactionWarning(
+  profile: ModelProfile,
+  messages: readonly ModelMessage[],
+  model: { readonly provider: string; readonly modelId: string },
+): string | undefined {
+  return profile.nativeCompaction === undefined
+    ? openaiUnreadableWarning(messages, model)
+    : undefined;
+}
+
+export function nativeCompactionFor(model: {
+  readonly provider: string;
+  readonly modelId: string;
+}): NativeCompactionProfile | undefined {
+  return supportsOpenAICompaction(model) ? openaiNativeCompaction : undefined;
 }
 
 const PRE_GEMINI_3_MODEL =

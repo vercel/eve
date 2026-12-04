@@ -8,8 +8,11 @@ import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import type { ChannelRouteMethod } from "#public/definitions/channel.js";
-import { EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN } from "#protocol/routes.js";
-import { connectionEventRoute } from "#runtime/connections/events/path.js";
+import {
+  EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
+  EVE_DEV_SESSION_ROUTE_PATH,
+} from "#protocol/routes.js";
+import { connectionEventRoute } from "#runtime/subscriptions/path.js";
 import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
 import type { ScheduleRegistration } from "#runtime/schedules/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
@@ -24,14 +27,13 @@ import {
   renderWorkflowFileHandler,
   ROUTE_CONFIG_ID,
 } from "#internal/nitro/host/route-handlers.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
 } from "#internal/schedules/consumer-route.js";
 import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
-import { usesParentDevelopmentWorkflowWorld } from "#internal/workflow/development-world-protocol.js";
 import { deriveEveWorkflowQueuePrefix } from "#internal/workflow/queue-namespace.js";
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
@@ -57,6 +59,7 @@ type HostRoute =
       readonly connectionName: string;
     }
   | { readonly kind: "development-schedule"; readonly method: "POST"; readonly path: string }
+  | { readonly kind: "development-session"; readonly method: "POST"; readonly path: string }
   | {
       readonly kind: "schedule-consumer";
       readonly method: "POST";
@@ -119,11 +122,18 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
     });
   }
   if (development) {
-    routes.push({
-      kind: "development-schedule",
-      method: "POST",
-      path: EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
-    });
+    routes.push(
+      {
+        kind: "development-schedule",
+        method: "POST",
+        path: EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
+      },
+      {
+        kind: "development-session",
+        method: "POST",
+        path: EVE_DEV_SESSION_ROUTE_PATH,
+      },
+    );
   }
   if (!development && input.vercel && hasVercelScheduleCollections(manifest)) {
     routes.push({
@@ -172,9 +182,7 @@ function assertUniqueScheduleNames(tasks: readonly HostScheduleTask[]): void {
 
 function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
   const configuredWorld = input.manifest.config.experimental?.workflow?.world;
-  return input.mode === "development"
-    ? !usesParentDevelopmentWorkflowWorld(configuredWorld)
-    : !input.vercel && configuredWorld !== undefined;
+  return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
 function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {
@@ -211,7 +219,7 @@ export interface HostNitroRoutes {
 export async function renderHostRoutes(
   table: HostRouteTable,
   input: {
-    readonly artifactsConfig: NitroArtifactsConfig;
+    readonly artifactsConfig: ProductionNitroArtifactsConfig;
     readonly artifactsConfigPath: string;
     readonly workflowArtifacts: WorkflowArtifacts;
     readonly workflowWorldPluginPath?: string;
@@ -301,15 +309,8 @@ export async function renderHostRoutes(
         );
         break;
       case "development-schedule":
-        addVirtualHandler(
-          `route${route.path}`,
-          renderHostHandler({
-            handlerExport: "handleDevScheduleDispatchRequest",
-            modulePath: "src/internal/nitro/routes/dev-schedule-dispatch.ts",
-          }),
-          { method: route.method, route: route.path },
-        );
-        break;
+      case "development-session":
+        throw new Error(`Nitro host routes are production-only; cannot render "${route.kind}".`);
       case "schedule-consumer":
         addVirtualHandler(
           `route${route.path}`,

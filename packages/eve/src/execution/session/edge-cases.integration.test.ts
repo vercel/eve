@@ -1,3 +1,4 @@
+// @linux-only: session edge cases; compiled from memory; Workflow + in-process cells
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -7,7 +8,7 @@ import {
 } from "#internal/testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { simulateReadableStream, type LanguageModel } from "ai";
+import { APICallError, simulateReadableStream, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -260,6 +261,54 @@ function heldToolInput(toolName: string, release: Promise<void>): StreamResult {
         controller.enqueue({
           input: '{"contents":"#!/bin/sh\\necho done"}',
           toolCallId: id,
+          toolName,
+          type: "tool-call",
+        });
+        controller.enqueue({
+          finishReason: { raw: undefined, unified: "tool-calls" },
+          type: "finish",
+          usage,
+        });
+        controller.close();
+      },
+    }) as StreamResult["stream"],
+  };
+}
+
+function failingToolInput(toolName: string): StreamResult {
+  const id = "call_failed_input";
+  return {
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "stream-start", warnings: [] },
+        { id, toolName, type: "tool-input-start" },
+        { delta: '{"contents":"#!/bin/sh', id, type: "tool-input-delta" },
+        {
+          error: {
+            code: "gateway_stream_terminated",
+            message: "Upstream stream ended before terminal chunk",
+            origin: "gateway",
+            upstream_finish_received: false,
+          },
+          type: "error",
+        },
+      ],
+    }) as StreamResult["stream"],
+  };
+}
+
+function heldReasoningThenToolCall(toolName: string, release: Promise<void>): StreamResult {
+  return {
+    stream: new ReadableStream({
+      async start(controller) {
+        controller.enqueue({ type: "stream-start", warnings: [] });
+        controller.enqueue({ id: "r_held", type: "reasoning-start" });
+        controller.enqueue({ delta: "Planning the script", id: "r_held", type: "reasoning-delta" });
+        await release;
+        controller.enqueue({ id: "r_held", type: "reasoning-end" });
+        controller.enqueue({
+          input: '{"contents":"#!/bin/sh\\necho done"}',
+          toolCallId: "call_after_reasoning",
           toolName,
           type: "tool-call",
         });
@@ -1108,6 +1157,47 @@ describe("calls in flight", () => {
     expect(finalPrompt).toContain("Also add a comment at the top.");
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
   });
+
+  it("stops a retried call that is only reasoning after a failed attempt streamed tool input", async () => {
+    const release = gate();
+    let attempts = 0;
+    const { events, ran } = await withSession(
+      "edge-steer-retry-after-tool-input",
+      {
+        message: "Write a long script.",
+        model: scriptedModel(({ said }, raw) => {
+          if (said("Skip the write")) return "Skipped the write.";
+          if (raw.some((message) => message.role === "tool")) return "Saved the script.";
+          attempts += 1;
+          return attempts === 1
+            ? failingToolInput("write_file")
+            : heldReasoningThenToolCall("write_file", release.wait);
+        }),
+        tools: [{ name: "write_file" }],
+      },
+      async (session) => {
+        await session.until(
+          "retrying",
+          (event) => event.type === "content.delta" && event.data.kind === "reasoning",
+        );
+        await session.send("Skip the write.");
+        try {
+          await session.until("done", (event) => event.type === "turn.settled");
+        } finally {
+          release.open();
+        }
+      },
+    );
+
+    expect(attempts).toBe(2);
+    expect(ran).toEqual([]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+    expect(
+      ofType(events, "content.completed")
+        .filter((event) => event.data.kind === "text")
+        .map((event) => event.data.value),
+    ).toEqual(["Skipped the write."]);
+  });
 });
 
 describe("approvals off the happy path", () => {
@@ -1442,7 +1532,7 @@ describe("approvals off the happy path", () => {
 describe("models that fail", () => {
   it.each([
     { delegated: false, attempts: 1, outcome: "completed" },
-    { delegated: true, attempts: 2, outcome: "failed" },
+    { delegated: true, attempts: 4, outcome: "failed" },
   ] as const)(
     "handles an empty stop response with delegated=$delegated",
     async ({ delegated, attempts, outcome }) => {
@@ -1630,54 +1720,100 @@ describe("models that fail", () => {
     expect(ofType(events, "session.ended")).toEqual([]);
   });
 
-  it("fails the turn when OpenAI refuses the prompt for cybersecurity risk, and the session takes the next message", async () => {
-    const message = "This content was flagged for possible cybersecurity risk.";
-    const refusal = {
-      code: "cyber_policy",
-      data: { error: { code: "cyber_policy", message, type: "invalid_request" }, type: "error" },
-      isRetryable: false,
-      message,
-      statusCode: 400,
-      type: "invalid_request",
-    };
-    let nextPrompt = "";
-    const { events } = await withSession(
-      "edge-model-cyber-policy",
-      {
-        message: "What is a sandbox?",
-        model: scriptedModel(({ said }, raw) => {
-          if (said("sandbox")) return "An isolated VM.";
-          if (said("pricing")) {
-            nextPrompt = JSON.stringify(raw);
-            return "Usage-based.";
-          }
-          return {
-            stream: simulateReadableStream({
-              chunks: [
-                { type: "stream-start", warnings: [] },
-                { error: refusal, type: "error" },
-              ],
-            }) as StreamResult["stream"],
-          };
-        }),
-        tools: [],
+  it.each([
+    {
+      id: "cyber-policy",
+      title: "a streamed cyber_policy error",
+      refusedPrompt: "How do I scan my own server for open ports?",
+      refusedNeedle: "scan my own server",
+      refuse: () => {
+        const message = "This content was flagged for possible cybersecurity risk.";
+        const refusal = {
+          code: "cyber_policy",
+          data: {
+            error: { code: "cyber_policy", message, type: "invalid_request" },
+            type: "error",
+          },
+          isRetryable: false,
+          message,
+          statusCode: 400,
+          type: "invalid_request",
+        };
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { error: refusal, type: "error" },
+            ],
+          }) as StreamResult["stream"],
+        };
       },
-      async (session) => {
-        await session.next("answered");
-        await session.send("How do I scan my own server for open ports?");
-        await session.next("refused");
-        await session.send("How does pricing work?");
-        await session.next("recovered");
+    },
+    {
+      id: "invalid-prompt",
+      title: "an HTTP 400 invalid_prompt APICallError",
+      refusedPrompt: "A prompt that triggers the provider policy filter.",
+      refusedNeedle: "triggers the provider policy filter",
+      refuse: () => {
+        const message =
+          "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
+        const body = {
+          error: {
+            code: "invalid_prompt",
+            message,
+            type: "invalid_request_error",
+          },
+        };
+        throw new APICallError({
+          data: body,
+          isRetryable: false,
+          message,
+          requestBodyValues: {},
+          responseBody: JSON.stringify(body),
+          statusCode: 400,
+          url: "https://api.openai.com/v1/responses",
+        });
       },
-    );
+    },
+  ])(
+    "fails the turn when the provider refuses a prompt with $title, and the session takes the next message",
+    async ({ id, refusedPrompt, refusedNeedle, refuse }) => {
+      let nextPrompt = "";
+      const { events } = await withSession(
+        `edge-model-${id}`,
+        {
+          message: "What is a sandbox?",
+          model: scriptedModel(({ said }, raw) => {
+            if (said("sandbox")) return "An isolated VM.";
+            if (said("pricing")) {
+              nextPrompt = JSON.stringify(raw);
+              return "Usage-based.";
+            }
+            return refuse();
+          }),
+          tools: [],
+        },
+        async (session) => {
+          await session.next("answered");
+          await session.send(refusedPrompt);
+          await session.next("refused");
+          await session.send("How does pricing work?");
+          await session.next("recovered");
+        },
+      );
 
-    expect(turnOutcomes(events)).toEqual(["turn_0:completed", "turn_1:failed", "turn_2:completed"]);
-    expect(ofType(events, "session.ended")).toEqual([]);
-    expect(nextPrompt).toContain("What is a sandbox?");
-    expect(nextPrompt).toContain("An isolated VM.");
-    expect(nextPrompt).toContain("How does pricing work?");
-    expect(nextPrompt).not.toContain("scan my own server");
-  });
+      expect(turnOutcomes(events)).toEqual([
+        "turn_0:completed",
+        "turn_1:failed",
+        "turn_2:completed",
+      ]);
+      expect(ofType(events, "session.ended")).toEqual([]);
+      expect(nextPrompt).toContain("What is a sandbox?");
+      expect(nextPrompt).toContain("An isolated VM.");
+      expect(nextPrompt).toContain("How does pricing work?");
+      expect(nextPrompt).not.toContain(refusedNeedle);
+    },
+  );
 
   it("ends the session when the provider rejects the key, naming the turn it failed in", async () => {
     const { events } = await withSession(
@@ -2207,6 +2343,61 @@ describe("work delegated to a child session", () => {
       ["alice", "b", "applied"],
       ["bob", "a", "refused"],
       ["bob", "b", "refused"],
+    ]);
+  });
+
+  it("reports a child cancelled on its own as a failed task instead of an empty completed result", async () => {
+    let parentRead = "";
+    const model = scriptedModel((_prompt, raw) => {
+      const prompt = JSON.stringify(raw);
+      const called = (tool: string) => prompt.includes(`"toolName":"${tool}"`);
+      const first = raw.find((message) => message.role === "user");
+      if (JSON.stringify(first?.content).includes("CHILD:"))
+        return called("deploy")
+          ? "Child deployed."
+          : [{ toolName: "deploy", toolCallId: "call_child_deploy" }];
+      if (!called("agent"))
+        return [
+          { input: { message: "CHILD: deploy a." }, toolName: "agent", toolCallId: "call_a" },
+        ];
+      const taskResult = raw
+        .filter((message) => message.role === "user")
+        .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+        .find(
+          (part): part is { readonly text: string; readonly type: "text" } =>
+            part.type === "text" && part.text.includes("<task_result "),
+        )?.text;
+      if (taskResult === undefined) {
+        const waits = prompt.split('"toolName":"eve__task_wait"').length - 1;
+        return [{ input: {}, toolName: "eve__task_wait", toolCallId: `call_wait_${waits}` }];
+      }
+      parentRead = taskResult;
+      return "Reported.";
+    });
+    const { events, ran } = await withSession(
+      "edge-child-cancelled-alone",
+      { message: "Delegate the deploy.", model, tools: [{ approval: true, name: "deploy" }] },
+      async (session) => {
+        await session.until("relayed approval", (event) => event.type === "interaction.opened");
+        const [child] = childSessions(session.events());
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(child!)), {
+          auth: ALICE,
+          deliveryId: "cancel_child",
+          kind: "cancel",
+        });
+        await session.until("parent settles", (event) => event.type === "turn.settled");
+      },
+    );
+
+    expect(ran).toEqual([]);
+    expect(parentRead).toContain('status="failed"');
+    expect(parentRead).toContain("cancelled before it finished");
+    expect(
+      ofType(events, "call.settled").find((event) => event.data.callId === "call_a")?.data,
+    ).toMatchObject({ outcome: "failed" });
+    expect(ofType(events, "task.ended").map((event) => event.data.outcome)).toEqual(["failed"]);
+    expect(ofType(events, "interaction.settled").map((event) => event.data.outcome)).toEqual([
+      "interrupted",
     ]);
   });
 

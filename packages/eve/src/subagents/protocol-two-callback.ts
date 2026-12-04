@@ -159,12 +159,12 @@ const authorizationCallbackSchema = z.object({
 
 export function protocolTwoAnswersSettledOnForward(input: {
   readonly answers: readonly Answer[];
-  readonly decidedHere?: string;
+  readonly decidedHere?: ReadonlySet<string>;
   readonly kindOf: (interactionId: string) => InteractionKind | undefined;
 }): Answer[] {
   return input.answers.filter(
     ({ interactionId }) =>
-      interactionId !== input.decidedHere && input.kindOf(interactionId) !== "approval",
+      !input.decidedHere?.has(interactionId) && input.kindOf(interactionId) !== "approval",
   );
 }
 

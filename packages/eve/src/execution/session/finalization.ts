@@ -16,6 +16,10 @@ import {
   terminateChildSessionsStep,
 } from "#execution/terminate-child-sessions-step.js";
 import { liveRuns } from "#execution/tasks/table.js";
+import {
+  reportSessionSubscriptionRetireFailureStep,
+  retireSessionSubscriptionsStep,
+} from "#runtime/subscriptions/steps.js";
 import type { TurnOutcome } from "#execution/session/turn-step-types.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
@@ -65,6 +69,7 @@ export async function finalizeSession(
   context: SessionFinalizationContext,
 ): Promise<WorkflowEntryResult> {
   const { serializedContext, sessionState } = context.cursor;
+  const sessionId = sessionState?.sessionId ?? (serializedContext["eve.sessionId"] as string);
   if (sessionState !== undefined && mayHaveLiveRuns(sessionState)) {
     try {
       await terminateChildSessionsStep({ sessionState });
@@ -90,11 +95,40 @@ export async function finalizeSession(
       }).catch(() => undefined);
     }
   }
+  if (sessionState?.snapshot.session.rootSessionId === undefined) {
+    try {
+      await retireSessionSubscriptionsStep({ sessionId });
+    } catch (error) {
+      await reportSessionSubscriptionRetireFailureStep({
+        error: normalizeSerializableError(error),
+        sessionId,
+      }).catch(() => undefined);
+    }
+  }
   const session = sessionState?.snapshot.session;
   const usage = session === undefined ? undefined : sessionUsage(session);
   const stored = storedProjection(session?.state);
   const latestTurnId = latestTurnIdOf(stored);
   const latest = latestTurnId === undefined ? undefined : turnCoordinatesOf(stored, latestTurnId);
+  const settled = settledResult(outcome, context);
+  if (outcome.kind === "done" && context.caller !== undefined) {
+    const [closeResult, notifyResult] = await Promise.allSettled([
+      closeSessionStreamStep({ sessionWritable: context.sessionWritable }),
+      notifyTurnCallerStep({
+        caller: context.caller,
+        lifecycle: "terminal",
+        sessionId,
+        settled: {
+          ...(settled.isError && { isError: true }),
+          output: settled.output,
+          usage: settled.turnUsage,
+        },
+      }),
+    ]);
+    if (closeResult.status === "rejected") throw closeResult.reason;
+    if (notifyResult.status === "rejected") throw notifyResult.reason;
+    return entryResult(outcome, settled);
+  }
   if (outcome.kind === "expired" || outcome.kind === "ended") {
     await emitTerminalSessionCompletionStep({
       cause: outcome.kind === "ended" ? outcome.cause : undefined,
@@ -121,9 +155,7 @@ export async function finalizeSession(
     await closeSessionStreamStep({ sessionWritable: context.sessionWritable });
   }
 
-  const settled = settledResult(outcome, context);
   if (context.caller !== undefined) {
-    const sessionId = sessionState?.sessionId ?? (serializedContext["eve.sessionId"] as string);
     if (outcome.kind === "ended" && outcome.cancelled !== undefined) {
       const notification = {
         caller: context.caller,
@@ -149,6 +181,13 @@ export async function finalizeSession(
       });
     }
   }
+  return entryResult(outcome, settled);
+}
+
+function entryResult(
+  outcome: SessionTerminalOutcome,
+  settled: ReturnType<typeof settledResult>,
+): WorkflowEntryResult {
   return outcome.kind === "done"
     ? {
         isError: outcome.action.isError,

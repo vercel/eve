@@ -239,6 +239,11 @@
  *   rule 68 — Every export of a published package entry has JSDoc. Users
  *             read these docs in their editor and in the generated API
  *             reference.
+ *   rule 69 — No workspace package resolves from the npm registry in
+ *             `pnpm-lock.yaml`. A third-party peer dependency that falls back
+ *             to a published workspace version passes on `main` (where that
+ *             version exists on npm) but breaks release PRs when `pnpm update`
+ *             tries to fetch the bumped, unpublished version from npm.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -1770,10 +1775,10 @@ function checkRule28(posix, lines, violations) {
 const CHANGESET_DIR = ".changeset";
 
 /**
+ * @param {Set<string>} workspacePackageNames
  * @returns {Promise<Violation[]>}
  */
-async function checkRule29ChangesetPackageNames() {
-  const workspacePackageNames = await readWorkspacePackageNames();
+async function checkRule29ChangesetPackageNames(workspacePackageNames) {
   const changesetPath = join(REPO_ROOT, CHANGESET_DIR);
   /** @type {Violation[]} */
   const violations = [];
@@ -2173,6 +2178,54 @@ async function checkRule38NoNestedEveBuild() {
   return violations;
 }
 
+// ---------- Rule 69: no workspace package resolved from npm in pnpm-lock.yaml ----------
+
+/**
+ * @param {Set<string>} workspacePackageNames
+ * @returns {Promise<Violation[]>}
+ */
+async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames) {
+  const content = await readFile(join(REPO_ROOT, "pnpm-lock.yaml"), "utf8");
+  /** @type {Violation[]} */
+  const violations = [];
+  const lines = content.split(/\r?\n/);
+  let inPackages = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (line === "packages:") {
+      inPackages = true;
+      continue;
+    }
+    if (inPackages && line.length > 0 && !line.startsWith(" ")) {
+      inPackages = false;
+      continue;
+    }
+    if (!inPackages || !line.startsWith("  ") || line.startsWith("   ")) continue;
+
+    const rest = line.slice(2);
+    const keyPart = rest.replace(/:\s*(?:\{\})?\s*$/, "");
+    if (keyPart === rest) continue;
+
+    const rawKey = keyPart.replace(/^['"]|['"]$/g, "");
+    const atIdx = rawKey.indexOf("@", 1);
+    if (atIdx <= 0) continue;
+
+    const name = rawKey.slice(0, atIdx);
+    const ref = rawKey.slice(atIdx + 1);
+    if (!workspacePackageNames.has(name) || ref.startsWith("file:")) continue;
+
+    violations.push({
+      rule: 69,
+      file: "pnpm-lock.yaml",
+      line: idx + 1,
+      message: `workspace package "${name}" resolved from npm as "${rawKey}". Third-party peer dependencies that resolve to a published workspace version pass on main but break release PRs when \`pnpm update\` tries to fetch the unpublished next version. Map "${name}" to \`workspace:*\` under \`overrides\` in pnpm-workspace.yaml and regenerate pnpm-lock.yaml.`,
+    });
+  }
+
+  return violations;
+}
+
 /**
  * @returns {Promise<Set<string>>}
  */
@@ -2436,7 +2489,8 @@ async function main() {
   violations.push(...state.rule28);
 
   // Rule 29
-  violations.push(...(await checkRule29ChangesetPackageNames()));
+  const workspacePackageNames = await readWorkspacePackageNames();
+  violations.push(...(await checkRule29ChangesetPackageNames(workspacePackageNames)));
 
   // Rule 30
   violations.push(...(await checkRule30VendoredCompiledPackageJson()));
@@ -2508,6 +2562,7 @@ async function main() {
   }
 
   violations.push(...(await checkComments()));
+  violations.push(...(await checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames)));
 
   if (violations.length === 0) {
     process.stdout.write("[eve:guard:invariants] ok — all mechanical lints passed.\n");

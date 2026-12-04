@@ -1,6 +1,7 @@
 import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
 import { RunExpiredError } from "#compiled/@workflow/errors/index.js";
 import type { DeliverHookPayload } from "#channel/types.js";
+import { resolveSessionStreamVersion } from "#execution/eve-workflow-attributes.js";
 import { installDurableHost, type DurableHost } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#execution/session-line-store.js";
@@ -9,22 +10,27 @@ import { resumeSessionInbox } from "#execution/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import {
-  findConnectionEventOwner,
-  retireConnectionEventOwner,
-  startConnectionEventOwner,
-} from "#runtime/connections/events/owner.js";
+  deliverSubscriptionEvent,
+  emitSubscriptionEvent,
+  findSubscriptionOwner,
+  retireSubscriptionOwner,
+  startSubscriptionOwner,
+} from "#runtime/subscriptions/owner.js";
 import { cancelRun, getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
 
 const workflowLineStore: SessionLineStore = {
   readable: (sessionId, startIndex) => getRun(sessionId).getReadable({ startIndex }),
   async tail(sessionId) {
+    return (await workflowLineStore.tailInfo!(sessionId)).tailIndex;
+  },
+  async tailInfo(sessionId) {
     const readable = getRun(sessionId).getReadable();
     try {
-      const [, tailIndex] = await Promise.all([
-        workflowLineStore.assertReadable(sessionId),
+      const [streamVersion, tailIndex] = await Promise.all([
+        workflowLineStore.streamVersion!(sessionId),
         readable.getTailIndex(),
       ]);
-      return tailIndex;
+      return { streamVersion, tailIndex };
     } finally {
       await readable.cancel().catch(() => {});
     }
@@ -41,6 +47,19 @@ const workflowLineStore: SessionLineStore = {
       );
     }
   },
+  async streamVersion(sessionId) {
+    const world = await getWorld();
+    const run = await world.runs.get(sessionId, { resolveData: "none" });
+    if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) {
+      throw new RunExpiredError(
+        "Session history is no longer available.",
+        sessionId,
+        run.status,
+        run.expiredAt,
+      );
+    }
+    return resolveSessionStreamVersion(run.attributes);
+  },
 };
 
 export const workflowHost: DurableHost = {
@@ -56,10 +75,14 @@ export const workflowHost: DurableHost = {
   },
   lineStore: workflowLineStore,
   createRuntime: (input) => createWorkflowRuntime(input),
-  connectionEvents: {
-    start: (binding, bundle, signal) => startConnectionEventOwner(binding, bundle, signal),
-    find: (bindingId) => findConnectionEventOwner(bindingId),
-    retire: (bindingId) => retireConnectionEventOwner(bindingId),
+  subscriptions: {
+    start: (binding, bundle, signal) => startSubscriptionOwner(binding, bundle, signal),
+    find: (bindingId) => findSubscriptionOwner(bindingId),
+    retire: (bindingId) => retireSubscriptionOwner(bindingId),
+    emit: (channelName, key, occurrence, source) =>
+      emitSubscriptionEvent(channelName, key, occurrence, source),
+    deliver: (bindingId, from, occurrence, source) =>
+      deliverSubscriptionEvent(bindingId, from, occurrence, source),
   },
   callbackBaseUrl() {
     try {

@@ -3,7 +3,15 @@ import { metricPriority } from "./gates.js";
 import type { Evidence, Finding, Observation } from "./types.js";
 
 const p95 = (values: number[]) => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
-export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[] {
+const isNegativeFeedback = (o: Observation): boolean =>
+  o.kind === "feedback" &&
+  (o.feedback === "correction" || o.feedback === "failure") &&
+  (o.confidence ?? 0) >= 0.8;
+export function rankFindings(
+  evidence: Evidence,
+  baseline?: Evidence,
+  extraFindings: readonly Finding[] = [],
+): Finding[] {
   if (!evidence.complete) return [];
   const findings: Finding[] = [];
   const observations = evidence.observations;
@@ -18,9 +26,7 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
     const turns = new Set(calls.map(turnKey));
     const feedback = observations.filter(
       (o) =>
-        o.kind === "feedback" &&
-        o.feedback === "correction" &&
-        (o.confidence ?? 0) >= 0.8 &&
+        isNegativeFeedback(o) &&
         (o.target === target || target === "agent") &&
         turns.has(turnKey(o)),
     );
@@ -40,7 +46,7 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
         finding(
           "correction",
           corrected.size,
-          `${corrected.size}/${turns.size} distinct turns corrected across ${principals.size} principals`,
+          `${corrected.size}/${turns.size} distinct turns corrected or reported failed across ${principals.size} principals`,
         ),
       );
     const failures = calls.filter((o) => o.outcome === "failed").length;
@@ -48,6 +54,8 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
       findings.push(
         finding("failure", failures, `${failures}/${calls.length} observed executions failed`),
       );
+
+    if (!evidence.observationsComplete) continue;
 
     if (corrected.size) {
       const priorCalls =
@@ -57,13 +65,7 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
       const priorTurns = new Set(priorCalls.map(turnKey));
       const priorCorrections = new Set(
         baseline?.observations
-          .filter(
-            (o) =>
-              o.kind === "feedback" &&
-              o.feedback === "correction" &&
-              (o.confidence ?? 0) >= 0.8 &&
-              priorTurns.has(turnKey(o)),
-          )
+          .filter((o) => isNegativeFeedback(o) && priorTurns.has(turnKey(o)))
           .map(turnKey),
       );
       if (
@@ -115,7 +117,12 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
       principals: 0,
       summary: `${failedRuns.length} terminal failed runs; inspect a reproducible cause before changing code`,
     });
-  return findings
+  const merged = new Map<string, Finding>();
+  for (const item of [...findings, ...extraFindings]) {
+    const existing = merged.get(item.id);
+    if (!existing || item.count > existing.count) merged.set(item.id, item);
+  }
+  return [...merged.values()]
     .sort((a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count)
     .slice(0, 3);
 }

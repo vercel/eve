@@ -1,4 +1,5 @@
 import * as runtime from "#internal/workflow/runtime.js";
+import { getInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 
 /** The lifecycle state of a workflow run. */
 export type WorkflowRunStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
@@ -32,5 +33,9 @@ export const getRun: <T = unknown>(runId: string) => WorkflowRun<T> = runtime.ge
 
 /** Delivers a payload to the hook with this token; resolves once the payload is persisted. */
 export async function resumeHook<T = unknown>(token: string, payload: T): Promise<void> {
+  const shim = getInProcessWorkflowShim();
+  if (shim !== undefined && (await shim.resumeHook(token, payload))) {
+    return;
+  }
   await runtime.resumeHook(token, payload);
 }

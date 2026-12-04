@@ -62,12 +62,14 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   context: "mcp.context.dev",
   flora: "agents.flora.ai/mcp",
   natural: "mcp.natural.com",
+  upstash: "upstash-redis",
 };
 const CONNECT_CREATION_TYPES: Readonly<Record<string, string>> = {
   agentcard: "agentcard",
 };
 const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   agentcard: "mcp",
+  inkbox: "mcp",
   sanity: "mcp",
   tavily: "mcp",
   vercel: "mcp",

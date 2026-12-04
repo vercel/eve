@@ -1,7 +1,8 @@
-import type { SystemModelMessage } from "ai";
+import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { modelInstructions } from "./request.js";
+import { CONTINUATION_MESSAGE, createFrameworkUserMessage } from "#harness/messages.js";
+import { modelInstructions, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -61,7 +62,7 @@ describe("modelInstructions", () => {
     expect(first[1]).not.toEqual(second[1]);
   });
 
-  it("puts a retry's note ahead of the own parts, after the marked base", () => {
+  it("appends a retry's note after the own parts, following the marked base", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
@@ -70,7 +71,7 @@ describe("modelInstructions", () => {
       }),
     ).toEqual([
       { role: "system", content: "base", providerOptions: marker("1h") },
-      { role: "system", content: "note\n\nown" },
+      { role: "system", content: "own\n\nnote" },
     ]);
   });
 
@@ -94,14 +95,14 @@ describe("modelInstructions", () => {
     });
   });
 
-  it("joins the note, base and own parts into one message without a cache profile", () => {
+  it("appends the note after base and own parts so the cached system prefix stays stable", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: other,
         extraSystemNote: "note",
       }),
-    ).toEqual({ role: "system", content: "note\n\nbase\n\nown" });
+    ).toEqual({ role: "system", content: "base\n\nown\n\nnote" });
   });
 
   it("sends nothing when every part is empty", () => {
@@ -127,5 +128,42 @@ describe("modelInstructions", () => {
         profile: { anthropicCache: undefined, gateway: true, provider: "openai" },
       }),
     ).toEqual({ role: "system", content: "base\n\nown" });
+  });
+});
+
+describe("withTrailingUserNote", () => {
+  const assistantTail: readonly ModelMessage[] = [
+    { role: "user", content: "Proceed" },
+    { role: "assistant", content: "Working on it" },
+  ];
+
+  it("appends a transient continuation when a profile rejects assistant-final prompts", () => {
+    const result = withTrailingUserNote(assistantTail, undefined, {
+      rejectsAssistantFinalPrompt: true,
+    });
+    expect(result).toEqual([
+      ...assistantTail,
+      createFrameworkUserMessage("execution.continuation", CONTINUATION_MESSAGE),
+    ]);
+    expect(assistantTail).toHaveLength(2);
+  });
+
+  it("leaves assistant-final prompts unchanged when the profile allows them", () => {
+    expect(
+      withTrailingUserNote(assistantTail, undefined, { rejectsAssistantFinalPrompt: false }),
+    ).toEqual(assistantTail);
+  });
+
+  it("prefers an explicit retry note over a synthetic continuation", () => {
+    expect(
+      withTrailingUserNote(assistantTail, "Retry once", { rejectsAssistantFinalPrompt: true }),
+    ).toEqual([...assistantTail, createFrameworkUserMessage("execution.retry", "Retry once")]);
+  });
+
+  it("does not append a continuation when the prompt already ends on a user or tool message", () => {
+    const userTail: readonly ModelMessage[] = [{ role: "user", content: "Hello" }];
+    expect(
+      withTrailingUserNote(userTail, undefined, { rejectsAssistantFinalPrompt: true }),
+    ).toEqual(userTail);
   });
 });

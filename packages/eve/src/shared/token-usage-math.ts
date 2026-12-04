@@ -13,6 +13,17 @@ export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   };
 }
 
+export function sameTokenUsage(a: TokenUsage, b: TokenUsage | undefined): boolean {
+  return (
+    b !== undefined &&
+    a.inputTokens === b.inputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.cacheReadTokens === b.cacheReadTokens &&
+    a.cacheWriteTokens === b.cacheWriteTokens &&
+    a.costUsd === b.costUsd
+  );
+}
+
 export function usageSince(total: TokenUsage, counted: TokenUsage | undefined): TokenUsage {
   if (counted === undefined) return total;
   return {

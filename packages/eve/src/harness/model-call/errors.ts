@@ -1,8 +1,8 @@
 import { isObject } from "#shared/guards.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { toError, walkCauseChain } from "#shared/errors.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { toError, toErrorMessage, walkCauseChain } from "#shared/errors.js";
+import { summarizeKnownError, type SemanticErrorSummary } from "#harness/semantic-errors/index.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import {
   isScopedAuthorizationRequiredError,
@@ -40,8 +40,91 @@ interface ModelCallErrorSignals {
   readonly upstreamType?: string;
 }
 
+function readMaskedByokFailure(error: unknown) {
+  for (const candidate of walkCauseChain(error)) {
+    const masked = readParsedErrorBody(candidate, readMaskedByokFailureFromBody);
+    if (masked !== undefined) return masked;
+  }
+  return undefined;
+}
+
+function readMaskedByokFailureFromBody(body: unknown) {
+  const routing = readObjectField(
+    readObjectField(readObjectField(body, "providerMetadata"), "gateway"),
+    "routing",
+  );
+  const lastModelAttempt = Array.isArray(routing?.modelAttempts)
+    ? routing.modelAttempts.at(-1)
+    : undefined;
+  const providerAttempts = isObject(lastModelAttempt)
+    ? lastModelAttempt.providerAttempts
+    : undefined;
+  if (!Array.isArray(providerAttempts) || providerAttempts.length < 2) return undefined;
+
+  const last = providerAttempts.at(-1);
+  const provider = readStringField(last, "provider");
+  if (
+    !isObject(last) ||
+    last.success !== false ||
+    last.credentialType !== "system" ||
+    provider === undefined
+  ) {
+    return undefined;
+  }
+
+  for (let index = providerAttempts.length - 2; index >= 0; index -= 1) {
+    const attempt = providerAttempts[index];
+    if (
+      isObject(attempt) &&
+      attempt.success === false &&
+      attempt.credentialType === "byok" &&
+      attempt.provider === provider
+    ) {
+      const status = readStatusCode(attempt);
+      return {
+        message: readStringField(attempt, "error")?.trim() || undefined,
+        transient:
+          status === undefined ||
+          !Number.isFinite(status) ||
+          status <= 0 ||
+          isRetryableHttpStatus(status),
+      };
+    }
+  }
+
+  return undefined;
+}
+
+export function describeModelCallError(error: unknown): {
+  readonly message: string;
+  readonly refused: boolean;
+  readonly rejection: UpstreamRejectionSummary | null;
+  readonly summary: SemanticErrorSummary | null;
+} {
+  const masked = readMaskedByokFailure(error);
+  const known = summarizeKnownError(error);
+  const summary = masked?.message === undefined ? known : null;
+  const rejection = summary === null ? extractUpstreamRejection(error, masked?.message) : null;
+  const message = summary?.message ?? rejection?.message ?? toErrorMessage(error);
+  const refused = masked?.transient !== true && known?.tags.includes("refused") === true;
+  return { message, refused, rejection, summary };
+}
+
 export function extractUpstreamRejectionMessage(error: unknown): UpstreamRejectionSummary | null {
+  return extractUpstreamRejection(error, readMaskedByokFailure(error)?.message);
+}
+
+function extractUpstreamRejection(
+  error: unknown,
+  maskedMessage?: string,
+): UpstreamRejectionSummary | null {
   const signals = readModelCallErrorSignals(error);
+  if (maskedMessage !== undefined) {
+    return {
+      name: upstreamRejectionName(signals),
+      message: truncateSnippet(maskedMessage, API_ERROR_SUMMARY_LIMIT),
+    };
+  }
 
   if (isTransientHttpStatus(signals.statusCode ?? signals.upstreamStatusCode)) {
     return null;
@@ -75,6 +158,10 @@ function upstreamRejectionName(signals: ModelCallErrorSignals): string {
 
 function isTransientHttpStatus(status: number | undefined): boolean {
   return status === 408 || status === 429 || (status !== undefined && status >= 500);
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 409 || status === 429 || status >= 500;
 }
 
 export function extractUnsupportedProviderToolTypes(error: unknown): readonly string[] {
@@ -166,10 +253,46 @@ function readErrorMessage(error: unknown): string {
   return "";
 }
 
+export function extractMaxOutputTokensRejection(
+  error: unknown,
+): { readonly rejected: true; readonly maxAllowed?: number } | undefined {
+  const signals = readModelCallErrorSignals(error);
+  const status = signals.statusCode ?? signals.upstreamStatusCode;
+  if (status !== 400 && status !== 422) return undefined;
+  const text = [
+    error instanceof Error ? error.message : undefined,
+    signals.apiErrorMessage,
+    signals.upstreamMessage,
+    signals.responseBodySnippet,
+  ]
+    .filter((value): value is string => value !== undefined && value.length > 0)
+    .join(" ");
+  if (
+    !/\b(?:max_tokens|max_completion_tokens|max_output_tokens|maxOutputTokens)\b/i.test(text) &&
+    !/\boutput tokens?\b/i.test(text)
+  ) {
+    return undefined;
+  }
+  const match =
+    /(?:<=|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
+      text,
+    );
+  const parsed = match?.[1] !== undefined ? Number(match[1].replaceAll(",", "")) : Number.NaN;
+  return {
+    rejected: true,
+    ...(Number.isInteger(parsed) && parsed >= 256 && { maxAllowed: parsed }),
+  };
+}
+
 export class EmptyModelResponseError extends Error {
-  constructor(options?: { cause?: unknown }) {
+  readonly finishReason?: string;
+  readonly reasoningTail?: string;
+
+  constructor(options?: { cause?: unknown; finishReason?: string; reasoningTail?: string }) {
     super("The model did not return a response. Please try again.", options);
     this.name = "EmptyModelResponseError";
+    this.finishReason = options?.finishReason;
+    this.reasoningTail = options?.reasoningTail;
   }
 }
 
@@ -249,14 +372,9 @@ export function rejectsCredential(error: unknown): boolean {
   return readModelCallErrorSignals(error).statusCode === 401;
 }
 
-export function refusesCredential(error: unknown): boolean {
+export function refusesOnlyTheCaller(error: unknown, perUserModel: boolean): boolean {
   const status = readModelCallErrorSignals(error).statusCode;
-  return (
-    status !== undefined &&
-    status >= 400 &&
-    status < 500 &&
-    classifyModelCallError(error) === "terminal"
-  );
+  return perUserModel && status !== undefined && status >= 400 && status < 500;
 }
 
 export function classifyModelCallError(error: unknown): "retry" | "recoverable" | "terminal" {
@@ -268,7 +386,7 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "recoverable";
   }
 
-  if (hasRetryableFlag(error)) {
+  if (readMaskedByokFailure(error)?.transient === true) {
     return "retry";
   }
 
@@ -280,6 +398,10 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "terminal";
   }
   if (summary?.tags.includes("transient") === true) {
+    return "retry";
+  }
+
+  if (hasRetryableFlag(error)) {
     return "retry";
   }
 
@@ -305,7 +427,7 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
 
   const status = signals.statusCode;
   if (status !== undefined) {
-    if (status === 408 || status === 409 || status === 429 || status >= 500) return "retry";
+    if (isRetryableHttpStatus(status)) return "retry";
     if (isAmbiguousGatewayInternalBadRequest(signals)) return "recoverable";
     if (status >= 400 && status < 500) return "terminal";
   }
@@ -326,7 +448,7 @@ function readModelCallErrorSignals(error: unknown): ModelCallErrorSignals {
   const gatewayError = findGatewayError(error);
   const upstreamError = findUpstreamApiCallError(error);
   const responseBody = readStringField(upstreamError, "responseBody");
-  const upstreamBody = readGatewayErrorBody(upstreamError);
+  const upstreamBody = readParsedErrorBody(upstreamError, readGatewayErrorBodyFromValue);
 
   return {
     apiCallError: upstreamError !== undefined,
@@ -374,26 +496,18 @@ function findUpstreamApiCallError(error: unknown): unknown {
   return undefined;
 }
 
-function readGatewayErrorBody(error: unknown):
-  | {
-      readonly apiErrorMessage?: string;
-      readonly generationId?: string;
-      readonly message?: string;
-      readonly type?: string;
-    }
-  | undefined {
-  const dataBody = readGatewayErrorBodyFromValue(readObjectField(error, "data"));
-  if (dataBody !== undefined) {
-    return dataBody;
-  }
+function readParsedErrorBody<T>(
+  error: unknown,
+  read: (body: unknown) => T | undefined,
+): T | undefined {
+  const fromData = read(readObjectField(error, "data"));
+  if (fromData !== undefined) return fromData;
 
   const responseBody = readStringField(error, "responseBody");
-  if (responseBody === undefined) {
-    return undefined;
-  }
+  if (responseBody === undefined) return undefined;
 
   try {
-    return readGatewayErrorBodyFromValue(JSON.parse(responseBody));
+    return read(JSON.parse(responseBody));
   } catch {
     return undefined;
   }
@@ -561,4 +675,8 @@ function truncateSnippet(value: string, maxLength: number): string {
     return value;
   }
   return `${value.slice(0, maxLength)}...<truncated>`;
+}
+
+export function isContextOverflowError(error: unknown): boolean {
+  return summarizeKnownError(error)?.id === "model-context-overflow";
 }

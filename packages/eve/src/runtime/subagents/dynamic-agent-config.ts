@@ -2,7 +2,10 @@ import { normalizeAgentDefinition } from "#internal/authored-definition/core.js"
 import { isDefinedAgent } from "#public/definitions/agent.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import { currentModel } from "#definitions/model.js";
+import { inheritsParentModel } from "#runtime/subagents/inherit-parent-model.js";
+import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import { resolveRuntimeModelSelection } from "#runtime/agent/resolve-model.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import {
@@ -25,6 +28,15 @@ export interface DynamicSubagentAgentConfig {
 }
 
 export type DynamicSubagentModelReference = RuntimeModelReference;
+
+export function assertDynamicSubagentConfigSelected(
+  configResolver: boolean | undefined,
+  config: unknown,
+): void {
+  if (configResolver === true && config === undefined) {
+    throw new Error("Dynamic subagent execution requires a selected concrete agent config.");
+  }
+}
 
 export async function normalizeDynamicSubagentAgentConfig(input: {
   readonly modelMetadata: () => Promise<ModelMetadata>;
@@ -75,15 +87,18 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
     tool?: AgentToolExposure;
   } = {
     description: definition.description,
-    model: await normalizeDurableModelSelection({
-      modelMetadata: input.modelMetadata,
-      selection: {
-        model: definition.model,
-        modelContextWindowTokens:
-          definition.modelContextWindowTokens ?? parentContextWindow(input.state, definition.model),
-        modelOptions: definition.modelOptions,
-      },
-    }),
+    model:
+      parentProviderModel(input.state, input.value) ??
+      (await normalizeDurableModelSelection({
+        modelMetadata: input.modelMetadata,
+        selection: {
+          model: definition.model,
+          modelContextWindowTokens:
+            definition.modelContextWindowTokens ??
+            parentContextWindow(input.state, definition.model),
+          modelOptions: definition.modelOptions,
+        },
+      })),
   };
 
   if (definition.compaction !== undefined) {
@@ -129,6 +144,21 @@ async function normalizeDurableModelSelection(input: {
     selection: input.selection,
   });
   return resolved.reference;
+}
+
+function parentProviderModel(
+  state: ContextAccessor,
+  definition: unknown,
+): DynamicSubagentModelReference | undefined {
+  if (!inheritsParentModel(definition)) return undefined;
+  const parent = currentModel(state);
+  if (parent?.source === undefined) return undefined;
+  const { reasoning: _reasoning, ...reference } = parent;
+  return {
+    ...reference,
+    sourceNodeId:
+      reference.sourceNodeId ?? compiledBundleOf(state)?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID,
+  };
 }
 
 function parentContextWindow(state: ContextAccessor, model: unknown): number | undefined {

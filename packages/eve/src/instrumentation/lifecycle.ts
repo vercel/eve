@@ -319,6 +319,8 @@ export interface InstrumentationSessionEndedEvent {
   readonly outcome: InstrumentationSessionOutcome;
   /** A failed session's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
   /** The turn that failed it, when one did; otherwise the session's latest turn. */
@@ -349,6 +351,8 @@ export interface InstrumentationTurnSettledEvent {
   readonly outcome: InstrumentationTurnOutcome;
   /** A failed turn's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
   readonly turnId: string;
@@ -359,6 +363,8 @@ export interface InstrumentationModelRetriedEvent {
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
 }
 
 /**
@@ -373,6 +379,8 @@ export interface InstrumentationModelSettledEvent {
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
 }
 
 export type InstrumentationModelTerminalEvent =
@@ -395,8 +403,8 @@ export interface InstrumentationModelCallCompletedEvent {
   /**
    * Provider metadata, as reported by the AI SDK. Carries Vercel AI Gateway cost and session
    * affinity routing data when the request went through the gateway; absent for other providers.
-   * When the trace policy omits outputs, only the gateway's `cost`, `generationId`, and `routing`
-   * fields remain.
+   * When the trace policy omits outputs, only the gateway's `cost`, `marketCost`, `generationId`,
+   * and `routing` fields remain.
    */
   readonly providerMetadata?: Readonly<Record<string, unknown>>;
   /** Content. Absent unless this provider's trace policy records this direction. */
@@ -433,6 +441,11 @@ export interface InstrumentationCallRequestedEvent {
   readonly startedAtMs?: number;
   readonly type: "call.requested";
   readonly callId: string;
+  /**
+   * The call this call runs inside, when another call made it, such as a workflow program call.
+   * Absent for a call the model made itself.
+   */
+  readonly ownerCallId?: string;
   readonly idempotencyKey: string;
   /** Content. Absent unless this provider's trace policy records inputs. */
   readonly input: unknown;

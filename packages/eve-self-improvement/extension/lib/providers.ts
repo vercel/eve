@@ -70,6 +70,14 @@ export class ProviderError extends Error {
     super(`${provider} request failed (HTTP ${status}); response withheld`);
   }
 }
+export function errorSummary(error: unknown): string {
+  if (error instanceof ProviderError) return `${error.provider} HTTP ${error.status}`;
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return typeof code === "string" && code ? `${error.name} (${code})` : error.name;
+  }
+  return "UnknownError";
+}
 export class GitHub {
   readonly repo: string;
   constructor(
@@ -130,16 +138,61 @@ export class GitHub {
       throw error;
     }
   }
-  async tree(sha: string): Promise<Map<string, { mode: string; sha: string; type: string }>> {
-    const tree = await this.api(`/repos/${this.repo}/git/trees/${sha}?recursive=1`);
-    if (tree.truncated || !Array.isArray(tree.tree))
-      throw new Error("GitHub tree incomplete; cannot capture candidate safely");
-    return new Map(
-      tree.tree.map((entry: any) => [
-        entry.path,
-        { mode: entry.mode, sha: entry.sha, type: entry.type },
-      ]),
-    );
+  async tree(
+    sha: string,
+    paths?: readonly string[],
+  ): Promise<Map<string, { mode: string; sha: string; type: string }>> {
+    if (!paths) {
+      const tree = await this.api(`/repos/${this.repo}/git/trees/${sha}?recursive=1`);
+      if (tree.truncated || !Array.isArray(tree.tree))
+        throw new Error("GitHub tree incomplete; cannot capture candidate safely");
+      return new Map(
+        tree.tree.map((entry: any) => [
+          entry.path,
+          { mode: entry.mode, sha: entry.sha, type: entry.type },
+        ]),
+      );
+    }
+    const entries = new Map<string, { mode: string; sha: string; type: string }>();
+    const dirs = new Map<string, Map<string, { mode: string; sha: string; type: string }> | null>();
+    const loadDir = async (
+      dir: string,
+    ): Promise<Map<string, { mode: string; sha: string; type: string }> | null> => {
+      if (dirs.has(dir)) return dirs.get(dir)!;
+      let treeSha = sha;
+      if (dir) {
+        const slash = dir.lastIndexOf("/");
+        const parent = slash === -1 ? "" : dir.slice(0, slash);
+        const name = slash === -1 ? dir : dir.slice(slash + 1);
+        const parentEntries = await loadDir(parent);
+        const node = parentEntries?.get(name);
+        if (!node || node.type !== "tree") {
+          dirs.set(dir, null);
+          return null;
+        }
+        treeSha = node.sha;
+      }
+      const tree = await this.api(`/repos/${this.repo}/git/trees/${treeSha}`);
+      if (tree.truncated || !Array.isArray(tree.tree))
+        throw new Error("GitHub tree incomplete; cannot capture candidate safely");
+      const map = new Map<string, { mode: string; sha: string; type: string }>(
+        tree.tree.map((entry: any) => [
+          entry.path,
+          { mode: entry.mode, sha: entry.sha, type: entry.type },
+        ]),
+      );
+      dirs.set(dir, map);
+      return map;
+    };
+    for (const path of paths) {
+      const slash = path.lastIndexOf("/");
+      const dir = slash === -1 ? "" : path.slice(0, slash);
+      const name = slash === -1 ? path : path.slice(slash + 1);
+      const dirEntries = await loadDir(dir);
+      const entry = dirEntries?.get(name);
+      if (entry) entries.set(path, entry);
+    }
+    return entries;
   }
   async manifest(sha: string): Promise<any> {
     const prefix =

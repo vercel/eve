@@ -1,5 +1,6 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 import { readStubFailure, readMatchedStubRules } from "#execution/tool-stubs/steps.js";
+import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { descendantStreamResponse } from "#eve-channel/descendant-stream.js";
@@ -10,6 +11,7 @@ import { internalSession, type Session } from "#channel/session.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
 import { handleSessionCallbackRequest } from "#subagents/callback-route.js";
+import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
 import {
   handleWorkflowWebhookRequest,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
@@ -74,7 +76,8 @@ import {
   rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
-import { type SessionHistoryMessage, validateSessionHistory } from "#shared/session-history.js";
+import { prepareSessionHistory } from "#channel/send-input.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { attachClientContext } from "#internal/client-context.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {
@@ -89,6 +92,7 @@ import {
   type RemoteAgentBinding,
   resolveOnMessage,
   sessionCommandErrorResponse,
+  setEveChannelAuth,
   deliveryResponse,
   resolveTurnClientContext,
 } from "#eve-channel/support.js";
@@ -147,7 +151,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
     isLocalDevAuth,
   );
 
-  return defineChannel<undefined, EveEventContext>({
+  const channel = defineChannel<undefined, EveEventContext>({
     cors: input.cors,
     turnPolicy: input.turnPolicy,
     audience: (classifierInput) => {
@@ -405,7 +409,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
                   {
                     message: body.message,
                     context: messageResult.context,
-                    history: validateSessionHistory(
+                    history: prepareSessionHistory(
                       "history" in messageResult ? messageResult.history : undefined,
                     ),
                     outputSchema: body.outputSchema,
@@ -655,7 +659,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
         try {
-          if (!(await getRun(sessionId).exists)) {
+          if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
             return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
           }
           return Response.json(
@@ -769,8 +773,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         }
 
         const upstreamUrl = new URL(
-          createEveSessionStreamRoutePath(childSessionId).replace(/^\/+/, ""),
-          `${binding.url.replace(/\/+$/, "")}/`,
+          createRemoteAgentRouteUrl(binding.url, createEveSessionStreamRoutePath(childSessionId)),
         );
         if (startIndex !== undefined) {
           upstreamUrl.searchParams.set("startIndex", String(startIndex));
@@ -792,4 +795,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
     fetchFile: input.fetchFile,
     uploadPolicy: input.uploadPolicy,
   });
+  setEveChannelAuth(channel, input.auth);
+  return channel;
 }

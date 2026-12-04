@@ -1,0 +1,221 @@
+## Run calls as tasks: `task`
+
+Define `task(input, ctx)` in place of `execute` when the conversation should continue while a call
+works. Examples are a twenty-minute deploy or research the model may not need right away. Waiting
+alone doesn't need a task, because a question, sleep, or approval in an `execute` call already holds
+no compute.
+
+```ts title="agent/tools/deploy.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { runDeploy } from "../lib/deploy";
+
+export default defineWorkflowTool({
+  description: "Deploy a service.",
+  inputSchema: z.object({ service: z.string() }),
+  async task({ service }, ctx) {
+    "use workflow";
+    return await runDeploy(service, ctx.abortSignal);
+  },
+});
+```
+
+A `task` body gets the same `WorkflowToolContext` as an `execute` body. Returning finishes the call,
+a throw fails it, and an `async *task` generator can `yield` progress. Steering never aborts a task.
+
+Each call is a task with its own id, `<tool>-<6 characters>`:
+
+- **Receipt:** the call's tool result is a receipt, such as
+  `Started task deploy-4hd8sa. Its result will arrive in a <task_result> message.`, and the model
+  continues at once.
+- **Result:** the body's return value or its error arrives later as a `<task_result>` block in a
+  `task.result` message. eve adds the message before the model's next step. `toModelOutput` applies
+  to the result, not the receipt.
+
+The model waits for results with `eve__task_wait` and stops a task with `eve__task_cancel`. A turn
+can't end while tasks are working. See [Cancel and clean up](#cancel-and-clean-up-ctxabortsignal)
+for what aborts a task, and [Tasks](/docs/tools/tasks) for what the model sees, held turns, events,
+and limits.
+
+## Resumable tasks: `serve`
+
+Define `serve(receive, ctx)` when the model should be able to send a running task more input, such
+as a revision request. A `serve` body runs once per task and gets its calls from `receive()`:
+
+```ts title="agent/tools/release-plan.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { revise, type Plan } from "../lib/release-plan";
+
+export default defineWorkflowTool({
+  description: "Draft a release plan and revise it on request.",
+  inputSchema: z.object({ request: z.string() }),
+  async serve(receive, ctx) {
+    "use workflow";
+    let plan: Plan | undefined;
+    for (;;) {
+      const { input, abortSignal } = await receive(); // the first call, then each by taskId
+      try {
+        plan = await revise(plan, input.request, { signal: abortSignal });
+        ctx.reply(plan); // a result; the task stays available
+      } catch (error) {
+        if (!abortSignal.aborted) throw error; // cancelled: wait for the next call
+      }
+    }
+  },
+});
+```
+
+A `serve` tool's calls are tasks, with the receipts and results
+[described above](#run-calls-as-tasks-task). [Tasks](/docs/tools/tasks) covers waiting, the turn
+rule, who can continue a task, and the task limit.
+
+### Receive calls and reply
+
+eve adds an optional `taskId` to the tool's model input and explains it in the description. The
+build fails if `inputSchema` declares its own `taskId`. A call without `taskId` starts a new task. Its
+receipt ends with
+`To send it another message, call release-plan again with taskId release-plan-7k2m9q.` A call with
+`taskId` goes to that task. Its receipt starts `Sent to task release-plan-7k2m9q.` The
+`taskId` must name an unfinished task this tool started, or the call fails with `UNKNOWN_TASK`.
+Any caller in the session can send it.
+
+- `receive()` resolves with the next call, `{ input, callId, abortSignal }`, with `input` validated
+  by `inputSchema`. The first call is the one that started the task. Later calls arrive in order.
+- eve keeps calls that arrive while the body isn't waiting. A second `receive()` while one is
+  pending returns the same promise.
+- A call counts as received once its promise resolves, even if it lost a `Promise.race`. The next
+  `ctx.reply()` answers it, so keep a raced `receive()` promise until you read the call.
+- `ctx.reply(output)` answers every call received so far. Each call reports its own
+  `call.settled`, the model receives the reply once, and the task goes idle until its next call.
+- A reply with no call waiting is dropped, and `ctx.ask` throws while no call is waiting.
+- A reply withdraws the open questions of the calls it answers. It doesn't abort their
+  `abortSignal`, so work after the reply keeps running.
+- Returning answers the calls still waiting and ends the task; a throw fails them. `serve` isn't a
+  generator, so it can't `yield` progress.
+
+### Working, idle, and cancelled tasks
+
+- A resumable task is working while one of its calls has no result, and idle otherwise. Only a
+  working task holds the turn and counts toward the
+  [task limit](/docs/tools/tasks#ownership-and-limits).
+- One stretch of work runs from a call reaching an idle task until a reply or cancel ends its
+  calls. Calls in a stretch share one `abortSignal`. The next stretch gets a new one, so a task can
+  be cancelled any number of times.
+- `eve__task_cancel`, `session.cancel()`, and a failed turn end the waiting calls as `cancelled`,
+  abort the stretch's signal, and make the task idle.
+- To stay available after a cancel, the body must catch the abort and return to `receive()` within
+  30 seconds, as the example does. Otherwise the task finishes. A body that ignores the signal keeps
+  working, and its reply is dropped.
+- The task finishes when its body returns or throws, or when the session ends. The end of the
+  session aborts the current signal and rejects a pending `receive()`.
+
+### Calls from several callers
+
+A later call can come in a later turn, from a different caller than the one that started the task.
+Once `receive()` resolves with a call, the context describes that call:
+
+- `ctx.session.turn` is the call's turn, and `ctx.session.auth` is the auth the session accepted the
+  call with. Steps that receive `ctx` see the same values, so `getToken`, `requireAuth`, and
+  connections use that call's auth.
+- `ctx.agents` lists the agents the call may open, including dynamic agents selected in its turn.
+- The call's `call.started` and `call.settled` events carry its `callId` and turn. So do the
+  questions and sign-ins the body opens while serving it.
+- A session the body opens with `ctx.agent` belongs to that call. Its `session.parent` names the
+  call's `callId` and turn, even after later calls. A remote receiver accepts that parent only from
+  a trusted forwarder.
+- Each message to that child uses the call's auth. Remote identity follows the
+  [forwarding rules](/docs/guides/remote-agents#forwarding-the-caller-identity).
+- When trace context is available, a local child's first turn uses the call's tool span as its
+  parent. A remote child's first turn starts its own trace, linked to that span with
+  `eve.link.type=agent.dispatch`. Later child turns start new traces.
+
+Variables the body keeps between calls, such as `plan`, can hold another caller's output. Key
+per-caller data on these `ctx.session.auth.current` fields together: `authenticator`, `issuer`,
+`principalType`, and `principalId`. A `principalId` is unique only within its authenticator and
+issuer. Anonymous callers, whose `current` is `null` or whose `principalType` is `"anonymous"`,
+share one identity, so don't keep per-person data for them. Any caller in the session can continue
+or cancel the task; see [Tasks](/docs/tools/tasks#ownership-and-limits).
+
+Every [agent tool](/docs/subagents), including the built-in `agent` tool and remote agents, is a
+`serve` tool. Each agent task holds one session with the agent and replies with the final response
+of each agent turn. Unlike other `serve` tasks, cancelling an agent task ends it, so start a new
+task to delegate again.
+
+## Ask a human: `ctx.ask`
+
+```ts
+const answer = await ctx.ask(
+  {
+    prompt: string,
+    title?: string,
+    display?: "confirmation" | "select" | "text",
+    options?: { id: string; label: string; description?: string; style?: "primary" | "danger" | "default" }[],
+    initialOptionId?: string, // preselects this option when display is "select"
+    allowFreeform?: boolean,
+  },
+  { signal?: AbortSignal },
+);
+// | { status: "answered"; optionId?: string; text?: string }
+// | { status: "cancelled" }
+// | { status: "unavailable" }
+```
+
+`ctx.ask` opens a question on the session, reported as `interaction.opened`, and channels show it
+like a tool approval. Awaiting the answer pauses the run. The provided `ask_question` tool is built
+on `ctx.ask`.
+
+| `status`      | Meaning                                                                                                                                                                                                                              |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `answered`    | The person picked an option (`optionId`) or typed a reply (`text`).                                                                                                                                                                  |
+| `cancelled`   | The question was withdrawn before anyone answered, because `signal` or the call's `abortSignal` aborted or a `serve` body replied to the call. The stream reports `interaction.settled` as `withdrawn`, so clients stop offering it. |
+| `unavailable` | The session cannot ask for input, such as a scheduled run. `ctx.ask` returns this immediately.                                                                                                                                       |
+
+Set `initialOptionId` to preselect an option you already expect, such as the team inferred from the
+thread:
+
+```ts
+const answer = await ctx.ask({
+  prompt: "Which team owns this incident?",
+  display: "select",
+  options: teams.map((team) => ({ id: team.id, label: team.name })),
+  initialOptionId: inferredTeam.id,
+});
+```
+
+Only `display: "select"` uses `initialOptionId`, and there it must match one of the `options` ids,
+or `ctx.ask` throws a `TypeError` before it asks anyone. Slack, Discord, Microsoft Teams, and the `eve dev`
+terminal UI preselect the option, and ACP clients receive it as the form field's `default`. Other
+channels show the options without a preselection.
+On Slack and Discord, a **Use** button submits the preselected option, because those platforms send
+nothing when a person keeps the current selection.
+
+A plain follow-up message answers the question when it is the only one open. The message must match
+an option, or the question must allow free text. Answer a question from a subagent with a structured
+response.
+
+Race `ctx.ask` against `sleep` for a deadline:
+
+```ts
+const pending = ctx.ask({ prompt: `Deploy ${service}?`, options: APPROVE_OR_CANCEL });
+const answer = await Promise.race([pending, sleep("4h")]);
+if (answer === undefined) return { deployed: false, reason: "timed out" };
+```
+
+- The question belongs to the run, not the turn. It stays open until someone answers it, it is
+  withdrawn, or the run ends by returning, throwing, or cancellation.
+- Each question is answered once, so ask again for the next answer. Several questions can be open
+  at once.
+- A response carries only the option `id`, so choose ids that read well on their own, such as
+  `approve`. If a person answers after the question ended, for example from an old Slack menu, the
+  agent receives the `id` as a new message.
+- A response never steers. A new message that answers no open question follows the session's
+  `turnPolicy`. Steering withdraws the questions of the `execute` calls the turn waits on, such as
+  `ask_question`'s, but not a task's. See [Stop early for a new message](#stop-early-for-a-new-message).
+- An aborted `signal` asks the session to withdraw the question. If a person's answer reached the
+  session first, the ask resolves as `answered` and the channel shows it answered. Branch on
+  `status`, not on the signal.
+
+Compare the [`approval`](/docs/human-in-the-loop) policy, which gates the call before `execute` runs
+and can only show the model's input. Use both together: `approval` before the run, `ctx.ask` inside
+it.

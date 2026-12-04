@@ -14,8 +14,7 @@ import {
 import { DEFAULT_UPLOAD_POLICY } from "#public/channels/upload-policy.js";
 
 const LINEAR_UPLOAD_ORIGIN = "https://uploads.linear.app";
-const MARKDOWN_UPLOAD_PATTERN =
-  /(!?)\[([^\]\r\n]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\)))?\s*\)/gu;
+const WHITESPACE = /\s/y;
 
 interface LinearUploadReference {
   readonly end: number;
@@ -27,19 +26,27 @@ interface LinearUploadReference {
 
 export function extractLinearUploadReferences(markdown: string): readonly LinearUploadReference[] {
   const references: LinearUploadReference[] = [];
-  for (const match of markdown.matchAll(MARKDOWN_UPLOAD_PATTERN)) {
-    const href = match[3] ?? match[4];
-    const start = match.index;
-    if (href === undefined || start === undefined) continue;
+  const labelStop = createCursor(markdown, isLabelStop);
+  const scanDestination = createDestinationScanner(markdown);
+  let index = 0;
+  for (let open = markdown.indexOf("[", index); open !== -1; open = markdown.indexOf("[", index)) {
+    const labelEnd = labelStop(open + 1);
+    const link = markdown[labelEnd] === "]" ? scanDestination(labelEnd + 1) : null;
+    if (link === null) {
+      index = labelEnd;
+      continue;
+    }
 
-    const url = parseLinearUploadUrl(href);
+    const image = markdown[open - 1] === "!";
+    index = link.end;
+    const url = parseLinearUploadUrl(link.href);
     if (url === null) continue;
 
     references.push({
-      end: start + match[0].length,
-      image: match[1] === "!",
-      label: match[2] ?? "",
-      start,
+      end: link.end,
+      image,
+      label: markdown.slice(open + 1, labelEnd),
+      start: image ? open - 1 : open,
       url,
     });
   }
@@ -155,3 +162,85 @@ function buildLinearUploadContent(
   const textPart: MessageTextPart = { text, type: "text" };
   return [textPart, ...attached];
 }
+
+type CharClass = (text: string, index: number) => boolean;
+function createCursor(text: string, stop: CharClass): (from: number) => number {
+  let scannedFrom = 0;
+  let found = -1;
+  return (from) => {
+    const clamped = Math.min(from, text.length);
+    if (clamped >= scannedFrom && clamped <= found) return found;
+    let index = clamped;
+    while (index < text.length && !stop(text, index)) index++;
+    scannedFrom = clamped;
+    found = index;
+    return index;
+  };
+}
+
+function createDestinationScanner(text: string) {
+  const wsAfterParen = createCursor(text, isNonWhitespace);
+  const angleStop = createCursor(text, isAngleStop);
+  const bareHrefStop = createCursor(text, isBareHrefStop);
+  const angleTail = createTailScanner(text);
+  const bareTail = createTailScanner(text);
+
+  return (open: number): { readonly end: number; readonly href: string } | null => {
+    if (text[open] !== "(") return null;
+    const start = wsAfterParen(open + 1);
+
+    if (text[start] === "<") {
+      const close = angleStop(start + 1);
+      const end = text[close] === ">" && close > start + 1 ? angleTail(close + 1) : -1;
+      if (end !== -1) return { end, href: text.slice(start + 1, close) };
+    }
+
+    const hrefEnd = bareHrefStop(start);
+    const end = hrefEnd > start ? bareTail(hrefEnd) : -1;
+    return end === -1 ? null : { end, href: text.slice(start, hrefEnd) };
+  };
+}
+
+function createTailScanner(text: string): (from: number) => number {
+  const wsBeforeTitle = createCursor(text, isNonWhitespace);
+  const titles = new Map([
+    ['"', createTitleScanner(text, '"')],
+    ["'", createTitleScanner(text, "'")],
+    ["(", createTitleScanner(text, ")")],
+  ]);
+
+  return (from) => {
+    const start = wsBeforeTitle(from);
+    const scanTitle = start > from ? titles.get(text[start] ?? "") : undefined;
+    if (scanTitle !== undefined) return scanTitle(start + 1);
+    return text[start] === ")" ? start + 1 : -1;
+  };
+}
+
+function createTitleScanner(text: string, closer: string): (from: number) => number {
+  const titleStop = createCursor(
+    text,
+    (text, index) => text[index] === closer || isLineBreak(text, index),
+  );
+  const wsAfterTitle = createCursor(text, isNonWhitespace);
+  return (from) => {
+    const close = titleStop(from);
+    if (text[close] !== closer) return -1;
+    const end = wsAfterTitle(close + 1);
+    return text[end] === ")" ? end + 1 : -1;
+  };
+}
+
+function isWhitespace(text: string, index: number): boolean {
+  WHITESPACE.lastIndex = index;
+  return WHITESPACE.test(text);
+}
+
+function isLineBreak(text: string, index: number): boolean {
+  return text[index] === "\r" || text[index] === "\n";
+}
+
+const isNonWhitespace: CharClass = (text, index) => !isWhitespace(text, index);
+const isLabelStop: CharClass = (text, index) => text[index] === "]" || isLineBreak(text, index);
+const isAngleStop: CharClass = (text, index) => text[index] === ">" || isLineBreak(text, index);
+const isBareHrefStop: CharClass = (text, index) => text[index] === ")" || isWhitespace(text, index);

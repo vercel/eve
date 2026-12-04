@@ -1,18 +1,14 @@
 import { defineDynamic } from "#dynamic/definition.js";
 
-import { resolveSelfModificationConfig, type ResolvedSelfModificationConfig } from "../config.js";
+import { resolveSelfModificationConfig } from "../config.js";
 import { isLocalSelfModificationEnabled } from "../mode.js";
 import selfModification from "./extension.js";
 
-export function resolveLocalOnly<T>(
-  config: ResolvedSelfModificationConfig,
-  definition: T,
-): T | null {
-  return isLocalSelfModificationEnabled(config) ? definition : null;
-}
-
-export function defineLocalOnlyDynamic<T>(definition: T) {
-  return defineDynamic(() =>
-    resolveLocalOnly(resolveSelfModificationConfig(selfModification.config), definition),
-  );
+export function defineLocalOnlyDynamic<T>(definition: T | (() => T)) {
+  return defineDynamic(() => {
+    if (!isLocalSelfModificationEnabled(resolveSelfModificationConfig(selfModification.config))) {
+      return null;
+    }
+    return typeof definition === "function" ? (definition as () => T)() : definition;
+  });
 }

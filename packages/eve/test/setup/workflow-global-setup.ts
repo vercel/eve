@@ -1,88 +1,50 @@
-import { readFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import {
-  resolvePackageRoot,
-  resolvePackageSourceDirectoryPath,
-  resolvePackageSourceFilePath,
-  resolveWorkflowModulePath,
-} from "#internal/application/package.js";
+import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { resolveWorkflowTestOutputDirectory } from "#internal/testing/workflow-vitest-plugin.js";
-import { bundleWorkflowStepRegistrations } from "#internal/testing/workflow-step-registrations.js";
 import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
-import {
-  collectWorkflowInputFiles,
-  type WorkflowBundleDiscoveredEntries,
-} from "#internal/workflow-bundle/builder-support.js";
-import { findWorkflowPatterns } from "#internal/workflow-bundle/workflow-builders.js";
 import { installEveWorkflowQueueNamespace } from "#internal/workflow/queue-namespace.js";
 
 export const WORKFLOW_TEST_AGENT_NAME = "eve-test";
 
-export default async function setupWorkflowTests(): Promise<void> {
-  const packageRoot = resolvePackageRoot();
-  const outDir = resolveWorkflowTestOutputDirectory(packageRoot);
-  const compiledArtifactsBootstrapPath = resolvePackageSourceFilePath(
-    "test/setup/compiled-artifacts-bootstrap.mjs",
-  );
-  installEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME);
+const SETUP_PROMISE = Symbol.for("eve.testing.workflow-global-setup");
 
-  const builder = new WorkflowBundleBuilder({
-    agentName: WORKFLOW_TEST_AGENT_NAME,
-    appRoot: packageRoot,
-    compiledArtifactsBootstrapPath,
-    includeTestFixtures: true,
-    outDir,
-    rootDir: packageRoot,
-  });
+export default async function setupWorkflowTests(): Promise<() => void> {
+  const store = globalThis as { [SETUP_PROMISE]?: Promise<void> };
+  const promise = (store[SETUP_PROMISE] ??= (async () => {
+    const packageRoot = resolvePackageRoot();
+    const outDir = resolveWorkflowTestOutputDirectory(packageRoot);
+    await Promise.all([
+      rm(outDir, { force: true, recursive: true }),
+      rm(join(packageRoot, ".eve"), { force: true, recursive: true }),
+    ]);
 
-  await builder.build();
-  await bundleWorkflowStepRegistrations({
-    builtinsPath: resolveWorkflowModulePath("workflow/internal/builtins"),
-    discoveredEntries: await discoverWorkflowEntries(),
-    outfile: join(outDir, "steps.mjs"),
-    projectRoot: packageRoot,
-    tsconfigPath: join(packageRoot, "tsconfig.json"),
-    workingDir: packageRoot,
-  });
-}
+    const compiledArtifactsBootstrapPath = resolvePackageSourceFilePath(
+      "test/setup/compiled-artifacts-bootstrap.mjs",
+    );
+    installEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME);
 
-async function discoverWorkflowEntries(): Promise<WorkflowBundleDiscoveredEntries> {
-  const inputFiles = [
-    ...(await collectWorkflowInputFiles(resolvePackageSourceDirectoryPath("src/execution"))),
-    ...(await collectWorkflowInputFiles(
-      resolvePackageSourceDirectoryPath("src/runtime/connections/events"),
-    )),
-    ...(await collectWorkflowInputFiles(resolvePackageSourceDirectoryPath("src/internal/testing"))),
-    ...(await collectWorkflowInputFiles(
-      resolvePackageSourceDirectoryPath("src/runtime/subagents"),
-    )),
-    ...(await collectWorkflowInputFiles(resolvePackageSourceDirectoryPath("src/subagents"))),
-    ...(await collectWorkflowInputFiles(resolvePackageSourceDirectoryPath("src/tools/provided"))),
-    resolvePackageSourceFilePath("test/setup/compiled-artifacts-bootstrap.mjs"),
-  ];
-  const discovered: WorkflowBundleDiscoveredEntries = {
-    discoveredSerdeFiles: [],
-    discoveredSteps: [],
-    discoveredWorkflows: [],
-  };
+    const builder = new WorkflowBundleBuilder({
+      agentName: WORKFLOW_TEST_AGENT_NAME,
+      appRoot: packageRoot,
+      compiledArtifactsBootstrapPath,
+      includeTestFixtures: true,
+      outDir,
+      rootDir: packageRoot,
+    });
 
-  for (const filePath of inputFiles) {
-    const source = await readFile(filePath, "utf8");
-    const patterns = await findWorkflowPatterns(filePath, source);
+    await builder.build();
+  })());
 
-    if (patterns.hasUseStep) {
-      discovered.discoveredSteps.push(filePath);
-    }
-
-    if (patterns.hasUseWorkflow) {
-      discovered.discoveredWorkflows.push(filePath);
-    }
-
-    if (patterns.hasSerde) {
-      discovered.discoveredSerdeFiles.push(filePath);
-    }
+  try {
+    await promise;
+  } catch (error) {
+    if (store[SETUP_PROMISE] === promise) delete store[SETUP_PROMISE];
+    throw error;
   }
 
-  return discovered;
+  return () => {
+    if (store[SETUP_PROMISE] === promise) delete store[SETUP_PROMISE];
+  };
 }

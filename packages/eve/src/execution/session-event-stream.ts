@@ -1,6 +1,7 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { sessionLineStore } from "#execution/hosts.js";
+import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import { createV26HistoryReader, type V26HistoryReader } from "#execution/v26-history.js";
 import { isV26Line } from "#protocol/v26-lines.js";
@@ -81,16 +82,35 @@ export function readSessionEventHistory(
 export function readSessionRecordHistory(
   sessionId: string,
   startIndex?: number,
+  knownTailIndex?: Promise<number> | number,
 ): ReadableStream<unknown> {
+  const requested = startIndex ?? 0;
+  const eager = requested >= 0 ? readSessionRecords(sessionId, requested) : undefined;
   let reader: ReadableStreamDefaultReader<unknown> | undefined;
   let position = 0;
   let tailIndex = -1;
+  let started = false;
+  let cancelled = false;
   return new ReadableStream<unknown>({
     async start() {
-      tailIndex = await readSessionStreamTailIndex(sessionId);
-      const requested = startIndex ?? 0;
+      try {
+        tailIndex = await (knownTailIndex ?? readSessionStreamTailIndex(sessionId));
+        started = true;
+      } catch (error) {
+        started = true;
+        void eager?.cancel().catch(() => {});
+        throw error;
+      }
+      if (cancelled) {
+        void eager?.cancel().catch(() => {});
+        return;
+      }
       position = requested < 0 ? Math.max(0, tailIndex + 1 + requested) : requested;
-      if (position <= tailIndex) reader = readSessionRecords(sessionId, position).getReader();
+      if (position <= tailIndex) {
+        reader = (eager ?? readSessionRecords(sessionId, position)).getReader();
+      } else {
+        void eager?.cancel().catch(() => {});
+      }
     },
     async pull(controller) {
       if (reader === undefined || position > tailIndex) {
@@ -107,7 +127,12 @@ export function readSessionRecordHistory(
       position += 1;
     },
     async cancel() {
-      await reader?.cancel().catch(() => {});
+      cancelled = true;
+      if (reader !== undefined) {
+        await reader.cancel().catch(() => {});
+      } else if (!started) {
+        await eager?.cancel().catch(() => {});
+      }
     },
   });
 }
@@ -116,8 +141,22 @@ export async function readSessionStreamTailIndex(sessionId: string): Promise<num
   return await sessionLineStore(sessionId).tail(sessionId);
 }
 
+export async function readSessionStreamTailInfo(sessionId: string): Promise<SessionStreamTailInfo> {
+  const store = sessionLineStore(sessionId);
+  if (store.tailInfo !== undefined) return await store.tailInfo(sessionId);
+  const [tailIndex, streamVersion] = await Promise.all([
+    store.tail(sessionId),
+    store.streamVersion?.(sessionId),
+  ]);
+  return { streamVersion, tailIndex };
+}
+
 export async function assertSessionHistoryReadable(sessionId: string): Promise<void> {
   await sessionLineStore(sessionId).assertReadable(sessionId);
+}
+
+export async function readSessionStreamVersion(sessionId: string): Promise<string | undefined> {
+  return await sessionLineStore(sessionId).streamVersion?.(sessionId);
 }
 
 export async function* streamSessionLines(
@@ -132,6 +171,7 @@ export async function* streamSessionLines(
   let startIndex = requestedStartIndex;
   if (!follow || requestedStartIndex < 0) {
     tailIndex = await readSessionStreamTailIndex(sessionId);
+    if (signal?.aborted) return;
     if (requestedStartIndex < 0) startIndex = Math.max(0, tailIndex + 1 + requestedStartIndex);
   }
   if (!follow && tailIndex !== undefined && startIndex > tailIndex) return;

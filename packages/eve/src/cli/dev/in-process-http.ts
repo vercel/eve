@@ -1,0 +1,504 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo, Socket } from "node:net";
+import { pathToFileURL } from "node:url";
+
+import {
+  H3,
+  getRouterParams,
+  handleCors,
+  toNodeHandler,
+  type CorsOptions,
+  type H3Event,
+} from "nitro/h3";
+
+import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import type { WebSocketRouteHooks } from "#channel/routes.js";
+import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
+import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
+import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
+import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
+import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
+import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
+import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
+import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
+import {
+  dispatchChannelRequest,
+  dispatchChannelWebSocketRequest,
+} from "#internal/nitro/routes/channel-dispatch.js";
+import { handleConnectionEventRequest } from "#internal/nitro/routes/connection-events.js";
+import { handleDevScheduleDispatchRequest } from "#internal/nitro/routes/dev-schedule-dispatch.js";
+import { handleDevSessionCreateRequest } from "#internal/nitro/routes/dev-session-create.js";
+import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import { localDev, routeAuth } from "#public/channels/auth.js";
+import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+
+export interface InProcessHttpServerOptions {
+  readonly agent: SessionAgent;
+  readonly appRoot?: string;
+  readonly attachRequestListener?: boolean;
+  readonly getAgent?: () => SessionAgent;
+  readonly host?: string;
+  readonly onReload?: () => Promise<string>;
+  readonly onSuspend?: () => void;
+  readonly onResume?: () => Promise<void>;
+  readonly port?: number;
+  readonly readRevision?: () => Promise<string>;
+  readonly runtime?: InProcessRuntime;
+  readonly server?: Server;
+  readonly serverId?: string;
+}
+
+export interface InProcessHttpServerHandle {
+  readonly port: number;
+  readonly runtime: InProcessRuntime;
+  readonly url: string;
+  handleRequest(req: IncomingMessage, res: ServerResponse): void;
+  handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void;
+  close(): Promise<void>;
+}
+
+interface CrosswsNodeAdapter {
+  handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void | Promise<void>;
+  closeAll?(code?: number, data?: string): void;
+}
+
+interface MountedRouterState {
+  readonly agent: SessionAgent;
+  readonly httpHandler: (req: IncomingMessage, res: ServerResponse) => unknown;
+  readonly resolveWebSocket: (request: Request) => Promise<WebSocketRouteHooks>;
+}
+
+const localDevAuth = localDev();
+
+function toH3CorsOptions(cors: NormalizedChannelCorsOptions): CorsOptions {
+  return {
+    ...(cors.origin !== undefined && {
+      origin: typeof cors.origin === "string" ? cors.origin : [...cors.origin],
+    }),
+    ...(cors.allowHeaders !== undefined && {
+      allowHeaders:
+        typeof cors.allowHeaders === "string" ? cors.allowHeaders : [...cors.allowHeaders],
+    }),
+    ...(cors.exposeHeaders !== undefined && {
+      exposeHeaders:
+        typeof cors.exposeHeaders === "string" ? cors.exposeHeaders : [...cors.exposeHeaders],
+    }),
+    ...(cors.methods !== undefined && {
+      methods: typeof cors.methods === "string" ? cors.methods : [...cors.methods],
+    }),
+    ...(cors.credentials !== undefined && { credentials: cors.credentials }),
+    ...(cors.maxAge !== undefined && { maxAge: cors.maxAge }),
+    ...(cors.preflight !== undefined && { preflight: { ...cors.preflight } }),
+  };
+}
+
+async function ensureLocalDevRequest(
+  request: Request,
+  errorMessage: string,
+): Promise<Response | undefined> {
+  const result = await routeAuth(request, localDevAuth);
+  if (result instanceof Response) {
+    return Response.json({ error: errorMessage, ok: false }, { status: 403 });
+  }
+  return undefined;
+}
+
+async function createCrosswsNodeAdapter(
+  resolveHooks: (request: Request) => Promise<WebSocketRouteHooks>,
+): Promise<CrosswsNodeAdapter> {
+  const localRequire = createRequire(import.meta.url);
+  const nitroRequire = createRequire(localRequire.resolve("nitro"));
+  const { default: nodeAdapter } = (await import(
+    pathToFileURL(nitroRequire.resolve("crossws/adapters/node")).href
+  )) as {
+    default: (options: {
+      resolve: (info: {
+        readonly req?: Request;
+        readonly url: string;
+        readonly headers?: Headers | Record<string, string | string[] | undefined>;
+      }) => Promise<WebSocketRouteHooks>;
+    }) => CrosswsNodeAdapter;
+  };
+  return nodeAdapter({
+    async resolve(info) {
+      if (info.req instanceof Request) return await resolveHooks(info.req);
+      let headers: Headers;
+      if (info.headers instanceof Headers) {
+        headers = new Headers(info.headers);
+      } else {
+        headers = new Headers();
+        for (const [name, value] of Object.entries(info.headers ?? {})) {
+          if (Array.isArray(value)) {
+            for (const item of value) headers.append(name, item);
+          } else if (value !== undefined) {
+            headers.set(name, value);
+          }
+        }
+      }
+      return await resolveHooks(new Request(info.url, { headers }));
+    },
+  });
+}
+
+export async function startInProcessHttpServer(
+  options: InProcessHttpServerOptions,
+): Promise<InProcessHttpServerHandle> {
+  const { agent, host = "127.0.0.1", port = 0 } = options;
+  const getAgent = options.getAgent ?? (() => agent);
+  const previousDevSecret = process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
+  if (!previousDevSecret) {
+    process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = randomUUID();
+  }
+
+  const ownsRuntime = options.runtime === undefined;
+  let release: (() => void) | undefined;
+  let runtime: InProcessRuntime | undefined = options.runtime;
+  let unregisterRuntime: (() => void) | undefined;
+  let unregisterSubscriptions: (() => void) | undefined;
+  let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
+  let server: Server | undefined;
+  let wsAdapterPromise: Promise<CrosswsNodeAdapter> | undefined;
+  let wsAdapter: CrosswsNodeAdapter | undefined;
+
+  const cleanup = async (closeServer: boolean): Promise<void> => {
+    if (previousDevSecret === undefined) {
+      delete process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
+    } else {
+      process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = previousDevSecret;
+    }
+    wsAdapter?.closeAll?.();
+    unregisterSubscriptions?.();
+    subscriptions?.close();
+    unregisterRuntime?.();
+    if (closeServer && server !== undefined) {
+      await new Promise<void>((resolveClose) => {
+        server!.closeAllConnections?.();
+        server!.close(() => resolveClose());
+      });
+    }
+    if (ownsRuntime) {
+      await runtime?.dispose().catch(() => {});
+    }
+    release?.();
+  };
+
+  try {
+    server = options.server ?? createServer();
+    if (options.server === undefined) {
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server!.once("error", rejectListen);
+        server!.listen(port, host, () => {
+          server!.off("error", rejectListen);
+          resolveListen();
+        });
+      });
+    }
+
+    const address = server.address() as AddressInfo;
+    const urlHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+    const url = `http://${urlHost}:${address.port}`;
+
+    const liveAgent = new Proxy(agent, {
+      get(_target, prop, receiver) {
+        const current = getAgent();
+        const value = Reflect.get(current, prop, receiver);
+        return typeof value === "function" ? value.bind(current) : value;
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        return Reflect.getOwnPropertyDescriptor(getAgent(), prop);
+      },
+      has(_target, prop) {
+        return Reflect.has(getAgent(), prop);
+      },
+      ownKeys() {
+        return Reflect.ownKeys(getAgent());
+      },
+    });
+    release = agent.reference.kind === "runtime" ? holdSessionAgent(agent) : () => {};
+    if (runtime === undefined) {
+      runtime = createInProcessRuntime(
+        { agent: liveAgent },
+        { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
+      );
+      unregisterRuntime = registerInProcessRuntime(runtime);
+      subscriptions = createInProcessSubscriptionOwners();
+      unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+    }
+
+    const resolveAppRoot = (): string => {
+      const compiled = getAgent().compiled;
+      return (
+        options.appRoot ??
+        (compiled?.compiledArtifactsSource.kind === "disk" ||
+        compiled?.compiledArtifactsSource.kind === "memory"
+          ? (compiled.compiledArtifactsSource.sandboxAppRoot ??
+            compiled.compiledArtifactsSource.appRoot)
+          : process.cwd())
+      );
+    };
+
+    const resolveArtifactsConfig = (): DevelopmentNitroArtifactsConfig => ({
+      appRoot: resolveAppRoot(),
+      inProcess: {
+        getAgent,
+        runtime: runtime!,
+      },
+      kind: "development",
+    });
+
+    let mountedState: MountedRouterState | undefined;
+    let buildingState: Promise<MountedRouterState> | undefined;
+
+    const buildRouterState = async (currentAgent: SessionAgent): Promise<MountedRouterState> => {
+      const compiled = currentAgent.compiled;
+      if (compiled === undefined) {
+        throw new Error("In-process HTTP server requires a compiled agent bundle.");
+      }
+      const manifest =
+        compiled.compiledArtifactsSource.kind === "memory"
+          ? compiled.compiledArtifactsSource.manifest
+          : await loadCompiledManifest({
+              compiledArtifactsSource: compiled.compiledArtifactsSource,
+            });
+      const artifactsConfig = resolveArtifactsConfig();
+      const routeTable = createHostRouteTable({
+        manifest,
+        mode: "development",
+        scheduleRegistrations: [],
+        vercel: false,
+      });
+
+      const httpApp = new H3();
+      const wsApp = new H3();
+      const resolvedWsHooks = new WeakMap<Request, WebSocketRouteHooks>();
+
+      httpApp.use(async (event) => {
+        const devSecret = process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
+        if (options.appRoot !== undefined && devSecret !== undefined) {
+          const credentialResponse = await handleDevelopmentModelCredentialRequest(event.req, {
+            appRoot: options.appRoot,
+            secret: devSecret,
+          });
+          if (credentialResponse !== undefined) return credentialResponse;
+        }
+        return undefined;
+      });
+
+      httpApp.all("/.well-known/workflow/v1/webhook/:token", async (event) => {
+        const { token } = getRouterParams(event, { decode: true });
+        if (typeof token === "string") {
+          const response = await dispatchInProcessWebhook(token, event.req);
+          if (response !== undefined) return response;
+        }
+        return Response.json({ error: "Not found.", ok: false }, { status: 404 });
+      });
+
+      httpApp.get(EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH, async () => {
+        const revision = (await options.readRevision?.()) ?? (await getAgent().revision());
+        return Response.json({
+          revision,
+          ...(options.serverId !== undefined && { serverId: options.serverId }),
+        });
+      });
+
+      httpApp.post(`${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/rebuild`, async (event) => {
+        const denied = await ensureLocalDevRequest(
+          event.req,
+          "Runtime artifact rebuild is only available to local development callers.",
+        );
+        if (denied !== undefined) return denied;
+        const revision =
+          options.onReload === undefined ? await getAgent().revision() : await options.onReload();
+        return Response.json({ ok: true, revision });
+      });
+
+      httpApp.post(`${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/suspend`, async (event) => {
+        const denied = await ensureLocalDevRequest(
+          event.req,
+          "Runtime artifact control is only available to local development callers.",
+        );
+        if (denied !== undefined) return denied;
+        options.onSuspend?.();
+        return Response.json({ ok: true, revision: await getAgent().revision() });
+      });
+
+      httpApp.post(`${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/resume`, async (event) => {
+        const denied = await ensureLocalDevRequest(
+          event.req,
+          "Runtime artifact control is only available to local development callers.",
+        );
+        if (denied !== undefined) return denied;
+        await options.onResume?.();
+        return Response.json({ ok: true, revision: await getAgent().revision() });
+      });
+
+      for (const route of routeTable.routes) {
+        if (route.kind === "channel") {
+          const routeKey = `${route.method.toUpperCase()} ${route.path}`;
+          if (route.method === "WEBSOCKET") {
+            wsApp.get(route.path, async (event) => {
+              resolvedWsHooks.set(
+                event.req,
+                await dispatchChannelWebSocketRequest(event, routeKey, artifactsConfig),
+              );
+              return new Response(null, { status: 204 });
+            });
+            continue;
+          }
+          const corsOptions = route.cors === undefined ? undefined : toH3CorsOptions(route.cors);
+          httpApp.on(route.method, route.path, async (event: H3Event) => {
+            if (corsOptions !== undefined) {
+              const corsResponse = handleCors(event, corsOptions);
+              if (corsResponse !== false) return corsResponse;
+            }
+            if (
+              route.allow !== undefined &&
+              event.req.method === "HEAD" &&
+              !route.allow.includes("HEAD")
+            ) {
+              return new Response(null, {
+                headers: { Allow: route.allow.join(", ") },
+                status: 405,
+              });
+            }
+            return await dispatchChannelRequest(event, routeKey, artifactsConfig);
+          });
+          continue;
+        }
+        if (route.kind === "channel-preflight") {
+          const corsOptions = toH3CorsOptions(route.cors);
+          httpApp.on("OPTIONS", route.path, (event) => {
+            const corsResponse = handleCors(event, corsOptions);
+            return corsResponse !== false ? corsResponse : new Response(null, { status: 204 });
+          });
+          continue;
+        }
+        if (route.kind === "connection-event") {
+          httpApp.post(route.path, async (event) => {
+            return await handleConnectionEventRequest(
+              { artifactsConfig, connectionName: route.connectionName },
+              event.req,
+            );
+          });
+          continue;
+        }
+        if (route.kind === "development-session") {
+          httpApp.post(route.path, async (event) => {
+            return await handleDevSessionCreateRequest(artifactsConfig, event.req);
+          });
+          continue;
+        }
+        if (route.kind === "development-schedule") {
+          httpApp.post(route.path, async (event) => {
+            const denied = await ensureLocalDevRequest(
+              event.req,
+              "Dev schedule dispatch is only available to local development callers.",
+            );
+            if (denied !== undefined) return denied;
+            return await handleDevScheduleDispatchRequest(artifactsConfig, event.req);
+          });
+        }
+      }
+
+      return {
+        agent: currentAgent,
+        httpHandler: toNodeHandler(httpApp),
+        async resolveWebSocket(request) {
+          await wsApp.fetch(request);
+          return (
+            resolvedWsHooks.get(request) ?? {
+              upgrade() {
+                throw Response.json(
+                  { error: "No matching websocket channel for this request.", ok: false },
+                  { status: 404 },
+                );
+              },
+            }
+          );
+        },
+      };
+    };
+
+    const getMountedState = async (): Promise<MountedRouterState> => {
+      const currentAgent = getAgent();
+      if (mountedState !== undefined && mountedState.agent === currentAgent) {
+        return mountedState;
+      }
+      if (buildingState !== undefined) {
+        const built = await buildingState;
+        if (built.agent === currentAgent) return built;
+      }
+      const next = buildRouterState(currentAgent);
+      buildingState = next;
+      try {
+        mountedState = await next;
+        return mountedState;
+      } finally {
+        if (buildingState === next) buildingState = undefined;
+      }
+    };
+
+    mountedState = await buildRouterState(getAgent());
+
+    const handleRequest = (req: IncomingMessage, res: ServerResponse) => {
+      stampDevelopmentClientAddress(
+        req.headers,
+        req.socket.remoteAddress,
+        process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
+      );
+      void getMountedState()
+        .then((state) => state.httpHandler(req, res))
+        .catch(() => {
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader("content-type", "application/json");
+          }
+          if (!res.writableEnded) {
+            res.end(JSON.stringify({ error: "Internal server error.", ok: false }));
+          }
+        });
+    };
+
+    const handleUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
+      stampDevelopmentClientAddress(
+        req.headers,
+        req.socket.remoteAddress,
+        process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
+      );
+      wsAdapterPromise ??= createCrosswsNodeAdapter(async (request) => {
+        const state = await getMountedState();
+        return await state.resolveWebSocket(request);
+      }).then((adapter) => {
+        wsAdapter = adapter;
+        return adapter;
+      });
+      void wsAdapterPromise
+        .then((adapter) => adapter.handleUpgrade(req, socket, head))
+        .catch(() => {
+          socket.destroy();
+        });
+    };
+
+    if (options.attachRequestListener !== false) {
+      server.on("request", handleRequest);
+      server.on("upgrade", handleUpgrade);
+    }
+
+    return {
+      handleRequest,
+      handleUpgrade,
+      port: address.port,
+      runtime,
+      url,
+      close: () => cleanup(true),
+    };
+  } catch (error) {
+    await cleanup(options.server === undefined);
+    throw error;
+  }
+}

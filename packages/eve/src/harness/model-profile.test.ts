@@ -2,6 +2,7 @@ import { createGateway, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
+import { openaiNativeCompaction } from "#harness/compaction/openai.js";
 import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 
@@ -14,15 +15,23 @@ const direct = {
   filesOutsideToolResults: false,
   gateway: false,
   googleSearchDropsTools: false,
+  nativeCompaction: undefined,
+  rejectsAssistantFinalPrompt: false,
 };
+
+const openai = openaiNativeCompaction;
 
 describe("resolveModelProfile", () => {
   it.each<[string, LanguageModel, ModelProfile, AgentPromptCacheDefinition?]>([
-    ["a bare Gateway id", "openai/gpt-5", { ...direct, gateway: true, provider: "openai" }],
+    [
+      "a bare Gateway id",
+      "openai/gpt-5",
+      { ...direct, gateway: true, nativeCompaction: openai, provider: "openai" },
+    ],
     [
       "a Gateway instance used by local auth",
       createGateway({ apiKey: "test-key" })("anthropic/claude-opus-5"),
-      { ...direct, gateway: true, provider: "anthropic" },
+      { ...direct, gateway: true, provider: "anthropic", rejectsAssistantFinalPrompt: true },
     ],
     [
       "a namespaced Gateway provider",
@@ -32,12 +41,22 @@ describe("resolveModelProfile", () => {
     [
       "direct Anthropic",
       model("anthropic.messages"),
-      { ...direct, anthropicCache: { ttl: "5m" }, provider: "anthropic" },
+      {
+        ...direct,
+        anthropicCache: { ttl: "5m" },
+        provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
+      },
     ],
     [
       "Vertex Anthropic",
       model("vertex.anthropic"),
-      { ...direct, anthropicCache: { ttl: "5m" }, provider: "vertex" },
+      {
+        ...direct,
+        anthropicCache: { ttl: "5m" },
+        provider: "vertex",
+        rejectsAssistantFinalPrompt: true,
+      },
     ],
     [
       "Bedrock Converse with an Anthropic model id",
@@ -46,6 +65,7 @@ describe("resolveModelProfile", () => {
         ...direct,
         anthropicCache: { ttl: "5m" },
         provider: "amazon-bedrock",
+        rejectsAssistantFinalPrompt: true,
       },
     ],
     [
@@ -53,11 +73,25 @@ describe("resolveModelProfile", () => {
       model("amazon-bedrock", "amazon.nova-pro-v1:0"),
       { ...direct, provider: "amazon-bedrock" },
     ],
-    ["OpenAI Responses", model("openai.responses"), { ...direct, provider: "openai" }],
+    [
+      "OpenAI Responses",
+      model("openai.responses"),
+      { ...direct, nativeCompaction: openai, provider: "openai" },
+    ],
     [
       "OpenAI Chat Completions",
       model("openai.chat"),
       { ...direct, filesOutsideToolResults: true, provider: "openai" },
+    ],
+    [
+      "OpenAI-compatible Chat Completions",
+      model("openai-compatible"),
+      { ...direct, filesOutsideToolResults: true, provider: "openai-compatible" },
+    ],
+    [
+      "a Gateway OpenAI model reached through a namespaced provider",
+      model("gateway.language-model", "openai/gpt-5"),
+      { ...direct, gateway: true, nativeCompaction: openai, provider: "openai" },
     ],
     ["the ChatGPT subscription", model("codex.responses"), { ...direct, provider: "codex" }],
     [
@@ -83,13 +117,19 @@ describe("resolveModelProfile", () => {
         ...direct,
         anthropicCache: { ttl: "5m" },
         provider: "amazon-bedrock",
+        rejectsAssistantFinalPrompt: true,
       },
       { anthropic: {} },
     ],
     [
       "direct Anthropic with a 1-hour cache",
       model("anthropic.messages"),
-      { ...direct, anthropicCache: { ttl: "1h" }, provider: "anthropic" },
+      {
+        ...direct,
+        anthropicCache: { ttl: "1h" },
+        provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
+      },
       { anthropic: { ttl: "1h" } },
     ],
     [
@@ -100,13 +140,14 @@ describe("resolveModelProfile", () => {
         anthropicCache: { ttl: "1h" },
         gateway: true,
         provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
       },
       { anthropic: { ttl: "1h" } },
     ],
     [
       "a Gateway Anthropic model with the default 5-minute cache, which stays on Gateway's automatic caching",
       "anthropic/claude-opus-5",
-      { ...direct, gateway: true, provider: "anthropic" },
+      { ...direct, gateway: true, provider: "anthropic", rejectsAssistantFinalPrompt: true },
       { anthropic: {} },
     ],
   ])("describes %s", (_, input, expected, promptCache) => {

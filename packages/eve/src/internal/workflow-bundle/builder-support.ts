@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
+import type { CompiledExtensionMount } from "#compiler/manifest.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
 import {
@@ -11,6 +12,14 @@ import {
   stringifyNitroDataImportSpecifier,
 } from "#internal/application/import-specifier.js";
 import { resolvePackageRoot, resolveWorkflowModulePath } from "#internal/application/package.js";
+import {
+  extensionModuleType,
+  parseExtensionMountId,
+  resolveExtensionMountForId,
+  tagExtensionMountId,
+  type WorkflowExtensionMount,
+} from "#internal/bundler/extension-mount-plugin.js";
+import { stripUnusedNodeEsmCompatBanner } from "#internal/node-esm-compat-banner.js";
 import {
   applyWorkflowTransform,
   getImportPath,
@@ -26,6 +35,8 @@ export interface AuthoredWorkflowModules {
 
 export interface WorkflowBundleBuilderOptions {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
+  readonly extensionMounts?: readonly CompiledExtensionMount[];
+  readonly extensionOverridePaths?: ReadonlyMap<string, string>;
   agentName: string;
   appRoot: string;
   compiledArtifactsBootstrapPath: string;
@@ -147,6 +158,11 @@ export async function collectWorkflowInputFiles(root: string): Promise<string[]>
 }
 
 export function createWorkflowImport(filePath: string, workingDir: string): string {
+  const parsed = parseExtensionMountId(filePath);
+  if (parsed.mountId !== undefined) {
+    return `import ${JSON.stringify(tagExtensionMountId(parsed.filePath, parsed.mountId))};`;
+  }
+
   const { importPath, isPackage } = getImportPath(filePath, workingDir);
 
   if (isPackage) {
@@ -200,7 +216,18 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
         );
       }
 
-      if (source !== "eve/workflow" && source !== "workflow") {
+      if (source === "eve/extension") {
+        return resolveFirstExistingPath([
+          join(workingDir, "src", "public", "extension", "index.ts"),
+          join(workingDir, "dist", "src", "public", "extension", "index.js"),
+        ]);
+      }
+
+      if (
+        source !== "eve/workflow" &&
+        source !== "eve/experimental/workflow" &&
+        source !== "workflow"
+      ) {
         return undefined;
       }
 
@@ -212,10 +239,7 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
   };
 }
 
-export function createEvePackageImportsPlugin(
-  workingDir: string,
-  options: { workflowCondition?: boolean } = {},
-): WorkflowRolldownPlugin {
+export function createEvePackageImportsPlugin(workingDir: string): WorkflowRolldownPlugin {
   const roots = [...new Set([workingDir, resolvePackageRoot()])];
   return {
     name: "eve-package-imports",
@@ -223,7 +247,7 @@ export function createEvePackageImportsPlugin(
       const compiledSubpath = source.match(/^#compiled\/(.+)$/)?.[1];
 
       if (compiledSubpath !== undefined) {
-        if (options.workflowCondition === true && compiledSubpath === "@workflow/core/index.js") {
+        if (compiledSubpath === "@workflow/core/index.js") {
           return resolveFirstExistingPath(
             roots.flatMap((root) => [
               join(root, "src", "internal", "workflow-bundle", "workflow-core-shim.ts"),
@@ -259,44 +283,70 @@ export function createEvePackageImportsPlugin(
 }
 
 export function createWorkflowTransformPlugin(input: {
+  extensionMounts?: readonly WorkflowExtensionMount[];
   manifest: WorkflowManifest;
-  mode?: "step" | "workflow";
   projectRoot: string;
   sideEffectFiles?: readonly string[];
   workingDir: string;
 }): WorkflowRolldownPlugin {
   const sideEffectFiles = new Set(
-    input.sideEffectFiles?.map((filePath) => filePath.replaceAll("\\", "/")) ?? [],
+    input.sideEffectFiles?.map((filePath) => normalizeWorkflowModuleKey(filePath)) ?? [],
   );
 
   return {
     name: "eve-workflow-transform",
     async load(id: string) {
-      if (!isJavaScriptLikePath(id)) {
+      if (id.startsWith("\0")) {
+        return undefined;
+      }
+      const { filePath, mountId } = parseExtensionMountId(id);
+      if (!isJavaScriptLikePath(filePath)) {
         return undefined;
       }
 
-      const code = await readFile(id, "utf8");
-      const relativeFilepath = createManifestRelativeFilepath(input.workingDir, id);
+      const code = await readFile(filePath, "utf8");
+      const relativeFilepath = createManifestRelativeFilepath(input.workingDir, filePath);
+      const extensionMount = resolveExtensionMountForId(id, input.extensionMounts);
       const transformed = await applyWorkflowTransform(
         relativeFilepath,
         code
           .replace(/require\(\s*(['"])server-only\1\s*\)/g, "void 0")
           .replace(/require\(\s*(['"])client-only\1\s*\)/g, "void 0"),
-        input.mode ?? "workflow",
-        id,
+        "workflow",
+        filePath,
         input.projectRoot,
+        undefined,
+        extensionMount,
       );
 
       mergeWorkflowManifest(input.manifest, transformed.workflowManifest);
 
-      return {
-        code: transformed.code,
+      const transformedCode = await stripUnusedNodeEsmCompatBanner(filePath, transformed.code);
+
+      const result: {
+        code: string;
+        map: null;
+        moduleSideEffects?: true;
+        moduleType?: ReturnType<typeof extensionModuleType>;
+      } = {
+        code: transformedCode,
         map: null,
-        moduleSideEffects: sideEffectFiles.has(id.replaceAll("\\", "/")) || undefined,
       };
+      if (sideEffectFiles.has(normalizeWorkflowModuleKey(id))) {
+        result.moduleSideEffects = true;
+      }
+      if (mountId !== undefined) {
+        result.moduleType = extensionModuleType(filePath);
+      }
+      return result;
     },
   };
+}
+
+function normalizeWorkflowModuleKey(id: string): string {
+  const { filePath, mountId } = parseExtensionMountId(id);
+  const normalized = filePath.replaceAll("\\", "/");
+  return mountId === undefined ? normalized : tagExtensionMountId(normalized, mountId);
 }
 
 export function createWorkflowNodeBuiltinGuardPlugin(): WorkflowRolldownPlugin {

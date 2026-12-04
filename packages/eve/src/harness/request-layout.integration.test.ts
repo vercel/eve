@@ -1,13 +1,19 @@
+// @linux-only: model request assembly; compiled from memory
+import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
+import {
+  textStreamResult,
+  toolCallStreamResult,
+  usage,
+} from "#internal/testing/approval-resume.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { readStoredTurnState } from "#internal/testing/session-test-helpers.js";
 import { defineAgent } from "#public/definitions/agent.js";
@@ -27,19 +33,26 @@ type Respond = (
   n: number,
 ) => ReturnType<typeof textStreamResult>;
 
-function recordingModel(respond: Respond) {
-  const calls: { readonly prompt: unknown; readonly tools: readonly string[] }[] = [];
+function recordingModel(respond: Respond, provider = "eve-test") {
+  const calls: {
+    readonly prompt: LanguageModelV4CallOptions["prompt"];
+    readonly providerOptions?: unknown;
+    readonly tools: readonly string[];
+  }[] = [];
   const model = markMockModel(
     new MockLanguageModelV4({
       doStream: async (options) => {
         calls.push({
           prompt: options.prompt,
+          ...(options.providerOptions === undefined
+            ? {}
+            : { providerOptions: options.providerOptions }),
           tools: (options.tools ?? []).map((tool) => tool.name),
         });
         return respond(options, calls.length);
       },
       modelId: "layout",
-      provider: "eve-test",
+      provider,
     }),
   );
   return { calls, model };
@@ -254,6 +267,182 @@ describe("what eve sends the model", () => {
         await (await alice.send("Is it out?", { auth: null })).result();
         await golden("memory.requests", calls);
         await golden("memory.state", await storedState(first.sessionId));
+      }),
+    );
+  });
+
+  it("keeps the prompt prefix when memory changes and prunes only after successful compaction", async () => {
+    const { calls, model } = recordingModel((options) =>
+      textStreamResult(
+        JSON.stringify(options.prompt).includes("CHECKPOINT") ? "Project summary." : "Noted.",
+      ),
+    );
+    let failCompaction = true;
+    const test = await createTestRuntime({
+      agent: { definition: dynamicModel(model), name: "layout-memory-append" },
+      modules: [
+        mod(
+          "memory/project.ts",
+          defineMemory({
+            scope: "team",
+            supersede: "append",
+            provider: defineMemoryProvider({
+              capture: {
+                "compaction.requested": async () => {
+                  if (failCompaction) throw new Error("Could not capture project history.");
+                },
+              },
+              recall: {
+                "turn.started": async ({ turn }) => {
+                  if (turn.sequence > 2) return null;
+                  return {
+                    messages:
+                      turn.sequence === 0
+                        ? [
+                            { id: "owner", content: "Project owner: Alice." },
+                            { content: "Project archived on Friday." },
+                          ]
+                        : [{ id: "owner", content: "Project owner: Bob." }],
+                  };
+                },
+              },
+            }),
+          }),
+        ),
+      ],
+    });
+    await test.run(() =>
+      onWorkflow(async (runtime) => {
+        const agent = address(runtime, "layout-memory-append");
+        const send = async (text: string) => (await agent.send(text, { auth: null })).result();
+        const first = await send("Who owns the project?");
+        const original = calls.at(-1)!.prompt;
+        await send("Who is responsible now?");
+        const updated = calls.at(-1)!.prompt;
+        expect(updated.slice(0, original.length)).toEqual(original);
+        const memory = (prompt: typeof updated) =>
+          JSON.stringify(prompt.filter(({ role }) => role === "user"));
+        const updates = Array.from(
+          memory(updated).matchAll(
+            /Memory record (\S+)\. Use only the latest version of this record\..*?Project owner: (Alice|Bob)\./g,
+          ),
+        );
+        expect(updates.map((match) => match[2])).toEqual(["Alice", "Bob"]);
+        expect(updates[1]?.[1]).toBe(updates[0]?.[1]);
+
+        const compact = (deliveryId: string) =>
+          runtime.dispatchSession({
+            command: { deliveryId, kind: "compact" },
+            sessionId: first.sessionId,
+          });
+        await compact("layout-memory-append-failed");
+        await send("Can you confirm the owner?");
+        const afterFailure = memory(calls.at(-1)!.prompt);
+        expect(afterFailure).toContain("Project owner: Alice.");
+        expect(afterFailure.match(/Project owner: Bob\./g)).toHaveLength(1);
+
+        failCompaction = false;
+        await compact("layout-memory-append-completed");
+        await send("Review the project details.");
+        const afterCompaction = memory(calls.at(-1)!.prompt);
+        expect(afterCompaction).not.toContain("Project owner: Alice.");
+        expect(afterCompaction.match(/Project owner: Bob\./g)).toHaveLength(1);
+        expect(afterCompaction).toContain("Project archived on Friday.");
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("sends OpenAI's compaction request as the turn's own request and replays the item after it, without the earlier user message", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const { calls, model } = recordingModel((options) => {
+      const openai = (options.providerOptions as { openai?: { compactionTrigger?: boolean } })
+        ?.openai;
+      if (openai?.compactionTrigger === true) {
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              {
+                kind: "openai.compaction",
+                providerMetadata: {
+                  openai: {
+                    encryptedContent: "ENCRYPTED-STATE",
+                    itemId: "cmp_1",
+                    type: "compaction",
+                  },
+                },
+                type: "custom",
+              },
+              {
+                finishReason: { raw: undefined, unified: "stop" },
+                type: "finish",
+                usage,
+              },
+            ],
+          }),
+        } as ReturnType<typeof textStreamResult>;
+      }
+      return textStreamResult(
+        JSON.stringify(options.prompt).includes("Is it out?") ? "Yes." : "QA passed.",
+      );
+    }, "openai.responses");
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({
+            model,
+            modelContextWindowTokens: 200_000,
+          })),
+        } as never),
+        name: "layout-native-compaction",
+      },
+      modules: [
+        mod(
+          "instructions/agent.ts",
+          defineInstructions({ content: "You are Ada, a release assistant." }),
+        ),
+        mod(
+          "memory/team.ts",
+          defineMemory({
+            namespace: "layout-native-compaction",
+            provider: defineMemoryProvider({
+              recall: {
+                "turn.started": async () => ({
+                  messages: [{ content: "Alice prefers short answers.", id: "pref" }],
+                }),
+              },
+            }),
+            scope: () => "team",
+          }),
+        ),
+      ],
+    });
+    await test.run(() =>
+      onWorkflow(async (runtime) => {
+        const alice = address(runtime, "layout-native-compaction");
+        const first = await (await alice.send("Did QA pass?", { auth: null })).result();
+        await runtime.dispatchSession({
+          command: { deliveryId: "layout-native-compact", kind: "compact" },
+          sessionId: first.sessionId,
+        });
+        await (await alice.send("Is it out?", { auth: null })).result();
+        const keys = new Set(
+          calls.map(
+            (call) =>
+              (call.providerOptions as { openai: { promptCacheKey: string } }).openai
+                .promptCacheKey,
+          ),
+        );
+        expect(keys.size).toBe(1);
+        await golden(
+          "native-compaction.requests",
+          JSON.parse(JSON.stringify(calls).replaceAll([...keys][0]!, "<promptCacheKey>")),
+        );
+        await golden("native-compaction.state", await storedState(first.sessionId));
       }),
     );
   });

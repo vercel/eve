@@ -1,19 +1,22 @@
 import { posix, relative, win32 } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import {
-  resolvePackageCompiledFilePath,
   resolvePackageRoot,
   resolveWorkflowModulePath,
   WORKFLOW_MODULE_SPECIFIERS,
 } from "#internal/application/package.js";
 import { createAuthoredPlugins } from "#internal/bundler/authored-plugins.js";
-import { createExtensionMountPlugin } from "#internal/bundler/extension-mount-plugin.js";
+import {
+  createExtensionMountPlugin,
+  parseExtensionMountId,
+  resolveExtensionMountForId,
+  tagExtensionMountId,
+} from "#internal/bundler/extension-mount-plugin.js";
 import { createExtensionScopePlugin } from "#internal/bundler/extension-scope-plugin.js";
 import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
 import type { CompiledExtensionMount } from "#compiler/manifest.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
-import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
@@ -23,7 +26,6 @@ import { applyWorkflowTransform } from "#internal/workflow-bundle/workflow-build
 
 export interface HostPluginsInput {
   readonly appRoot: string;
-  readonly loadVendoredDependenciesNatively?: boolean;
   readonly authoredPackageRoot: string;
   readonly externals: ExternalsPolicy;
   readonly extensionMounts: readonly CompiledExtensionMount[];
@@ -38,10 +40,9 @@ export interface HostPluginsInput {
 export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
   const { stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
   const plugins: (NitroBuildPlugin | null)[] = [
-    input.loadVendoredDependenciesNatively === true
-      ? createDevelopmentCompiledExternalsPlugin()
-      : null,
-    stepTargets.length === 0 ? null : createStepTransformPlugin(input.appRoot, stepTargets),
+    stepTargets.length === 0
+      ? null
+      : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
     createSideEffectModulesPlugin(input.appRoot, [
       ...stepTargets,
       stepsPath,
@@ -53,7 +54,9 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     input.instrumentationEntryPlugin ?? null,
     createPseudoPackagePlugin(),
     createHostedGraphPlugin({ appRoot: input.appRoot, externals: input.externals }),
-    createExtensionMountPlugin(input.extensionMounts, input.extensionOverridePaths),
+    createExtensionMountPlugin(input.extensionMounts, input.extensionOverridePaths, {
+      bindHandles: true,
+    }),
     createExtensionScopePlugin(
       input.extensionMounts.map((mount) => ({
         mountId: mount.mountId,
@@ -71,41 +74,12 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     .map((plugin) => ({ ...plugin, enforce: "pre" as const }));
 }
 
-function createDevelopmentCompiledExternalsPlugin(): NitroBuildPlugin {
-  const packageRoot = resolvePackageRoot();
-  return {
-    name: "eve:development-compiled-externals",
-    resolveId: {
-      filter: { id: /^#compiled\// },
-      handler(source, importer) {
-        const path = importer?.replace(/\?.*$/su, "");
-        if (
-          path === undefined ||
-          !isPathInsideOrEqual(path, packageRoot) ||
-          relative(packageRoot, path).split(/[\\/]/u).includes("node_modules")
-        ) {
-          return null;
-        }
-        return {
-          external: true,
-          id: pathToFileURL(resolvePackageCompiledFilePath(`src/${source.slice(1)}`)).href,
-        };
-      },
-    },
-  };
-}
-
 function normalizePath(path: string): string {
   return path.replaceAll("\\", "/");
 }
 
 function stripPathQueryAndHash(path: string): string {
-  const queryIndex = path.indexOf("?");
-  const hashIndex = path.indexOf("#");
-  const cutoff =
-    queryIndex === -1 ? hashIndex : hashIndex === -1 ? queryIndex : Math.min(queryIndex, hashIndex);
-
-  return cutoff === -1 ? path : path.slice(0, cutoff);
+  return path.split(/[?#]/u, 1)[0] ?? path;
 }
 
 export interface ModulePathMatcher {
@@ -156,7 +130,10 @@ export function createModulePathMatcher(
     windows ? "i" : undefined,
   );
   return {
-    idFilter: pathsRegex([...new Set([...paths, ...targets])], platform),
+    idFilter: pathsRegex(
+      [...new Set([...paths.map((target) => stripPathQueryAndHash(target)), ...targets])],
+      platform,
+    ),
     match,
     specifierFilter: [
       pathSpecifier,
@@ -223,21 +200,56 @@ function createPackageRelativeTransformFilename(path: string): string | undefine
   return undefined;
 }
 
-function createSideEffectModulesPlugin(rootDir: string, paths: readonly string[]) {
+function createSideEffectModulesPlugin(
+  rootDir: string,
+  paths: readonly string[],
+): NitroBuildPlugin {
   const { match, specifierFilter } = createModulePathMatcher(rootDir, paths);
+  const windows = process.platform === "win32";
+  const toKey = (resolved: string, mountId: string | undefined) =>
+    `${windows ? resolved.toLowerCase() : resolved}\0${mountId ?? ""}`;
+  const targetKeys = new Set(
+    paths.flatMap((path) => {
+      const resolved = match(path);
+      return resolved === null ? [] : [toKey(resolved, parseExtensionMountId(path).mountId)];
+    }),
+  );
   return {
     name: "eve:side-effect-modules",
     resolveId: {
       filter: { id: specifierFilter },
-      handler(source: string, importer: string | undefined) {
+      async handler(source: string, importer: string | undefined) {
+        const sourceMountId = parseExtensionMountId(source).mountId;
+        if (
+          sourceMountId === undefined &&
+          importer !== undefined &&
+          parseExtensionMountId(importer).mountId !== undefined
+        ) {
+          return null;
+        }
         const id = match(source, importer);
-        return id === null ? null : { id, moduleSideEffects: "no-treeshake" as const };
+        if (id === null || !targetKeys.has(toKey(id, sourceMountId))) return null;
+        const targetId = sourceMountId === undefined ? id : tagExtensionMountId(id, sourceMountId);
+        if (sourceMountId !== undefined) {
+          const delegated = await this.resolve(targetId, importer, { skipSelf: true });
+          if (delegated !== null) {
+            return { ...delegated, moduleSideEffects: "no-treeshake" as const };
+          }
+        }
+        return {
+          id: targetId,
+          moduleSideEffects: "no-treeshake" as const,
+        };
       },
     },
   };
 }
 
-function createStepTransformPlugin(rootDir: string, stepTargets: readonly string[]) {
+function createStepTransformPlugin(
+  rootDir: string,
+  stepTargets: readonly string[],
+  extensionMounts: readonly CompiledExtensionMount[],
+) {
   const { idFilter, match } = createModulePathMatcher(rootDir, stepTargets);
   return {
     name: "eve:workflow-step-transform",
@@ -246,14 +258,17 @@ function createStepTransformPlugin(rootDir: string, stepTargets: readonly string
       async handler(code: string, id: string) {
         const resolvedId = match(id);
         if (resolvedId === null) return null;
+        const extensionMount = resolveExtensionMountForId(id, extensionMounts);
         const result = await applyWorkflowTransform(
           createRelativeTransformFilename(rootDir, resolvedId),
           code,
           "step",
           resolvedId,
           rootDir,
+          undefined,
+          extensionMount,
         );
-        return { code: result.code, map: null };
+        return result.code === code ? null : { code: result.code, map: null };
       },
     },
   };

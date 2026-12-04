@@ -69,8 +69,9 @@ describe("handleConnectionCallbackRequest", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/html");
     const body = await response.text();
-    expect(body).toContain("Authorization complete");
-    expect(body).toContain("You can close this tab and return to your app.");
+    expect(body).toContain("Sign-in response received");
+    expect(body).not.toContain("Authorization complete");
+    expect(body).toContain("Return to your app to check whether sign-in succeeded.");
     expect(body).toContain('aria-labelledby="authorization-title"');
     expect(body).toContain('class="icon" aria-hidden="true"');
 
@@ -138,6 +139,26 @@ describe("handleConnectionCallbackRequest", () => {
     const body = await response.text();
     expect(body).not.toContain("Authorization complete");
     expect(body).toContain("Authorization not completed");
+  });
+
+  it("acknowledges a JSON POST callback without claiming sign-in succeeded", async () => {
+    resumeHookMock.mockResolvedValueOnce(undefined);
+    const jsonBody = JSON.stringify({ status: "error", error: { code: "invalid_grant" } });
+    const response = await handleConnectionCallbackRequest(
+      new Request(
+        `https://app.example.com${createEveConnectionCallbackRoutePath("linear", "attempt-1", INBOX)}`,
+        {
+          body: jsonBody,
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        },
+      ),
+      buildRouteContext({ attemptId: "attempt-1", name: "linear", token: INBOX }),
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("Sign-in response received");
+    expect(html).not.toContain("Authorization complete");
   });
 
   it("returns 404 when the workflow runtime reports no hook for the supplied token", async () => {

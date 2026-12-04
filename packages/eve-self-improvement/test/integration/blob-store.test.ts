@@ -10,10 +10,12 @@ const DAY = 86400000,
   epoch = Date.UTC(2026, 10, 15, 12);
 class Objects implements BlobObjects {
   values = new Map<string, { text: string; etag: string }>();
+  reads = 0;
   version = 0;
   failBefore?: string;
   loseResponse?: string;
   async read(path: string) {
+    this.reads++;
     const value = this.values.get(path);
     return value ? { ...value } : null;
   }
@@ -179,7 +181,9 @@ test("Blob namespaces isolate evidence, history and leases; list prefixes remain
   ]);
   assert.deepEqual(await db.list("experiment:foo_%"), [{ id: 2, updatedAt: 3 }]);
   assert.deepEqual(await db.list("experiment:", 1), [{ id: 2, updatedAt: 3 }]);
+  const readsBefore = objects.reads;
   await db.observe(observation(1, { at: epoch }));
+  assert.equal(objects.reads, readsBefore, "New observation writes must not pre-read Blob");
   assert.deepEqual(await other.observations(0, epoch + 1), { values: [], complete: true });
   assert.deepEqual(await other.list("experiment:"), []);
   assert.ok(await db.acquire("one"));
@@ -353,4 +357,116 @@ test("unexpected weak Blob validators fail closed instead of bypassing fencing",
     }),
   };
   await assert.rejects(blobObjects(sdk).read("control"), /strong origin ETag/);
+});
+
+test("Blob purge skips reading healthy live observations and deletes expired ones from index paths", async () => {
+  const { db, objects, time } = fixture();
+  for (let i = 0; i < 2; i++) await db.observe(observation(i, { at: epoch }));
+  time(epoch + 5 * DAY);
+  for (let i = 2; i < 12; i++) await db.observe(observation(i, { at: epoch + 5 * DAY }));
+  time(epoch + 8 * DAY);
+
+  const readsBefore = objects.reads;
+  const removed = await db.purge();
+  assert.equal(removed, 2);
+  assert.equal(
+    objects.reads - readsBefore,
+    1,
+    "Purge should only read control.json when all observations are indexed",
+  );
+  const remaining = await db.observations(0, epoch + 9 * DAY);
+  assert.equal(remaining.complete, true);
+  assert.equal(remaining.values.length, 10);
+});
+
+test("Blob purge tolerates individual read and delete failures without aborting cleanup", async () => {
+  const { db, objects, time } = fixture();
+  await db.put("expired", { probe: true }, -1);
+  await db.observe(observation(1, { at: epoch }));
+  await db.observe(observation(2, { at: epoch }));
+  await db.observe(observation(3, { at: epoch }));
+  const obs1Path = `${db.prefix}observations/${digest(observation(1).id)}.json`;
+  const obs3Path = `${db.prefix}observations/${digest(observation(3).id)}.json`;
+  const obs3Marker = [...objects.values.keys()].find(
+    (path) => path.includes("/index/") && path.endsWith(`_${digest(observation(3).id)}.json`),
+  )!;
+  objects.values.delete(obs3Marker);
+  time(epoch + 8 * DAY);
+
+  const originalRead = objects.read.bind(objects);
+  const originalRemove = objects.remove.bind(objects);
+  let injectFailures = true;
+  objects.read = async (path: string) => {
+    if (injectFailures && path === obs3Path) throw new Error("Transient GET abort");
+    return originalRead(path);
+  };
+  objects.remove = async (path: string, etag: string) => {
+    if (injectFailures && path === obs1Path) throw new Error("Transient DELETE error");
+    return originalRemove(path, etag);
+  };
+
+  const firstRemoved = await db.purge();
+  assert.equal(firstRemoved, 2, "control record and non-failing expired observation still purge");
+  assert.equal(await db.hasRecord("expired"), false);
+  assert.equal(objects.values.has(obs1Path), true);
+  assert.equal(objects.values.has(obs3Path), true);
+
+  injectFailures = false;
+  const retryRemoved = await db.purge();
+  assert.equal(retryRemoved, 2, "next purge cleans up items skipped after transient failures");
+  assert.equal(
+    [...objects.values.keys()].filter((path) => path.includes("/observations/")).length,
+    0,
+  );
+});
+
+test("Blob purge with recordsOnly cleans control records without listing observations", async () => {
+  const { db, objects } = fixture();
+  await db.observe(observation(1, { at: epoch }));
+  await db.put("doctor:probe", { probe: true }, -1);
+
+  let lists = 0;
+  const originalList = objects.list.bind(objects);
+  objects.list = async (...args) => {
+    lists++;
+    return originalList(...args);
+  };
+
+  assert.equal(await db.purge({ recordsOnly: true }), 1);
+  assert.equal(lists, 0);
+  assert.equal(await db.hasRecord("doctor:probe"), false);
+  assert.equal((await db.observations(0, epoch + 1)).values.length, 1);
+});
+
+test("Blob observations retries transient GET failures and degrades cleanly on persistent failures", async () => {
+  const { db, objects } = fixture();
+  await db.observe(observation(1, { at: epoch }));
+  await db.observe(observation(2, { at: epoch }));
+  await db.observe(observation(3, { at: epoch }));
+  const obs2Path = `${db.prefix}observations/${digest(observation(2).id)}.json`;
+  const obs3Path = `${db.prefix}observations/${digest(observation(3).id)}.json`;
+
+  const originalRead = objects.read.bind(objects);
+  let transientFailures = 1;
+  objects.read = async (path: string) => {
+    if (path === obs2Path && transientFailures > 0) {
+      transientFailures--;
+      throw new Error("Transient GET abort");
+    }
+    return originalRead(path);
+  };
+
+  const recovered = await db.observations(0, epoch + 1);
+  assert.equal(recovered.complete, true);
+  assert.equal(recovered.values.length, 3);
+
+  objects.read = async (path: string) => {
+    if (path === obs2Path) throw new Error("Persistent GET failure");
+    return originalRead(path);
+  };
+  objects.values.set(obs3Path, { text: "{not-json", etag: String(++objects.version) });
+
+  const degraded = await db.observations(0, epoch + 1);
+  assert.equal(degraded.complete, false);
+  assert.deepEqual(degraded.values, [observation(1, { at: epoch })]);
 });

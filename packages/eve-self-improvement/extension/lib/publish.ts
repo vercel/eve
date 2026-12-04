@@ -1,6 +1,6 @@
-import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import { checkPath, digest, type Config } from "./config.js";
+import { authorizedPrincipal } from "./delegation.js";
 import { GitHub } from "./providers.js";
 import { repositoryPath, quote, type WorkingSandbox } from "./hosted.js";
 import { store } from "./store.js";
@@ -12,7 +12,7 @@ export async function authorizedActive(
 ): Promise<Active & { experiment: NonNullable<Active["experiment"]> }> {
   const active = await store(c).active();
   if (
-    !isScheduleAuth(ctx.session.auth.current) ||
+    !authorizedPrincipal(c, ctx.session.auth.current) ||
     !ctx.session.parent ||
     !active?.experiment ||
     active.lease.until <= Date.now() ||
@@ -34,7 +34,7 @@ export async function captureFiles(
   if (!paths.length || paths.length > c.policy.maxFiles || new Set(paths).size !== paths.length)
     throw new Error("Candidate file count is empty, duplicated or exceeds policy");
   paths.forEach((path) => checkPath(c, path));
-  const tree = await git.tree(expectedHead);
+  const tree = await git.tree(expectedHead, paths);
   const sandbox = await ctx.getSandbox();
   const additions: { path: string; contents: string }[] = [],
     deletions: { path: string }[] = [];

@@ -2,8 +2,12 @@ import type { OfferedCatalogTools } from "#context/keys.js";
 import { catalogReach, catalogTools } from "#execution/catalog/catalog-tools.js";
 import { catalogAnnouncements } from "#execution/catalog/listing.js";
 import { type Callable, callableOf } from "#execution/catalog/step-catalog.js";
-import { dynamicSkillAnnouncements } from "#execution/skills/instructions.js";
+import {
+  changedSkillAnnouncements,
+  dynamicSkillAnnouncements,
+} from "#execution/skills/instructions.js";
 import { type Definition, type DefinitionContext, once } from "./definition.js";
+import { modelSkillRootOf } from "./skills.js";
 
 export const catalog: Definition = {
   contribute: (ctx) => {
@@ -27,9 +31,15 @@ export const catalog: Definition = {
             const added = [
               ...catalogTools(callable, offered, {
                 catalog: catalogAnnouncements(callable),
-                skills: dynamicSkillAnnouncements(
-                  [...callable.skills.values()].filter(({ source }) => source !== undefined),
-                ),
+                skills: {
+                  ...dynamicSkillAnnouncements(
+                    [...callable.skills.values()].filter(({ source }) => source !== undefined),
+                    { skillRoot: modelSkillRootOf(ctx.container) },
+                  ),
+                  ...(ctx.call?.skillCatalog === undefined
+                    ? {}
+                    : changedSkillAnnouncements(ctx.call.skillCatalog, ctx.call.record)),
+                },
               }),
             ].filter(([name]) => !table.entries.has(name));
             return { ...table, entries: new Map([...table.entries, ...added]) };
@@ -59,6 +69,7 @@ function union(
     connections: reach.connections || before?.connections === true,
     searchableSkills: reach.searchableSkills || before?.searchableSkills === true,
     skills: reach.skills || before?.skills === true,
+    subscriptions: reach.subscriptions || before?.subscriptions === true,
     tools: reach.tools || before?.tools === true,
   };
 }

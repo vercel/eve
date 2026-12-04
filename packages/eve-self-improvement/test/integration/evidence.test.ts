@@ -227,7 +227,7 @@ test("missing/repeated continuations, fake source confidence and provider errors
   assert.equal(sourceCursor({ otel: 10001, workflow: 0 }), undefined);
   assert.equal(sourceCursor({ otel: 0, workflow: 0, otelCursor: "unbound" }), undefined);
 });
-test("only the exact real app schedule authorizes a root cycle", () => {
+test("the configured app schedule and authenticated owner private sessions authorize a root cycle", () => {
   const ctx: any = {
     toolName: "self-improvement__cycle",
     session: {
@@ -236,7 +236,7 @@ test("only the exact real app schedule authorizes a root cycle", () => {
       schedule: { definition: "self-improvement__daily" },
     },
   };
-  assert.equal(authorizeCycle(ctx), "self-improvement__");
+  assert.deepEqual(authorizeCycle(ctx), { prefix: "self-improvement__", trigger: "schedule" });
   assert.throws(() =>
     authorizeCycle({
       ...ctx,
@@ -291,4 +291,86 @@ test("HMAC pseudonyms are stable per key without raw identifiers/arguments", () 
   assert.equal(pseudonym(c, "user@example.com"), pseudonym(c, "user@example.com"));
   assert.notEqual(pseudonym(c, "user@example.com"), pseudonym(other, "user@example.com"));
   assert.ok(!fingerprint(c, { password: "fixture-private" }).includes("fixture-private"));
+});
+
+test("Agent Runs pagination reads past 25 pages by default for high-traffic windows", async () => {
+  let calls = 0;
+  const fetcher = requestFixture(() => {
+    calls++;
+    return Response.json({
+      runs: [{ id: `run-${calls}`, status: "completed", createdAt: 150 }],
+      meta: { dataConfidence: "real" },
+      pageInfo:
+        calls < 30
+          ? {
+              hasMore: true,
+              nextOffsets: { otel: calls * 100, workflow: 0 },
+            }
+          : { hasMore: false },
+    });
+  });
+  const result = await readAgentRuns(config(), { from: 100, to: 200 }, fetcher);
+  assert.equal(calls, 30);
+  assert.equal(result.complete, true);
+  assert.equal(result.runs.length, 30);
+});
+
+test("partial observation windows still rank concrete failures and corrections without latency or redundancy", () => {
+  const partial = evidence(
+    [0, 1, 2, 3, 4].map((i) =>
+      observation(i, {
+        session: "one",
+        turn: "one",
+        durationMs: 30000,
+        fingerprint: "same",
+        outcome: i < 2 ? "failed" : "completed",
+      }),
+    ),
+  );
+  partial.observationsComplete = false;
+  const ranked = rankFindings(partial);
+  assert.deepEqual(
+    ranked.map((f) => f.metric),
+    ["failure"],
+  );
+});
+
+test("explicit failure feedback counts alongside corrections in rankFindings", () => {
+  const samples = [
+    observation(1, { session: "s1", turn: "t1", principal: "p1", target: "search" }),
+    observation(2, { session: "s2", turn: "t2", principal: "p2", target: "search" }),
+    observation(3, { session: "s3", turn: "t3", principal: "p1", target: "search" }),
+    observation(4, {
+      session: "s1",
+      turn: "t1",
+      principal: "p1",
+      kind: "feedback",
+      target: "search",
+      feedback: "failure",
+      confidence: 0.9,
+    }),
+    observation(5, {
+      session: "s2",
+      turn: "t2",
+      principal: "p2",
+      kind: "feedback",
+      target: "search",
+      feedback: "failure",
+      confidence: 0.9,
+    }),
+    observation(6, {
+      session: "s3",
+      turn: "t3",
+      principal: "p1",
+      kind: "feedback",
+      target: "search",
+      feedback: "correction",
+      confidence: 0.9,
+    }),
+  ];
+  const ranked = rankFindings(evidence(samples));
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].metric, "correction");
+  assert.equal(ranked[0].count, 3);
+  assert.equal(ranked[0].principals, 2);
 });

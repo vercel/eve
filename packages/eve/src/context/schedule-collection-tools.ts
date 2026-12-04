@@ -16,7 +16,7 @@ import {
   isApprovalRecheck,
   scopeApprovalEvaluation,
 } from "#approval/evaluation.js";
-import { bindScheduleCollection, schedules } from "#public/experimental/schedules/client.js";
+import { bindScheduleCollection, schedules } from "#public/schedules/client.js";
 import type {
   DefinedDynamicSchedules,
   DynamicSchedulesDefinition,
@@ -26,10 +26,12 @@ import type { PreparedScheduleWrite } from "#runtime/schedules/collection-client
 import { turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import { scheduleDisplayName } from "#runtime/schedules/record.js";
 import { MAX_SCHEDULE_DELAY_MINUTES } from "#runtime/schedules/validation.js";
+import { isObject } from "#shared/guards.js";
 import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
+import { rebaseLocalJsonSchemaRefs, serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",
@@ -145,20 +147,28 @@ function scheduleTools(
   const prefix = `${slug}__`;
   const keyFor = (operation: "create" | "update", callId: string) =>
     `${prefix}${operation}:${callId}`;
-  const createSchema = z
+  const payload: StandardSchemaV1 = first.definition.inputSchema;
+  const nativePayload = payload instanceof z.ZodType ? payload : undefined;
+  const createFields = z
     .object({
       ...scopeShape,
       name: nameSchema,
       expression: expressionSchema,
-      payload: first.definition.inputSchema,
+      payload: nativePayload ?? z.unknown(),
     })
     .strict();
-  const updateSchema = createSchema
+  const updateFields = createFields
     .partial({ expression: true, payload: true })
     .extend({ name: nameInput.shape.name })
     .refine((input) => input.expression !== undefined || input.payload !== undefined, {
       message: "Schedule update requires an expression or replacement payload.",
     });
+  const createSchema = nativePayload
+    ? createFields
+    : withPayloadSchema(createFields, payload, true);
+  const updateSchema = nativePayload
+    ? updateFields
+    : withPayloadSchema(updateFields, payload, false);
   const namedSchema = z.object({ ...scopeShape, name: nameInput.shape.name }).strict();
   const memberPolicy = <T>(
     context: ApprovalContext,
@@ -211,7 +221,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("create", callId),
     async (input) => {
-      const parsed = await createSchema.parseAsync(input);
+      const parsed = await createFields.parseAsync(input);
       return (await bind(memberOf(parsed))).prepareCreate(withoutScope(parsed));
     },
     (prepared) => prepared.envelope.payload,
@@ -222,7 +232,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("update", callId),
     async (input) => {
-      const parsed = await updateSchema.parseAsync(input);
+      const parsed = await updateFields.parseAsync(input);
       const { name, expression, payload } = parsed;
       const bound = await bind(memberOf(parsed));
       return expression === undefined
@@ -347,6 +357,43 @@ function scheduleTools(
       }),
       operationApproval("delete", always()),
     ),
+  };
+}
+
+function withPayloadSchema(
+  fields: z.ZodType<{ payload?: unknown }>,
+  payload: StandardSchemaV1,
+  required: boolean,
+): ToolSchema {
+  const emit = () => {
+    const schema = serializeInputSchema(fields);
+    const properties = isObject(schema.properties) ? schema.properties : {};
+    const payloadSchema = rebaseLocalJsonSchemaRefs(
+      serializeInputSchema(payload),
+      "#/properties/payload",
+    );
+    return { ...schema, properties: { ...properties, payload: payloadSchema } };
+  };
+  return {
+    "~standard": {
+      version: 1,
+      vendor: "eve",
+      validate: async (input) => {
+        const result = await fields["~standard"].validate(input);
+        if (result.issues !== undefined || (!required && result.value.payload === undefined))
+          return result;
+        const checked = await payload["~standard"].validate(result.value.payload);
+        if (checked.issues === undefined)
+          return { value: { ...result.value, payload: checked.value } };
+        return {
+          issues: checked.issues.map((issue) => ({
+            ...issue,
+            path: ["payload", ...(issue.path ?? [])],
+          })),
+        };
+      },
+      jsonSchema: { input: emit, output: emit },
+    },
   };
 }
 

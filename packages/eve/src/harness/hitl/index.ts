@@ -25,6 +25,7 @@ import {
   openLimit,
   requestLimit,
   requireSignIn,
+  responsePolicyRequestIds,
 } from "./approvals.js";
 import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
@@ -38,7 +39,14 @@ export {
   type HumanInputIntake,
 } from "./intake.js";
 export { openDeferredApprovals, queueInput } from "./approvals.js";
-export { compactInput, turnInputOnly, withoutTurnInput } from "./delivery.js";
+export {
+  compactInput,
+  isEmptyInput,
+  turnInputOnly,
+  typedResponseId,
+  withoutSettledInput,
+  withoutTurnInput,
+} from "./delivery.js";
 export type { PendingResponder } from "./responders.js";
 
 export async function askStepApprovals(
@@ -49,6 +57,7 @@ export async function askStepApprovals(
     readonly requests: readonly ApprovalAsk[];
     readonly tasks: readonly RuntimeWorkflowTaskRequest[];
     readonly endsTurn?: true;
+    readonly program?: { readonly callId: string };
     readonly tools: HarnessToolLookup;
   },
 ): Promise<void> {
@@ -56,6 +65,7 @@ export async function askStepApprovals(
     endsTurn: input.endsTurn,
     event: input.event,
     messages: input.messages,
+    program: input.program,
     requests: input.requests,
     requester: currentRequester(step),
     responseAuthRequiredRequestIds: responsePolicyRequestIds(input.tools, input.requests),
@@ -76,6 +86,7 @@ export async function stopForSignIn(
       calls: signIn.calls,
       challenges: signIn.challenges,
       callsBack: stepCallsBack(step),
+      requester: currentRequester(step),
     }),
     step.session.history,
   );
@@ -116,22 +127,9 @@ export function humanInputContext(step: Step): { readonly approvalMemory: Approv
   return { approvalMemory: approvalMemory(step.view()) };
 }
 
-function responsePolicyRequestIds(
-  tools: HarnessToolLookup,
-  requests: readonly ApprovalAsk[],
-): readonly string[] {
-  return requests
-    .filter((ask) => {
-      const approval = tools.get(ask.call.toolName)?.approval;
-      return (
-        approval !== undefined && typeof approval !== "function" && approval.response !== undefined
-      );
-    })
-    .map((ask) => ask.interactionId);
-}
-
 function currentRequester(step: Step): SessionAuthContext | null {
-  return step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  const auth = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  return auth?.principalType === "anonymous" ? null : auth;
 }
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(

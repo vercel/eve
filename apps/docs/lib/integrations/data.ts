@@ -8,7 +8,7 @@ import {
   instrumentationEntries,
   memoryEntries,
 } from "@eve/catalog";
-import { compareByName } from "./gallery";
+import { compareForGallery } from "./gallery";
 import type { LogoKey } from "./logos";
 
 /**
@@ -1330,6 +1330,82 @@ For an agent added with \`withEve\`, the schedule name includes the agent's name
 
 **Existing labelled mail is not imported on first setup.** The first successful \`watch()\` initializes the cursor at registration time. Send a new message from another account and apply the handoff label after initialization. Later watch renewals preserve the existing cursor. See the [Gmail adapter setup guide](https://chat-sdk.dev/adapters/official/gmail#setup) for Google Cloud, Pub/Sub, OAuth scopes, and watch-renewal requirements.`,
   },
+  "chat-sdk-inkbox": {
+    logo: "inkbox",
+    docsHref: "/docs/channels/chat-sdk",
+    badge: "Provider official",
+    keywords: [
+      "chat sdk",
+      "inkbox",
+      "email",
+      "sms",
+      "mms",
+      "imessage",
+      "slack",
+      "voice",
+      "a2a",
+      "multichannel",
+    ],
+    install: `Add this Chat SDK channel from eve's registry. This writes \`agent/channels/inkbox.ts\` and installs Chat SDK and its adapter dependencies:
+
+\`\`\`bash
+eve add channel/chat-sdk-inkbox
+\`\`\``,
+    quickStart: `Create \`agent/channels/inkbox.ts\`:
+
+\`\`\`ts
+// agent/channels/inkbox.ts
+import { createInkboxAdapter } from "@inkbox/chat-sdk-adapter";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import type { Message, Thread } from "chat";
+import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
+
+export const inkbox = createInkboxAdapter({
+  apiKey: process.env.INKBOX_API_KEY!,
+  agentHandle: process.env.INKBOX_AGENT_HANDLE!,
+  signingSecret: process.env.INKBOX_SIGNING_SECRET!,
+  // Ignore Slack bot messages to avoid reply loops, and ignore A2A by default
+  // because A2A replies require explicit task-bound inkbox.send() handlers.
+  onMessage: (message) =>
+    message.route.channel !== "a2a" &&
+    !(message.route.channel === "slack" && message.isBot === true),
+});
+
+export const { bot, channel, send } = chatSdkChannel({
+  userName: "My Agent",
+  adapters: { inkbox },
+  state: createMemoryState(),
+  // Hand every message to eve, even mid-reply, so eve can steer the running turn.
+  concurrency: "concurrent",
+  // Email and phone messages can't be edited after they're sent, so send each reply whole.
+  streaming: false,
+});
+
+async function handleMessage(thread: Thread, message: Message) {
+  await thread.subscribe();
+  // Unresolved call observations have no messaging destination; record them without replying.
+  if (inkbox.decodeThreadId(thread.id).channel === "voice") {
+    await thread.setState({ lastCall: { id: message.id, text: message.text } });
+    return;
+  }
+  await send(messageContentOf(message), { thread });
+}
+
+bot.onNewMention(handleMessage);
+bot.onSubscribedMessage(handleMessage);
+
+export default channel;
+\`\`\`
+
+See the [Inkbox Chat SDK adapter README](https://github.com/inkbox-ai/inkbox/tree/main/adapters/chat-sdk) and [Inkbox eve example](https://github.com/inkbox-ai/inkbox/tree/main/examples/eve-agent) for supported events, voice-note transcription recovery, and A2A task handling.`,
+    configure: `Create an identity-scoped API key in the [Inkbox Console](https://inkbox.ai/console) matching \`INKBOX_AGENT_HANDLE\`, create an identity webhook subscription pointing to \`POST /eve/v1/inkbox\`, and set \`INKBOX_API_KEY\`, \`INKBOX_AGENT_HANDLE\`, and \`INKBOX_SIGNING_SECRET\`. Organization-wide API keys are rejected by the adapter. Incoming webhooks are verified against \`INKBOX_SIGNING_SECRET\` using HMAC-SHA256 signatures (\`x-inkbox-signature\`, \`x-inkbox-timestamp\` within a 5-minute window, and \`x-inkbox-request-id\`).
+
+**Conversation state:** The starter uses \`@chat-adapter/state-memory\` for local development. In production or multi-worker deployments, replace it with \`@chat-adapter/state-redis\` and \`REDIS_URL\` so Chat SDK subscriptions, voice-note transcription state, and persistent email retry keys survive restarts; eve owns durable agent execution and session history.
+
+**Voice follow-up:** Completed-call transcripts (\`call.ended\`) route into the caller's existing direct SMS or iMessage conversation on the call's originating channel so replies go out as text — this channel does not stream audio during a call. Calls without an unambiguous existing conversation remain \`voice\` observations stored in \`lastCall\` without triggering a reply.
+
+**A2A:** A2A threads are scoped to \`contextId\` and require explicit task-bound replies via \`inkbox.send(thread.id, text, { a2aTaskId, a2aIntent })\` because \`thread.post()\` carries no task ID. The starter ignores \`a2a\` in \`onMessage\` so generic replies do not fail; see Inkbox's [eve example](https://github.com/inkbox-ai/inkbox/tree/main/examples/eve-agent) for custom \`events\` handlers that bind tasks per turn. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+  },
 };
 const baseExtensionPresentations: Record<string, ExtensionPresentation> = {
   blitzreels: {
@@ -1438,15 +1514,13 @@ The extension supports creating and inspecting assets, exact-range clips, subtit
       "screenshots",
       "web automation",
     ],
-    install: `\`@browserbasehq/eve@0.2.3\` does not load on eve 1.x. It requires a rebuilt package release.
-
-Registry command:
+    install: `Install the Browserbase extension:
 
 \`\`\`bash
 eve add extension/browserbase
 \`\`\`
 
-The extension requires Node.js 24 or later. Set \`BROWSERBASE_API_KEY\` for browser sessions and configure any model credentials required by the selected Stagehand model.`,
+The extension requires Node.js 24 or later and eve 1.x. Set \`BROWSERBASE_API_KEY\` for browser sessions and configure any model credentials required by the selected Stagehand model.`,
     quickStart: `Add your Browserbase API key to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1553,15 +1627,13 @@ The default mount can execute JavaScript in the browser VM and reuse authenticat
       "bandit",
       "a/b testing",
     ],
-    install: `\`@jetty/eve@0.3.1\` does not load on eve 1.x. It requires a rebuilt package release.
-
-Registry command:
+    install: `Install the Jetty extension:
 
 \`\`\`bash
 eve add extension/jetty
 \`\`\`
 
-The extension requires Node.js 24 or later. Jetty can record completed turns, grade them, compare experiment arms, and report native \`eve eval\` results.`,
+The extension requires Node.js 24 or later and eve 1.x. Jetty can record completed turns, grade them, compare experiment arms, and report native \`eve eval\` results.`,
     quickStart: `Add your Jetty credentials and collection to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1966,7 +2038,7 @@ An Arcana key is scoped to a workspace. Keep the key in a sensitive environment 
 eve add memory/supermemory
 \`\`\`
 
-This installs \`@supermemory/eve@0.2.0-rc.1\`, a prerelease for eve 1.x, and writes a memory slot. Requires Node.js 24 or later and eve 1.x.`,
+This installs \`@supermemory/eve\` and writes a memory slot. Requires Node.js 24 or later and eve 1.x.`,
     quickStart: `Create a Supermemory API key and add it to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -2014,7 +2086,7 @@ Keep \`SUPERMEMORY_API_KEY\` in the environment rather than prompts or source co
 eve add memory/memanto
 \`\`\`
 
-This installs \`@moorcheh-ai/memanto\` and writes a memory slot. The provider requires Node.js 24 or later and eve 0.60.0 or later.`,
+This installs \`@moorcheh-ai/memanto\` and writes a memory slot. The provider requires Node.js 24 or later and eve 1.0.0 or later.`,
     quickStart: `Set a Moorcheh API key in the agent environment. Deployments also need the URL of a Memanto server that you run:
 
 \`\`\`bash title=".env.local"
@@ -2030,23 +2102,18 @@ import { memantoMemory } from "@moorcheh-ai/memanto/eve";
 import { defineMemory } from "eve/memory";
 import { byPrincipal } from "eve/memory/scope";
 
-const provider = memantoMemory({
-  apiKey: process.env.MOORCHEH_API_KEY,
-  baseUrl: process.env.MEMANTO_BASE_URL,
-  capture: false,
-});
-
 export default defineMemory({
   description: "Recall and manage durable context for the current user.",
-  provider: {
-    ...provider,
-    recall: { "turn.started": provider.recall["turn.started"] },
-  },
+  provider: memantoMemory({
+    apiKey: process.env.MOORCHEH_API_KEY,
+    baseUrl: process.env.MEMANTO_BASE_URL,
+    capture: false,
+  }),
   scope: byPrincipal,
 });
 \`\`\`
 
-The filename creates the \`memanto\` slot. Set \`provider.recall\` to include only \`turn.started\`, as eve 1.x requires. Before every turn, the provider recalls relevant context. It also gives the model \`memanto__remember\` and \`memanto__recall\` tools for deliberate saves and searches.`,
+The filename creates the \`memanto\` slot. Before every turn, the provider recalls relevant context. It also gives the model \`memanto__remember\` and \`memanto__recall\` tools for deliberate saves and searches.`,
     configure: `\`byPrincipal\` keeps memory disabled for anonymous and runtime principals, and shares the local-development scope while you run \`eve dev\`. For a multi-tenant agent, replace it with a scope resolver that derives both tenant and caller identity from verified session context. See [Multi-tenant memory](/docs/patterns/multi-tenant-memory).
 
 All eve scopes share one Memanto agent. The provider tags each memory with a digest of eve's opaque scope key and filters recalls by that tag. Its tools are bound to the current scope, so the model cannot read or write another scope's memories.
@@ -2262,7 +2329,7 @@ The extension adds \`desktop__launch\`, \`desktop__snapshot\`, and other tools. 
 eve add extension/board
 \`\`\``,
     quickStart: `The command creates \`agent/extensions/board.ts\`. Deploy to Vercel so the agent can reach the board using the deployment's OIDC token. The agent watches nothing until you ask it to. Tell it which channel to watch and what to do when a message matches.`,
-    configure: `Limit which channels and actions the agent can use with \`can\`. Set \`configurers\` to restrict who can manage watches. See the [Board guide](/docs/channels/board) for access, task queues, and local development.`,
+    configure: `Limit which channels and actions the agent can use with \`can\`. Set \`authorize\` to control who can manage watches. See the [Board guide](/docs/channels/board) for access, task queues, and local development.`,
   },
   code: {
     logo: "eve",
@@ -2843,6 +2910,110 @@ Keep the API key in a server-side environment variable. eve sends it directly to
     keywords: ["mcp", "models", "datasets", "spaces", "gradio", "ai", "oauth", "connect"],
     authModes: ["user"],
   },
+  inkbox: {
+    logo: "inkbox",
+    docsHref: "https://inkbox.ai/docs/integrations/vercel-eve",
+    keywords: [
+      "mcp",
+      "email",
+      "phone",
+      "sms",
+      "imessage",
+      "whatsapp",
+      "slack",
+      "voice",
+      "calls",
+      "contacts",
+      "notes",
+      "a2a",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "inkbox/inkbox", service: "inkbox", name: "inkbox" } },
+    quickStart: `Create \`agent/connections/inkbox.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/inkbox.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const NO_APPROVAL_TOOLS = new Set([
+  // Read-only
+  "inkbox_identity_get",
+  "inkbox_channel_status_get",
+  "inkbox_hosted_agent_config_get",
+  "inkbox_emails_list",
+  "inkbox_email_get",
+  "inkbox_email_attachment_get",
+  "inkbox_conversations_list",
+  "inkbox_conversation_get",
+  "inkbox_calls_list",
+  "inkbox_call_get",
+  "inkbox_call_settings_get",
+  "inkbox_contacts_list",
+  "inkbox_contact_get",
+  "inkbox_contact_memories_list",
+  "inkbox_contact_correspondence_list",
+  "inkbox_contact_rules_list",
+  "inkbox_phone_contact_rule_preflight",
+  "inkbox_notes_list",
+  "inkbox_note_get",
+  "inkbox_sms_onboarding_get",
+  "inkbox_sms_consent_get",
+  "inkbox_imessage_onboarding_get",
+  "inkbox_whatsapp_onboarding_get",
+  "inkbox_slack_connections_list",
+  "inkbox_slack_channels_list",
+  "inkbox_slack_conversation_members_list",
+  "inkbox_slack_messages_search",
+  "inkbox_slack_message_get",
+  "inkbox_slack_users_list",
+  "inkbox_slack_user_get",
+  "inkbox_slack_file_get",
+  "inkbox_a2a_agents_list",
+  "inkbox_a2a_tasks_list",
+  "inkbox_a2a_task_get",
+  // The agent's own bookkeeping
+  "inkbox_conversation_mark_read",
+  "inkbox_email_flags_update",
+  "inkbox_thread_folder_update",
+  "inkbox_media_stage",
+  "inkbox_email_attachment_upload",
+  "inkbox_note_create",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://inkbox.ai/mcp/vercel",
+  description:
+    "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
+  auth: connect("inkbox"),
+
+  // For a single identity with an Inkbox API key, replace the auth line above with:
+  // headers: () => ({ "X-API-Key": process.env.INKBOX_API_KEY! }),
+
+  approval: ({ toolName }) =>
+    NO_APPROVAL_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Read-only tools and internal bookkeeping run without an approval prompt. Outbound sends, calls, reactions, deletes, identity or contact changes, and any tool added to the server later require user approval by default.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create inkbox --name inkbox --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user authorizes an Inkbox organization and identity in their browser with scope \`inkbox.full_service\`. Each authorization is an independent connection, so connecting a second identity does not disconnect the first, and revoking one connection's refresh token leaves sibling connections intact. Revoking account or organization access affects all connections.
+
+For a single-identity agent without Vercel Connect, replace \`auth: connect("inkbox")\` with \`headers: () => ({ "X-API-Key": process.env.INKBOX_API_KEY! })\` using an identity-scoped Inkbox API key.
+
+**Security and limits:** Inbound email, SMS, iMessage, WhatsApp, and Slack content comes from third parties and should be treated as untrusted. Outbound sends and calls use real addresses and phone numbers under the identity's contact rules, filters, and rate limits, and messaging and calls are metered on your Inkbox plan (US SMS follows 10DLC rules). Connecting does not create schedules or event subscriptions. See the [Inkbox MCP reference](https://inkbox.ai/docs/mcp-server) and [Connections docs](/docs/connections).`,
+  },
   "local-falcon": {
     logo: "local-falcon",
     docsHref: "/docs/connections/mcp",
@@ -3090,6 +3261,27 @@ The MCP method signs each user in to their own Tavily account. Tool calls use th
     keywords: ["mcp", "tasks", "projects", "todo", "oauth", "connect"],
     authModes: ["user"],
   },
+  upstash: {
+    logo: "upstash",
+    docsHref: "https://upstash.com/docs/agent-resources/mcp",
+    keywords: [
+      "mcp",
+      "redis",
+      "qstash",
+      "workflow",
+      "vector",
+      "search",
+      "serverless",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "upstash-redis/upstash", service: "upstash-redis", name: "upstash" },
+    },
+    configureNote:
+      "Upstash's MCP server can delete databases and run arbitrary Redis commands. Choose a read-only grant during OAuth consent unless the agent needs write access. To limit which product tools the agent sees, append a feature group such as `?features=redis` to the MCP URL; this does not make the connection read-only.",
+  },
   webflow: {
     logo: "webflow",
     docsHref: "/docs/connections/mcp",
@@ -3170,7 +3362,6 @@ eve add instrumentation/posthog
 
 \`\`\`ts
 // agent/instrumentation/posthog.ts
-import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { PostHogTraceExporter } from "@posthog/ai/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
@@ -3178,14 +3369,10 @@ export default otelIntegration({
   exportPolicy: {
     span: () => ({ redact: true, inputs: true, outputs: true }),
   },
-  spanProcessors: [
-    new SimpleSpanProcessor(
-      new PostHogTraceExporter({
-        projectToken: process.env.POSTHOG_PROJECT_TOKEN!,
-        host: process.env.POSTHOG_HOST,
-      }),
-    ),
-  ],
+  traceExporter: new PostHogTraceExporter({
+    projectToken: process.env.POSTHOG_PROJECT_TOKEN!,
+    host: process.env.POSTHOG_HOST,
+  }),
   runtimeContext(input) {
     const distinctId =
       input.session.auth.initiator?.principalId ??
@@ -3543,27 +3730,27 @@ function buildInstrumentation(entry: IntegrationEntry): Integration {
 const channels: Integration[] = channelEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildChannel)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const connections: Integration[] = connectionEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildConnection)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const extensions: Integration[] = extensionEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildExtension)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const memory: Integration[] = memoryEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildMemory)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const instrumentation: Integration[] = instrumentationEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildInstrumentation)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 /** Display label for each connection protocol. */
 export const protocolLabel: Record<ConnectionProtocol, string> = {

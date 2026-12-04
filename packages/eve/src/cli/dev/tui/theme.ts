@@ -92,7 +92,7 @@ const UNICODE_GLYPHS: ThemeGlyphs = {
   selectedPointer: "›",
   option: " ",
   prompt: "❯",
-  elbow: "⎿",
+  elbow: "└",
   hrule: "▔",
   dash: "─",
   caret: "▏",
@@ -100,7 +100,7 @@ const UNICODE_GLYPHS: ThemeGlyphs = {
   ellipsis: "…",
   arrowUp: "↑",
   arrowDown: "↓",
-  fast: "↯",
+  fast: "\u{26a1}\u{fe0e}",
   enter: "↵",
   validating: "▪",
 };

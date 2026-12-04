@@ -25,7 +25,7 @@ export default defineSandbox(() => environment.open());
 - Put the file at `agent/sandbox/sandbox.ts` when the agent also has [workspace seeds](#managed-workspace-and-skills) or a Docker `Dockerfile` in `agent/sandbox/`. When the `agent/sandbox/` folder exists, put the definition there. A root `agent/sandbox.ts` beside that folder is a build error.
 - `environment.open()` starts the sandbox for the current session.
 - The selector runs until it succeeds once. After that, later workflow steps and process restarts resume the same sandbox without running the selector again.
-- Commands start and relative paths resolve from the workspace root, `/workspace` on every built-in provider.
+- Commands start and relative paths resolve from the workspace root: `/workspace` on Vercel, Docker, and just-bash, or the configured host directory on [Host Sandbox](/docs/sandbox/host).
 
 ## Use the sandbox
 
@@ -64,6 +64,18 @@ await sandbox.setNetworkPolicy("deny-all");
 
 The environment you pass must match the one configured for the current sandbox.
 
+### Read and export files
+
+All three file readers on `SandboxSession` resolve relative paths from the workspace root and return `null` when the path does not exist:
+
+| Method                                                                 | Returns                              | Use when                                                                                                                                                                             |
+| ---------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sandbox.readFile({ path, signal })`                                   | `ReadableStream<Uint8Array> \| null` | Piping bytes to external storage or another stream without decoding text (only Vercel streams from the provider; Docker, Host, and just-bash read the whole file into memory first). |
+| `sandbox.readBinaryFile({ path, signal })`                             | `Uint8Array \| null`                 | Inspecting or uploading a complete binary file in memory.                                                                                                                            |
+| `sandbox.readTextFile({ path, encoding, startLine, endLine, signal })` | `string \| null`                     | Reading UTF-8 (or `encoding`) text, optionally bounded to a 1-based inclusive line range.                                                                                            |
+
+To expose a generated file to a browser or downstream client, read it in an authored tool, upload the stream or bytes to authorized storage (such as Blob storage or S3), and return a JSON-safe URL and metadata instead of raw file bytes. Use [`toModelOutput`](/docs/tools#shape-what-the-model-sees-with-tomodeloutput) if the client needs metadata or URLs that the model does not need in its prompt.
+
 ## Providers
 
 | Provider                             | Use it for                                                                                  |
@@ -71,6 +83,7 @@ The environment you pass must match the one configured for the current sandbox.
 | [Default](/docs/sandbox/default)     | Vercel Sandbox on Vercel, Docker when reachable, and just-bash in development.              |
 | [Vercel](/docs/sandbox/vercel)       | Persistent Vercel Sandboxes, prepared snapshots, domain network policies, and Drive mounts. |
 | [Docker](/docs/sandbox/docker)       | Local containers from the default image, an existing OCI image, or a Dockerfile.            |
+| [Host](/docs/sandbox/host)           | Direct host filesystem and shell access without container or VM isolation.                  |
 | [just-bash](/docs/sandbox/just-bash) | A pure-JavaScript shell and virtual filesystem without native process isolation.            |
 
 `DefaultSandbox` accepts only `autoInstall` and `prepare` for just-bash. Use the [experimental options](/docs/sandbox/just-bash#experimental-options) of `JustBashSandbox.environment()` from `eve/sandbox/just-bash` for custom commands or filesystems.

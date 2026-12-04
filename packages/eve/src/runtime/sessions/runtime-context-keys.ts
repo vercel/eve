@@ -2,15 +2,21 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import type { ContextReader } from "#context/key.js";
 import { ContextKey } from "#context/key.js";
-import { BUNDLE_CONTEXT_KEY_NAME, CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import {
-  type DurableCompiledArtifactsSource,
-  resolveDurableCompiledArtifactsSource,
-} from "#runtime/durable-compiled-artifacts-source.js";
+  BUNDLE_CONTEXT_KEY_NAME,
+  CHANNEL_CONTEXT_KEY_NAME,
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+} from "#context/key-names.js";
+import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
-import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
+import {
+  type BundleReference,
+  resolveHeldSessionAgent,
+  type SessionAgent,
+  type SessionAgentReference,
+} from "#runtime/sessions/session-agent.js";
 
 interface SerializedAdapter {
   readonly kind: string;
@@ -19,9 +25,9 @@ interface SerializedAdapter {
 
 export type CompiledBundle = CompiledRuntimeAgentBundle;
 
-interface SerializedAgentReference {
+interface SerializedBundleReference {
   readonly nodeId?: string;
-  readonly source: DurableCompiledArtifactsSource;
+  readonly source: RuntimeCompiledArtifactsSource;
 }
 
 export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAME, {
@@ -44,12 +50,7 @@ export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAM
   },
 });
 
-export const SessionAgentKey = new ContextKey<SessionAgent>(BUNDLE_CONTEXT_KEY_NAME, {
-  codec: {
-    serialize: (agent): SerializedAgentReference => writeAgentReference(agent.reference),
-    deserialize: async (data) => await resolveSessionAgent(readAgentReference(data)),
-  },
-});
+export const SessionAgentKey = new ContextKey<SessionAgent>(SESSION_AGENT_CONTEXT_KEY_NAME);
 
 export function compiledBundleOf(ctx: Pick<ContextReader, "get">): CompiledBundle | undefined {
   return ctx.get(SessionAgentKey)?.compiled;
@@ -66,17 +67,39 @@ export function requireCompiledBundle(ctx: Pick<ContextReader, "get">): Compiled
 }
 
 export async function resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent> {
-  return await loadCompiledSessionAgent({
-    compiledArtifactsSource: resolveDurableCompiledArtifactsSource(reference.source),
-    nodeId: reference.nodeId,
-  });
+  switch (reference.kind) {
+    case "bundle":
+      return await loadCompiledSessionAgent({
+        compiledArtifactsSource: reference.source,
+        nodeId: reference.nodeId,
+      });
+    case "runtime":
+      return resolveHeldSessionAgent(reference.id);
+  }
 }
 
-function writeAgentReference(reference: SessionAgentReference): SerializedAgentReference {
-  return { nodeId: reference.nodeId, source: reference.source };
+export function writeAgentReference(reference: SessionAgentReference): readonly [string, unknown] {
+  switch (reference.kind) {
+    case "bundle": {
+      const stored: SerializedBundleReference = {
+        nodeId: reference.nodeId,
+        source: reference.source,
+      };
+      return [BUNDLE_CONTEXT_KEY_NAME, stored];
+    }
+    case "runtime":
+      return [SESSION_AGENT_CONTEXT_KEY_NAME, reference];
+  }
 }
 
-function readAgentReference(data: unknown): SessionAgentReference {
-  const { nodeId, source } = data as SerializedAgentReference;
-  return { kind: "bundle", nodeId, source };
+export function readAgentReference(
+  data: Readonly<Record<string, unknown>>,
+): SessionAgentReference | undefined {
+  const bundle = data[BUNDLE_CONTEXT_KEY_NAME] as SerializedBundleReference | undefined;
+  if (bundle !== undefined) return compiledReference(bundle);
+  return data[SESSION_AGENT_CONTEXT_KEY_NAME] as SessionAgentReference | undefined;
+}
+
+function compiledReference(stored: SerializedBundleReference): BundleReference {
+  return { kind: "bundle", nodeId: stored.nodeId, source: stored.source };
 }

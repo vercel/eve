@@ -21,6 +21,7 @@ import {
   recordPublishedLine,
 } from "#harness/session-machine/current.js";
 import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
+import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   createInstrumentationHooks,
@@ -38,6 +39,8 @@ import type { ChannelAudience } from "#shared/channel-audience.js";
 import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
 import { isOtelDeclaration, type TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
 import { eveOutputMapping } from "#tracing/eve/profile.js";
+
+type MockModelSettings = NonNullable<ConstructorParameters<typeof MockLanguageModelV3>[0]>;
 
 function session(
   tracePolicy: TraceCapturePolicy = () => ({ emit: true, recordInputs: true, recordOutputs: true }),
@@ -100,40 +103,45 @@ function session(
     })!;
   const handle = handleFor(false);
   const relayHandle = handleFor(true);
+  const callModel = async (
+    doGenerate: MockModelSettings["doGenerate"],
+    step?: { runId: string; stepIndex: number },
+  ) => {
+    const scope = attemptScopeOf(
+      { channelAudience: audience, functionId: "weather", sessionId: "s", ...child },
+      { attempt: 0, runId: "run_compaction", turnId: "turn_0", ...step },
+    );
+    await generateText({
+      maxRetries: 0,
+      model: new MockLanguageModelV3({ doGenerate }),
+      prompt: "Summarize Alice's conversation so far.",
+      telemetry: {
+        integrations: [
+          createAiSdkHookBridge(scope, hooks, otel.runInContext, {
+            "eve.compaction.request": "summary",
+          }),
+        ],
+        isEnabled: true,
+      },
+    });
+  };
   return {
     commit: (...facts: SessionEvent[]) => contextStorage.run(ctx, () => handle(commitOf(facts))),
     relay: (...facts: SessionEvent[]) =>
       contextStorage.run(ctx, () => relayHandle(commitOf(facts))),
     runTool: otel.runInContext,
-    async summarize(summary: string) {
-      const scope = attemptScopeOf(
-        { channelAudience: audience, functionId: "weather", sessionId: "s", ...child },
-        { attempt: 0, runId: "run_compaction", turnId: "turn_0" },
-      );
-      await generateText({
-        model: new MockLanguageModelV3({
-          doGenerate: async () => ({
-            content: [{ text: summary, type: "text" }],
-            finishReason: { raw: undefined, unified: "stop" },
-            providerMetadata: { gateway: { cost: "0.0042" } },
-            usage: {
-              inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
-              outputTokens: { reasoning: 0, text: 80, total: 80 },
-            },
-            warnings: [],
-          }),
-        }),
-        prompt: "Summarize Alice's conversation so far.",
-        telemetry: {
-          integrations: [
-            createAiSdkHookBridge(scope, hooks, otel.runInContext, {
-              "eve.compaction.request": "summary",
-            }),
-          ],
-          isEnabled: true,
+    callModel,
+    summarize: (summary: string) =>
+      callModel(async () => ({
+        content: [{ text: summary, type: "text" }],
+        finishReason: { raw: undefined, unified: "stop" },
+        providerMetadata: { gateway: { cost: "0.0042" } },
+        usage: {
+          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
+          outputTokens: { reasoning: 0, text: 80, total: 80 },
         },
-      });
-    },
+        warnings: [],
+      })),
     async spans(): Promise<readonly ReadableSpan[]> {
       await provider.forceFlush();
       return exporter.getFinishedSpans();
@@ -732,6 +740,59 @@ describe("a session's spans, from its committed lines", () => {
     expect(failed?.attributes["error.type"]).toBe("TOOL_FAILED");
   });
 
+  it("records no exception for a tool the turn's cancellation stops", async () => {
+    const scopes = new Map<string, InstrumentationScope>();
+    const { commit, runTool, spans } = session(undefined, undefined, undefined, undefined, [
+      {
+        name: "scopes",
+        events: { "call.requested": (event) => void scopes.set(event.callId, event.scope) },
+      },
+    ]);
+    await commit(...opening);
+    await commit(requested("call_weather", "weather"));
+    const cancelled = new TurnCancelledError();
+    await expect(
+      runTool(
+        {
+          callId: "call_weather",
+          idempotencyKey: "tool:call_weather",
+          scope: scopes.get("call_weather")!,
+          toolName: "weather",
+          type: "tool.call",
+        },
+        () => Promise.reject(cancelled),
+      ),
+    ).rejects.toBe(cancelled);
+    await commit(turnSettled({ outcome: "cancelled" }));
+
+    const tool = (await spans()).find((span) => span.name === "execute_tool weather");
+    expect(tool?.attributes["agent.action.outcome"]).toBe("cancelled");
+    expect(tool?.events.map((event) => event.name)).not.toContain("exception");
+  });
+
+  it("records no exception for a model call the turn's cancellation stops", async () => {
+    const { callModel, commit, spans } = session();
+    await commit(...opening);
+    const cancelled = new TurnCancelledError();
+    await expect(callModel(() => Promise.reject(cancelled))).rejects.toBe(cancelled);
+    await commit(turnSettled({ outcome: "cancelled" }));
+
+    const model = (await spans()).find((span) => span.name === "chat mock-model-id");
+    expect(model?.status.code).toBe(0);
+    expect(model?.events.map((event) => event.name)).not.toContain("exception");
+  });
+
+  it("records an exception for a model call that fails", async () => {
+    const { callModel, commit, spans } = session();
+    await commit(...opening);
+    const failure = new Error("The provider is unavailable.");
+    await expect(callModel(() => Promise.reject(failure))).rejects.toBe(failure);
+    await commit(turnSettled({ outcome: "failed" }));
+
+    const model = (await spans()).find((span) => span.name === "chat mock-model-id");
+    expect(model?.events.map((event) => event.name)).toContain("exception");
+  });
+
   it("exports a compaction's summary call during a turn as a model span under the turn", async () => {
     const { commit, spans, summarize } = session();
     await commit(...opening);
@@ -762,34 +823,91 @@ describe("a session's spans, from its committed lines", () => {
     expect(invocation?.attributes["gen_ai.output.messages"]).toBeUndefined();
   });
 
-  it("fails the step a failed turn's end cuts short", async () => {
-    const { commit, spans } = session();
+  it("puts a step's generation id on its model call span as well as the step", async () => {
+    const { callModel, commit, spans } = session();
     await commit(...opening);
-    await commit(
-      turnSettled({
-        error: { code: "MODEL_CALL_FAILED", message: "Overloaded" },
-        outcome: "failed",
+    await callModel(
+      async () => ({
+        content: [{ text: "Sunny in Oslo.", type: "text" }],
+        finishReason: { raw: undefined, unified: "stop" },
+        providerMetadata: { gateway: { cost: "0.0042", generationId: "gen_oslo" } },
+        usage: {
+          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
+          outputTokens: { reasoning: 0, text: 80, total: 80 },
+        },
+        warnings: [],
       }),
+      { runId: "run_0", stepIndex: 0 },
+    );
+    await commit(
+      {
+        data: { outcome: "completed", runId: "run_0" },
+        scope: run,
+        type: "model.settled",
+      } as SessionEvent,
+      turnSettled({ outcome: "completed" }),
     );
 
-    expect(tree(await spans())).toEqual(["invoke_agent weather failed !", "  agent.step !"]);
+    const exported = await spans();
+    const step = exported.find((span) => span.name === "agent.step");
+    const model = exported.find((span) => span.name === "chat mock-model-id");
+    expect(model?.parentSpanContext?.spanId).toBe(step?.spanContext().spanId);
+    expect(step?.attributes).toMatchObject({
+      "gen_ai.generation.id": "gen_oslo",
+      "gen_ai.usage.cost": 0.0042,
+    });
+    expect(model?.attributes["gen_ai.generation.id"]).toBe("gen_oslo");
   });
 
-  it("fails the turn a failed session ends, with the session's error", async () => {
-    const { commit, spans } = session();
+  const failure = { code: "MODEL_CALL_FAILED", message: "Private provider error" };
+  const metadataOnly = () => ({ emit: true, recordInputs: false, recordOutputs: false });
+
+  it("keeps the failed turn's error code on the turn and the step and tool it interrupts", async () => {
+    const { commit, spans } = session(metadataOnly);
+    await commit(...opening);
+    await commit(requested("call_weather", "weather"));
+    await commit(turnSettled({ error: failure, outcome: "failed" }));
+
+    const exported = await spans();
+    expect(tree(exported)).toEqual([
+      "invoke_agent weather failed !",
+      "  agent.step !",
+      "    execute_tool weather cancelled !",
+    ]);
+    for (const span of exported) {
+      expect(span.attributes["error.type"]).toBe(failure.code);
+      expect(JSON.stringify([span.status, span.events])).not.toContain(failure.message);
+    }
+  });
+
+  it("keeps the failed session's error code on the turn it ends", async () => {
+    const { commit, spans } = session(metadataOnly);
     await commit(...opening);
     await commit({
-      data: {
-        cause: { turnId: "turn_0" },
-        error: { code: "MODEL_CALL_FAILED", message: "Invalid API key" },
-        outcome: "failed",
-      },
+      data: { cause: turn, error: failure, outcome: "failed" },
       type: "session.ended",
-    } as SessionEvent);
+    });
 
-    const [invocation] = (await spans()).filter((span) => span.name === "invoke_agent weather");
-    expect(invocation?.attributes["agent.turn.outcome"]).toBe("failed");
+    const invocation = (await spans()).find((span) => span.name === "invoke_agent weather");
+    expect(invocation?.attributes).toMatchObject({
+      "agent.turn.outcome": "failed",
+      "error.type": failure.code,
+    });
     expect(invocation?.status).toMatchObject({ code: 2 });
+    expect(JSON.stringify([invocation?.status, invocation?.events])).not.toContain(failure.message);
+  });
+
+  it.each([
+    { type: "model.retried", data: { runId: "run_0", attempt: 0, error: failure } },
+    { type: "model.settled", data: { runId: "run_0", outcome: "failed", error: failure } },
+  ] as const)("keeps the attempt's error code after $type", async (event) => {
+    const { commit, spans } = session(metadataOnly);
+    await commit(...opening);
+    await commit({ ...event, scope: run });
+
+    const step = (await spans()).find((span) => span.name === "agent.step");
+    expect(step?.attributes["error.type"]).toBe(failure.code);
+    expect(JSON.stringify([step?.status, step?.events])).not.toContain(failure.message);
   });
 
   it.each(["production", "preview"] as const)(

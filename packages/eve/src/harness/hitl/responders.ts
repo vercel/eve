@@ -30,6 +30,7 @@ import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const UNAUTHENTICATED_FEEDBACK = "Authentication is required to respond to this approval.";
 const INVALID_FEEDBACK = "Respond to this approval with Approve or Cancel.";
@@ -48,6 +49,7 @@ export interface PendingResponder {
   readonly responder: SessionAuthContext;
   readonly expiresAt: number;
   readonly challenges?: readonly AuthorizationChallenge[];
+  readonly contextId?: string;
 }
 
 export interface ResponderCheck {
@@ -109,6 +111,7 @@ export function checkResponders(
 
 export interface WeighedResponders extends Transition {
   readonly challenges: readonly AuthorizationChallenge[];
+  readonly clientContext?: readonly string[];
   readonly unavailable: readonly string[];
 }
 
@@ -123,6 +126,8 @@ export async function weighResponders(
   const recorded = view.responders;
   const events: SessionEvent[] = [];
   const challenges: AuthorizationChallenge[] = [];
+  const clientContext: string[] = [];
+  const clearedContext: Record<string, undefined> = {};
   const unavailable: string[] = [];
   const upsert: Record<string, PendingResponder> = {};
   const revised = revisedAnswers(view, input.now);
@@ -157,6 +162,13 @@ export async function weighResponders(
     switch (weighed.kind) {
       case "allowed":
         events.push(responseAdmitted(responseId));
+        if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
+          const context = view.responderContext?.[pending.contextId];
+          if (context !== undefined) {
+            clearedContext[pending.contextId] = undefined;
+            clientContext.push(...context);
+          }
+        }
         break;
       case "refused":
         events.push(responseSettled(responseId, "refused", weighed.reason));
@@ -187,6 +199,7 @@ export async function weighResponders(
   }
   return transition({
     challenges,
+    ...(clientContext.length > 0 && { clientContext, responderContext: clearedContext }),
     events,
     responders: upsert,
     turn: view.turn,
@@ -255,7 +268,7 @@ async function weigh(input: {
       callId: input.request.call.callId,
       interactionId: input.request.interactionId,
       principal: input.step.requester ?? null,
-      toolInput: input.request.call.input,
+      toolInput: snapshotValue(input.request.call.input),
       toolName: input.request.call.toolName,
     };
     const responseContext = { decision: input.decision, principal: input.pending.responder };

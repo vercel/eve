@@ -10,7 +10,8 @@ import {
   EVE_EVALUATION_RUN_ID_ENV,
 } from "#internal/application/dev-environment.js";
 import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { createDevelopmentServer, type DevelopmentServer } from "#internal/nitro/host.js";
+import { createInProcessDevelopmentServer } from "#cli/dev/in-process-dev.js";
+import type { DevelopmentServer } from "#internal/nitro/host.js";
 import { createEvalClient } from "#evals/cli/eval-client.js";
 import {
   createEvalStateDirectory,
@@ -138,7 +139,11 @@ export async function runEvalCommand(
       }
       client = await createEvalClient(
         { kind: "remote", url: options.url },
-        { workspaceRoot: appRoot },
+        {
+          workspaceRoot: appRoot,
+          targetAuth: config.targetAuth,
+          onWarning: (message) => logger.error(message),
+        },
       );
       target = await resolveEvalTargetHandle({
         client,
@@ -152,13 +157,16 @@ export async function runEvalCommand(
       process.env[EVE_EVALUATION_RUN_ID_ENV] = evaluationRunId;
       devStateDirectory = await createEvalStateDirectory(appRoot, evaluationRunId);
       process.env[EVE_DEV_STATE_DIR_ENV] = devStateDirectory;
-      devServer = createDevelopmentServer(appRoot, {
+      devServer = createInProcessDevelopmentServer(appRoot, {
         developmentExtensions: noDevelopmentExtensions(),
         host: "127.0.0.1",
         port: 0,
       });
       const started = await devServer.start();
-      client = await createEvalClient({ kind: "local", url: started.url });
+      client = await createEvalClient(
+        { kind: "local", url: started.url },
+        { targetAuth: config.targetAuth },
+      );
       target = await resolveEvalTargetHandle({
         client,
         expectedAgentName: await readExpectedAgentName(appRoot),

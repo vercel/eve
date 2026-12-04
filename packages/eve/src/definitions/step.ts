@@ -21,11 +21,13 @@ import { announce, placeAnchored } from "./messages.js";
 import { chooseModel, type ModelChoice } from "./model.js";
 
 export interface StepSource {
-  readonly config: { readonly tools: HarnessToolMap };
+  readonly config: { readonly abortSignal?: AbortSignal; readonly tools: HarnessToolMap };
   readonly ctx: ContextReader;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId">;
+  readonly session: Pick<HarnessSession, "rootSessionId"> & {
+    readonly history?: readonly ModelMessage[];
+  };
   readonly view?: () => SessionView;
 }
 
@@ -41,7 +43,14 @@ function stepInfo(step: StepSource): StepInfo {
 
 export async function stepDraft(step: StepSource, call?: CallInput): Promise<Draft> {
   const definitions = await sessionDefinitions(step.ctx);
-  return draftOf(contributionsOf(definitions, step.ctx, { call, step: stepInfo(step) }));
+  return draftOf(
+    contributionsOf(definitions, step.ctx, {
+      call,
+      history: call?.record ?? step.session.history,
+      signal: step.config.abortSignal,
+      step: stepInfo(step),
+    }),
+  );
 }
 
 export interface ValueRun {
@@ -49,7 +58,11 @@ export interface ValueRun {
   readonly conversation: readonly ModelMessage[];
 }
 
-export async function evaluateStepValues(step: StepSource, run: ValueRun): Promise<void> {
+export async function evaluateStepValues(
+  step: StepSource,
+  run: ValueRun,
+  options?: { readonly keepModel?: boolean },
+): Promise<void> {
   const container = step.ctx as ContextContainer;
   const definitions = await sessionDefinitions(container);
   const contributions = contributionsOf(
@@ -58,12 +71,17 @@ export async function evaluateStepValues(step: StepSource, run: ValueRun): Promi
     { history: run.conversation, signal: run.abortSignal, step: stepInfo(step) },
     "evaluate",
   );
-  await chooseModel(contributions, container);
+  if (options?.keepModel !== true) await chooseModel(contributions, container);
   const draft = draftOf(contributions);
   await draft.tools();
-  await draft.system();
-  await draft.context();
-  await draft.announcements();
+  const settled = await Promise.allSettled([
+    draft.system(),
+    draft.context(),
+    draft.announcements(),
+  ]);
+  for (const result of settled) {
+    if (result.status === "rejected") throw result.reason;
+  }
 }
 
 export async function evaluateStepModel(
@@ -87,7 +105,11 @@ export async function stepModel(step: StepSource): Promise<ModelChoice | undefin
   const container = step.ctx as ContextContainer;
   const definitions = await sessionDefinitions(container);
   return await chooseModel(
-    contributionsOf(definitions, container, { step: stepInfo(step) }),
+    contributionsOf(definitions, container, {
+      history: step.session.history,
+      signal: step.config.abortSignal,
+      step: stepInfo(step),
+    }),
     container,
   );
 }

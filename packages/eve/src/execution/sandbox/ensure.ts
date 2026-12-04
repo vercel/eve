@@ -15,8 +15,10 @@ import {
 } from "#execution/sandbox/active-connections.js";
 import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
+import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
+import { snapshotValue } from "#shared/value-delta.js";
 import {
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
@@ -135,6 +137,7 @@ export async function ensureSandboxAccess(
       async captureState() {
         return captured();
       },
+      currentGeneration: () => null,
       async end() {},
       idleTimeoutMs,
       async get() {
@@ -145,6 +148,7 @@ export async function ensureSandboxAccess(
       },
       prepare() {},
       async release() {},
+      sessionId: input.sessionId,
       async settle() {},
       async stop() {},
       async stopIdle() {},
@@ -265,7 +269,7 @@ export async function ensureSandboxAccess(
       );
     }
     const artifact = await loadArtifact(provider);
-    const state = persisted.state;
+    const state = snapshotValue(persisted.state);
     opening = provider.implementation
       .resume(context, artifact, state)
       .then((connection) => openSandbox(provider, context, connection, state))
@@ -303,6 +307,7 @@ export async function ensureSandboxAccess(
           providerName: persisted.providerName,
           sessionId: input.sessionId,
         });
+        evictCachedRefs(input.sessionId);
         persisted = null;
       }
     }
@@ -416,7 +421,7 @@ export async function ensureSandboxAccess(
     const state =
       persisted?.providerName === provider.providerName &&
       persisted.stateProtocolVersion === provider.stateProtocolVersion
-        ? persisted.state
+        ? snapshotValue(persisted.state)
         : null;
     return await resolveRecordedSandboxProvider(provider, state, () =>
       loadSandboxPreparedArtifact({
@@ -430,9 +435,21 @@ export async function ensureSandboxAccess(
   return {
     environment: ownerDefinition.kind === "independent" ? ownerDefinition.environment : undefined,
     idleTimeoutMs,
+    sessionId: input.sessionId,
     async captureState() {
       if (opening !== undefined) await opening;
       return captured();
+    },
+    currentGeneration() {
+      if (persisted === null || ownerDefinition.kind !== "independent") return null;
+      const provider = getSandboxEnvironmentRuntime(ownerDefinition.environment);
+      if (
+        persisted.providerName !== provider.providerName ||
+        persisted.stateProtocolVersion !== provider.stateProtocolVersion
+      ) {
+        return null;
+      }
+      return persisted.generation ?? "";
     },
     async delete(deleteOptions) {
       if (input.ownsSandbox === false)
@@ -456,13 +473,17 @@ export async function ensureSandboxAccess(
       });
       const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
       const recorded = await recordedProvider(provider);
-      await recorded?.implementation.onSessionEnd(
-        providerContext("sandbox-cleanup"),
-        recorded.state,
-        {
-          reason,
-        },
-      );
+      try {
+        await recorded?.implementation.onSessionEnd(
+          providerContext("sandbox-cleanup"),
+          recorded.state,
+          {
+            reason,
+          },
+        );
+      } finally {
+        evictCachedRefs(input.sessionId);
+      }
       forgetSandbox(provider.providerName);
     },
     async get() {
@@ -535,7 +556,7 @@ export async function ensureSandboxAccess(
     const dispose = sandboxConnectionDisposal(connection);
     let session: SandboxSession;
     try {
-      session = createConnectionSession(connection);
+      session = createConnectionSession(connection, input.sessionId);
     } catch (error) {
       await dispose?.().catch(() => undefined);
       await connection.close?.().catch((closeError: unknown) => {
@@ -557,10 +578,14 @@ export async function ensureSandboxAccess(
           await dispose?.();
           await close();
         } finally {
-          await provider.implementation.onSessionEnd(context, state, {
-            signal: options?.signal,
-            reason: "deleted",
-          });
+          try {
+            await provider.implementation.onSessionEnd(context, state, {
+              signal: options?.signal,
+              reason: "deleted",
+            });
+          } finally {
+            evictCachedRefs(input.sessionId);
+          }
         }
       },
       providerName: provider.providerName,

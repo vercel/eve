@@ -30,12 +30,25 @@ import { getWorld } from "#internal/workflow/runtime.js";
 
 const log = createLogger("channel.dispatch");
 
+function decodeRouteParams(event: H3Event): Record<string, string> | undefined {
+  try {
+    return getRouterParams(event, { decode: true });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
+
 export async function dispatchChannelRequest(
   event: H3Event,
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<Response> {
-  const params = getRouterParams(event, { decode: true });
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return Response.json({ error: "Malformed request path.", ok: false }, { status: 400 });
+  }
+
   return await traceChannelRequest({ request: event.req, routeKey }, async (span) => {
     const requestTraceContext =
       span?.reference ?? otelTrace.getSpan(otelContext.active())?.spanContext();
@@ -101,7 +114,11 @@ export async function dispatchChannelWebSocketRequest(
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<WebSocketRouteHooks> {
-  const params = getRouterParams(event, { decode: true });
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return rejectWebSocketUpgrade({ error: "Malformed request path.", ok: false }, 400);
+  }
+
   const bundle = await resolveNitroChannelRuntimeBundle(config);
   const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
 
@@ -146,7 +163,7 @@ export async function dispatchChannelWebSocketRequest(
   }
 }
 
-async function withDevelopmentVercelOidcContext<T>(
+export async function withDevelopmentVercelOidcContext<T>(
   config: NitroArtifactsConfig,
   request: Request,
   callback: () => Promise<T>,
@@ -222,6 +239,7 @@ async function buildRouteArgs(input: {
   const agent = createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
   return createChannelRouteArgs({
     adapter,
+    compiledArtifactsSource: () => resolveNitroCompiledArtifactsSource(config),
     agent: {
       ...agent.args,
       invokeTool: createRouteInvokeTool({
@@ -242,19 +260,20 @@ async function buildRouteArgs(input: {
     requestIp,
     runtime: bundle.runtime,
     skillFiles: agent.skillFiles,
+    subscriptionCatalog: channel.definition?.catalog,
     to,
     turnPolicy: channel.turnPolicy,
     waitUntil,
   });
 }
 
-async function resolveAcceptedDeploymentId(
+export async function resolveAcceptedDeploymentId(
   config: NitroArtifactsConfig,
 ): Promise<string | undefined> {
   const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
-  if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
+  if (config.kind === "development") {
     return undefined;
   }
   return validateDeploymentId(await (await getWorld()).getDeploymentId());
@@ -267,7 +286,7 @@ function validateDeploymentId(deploymentId: string): string {
   return deploymentId;
 }
 
-function readVercelRequestId(headers: Headers): string | undefined {
+export function readVercelRequestId(headers: Headers): string | undefined {
   const requestId = headers.get("x-vercel-id")?.trim();
   return requestId === "" ? undefined : requestId;
 }

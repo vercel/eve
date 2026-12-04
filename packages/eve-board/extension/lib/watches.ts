@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 
+import { publicRoutePath } from "eve/channels";
+
+import { DEFAULT_BOARD_KEY, DEFAULT_WATCH_CHANNEL } from "./boards.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_TAIL_LIMIT,
@@ -18,15 +21,25 @@ import {
   type BoardRegistrationInput,
   type BoardSettings,
 } from "./client.ts";
+import {
+  BOARD_WAKE_ROUTE,
+  DEFAULT_BOARD_ROUTE_BASE,
+  LEGACY_BOARD_WAKE_ROUTE,
+  normalizeBoardRouteBase,
+} from "./route.ts";
 
-export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
-const BOARD_ROUTE_BASE = "/board";
-export const BOARD_WAKE_ROUTE = `${BOARD_ROUTE_BASE}/wake`;
-export const MAX_WATCHES = 32;
+export {
+  BOARD_WAKE_ROUTE,
+  DEFAULT_BOARD_ROUTE_BASE,
+  DEFAULT_WATCH_CHANNEL,
+  LEGACY_BOARD_WAKE_ROUTE,
+};
+export const MAX_WATCHES = 64;
 
 const WATCH_LABEL = "eve-watch";
 const STATE_LABEL = "eve-watch-state";
 const LOCK_LABEL = "eve-lock";
+const LOCK_CLIENT_ID = "eve-watch-lock";
 const LOCK_LEASE_SECONDS = 30;
 const LOCK_WAIT_MS = 30_000;
 
@@ -126,7 +139,12 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
   return grants;
 }
 
-export function boardClients(settings: BoardSettings) {
+export type BoardClientConfig = Pick<
+  BoardSettings,
+  "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
+> & { readonly ensure?: boolean };
+
+export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;
   return {
     deployment: createBoardClient(settings),
@@ -160,7 +178,7 @@ export function checkQueueScope(
 ): void {
   assertChannelSelector(queue.channel);
   if (overlaps(queue.channel, input.watchChannel)) {
-    throw new Error(`A watch can't claim tasks in "${input.watchChannel}".`);
+    throw new Error(`Tasks in "${input.watchChannel}" can't be claimed.`);
   }
   if (!boardAllows(input.can, queue.channel, "label")) {
     throw new Error(`This agent may not claim tasks in "${queue.channel}" on the board.`);
@@ -261,12 +279,12 @@ export async function findWatchRecord(input: {
 
 export function registrationWhere(
   discovery: Pick<BoardDiscovery, "wake_by_path">,
+  routeBase = DEFAULT_BOARD_ROUTE_BASE,
 ): Omit<BoardRegistrationInput, "watch"> {
   const { env } = process;
   const environment = env.VERCEL_ENV;
   if (environment !== "production" && environment !== "preview") return { url: null };
-  const prefix = env.EVE_PUBLIC_ROUTE_PREFIX?.trim().replace(/\/+$/u, "") ?? "";
-  const base = `${prefix === "" || prefix.startsWith("/") ? prefix : `/${prefix}`}${BOARD_ROUTE_BASE}`;
+  const base = publicRoutePath(normalizeBoardRouteBase(routeBase));
   if (discovery.wake_by_path === true) {
     return {
       branch: environment === "preview" ? (env.VERCEL_GIT_COMMIT_REF ?? null) : null,
@@ -296,9 +314,10 @@ const localLocks = new Map<string, Promise<unknown>>();
 async function withRegistrationLock<T>(
   client: BoardClient,
   watchChannel: string,
+  boardKey: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const key = `${client.profile}\n${watchChannel}`;
+  const key = `${boardKey}\n${client.profile}`;
   const previous = localLocks.get(key) ?? Promise.resolve();
   const turn = previous
     .catch(() => {})
@@ -321,26 +340,40 @@ async function withRegistrationLock<T>(
   }
 }
 
+const REUSED_CLIENT_ID = new Set(["client_id_taken", "duplicate_id"]);
+
 async function lockTask(client: BoardClient, watchChannel: string): Promise<string> {
-  const self = await client.me();
-  const found = await labeledRoots(client, watchChannel, `${LOCK_LABEL}=registration`, 20);
-  const lock = found.find((message) => message.by.actor === self.actor);
-  if (lock !== undefined) {
-    const state = lock.task?.state;
-    if (state !== "ready" && state !== "claimed") {
-      throw new Error(
-        `The board task that serializes this agent's watch changes, #${lock.id} in "${watchChannel}", is ${state ?? "not a task"}. Reopen it so watches can change again.`,
-      );
-    }
-    return lock.id;
+  const lock = (await existingLock(client)) ?? (await createLock(client, watchChannel));
+  const state = lock.task?.state;
+  if (state !== "ready" && state !== "claimed") {
+    throw new Error(
+      `The board task that serializes this agent's watch changes, #${lock.id} in "${lock.channel}", is ${state ?? "not a task"}. Reopen it so watches can change again.`,
+    );
   }
-  const created = await client.createTask(watchChannel, {
-    id: "eve-watch-lock",
-    labels: { [LOCK_LABEL]: "registration" },
-    noSync: true,
-    text: "eve holds this task while it changes its board watches, so two changes never overwrite each other. Leave it open.",
-  });
-  return created.id;
+  return lock.id;
+}
+
+async function existingLock(client: BoardClient): Promise<BoardMessage | undefined> {
+  try {
+    return await client.posted(LOCK_CLIENT_ID);
+  } catch (error) {
+    if (boardErrorCode(error) !== "post_not_found") throw error;
+    return undefined;
+  }
+}
+
+async function createLock(client: BoardClient, watchChannel: string): Promise<BoardMessage> {
+  try {
+    return await client.createTask(watchChannel, {
+      id: LOCK_CLIENT_ID,
+      labels: { [LOCK_LABEL]: "registration" },
+      noSync: true,
+      text: "eve holds this task while it changes its board watches, so two changes never overwrite each other. Leave it open.",
+    });
+  } catch (error) {
+    if (!REUSED_CLIENT_ID.has(boardErrorCode(error) ?? "")) throw error;
+    return await client.posted(LOCK_CLIENT_ID);
+  }
 }
 
 async function claimLock(client: BoardClient, taskId: string): Promise<BoardClaimedTask> {
@@ -361,41 +394,85 @@ async function claimLock(client: BoardClient, taskId: string): Promise<BoardClai
   }
 }
 
-async function updateRegistration(input: {
+function isVercelDeployment(): boolean {
+  const environment = process.env.VERCEL_ENV;
+  return environment === "production" || environment === "preview";
+}
+
+function registrationDestinationChanged(
+  held: BoardRegistration | undefined,
+  desired: Omit<BoardRegistrationInput, "watch">,
+): boolean {
+  if (held === undefined) return false;
+  return (
+    (held.path ?? null) !== (desired.path ?? null) ||
+    (held.branch ?? null) !== (desired.branch ?? null) ||
+    (held.url ?? null) !== (desired.url ?? null)
+  );
+}
+
+async function writeRegistration(input: {
   readonly client: BoardClient;
-  readonly watchChannel: string;
+  readonly held?: BoardRegistration;
+  readonly routeBase?: string;
   change(watch: Record<string, { readonly tail: string }>): boolean;
 }): Promise<BoardRegistration | undefined> {
   const { client } = input;
-  return await withRegistrationLock(client, input.watchChannel, async () => {
-    const held = await heldRegistration(client);
-    const watch = { ...held?.watch };
-    if (!input.change(watch)) return held;
-    try {
-      return await client.register({
-        ...(held ?? registrationWhere(await client.discovery())),
-        watch,
-      });
-    } catch (error) {
-      if (boardErrorCode(error) !== "watchers_need_project") throw error;
-      throw new Error(
-        "Vercel's board takes watches only from a deployment. To try watches locally, run `npx @vercel/board serve` and set BOARD_URL to the URL it prints.",
-        { cause: error },
-      );
-    }
-  });
+  const held = "held" in input ? input.held : await heldRegistration(client);
+  const watch = { ...held?.watch };
+  const watchChanged = input.change(watch);
+  const deployed = isVercelDeployment();
+  const desired = deployed
+    ? registrationWhere(await client.discovery(), input.routeBase)
+    : undefined;
+  const destinationChanged = desired !== undefined && registrationDestinationChanged(held, desired);
+  if (!watchChanged && !destinationChanged) return held;
+  const where =
+    desired ??
+    (held !== undefined
+      ? {
+          branch: held.branch ?? null,
+          path: held.path ?? null,
+          url: held.url ?? null,
+        }
+      : registrationWhere(await client.discovery(), input.routeBase));
+  try {
+    return await client.register({
+      ...where,
+      ...(held?.sync !== undefined && { sync: held.sync }),
+      watch,
+    });
+  } catch (error) {
+    if (boardErrorCode(error) !== "watchers_need_project") throw error;
+    throw new Error(
+      "Vercel's board takes watches only from a deployment. To try watches locally, run `npx @vercel/board serve` and set BOARD_URL to the URL it prints.",
+      { cause: error },
+    );
+  }
 }
 
-export async function createWatch(input: {
+async function updateRegistration(input: {
+  readonly boardKey?: string;
   readonly client: BoardClient;
+  readonly routeBase?: string;
   readonly watchChannel: string;
-  readonly id: string;
-  readonly tail: string;
-  readonly instructions: string;
-  readonly action: BoardWatchAction;
-}): Promise<BoardWatch> {
-  const { action, client, id, tail } = input;
-  const text = watchRecordText(id, action, input.instructions);
+  change(watch: Record<string, { readonly tail: string }>): boolean;
+}): Promise<BoardRegistration | undefined> {
+  return await withRegistrationLock(
+    input.client,
+    input.watchChannel,
+    input.boardKey ?? DEFAULT_BOARD_KEY,
+    () => writeRegistration(input),
+  );
+}
+
+function watchContent(
+  id: string,
+  action: BoardWatchAction,
+  instructions: string,
+  tail: string,
+): string {
+  const text = watchRecordText(id, action, instructions);
   if (text.length > BOARD_TEXT_LIMIT) {
     throw new Error(
       `These watch instructions are too long to store: shorten them by ${text.length - BOARD_TEXT_LIMIT} characters.`,
@@ -406,6 +483,23 @@ export async function createWatch(input: {
       `This watch's filters are too long for the board: shorten them by ${tail.length - BOARD_TAIL_LIMIT} characters.`,
     );
   }
+  return text;
+}
+
+export interface BoardWatchWriteInput {
+  readonly boardKey?: string;
+  readonly client: BoardClient;
+  readonly watchChannel: string;
+  readonly id: string;
+  readonly tail: string;
+  readonly instructions: string;
+  readonly action: BoardWatchAction;
+  readonly routeBase?: string;
+}
+
+export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
+  const { action, client, id, tail } = input;
+  const text = watchContent(id, action, input.instructions, tail);
   const held = await heldRegistration(client);
   if (held?.watch[id] === undefined && Object.keys(held?.watch ?? {}).length >= MAX_WATCHES) {
     throw tooManyWatches();
@@ -418,7 +512,9 @@ export async function createWatch(input: {
   });
   try {
     await updateRegistration({
+      boardKey: input.boardKey,
       client,
+      routeBase: input.routeBase,
       watchChannel: input.watchChannel,
       change(watch) {
         if (watch[id] === undefined && Object.keys(watch).length >= MAX_WATCHES) {
@@ -439,6 +535,65 @@ export async function createWatch(input: {
     await client.label(record.id, { unset: [STATE_LABEL] });
   }
   return { action, id, instructions: input.instructions, tail };
+}
+
+export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
+  const { action, client, id, tail } = input;
+  assertWatchId(id);
+  const text = watchContent(id, action, input.instructions, tail);
+  return await withRegistrationLock(
+    client,
+    input.watchChannel,
+    input.boardKey ?? DEFAULT_BOARD_KEY,
+    async () => {
+      const [held, self] = await Promise.all([heldRegistration(client), client.me()]);
+      if (held?.watch[id] === undefined) {
+        throw new Error(
+          `Board watch ${id} doesn't exist on this board. Omit \`id\` to create a new watch, or call \`watches\` to list existing ones.`,
+        );
+      }
+      let existing: BoardWatchRecord;
+      try {
+        existing = await findWatchRecord({ client, id, self, watchChannel: input.watchChannel });
+      } catch (error) {
+        if (error instanceof BoardWatchConfigError) {
+          throw new Error(
+            `Board watch ${id} has no editable instructions (${error.message}). Remove it with \`unwatch\` and omit \`id\` to create a new watch.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+      if (existing.retired) {
+        throw new Error(
+          `Board watch ${id} is retired and can't be updated. Remove it with \`unwatch\` and omit \`id\` to create a new watch.`,
+        );
+      }
+      const previousText = existing.message.text;
+      const textChanged = previousText !== text;
+      if (textChanged) {
+        await client.edit(existing.message.id, text);
+      }
+      try {
+        await writeRegistration({
+          client,
+          held,
+          routeBase: input.routeBase,
+          change(watch) {
+            if (watch[id]?.tail === tail) return false;
+            watch[id] = { tail };
+            return true;
+          },
+        });
+      } catch (error) {
+        if (textChanged) {
+          await client.edit(existing.message.id, previousText).catch(() => undefined);
+        }
+        throw error;
+      }
+      return { action, id, instructions: input.instructions, tail };
+    },
+  );
 }
 
 function tooManyWatches(): Error {
@@ -482,15 +637,19 @@ export async function listWatches(input: {
 }
 
 export async function removeWatch(input: {
+  readonly boardKey?: string;
   readonly client: BoardClient;
   readonly watchChannel: string;
   readonly id: string;
+  readonly routeBase?: string;
 }): Promise<{ readonly id: string; readonly removed: boolean }> {
   const { client, id } = input;
   assertWatchId(id);
   let removed = false;
   await updateRegistration({
+    boardKey: input.boardKey,
     client,
+    routeBase: input.routeBase,
     watchChannel: input.watchChannel,
     change(watch) {
       removed = watch[id] !== undefined;

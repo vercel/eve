@@ -1,6 +1,7 @@
 import type { JsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 
+import { HttpError } from "#channel/http-error.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
@@ -21,6 +22,20 @@ import {
 const log = createLogger("eve.channel");
 
 const CLIENT_CONTEXT_PREFIX = "Client context:\n";
+const EVE_CHANNEL_AUTH = Symbol.for("eve.channel.eveAuth");
+
+export function setEveChannelAuth(channel: object, auth: EveChannelConfig["auth"]): void {
+  Object.defineProperty(channel, EVE_CHANNEL_AUTH, {
+    configurable: true,
+    enumerable: false,
+    value: auth,
+  });
+}
+
+export function getEveChannelAuth(value: unknown): EveChannelConfig["auth"] | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  return Reflect.get(value, EVE_CHANNEL_AUTH) as EveChannelConfig["auth"] | undefined;
+}
 
 export function healthResponse(): Response {
   return Response.json({
@@ -159,6 +174,7 @@ export async function resolveOnMessage(input: {
       throw new TypeError("eveChannel onMessage must return an auth result.");
     }
   } catch (error) {
+    if (HttpError.is(error)) return error.response;
     const errorId = logError(log, "onMessage handler failed", error, {
       sessionId: input.sessionId,
     });

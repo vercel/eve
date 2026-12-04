@@ -1,3 +1,4 @@
+import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import {
@@ -16,10 +17,13 @@ import {
   removeSkillPackageFromSandbox,
   skillPackageRevision,
   stripSkillFrontmatter,
-  writeSkillPackageToSandbox,
+  writeSkillPackagesToSandbox,
 } from "#shared/skill-package.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
+import { announcementDigest } from "#harness/announcements.js";
+import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { MODEL_HOST_SKILL_ROOT, MODEL_SKILL_ROOT } from "#shared/skill-paths.js";
 import { slotsOf, slotValueOf } from "#definitions/state.js";
 import { namedEntries, type EntryKind } from "./named.js";
 import {
@@ -30,9 +34,25 @@ import {
   SECTION_ORDER,
 } from "./definition.js";
 
+export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
+  const bundle = compiledBundleOf(container);
+  if (bundle === undefined) return undefined;
+  const registered = bundle.graph?.root?.sandboxRegistry?.sandbox;
+  const sandbox =
+    registered != null ? owningSandboxDefinition(registered) : bundle.resolvedAgent?.sandbox;
+  return sandbox?.kind === "independent" ? sandbox.environment.provider : undefined;
+}
+
+export function modelSkillRootOf(container: Pick<ContextReader, "get">): string {
+  return owningSandboxProviderOf(container) === "host" ? MODEL_HOST_SKILL_ROOT : MODEL_SKILL_ROOT;
+}
+
 export const skills: Definition = {
   contribute: ({ container }) => {
-    const own = compiledBundleOf(container)?.resolvedAgent.skills ?? [];
+    const bundle = compiledBundleOf(container);
+    const own = bundle?.resolvedAgent.skills ?? [];
+    const nodeId = bundle?.nodeId ?? null;
+    const skillRoot = modelSkillRootOf(container);
     return {
       tools: () => ({
         skills: new Map(
@@ -43,7 +63,15 @@ export const skills: Definition = {
               description: skill.description,
               markdown: skill.content,
               name: skill.name,
-              path: skillFilePath(skill.name),
+              path: skillFilePath(skill.name, skillRoot),
+              provenance:
+                skill.owner === undefined
+                  ? undefined
+                  : {
+                      identity: skill.sourceId,
+                      revision: announcementDigest("skill", skill.content),
+                      scope: staticSkillScope(skill.owner, nodeId),
+                    },
             },
           ]),
         ),
@@ -53,6 +81,7 @@ export const skills: Definition = {
           const names = new Set(own.map(({ name }) => name));
           const listed = skillsSection(
             [...(await draft.tools()).skills.values()].filter(({ name }) => names.has(name)),
+            skillRoot,
           );
           return [...(await draft.system()), ...(listed === undefined ? [] : [listed])];
         },
@@ -63,17 +92,30 @@ export const skills: Definition = {
   label: "the agent's skills",
 };
 
+function staticSkillScope(owner: AgentSourceOwner, nodeId: string | null): string {
+  switch (owner.kind) {
+    case "application":
+      return JSON.stringify([owner.kind, nodeId]);
+    case "extension":
+      return JSON.stringify([owner.kind, nodeId, owner.mountId, owner.packageName]);
+    case "framework":
+      return JSON.stringify([owner.kind, nodeId, owner.feature]);
+  }
+}
+
 function skillsSection(
   skills: readonly {
     readonly name: string;
     readonly description: string;
     readonly deferred?: boolean;
   }[],
+  skillRoot: string,
 ): Section | undefined {
   const listed = formatAvailableSkillsSection(
     skills
       .filter((skill) => skill.deferred !== true)
       .map(({ description, name }) => ({ description, name })),
+    { skillRoot },
   );
   return listed === null
     ? undefined
@@ -84,38 +126,44 @@ export function skillDefinition(resolver: ResolvedDynamicDefinition<"skill">): D
   const id = skillId(resolver);
   const evaluate = authoredEvaluate(resolver.evaluate);
   return {
-    contribute: (ctx) => ({
-      tools: async () => {
-        const kept = await ctx.keep(async (evaluation) => {
-          const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
-            ({ entry, name }) =>
-              normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
+    contribute: (ctx) => {
+      const skillRoot = modelSkillRootOf(ctx.container);
+      return {
+        tools: async () => {
+          const kept = await ctx.keep(async (evaluation) => {
+            const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
+              ({ entry, name }) =>
+                normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
+            );
+            if (skills.length === 0) return null;
+            const withFiles = skills.filter((skill) => skill.files.length > 1);
+            return {
+              value: parseJsonValue(skills.map(toDurableSkill)),
+              ...(withFiles.length > 0 && { live: withFiles }),
+            };
+          });
+          const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(
+            kept?.value ?? null,
           );
-          if (skills.length === 0) return null;
-          const withFiles = skills.filter((skill) => skill.files.length > 1);
           return {
-            value: parseJsonValue(skills.map(toDurableSkill)),
-            ...(withFiles.length > 0 && { live: withFiles }),
+            skills: new Map(
+              (own ?? []).map((skill) => [
+                skill.name,
+                {
+                  deferred: skill.deferred === true,
+                  description: skill.description,
+                  markdown: stripSkillFrontmatter(skill.markdown),
+                  name: skill.name,
+                  path:
+                    skill.revision === undefined ? undefined : skillFilePath(skill.name, skillRoot),
+                  source: id,
+                },
+              ]),
+            ),
           };
-        });
-        const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(kept?.value ?? null);
-        return {
-          skills: new Map(
-            (own ?? []).map((skill) => [
-              skill.name,
-              {
-                deferred: skill.deferred === true,
-                description: skill.description,
-                markdown: stripSkillFrontmatter(skill.markdown),
-                name: skill.name,
-                path: skill.revision === undefined ? undefined : skillFilePath(skill.name),
-                source: id,
-              },
-            ]),
-          ),
-        };
-      },
-    }),
+        },
+      };
+    },
     id,
     install: syncDynamicSkillFiles,
     label: resolver.logicalPath,
@@ -202,22 +250,48 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
       return;
     }
     const sandbox = await open();
-    for (const name of stale) {
-      await removeSkillPackageFromSandbox({ name, sandbox });
-      delete next[name];
-    }
-    for (const name of pending) {
-      const skill = packages.get(name);
-      if (skill === undefined) continue;
-      delete next[name];
-      ctx.set(DynamicSkillSandboxKey, { ...next });
-      await removeSkillPackageFromSandbox({ name, sandbox });
-      await writeSkillPackageToSandbox({ sandbox, skill });
+    const pendingSkills = pending
+      .map((name) => packages.get(name))
+      .filter((skill): skill is MaterializableSkillPackage => skill !== undefined);
+    for (const { name } of pendingSkills) delete next[name];
+    if (pendingSkills.length > 0) ctx.set(DynamicSkillSandboxKey, { ...next });
+    const namesToRemove = [...stale, ...pendingSkills.map((skill) => skill.name)];
+    await removeSkillPackages(namesToRemove, sandbox);
+    for (const name of stale) delete next[name];
+    if (pendingSkills.length > 0) {
+      await writeSkillPackagesToSandbox({ sandbox, skills: pendingSkills });
       const current = sandboxIdentity(await access.captureState());
-      if (current !== null) next[name] = `${current}#${desired.get(name)}`;
+      if (current !== null) {
+        for (const { name } of pendingSkills) next[name] = `${current}#${desired.get(name)}`;
+      }
     }
     ctx.set(DynamicSkillSandboxKey, next);
   });
+}
+
+const SKILL_REMOVAL_CONCURRENCY = 8;
+
+async function removeSkillPackages(
+  names: readonly string[],
+  sandbox: Parameters<typeof removeSkillPackageFromSandbox>[0]["sandbox"],
+): Promise<void> {
+  let firstError: unknown;
+  let hasError = false;
+  for (let i = 0; i < names.length; i += SKILL_REMOVAL_CONCURRENCY) {
+    const results = await Promise.allSettled(
+      names
+        .slice(i, i + SKILL_REMOVAL_CONCURRENCY)
+        .map((name) => removeSkillPackageFromSandbox({ name, sandbox })),
+    );
+    for (const result of results) {
+      if (result.status === "rejected" && !hasError) {
+        firstError = result.reason;
+        hasError = true;
+      }
+    }
+    if (hasError) break;
+  }
+  if (hasError) throw firstError;
 }
 
 function skillId(resolver: ResolvedDynamicDefinition<"skill">): string {

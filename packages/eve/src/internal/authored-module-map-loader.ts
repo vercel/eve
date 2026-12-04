@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,28 +18,34 @@ import {
   type CompiledModuleMap,
 } from "#compiler/module-map.js";
 import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
-import {
-  bundleAuthoredModuleMapForGeneration,
-  loadAuthoredModuleNamespace,
-} from "#internal/authored-module-loader.js";
+import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
   createAuthoredModuleGraph,
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
-import { readMaterializedAuthoredModuleIndex } from "#internal/materialized-authored-modules.js";
-import type { RuntimeDiskCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { importInMemoryEsm, supportsInMemoryEsm } from "#internal/in-memory-esm.js";
+import type {
+  RuntimeDiskCompiledArtifactsSource,
+  RuntimeMemoryCompiledArtifactsSource,
+} from "#runtime/compiled-artifacts-source.js";
 import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { formatValidationError } from "#runtime/validation.js";
 import { renameWithTransientBusyRetry } from "#shared/rename-with-retry.js";
 
 export async function loadCompiledModuleMapFromAuthoredSource(input: {
-  readonly compiledArtifactsSource: RuntimeDiskCompiledArtifactsSource;
+  readonly compiledArtifactsSource:
+    | RuntimeDiskCompiledArtifactsSource
+    | RuntimeMemoryCompiledArtifactsSource;
   readonly authoredAppRoot?: string;
+  readonly manifest?: CompiledAgentManifest;
   readonly moduleGraph?: AuthoredModuleGraph | "shared";
 }): Promise<CompiledModuleMap> {
-  const manifest = await loadCompiledManifest({
-    compiledArtifactsSource: input.compiledArtifactsSource,
-  });
+  const manifest =
+    input.manifest ??
+    (await loadCompiledManifest({
+      compiledArtifactsSource: input.compiledArtifactsSource,
+    }));
   return await hydrateCompiledModuleMapFromManifest(
     manifest,
     input.compiledArtifactsSource.appRoot,
@@ -53,19 +60,13 @@ async function hydrateCompiledModuleMapFromManifest(
   authoredAppRoot: string = manifest.appRoot,
   moduleGraph?: AuthoredModuleGraph | "shared",
 ): Promise<CompiledModuleMap> {
-  const materializedIndex = await readMaterializedAuthoredModuleIndex(runtimeAppRoot);
-  if (materializedIndex !== undefined) {
-    return await loadMaterializedCompiledModuleMap({
-      moduleMapPath: materializedIndex.moduleMap,
-      runtimeAppRoot,
-    });
-  }
-
   if (
     [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some(
       (node) => node.extensionMounts.length > 0,
     )
   ) {
+    const { bundleAuthoredModuleMapForGeneration } =
+      await import("#internal/authored-module-loader.js");
     const moduleMapPath = join(runtimeAppRoot, ".eve", "compile", "authored-module-map.mjs");
     const { code } = await bundleAuthoredModuleMapForGeneration({
       appRoot: authoredAppRoot,
@@ -73,6 +74,19 @@ async function hydrateCompiledModuleMapFromManifest(
       moduleMapPath,
       resolveExternalPaths: true,
     });
+    if (isInProcessCompile() && supportsInMemoryEsm()) {
+      const moduleNamespace = (await importInMemoryEsm({
+        code,
+        parentPath: join(authoredAppRoot, "package.json"),
+      })) as { default?: unknown; moduleMap?: unknown };
+      const parsed = compiledModuleMapSchema.safeParse(
+        moduleNamespace.moduleMap ?? moduleNamespace.default,
+      );
+      if (!parsed.success) {
+        throw new Error(`Compiled module map is invalid: ${formatValidationError(parsed.error)}`);
+      }
+      return parsed.data;
+    }
     const hash = createHash("sha256").update(code).digest("hex");
     const fileName = `authored-module-map-${hash}.mjs`;
     const outputPath = join(runtimeAppRoot, ".eve", "compile", fileName);
@@ -182,4 +196,49 @@ async function loadMaterializedCompiledModuleMap(input: {
     );
   }
   return parsed.data;
+}
+
+export function computeExtensionModuleMapFingerprint(
+  manifest: CompiledAgentManifest,
+  authoredAppRoot: string,
+): string {
+  const hash = createHash("sha256");
+  hash.update("v1\0");
+  hash.update(authoredAppRoot);
+  hash.update("\0");
+  const nodes: ReadonlyArray<{
+    readonly nodeId: string;
+    readonly manifest: CompiledAgentNodeManifest | CompiledAgentResources;
+  }> = [
+    { manifest, nodeId: ROOT_COMPILED_AGENT_NODE_ID },
+    ...[...manifest.subagents]
+      .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+      .map((s) => ({ manifest: s.agent, nodeId: s.nodeId })),
+  ];
+  for (const { manifest: nodeManifest, nodeId } of nodes) {
+    hash.update(`node:${nodeId}\0`);
+    const bindings = [...collectRuntimeModuleBindingsForManifest(nodeManifest)].sort((a, b) =>
+      a.sourceId.localeCompare(b.sourceId),
+    );
+    for (const { binding, sourceId } of bindings) {
+      if (binding.backing.kind === "filesystem") {
+        let stamp = "missing";
+        try {
+          const stats = statSync(binding.backing.sourcePath);
+          stamp = `${stats.mtimeMs}:${stats.size}`;
+        } catch {}
+        hash.update(
+          `${sourceId}:fs:${binding.backing.sourcePath}:${binding.backing.mountId ?? ""}:${stamp}\0`,
+        );
+      } else {
+        hash.update(
+          `${sourceId}:prog:${binding.backing.registryId}:${binding.backing.moduleId}:${binding.backing.revision}\0`,
+        );
+      }
+    }
+    for (const mount of nodeManifest.extensionMounts) {
+      hash.update(`mount:${mount.mountId}:${mount.specifier}:${mount.sourceRoot}\0`);
+    }
+  }
+  return hash.digest("hex").slice(0, 24);
 }

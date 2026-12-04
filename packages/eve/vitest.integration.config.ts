@@ -1,9 +1,10 @@
-import { closeSync, globSync, openSync, readFileSync, readSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
 
 import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
+import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 
 import { workflow } from "./src/internal/testing/workflow-vitest-plugin.js";
@@ -12,34 +13,35 @@ const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integratio
 const LINUX_ONLY_MARKER = "// @linux-only:";
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
 
-function integrationTestFiles(): string[] {
-  return globSync(INTEGRATION_TESTS, { cwd: ROOT }).map((file) => file.replaceAll("\\", "/"));
+const linuxOnlyTests: string[] = [];
+const fastIsolatedTests: string[] = [];
+const fastSharedTests: string[] = [];
+const workflowIsolatedTests: string[] = [];
+const workflowSharedTests: string[] = [];
+
+for (const file of globSync(INTEGRATION_TESTS, { cwd: ROOT })
+  .map((entry) => entry.replaceAll("\\", "/"))
+  .sort()) {
+  const source = readFileSync(ROOT + file, "utf8");
+  if (source.startsWith(LINUX_ONLY_MARKER)) {
+    const reason = source.slice(LINUX_ONLY_MARKER.length).split("\n", 1)[0]!.trim();
+    if (reason === "") throw new Error(`${file} is marked Linux-only without a reason.`);
+    linuxOnlyTests.push(file);
+  }
+  const isolated = SHARED_STATE_USE.test(source);
+  const usesWorkflow = isWorkflowIntegrationTest(file, source);
+  if (usesWorkflow) {
+    (isolated ? workflowIsolatedTests : workflowSharedTests).push(file);
+  } else {
+    (isolated ? fastIsolatedTests : fastSharedTests).push(file);
+  }
 }
 
-function linuxOnlyIntegrationTests(): string[] {
-  const head = Buffer.alloc(512);
-  return integrationTestFiles()
-    .filter((file) => {
-      const fd = openSync(ROOT + file, "r");
-      const firstLine = head.toString("utf8", 0, readSync(fd, head, 0, head.length, 0));
-      closeSync(fd);
-      if (!firstLine.startsWith(LINUX_ONLY_MARKER)) return false;
-      const reason = firstLine.slice(LINUX_ONLY_MARKER.length).split("\n", 1)[0]!.trim();
-      if (reason === "") throw new Error(`${file} is marked Linux-only without a reason.`);
-      return true;
-    })
-    .sort();
+if (linuxOnlyTests.length === 0) {
+  throw new Error(
+    `No integration test file starts with "${LINUX_ONLY_MARKER} <reason>", so Windows CI would run every file. Restore the markers or remove the Windows exclusion.`,
+  );
 }
-
-const linuxOnlyTests = linuxOnlyIntegrationTests();
-
-function isolatedIntegrationTests(): string[] {
-  return integrationTestFiles()
-    .filter((file) => SHARED_STATE_USE.test(readFileSync(ROOT + file, "utf8")))
-    .sort();
-}
-
-const isolatedTests = isolatedIntegrationTests();
 
 const EXCLUDE = [
   "**/node_modules/**",
@@ -49,10 +51,24 @@ const EXCLUDE = [
     : []),
 ];
 
-const SETUP_FILES = ["./test/setup/mock-ai-gateway.ts", "./test/setup/workflow-setup.ts"];
+const ISOLATED_SETUP_FILES = [
+  "./src/internal/testing/reset-test-realm.ts",
+  "./test/setup/mock-ai-gateway.ts",
+];
+const SHARED_SETUP_FILES = [
+  "./src/internal/testing/reset-test-realm.ts",
+  "./test/setup/shared-state-guard.ts",
+  "./test/setup/mock-ai-gateway.ts",
+];
+
+const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
+  ["integration-fast-isolated", fastIsolatedTests, true, false],
+  ["integration-fast-shared", fastSharedTests, false, false],
+  ["integration-workflow-isolated", workflowIsolatedTests, true, true],
+  ["integration-workflow-shared", workflowSharedTests, false, true],
+];
 
 export default defineConfig({
-  plugins: [workflow()],
   resolve: {
     alias: [
       ...workspaceChannelPackages,
@@ -69,38 +85,25 @@ export default defineConfig({
   test: {
     env: { EVE_CHECK_SESSION_EVENTS: "1" },
     environment: "node",
-    globalSetup: ["./test/setup/clear-workflow-cache.ts"],
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],
-        external: [/\.workflow-vitest[\\/]/],
       },
     },
     testTimeout: 30_000,
-    projects: [
-      {
-        extends: true,
+    projects: PROJECT_SPECS.map(([name, include, isolated, useWorkflow]) => {
+      const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;
+      return {
+        extends: true as const,
+        plugins: useWorkflow ? [workflow()] : [],
         test: {
-          name: "integration-isolated",
-          include: isolatedTests,
+          name,
+          include,
           exclude: EXCLUDE,
-          setupFiles: ["./src/internal/testing/reset-test-realm.ts", ...SETUP_FILES],
+          isolate: isolated,
+          setupFiles: useWorkflow ? baseSetup : [...baseSetup, "./test/setup/no-workflow-world.ts"],
         },
-      },
-      {
-        extends: true,
-        test: {
-          name: "integration-shared",
-          include: INTEGRATION_TESTS,
-          exclude: [...EXCLUDE, ...isolatedTests],
-          isolate: false,
-          setupFiles: [
-            "./src/internal/testing/reset-test-realm.ts",
-            "./test/setup/shared-state-guard.ts",
-            ...SETUP_FILES,
-          ],
-        },
-      },
-    ],
+      };
+    }),
   },
 });

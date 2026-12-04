@@ -7,7 +7,7 @@ Review and `pnpm guard:invariants` enforce these rules:
    passed to `createNitro`. Nothing writes `nitro.options` afterward. The only hooks eve uses are
    declared in that config: the `build:before` entry wrapper and `build:config` edits that public
    options can't express. No `rollup:before`.
-2. **Development and production differ by data, not code paths.** One spec function covers both.
+2. **The Nitro host is production-only.** Local `eve dev`, `eve eval`, and `eve acp` run in-process.
 3. **One ordered, filtered plugin list per build.**
    - Every eve build plugin uses hook `filter`s, except where it truly needs every id.
    - Authored-source builds share one plugin factory.
@@ -21,7 +21,5 @@ Review and `pnpm guard:invariants` enforce these rules:
    Storage and database runtimes are rejected in authored code.
 7. **Post-build output rewriting is a named, shrinking list.** Each entry is tied to an upstream
    ask, and new entries need justification.
-8. **Development host builds are one-shot.** eve configures no watchers, watch options, or reload
-   hooks on Nitro.
-9. **Tests protect behavior.** No test pins private Nitro ids or hook names, or calls Nitro hooks
+8. **Tests protect behavior.** No test pins private Nitro ids or hook names, or calls Nitro hooks
    by hand. Production code has no seams that exist only for tests.

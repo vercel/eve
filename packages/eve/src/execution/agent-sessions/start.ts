@@ -51,6 +51,7 @@ export interface AgentSessionMessage {
   readonly auth: SessionAuth;
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
+  readonly replyId?: string;
   readonly replyTo: string;
 }
 
@@ -85,6 +86,7 @@ export function localAgentSendCommand(
     schedule: context.schedule,
     caller: {
       callId: context.parent.callId,
+      ...(input.replyId !== undefined && { replyId: input.replyId }),
       replyTo: { kind: "hook", token: input.replyTo },
       subagentName: address.name,
     },
@@ -112,6 +114,7 @@ export interface SessionStart<Target extends SubagentStartTarget> {
   readonly roster: AgentRoster;
   readonly context: AgentSessionContext;
   readonly key: string;
+  readonly replyId?: string;
   readonly replyTo: string;
   readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
   readonly target: Target;
@@ -144,6 +147,7 @@ export function prepareLocalAgentSession(
     inheritedConversation: context.conversation,
     initiatorAuth: auth.initiator,
     parent: createParentContext(context, input.replyTo),
+    ...(input.replyId !== undefined && { replyId: input.replyId }),
     sandboxSessionId: context.sandbox.sessionId,
     selfAgent: target.source.type === "runtime",
     session: {
@@ -209,6 +213,7 @@ export async function resolveAgentSessionStart(
     auth: input.auth,
     context,
     key: input.key,
+    ...(input.replyId !== undefined && { replyId: input.replyId }),
     replyTo: input.replyTo,
     roster,
     runtimeOverrides,

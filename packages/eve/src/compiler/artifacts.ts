@@ -21,6 +21,7 @@ import {
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import { createCompiledModuleMapSource } from "#compiler/module-map.js";
 import { compileAgentManifestWithModuleGraph } from "#compiler/normalize-manifest.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import { materializeWorkspaceResources } from "#compiler/workspace-resources.js";
@@ -61,12 +62,14 @@ interface WriteCompilerArtifactsInput {
   artifactLocations: CompilerArtifactLocations;
   diagnostics: readonly DiscoverDiagnostic[];
   manifest: AgentSourceManifest;
+  writeToDisk?: boolean;
 }
 
 interface WriteCompilerArtifactsResult {
   compiledManifest: CompiledAgentManifest;
   diagnosticsArtifact: CompilerDiagnosticsArtifact;
   metadata: CompileMetadata;
+  modelMetadata: ModelMetadata;
   moduleGraph: AuthoredModuleGraph;
   moduleMapSource: string;
   paths: CompilerArtifactPaths;
@@ -180,10 +183,14 @@ export async function writeCompilerArtifacts(
     diagnostics,
     modelCatalog,
   });
-  const compiledManifest = await materializeWorkspaceResources({
-    compileDirectoryPath: paths.compileDirectoryPath,
-    manifest: compiled.manifest,
-  });
+  const shouldMaterialize =
+    input.writeToDisk !== false || hasMaterializableWorkspaceResources(compiled.manifest);
+  const compiledManifest = shouldMaterialize
+    ? await materializeWorkspaceResources({
+        compileDirectoryPath: paths.compileDirectoryPath,
+        manifest: compiled.manifest,
+      })
+    : compiled.manifest;
   const modelMetadata = await modelCatalog.loadModelMetadata();
   const diagnosticsArtifact = createCompilerDiagnosticsArtifact(diagnostics);
   const compiledManifestJson = serializeArtifactJson(compiledManifest);
@@ -202,35 +209,52 @@ export async function writeCompilerArtifacts(
     moduleMapSource,
     paths: publishedPaths,
   });
-  const metadataJson = serializeArtifactJson(metadata);
-  const sandboxPreparedArtifactsJson = serializeArtifactJson(
-    createSandboxPreparedArtifactsManifest([]),
-  );
 
-  await mkdir(paths.discoveryDirectoryPath, {
-    recursive: true,
-  });
-  await mkdir(paths.compileDirectoryPath, {
-    recursive: true,
-  });
-  await Promise.all([
-    writeFile(paths.compiledManifestPath, compiledManifestJson),
-    writeFile(paths.diagnosticsPath, diagnosticsArtifactJson),
-    writeFile(paths.discoveryManifestPath, discoveryManifestJson),
-    writeFile(paths.moduleMapPath, moduleMapSource),
-    writeFile(paths.compileMetadataPath, metadataJson),
-    writeFile(paths.modelMetadataPath, serializeArtifactJson(modelMetadata)),
-    writeFile(paths.sandboxPreparedArtifactsPath, sandboxPreparedArtifactsJson),
-  ]);
+  if (input.writeToDisk !== false) {
+    const metadataJson = serializeArtifactJson(metadata);
+    const sandboxPreparedArtifactsJson = serializeArtifactJson(
+      createSandboxPreparedArtifactsManifest([]),
+    );
+
+    await mkdir(paths.discoveryDirectoryPath, {
+      recursive: true,
+    });
+    await mkdir(paths.compileDirectoryPath, {
+      recursive: true,
+    });
+    await Promise.all([
+      writeFile(paths.compiledManifestPath, compiledManifestJson),
+      writeFile(paths.diagnosticsPath, diagnosticsArtifactJson),
+      writeFile(paths.discoveryManifestPath, discoveryManifestJson),
+      writeFile(paths.moduleMapPath, moduleMapSource),
+      writeFile(paths.compileMetadataPath, metadataJson),
+      writeFile(paths.modelMetadataPath, serializeArtifactJson(modelMetadata)),
+      writeFile(paths.sandboxPreparedArtifactsPath, sandboxPreparedArtifactsJson),
+    ]);
+  }
 
   return {
     compiledManifest,
     diagnosticsArtifact,
     metadata,
+    modelMetadata,
     moduleGraph: compiled.moduleGraph,
     moduleMapSource,
     paths,
   };
+}
+
+function hasMaterializableWorkspaceResources(manifest: CompiledAgentManifest): boolean {
+  const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
+  for (const node of nodes) {
+    if (
+      node.workspaceResourceRoot !== undefined ||
+      node.skills.some((skill) => skill.sourceKind === "skill-package")
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function createModelMetadataUnavailableDiagnostic(modelMetadataPath: string): CompilerDiagnostic {

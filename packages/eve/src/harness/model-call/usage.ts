@@ -1,9 +1,12 @@
 import type { LanguageModel, ProviderMetadata } from "ai";
 
 import type { HarnessStepResult } from "#harness/step-hooks.js";
+import { activeTurnId } from "#harness/session-machine/view.js";
 import { turnUsage } from "#harness/session-usage.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Step } from "#harness/step/context.js";
+import type { Usage } from "#protocol/session-events/envelope.js";
+import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export type TokenUsageDelta = Partial<TokenUsage>;
@@ -55,21 +58,32 @@ function readGatewayMetadata(
   return gateway && typeof gateway === "object" && !Array.isArray(gateway) ? gateway : undefined;
 }
 
-export async function recordModelUsage(
+export function modelUsageRecorder(
   step: Step,
-  input: { readonly model: LanguageModel; readonly tools: number },
-): Promise<void> {
+  model: LanguageModel,
+): (options: {
+  readonly ifChanged?: true;
+  readonly pendingUsage?: Usage;
+  readonly tools: number;
+}) => Promise<void> {
   const { setAttributes } = step.config;
-  if (setAttributes === undefined) return;
-  const usage = turnUsage(step.view().projection.view, step.position().turnId);
-  const attributes = {
-    "$eve.model": gatewayModelId(input.model),
-    "$eve.input_tokens": usage.inputTokens,
-    "$eve.output_tokens": usage.outputTokens,
-    "$eve.cache_read_tokens": usage.cacheReadTokens,
-    "$eve.cache_write_tokens": usage.cacheWriteTokens,
-    "$eve.cost_usd": usage.costUsd,
-    "$eve.tool_count": input.tools,
+  if (setAttributes === undefined) return async () => {};
+  const turnId = activeTurnId(step.position());
+  const before = turnUsage(step.view().projection.view, turnId);
+  const modelId = gatewayModelId(model);
+  return async (options) => {
+    const base = turnUsage(step.view().projection.view, turnId);
+    const usage =
+      options.pendingUsage === undefined ? base : addTokenUsage(base, options.pendingUsage);
+    if (options.ifChanged && sameTokenUsage(usage, before)) return;
+    await setAttributes({
+      "$eve.model": modelId,
+      "$eve.input_tokens": usage.inputTokens,
+      "$eve.output_tokens": usage.outputTokens,
+      "$eve.cache_read_tokens": usage.cacheReadTokens,
+      "$eve.cache_write_tokens": usage.cacheWriteTokens,
+      "$eve.cost_usd": usage.costUsd,
+      "$eve.tool_count": options.tools,
+    });
   };
-  await setAttributes(attributes);
 }

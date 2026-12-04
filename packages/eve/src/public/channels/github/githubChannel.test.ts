@@ -409,6 +409,34 @@ describe("githubChannel", () => {
     expect(input.context).toEqual([expect.stringContaining("<github_context>")]);
   });
 
+  it("keeps a quote reply model-visible but answers with what the person typed", async () => {
+    const channel = githubChannel({
+      botName: "testbot",
+      credentials: { webhookSecret: SECRET },
+    });
+    const { send } = await firePost(
+      channel,
+      signedRequest(
+        "issue_comment",
+        basePayload({
+          action: "created",
+          comment: {
+            body: "> Approve tool call: deploy\n>\n> 1. Yes\n> 2. No\n\n@testbot Yes",
+            html_url: "https://github.test/vercel/eve/issues/5#issuecomment-10",
+            id: 10,
+            user: { id: 1, login: "octocat", type: "User" },
+          },
+          issue: { number: 5 },
+        }),
+      ),
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [, input] = send.mock.calls[0]!;
+    expect(input.message).toBe("> Approve tool call: deploy\n>\n> 1. Yes\n> 2. No\n\nYes");
+    expect(input.answerText).toBe("Yes");
+  });
+
   it("dispatches Connect-forwarded issue comments without GitHub event headers", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const channel = githubChannel({
@@ -1132,6 +1160,51 @@ describe("githubChannel", () => {
     expect(ctx.state.triggeringUserLogin).toBe("hubot");
     expect(fetchMock.mock.calls.map((call) => String(call[0]))).toContain(
       "https://github.test/repos/vercel/eve/issues/comments/11/reactions",
+    );
+  });
+
+  it("receive authenticates private repository lookups with a configured installationToken when installationId is omitted", async () => {
+    const installationToken = vi.fn().mockResolvedValue("ghs_connect");
+    const fetchMock = vi.fn(async (_input: Request | URL | string, init?: RequestInit) => {
+      const authHeader = new Headers(init?.headers).get("authorization");
+      if (authHeader !== "Bearer ghs_connect") {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ default_branch: "main", id: 987 }));
+    });
+    const channel = asCompiled<GitHubChannelState>(
+      githubChannel({
+        api: { apiBaseUrl: "https://github.test", fetch: fetchMock },
+        credentials: { installationToken },
+      }),
+    );
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await channel.receive!(
+      {
+        auth: null,
+        message: "Post this week's triage summary.",
+        target: { issueNumber: 42, owner: "acme", repo: "private-web" },
+      },
+      mockChannelContext(send),
+    );
+
+    expect(installationToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://github.test/repos/acme/private-web");
+    expect(send).toHaveBeenCalledWith(
+      "repo:987:issue:42",
+      expect.objectContaining({
+        message: "Post this week's triage summary.",
+        state: expect.objectContaining({
+          conversationKind: "issue",
+          installationId: null,
+          issueNumber: 42,
+          owner: "acme",
+          repo: "private-web",
+          repositoryId: 987,
+        }),
+      }),
     );
   });
 });

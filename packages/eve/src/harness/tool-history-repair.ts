@@ -1,7 +1,7 @@
 import type { ModelMessage, ToolCallPart } from "ai";
 
 import { extractToolResultCallIds } from "#harness/model-call/response.js";
-import { awaitedProviderToolCallIds } from "#harness/provider-tool-history.js";
+import { awaitedProviderToolCallIds } from "#shared/provider-tool-history.js";
 import { withResult } from "#harness/session-machine/suspended-steps.js";
 
 export function repairToolHistory(input: {
@@ -63,10 +63,9 @@ function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: bool
         : [],
     ),
   );
-  return messages.map((message): ModelMessage => {
+  return messages.map((message, index): ModelMessage => {
     if (message.role !== "assistant" || !Array.isArray(message.content)) return message;
     const parts = message.content;
-    const local = parts.some((part) => part.type === "tool-call" && part.providerExecuted !== true);
     const dangling = (part: (typeof parts)[number]) =>
       part.type === "tool-call" &&
       part.providerExecuted === true &&
@@ -74,7 +73,7 @@ function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: bool
       !awaited.has(part.toolCallId) &&
       !asked.has(part.toolCallId) &&
       !answered.has(anthropicCaller(part.providerOptions) ?? "");
-    if (!local || !parts.some(dangling)) return message;
+    if (!parts.some(dangling) || !assistantRunHasLocalCall(messages, index)) return message;
     return {
       ...message,
       content: parts.map((part) =>
@@ -82,6 +81,21 @@ function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: bool
       ),
     };
   });
+}
+
+function assistantRunHasLocalCall(messages: readonly ModelMessage[], index: number): boolean {
+  let start = index;
+  while (start > 0 && messages[start - 1]?.role === "assistant") start -= 1;
+  let end = index + 1;
+  while (messages[end]?.role === "assistant") end += 1;
+  return messages
+    .slice(start, end)
+    .some(
+      (message) =>
+        message.role === "assistant" &&
+        Array.isArray(message.content) &&
+        message.content.some((part) => part.type === "tool-call" && part.providerExecuted !== true),
+    );
 }
 
 function anthropicCaller(options: ToolCallPart["providerOptions"]): string | undefined {

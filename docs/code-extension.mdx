@@ -1,22 +1,22 @@
 ---
 title: "Code Extension"
-description: "Mount eve's coding extension, eve-code, and see its latest benchmark results against other coding agent harnesses."
+description: "Mount eve's coding extension, eve-code, and see the latest stock eve benchmark results against other coding agent harnesses."
 ---
 
 `eve/extensions/code` (eve-code) turns an eve agent into a coding agent. It ships inside the `eve` package, so you mount it without installing anything else. The extension adds coding instructions that steer the model toward eve's default [file tools](/docs/concepts/built-in-tools#default-tools), the project's `AGENTS.md`, coding skills, and helpers that install coding tools in the sandbox. GitHub and pull request work lives in the companion [`eve/extensions/git`](#publish-with-the-git-extension) extension.
 
 ## Benchmark results
 
-<EveCodeBenchmark dataset="deepswe-lean" />
+<EveBenchmark dataset="deepswe-lean" />
 
-These results show baseline performance, with each harness in its standard setup and high reasoning. Other models, settings, or tasks can perform differently.
+These results show baseline performance of stock `eve` (without `eve/extensions/code`) against peer coding agent harnesses across OpenAI, Anthropic, and Google models, with each harness in its standard setup and high reasoning. See the [Benchmarks](/benchmarks) page for the full multi-model scorecard, per-task matrix, prompt and tool overhead breakdown, and eve authoring benchmarks.
 
 <details>
 <summary>How the benchmark works</summary>
 
-The benchmark uses eve-bench and the DeepSWE-lean dataset. DeepSWE-lean has 12 feature and bug-fix tasks from DeepSWE v1.1.
+The benchmark uses eve-bench (`apps/eve-bench`) and the DeepSWE-lean dataset of non-saturated feature and bug-fix tasks from DeepSWE v1.1 across unique repositories (35 tasks in the current suite; the chart header above shows the dataset version and task count of the published snapshot).
 
-- All harnesses use the same model and the same tasks.
+- All harnesses use the same model and the same tasks, dispatched in interleaved waves.
 - Each harness does each task 3 times.
 - Each attempt runs in a new Vercel Sandbox.
 - Each attempt has a limit of 20 minutes.
@@ -24,16 +24,16 @@ The benchmark uses eve-bench and the DeepSWE-lean dataset. DeepSWE-lean has 12 f
 - An attempt passes only when the verifier passes.
 - A crash or a timeout is a failure.
 
-The line on each correctness row shows the 95% interval. When the lines of two harnesses overlap, the benchmark does not show a difference between them.
+The line on each correctness row shows the 95% interval. On the [Benchmarks](/benchmarks) scorecard, harnesses whose paired 95% interval includes zero share a statistical tier rather than splitting into noisy ordinal ranks.
 
 </details>
 
 <details>
 <summary>How the results update</summary>
 
-1. The `eve-code` workflow runs on `main` with the `deepswe-lean` dataset every Monday at 06:00 UTC. A maintainer can also start it manually on `main`.
-2. The workflow runs eve-code, opencode, pi, and [fx](https://fx.sh) on each benchmark model, one model at a time. It saves each complete result in the eve-bench result store.
-3. The workflow opens a pull request with a summary of the default Anthropic model's result. This page shows only that model.
+1. The `eve` workflow runs on `main` with the `deepswe-lean` dataset every Monday at 06:00 UTC. A maintainer can also start it manually on `main`.
+2. The workflow runs eve, opencode, pi, and [fx](https://fx.sh) on each benchmark model (OpenAI, Anthropic, and Google), one model at a time, and saves each complete result in the eve-bench result store.
+3. The workflow opens a pull request refreshing the public snapshot with every model family produced in that run.
 4. After a maintainer approves and merges the pull request, the next docs deployment shows the new results.
 
 The workflow skips incomplete runs, single-task runs, and pull request runs. Results can be a week or more older than `main`, because the workflow runs weekly and each refresh waits for review. Select a harness name to open the GitHub Actions run for that result.
@@ -80,90 +80,7 @@ The extension reads `AGENTS.md` from the workspace root, or `CLAUDE.md` when the
 
 The extension reads the file once per session, with one sandbox command at the start of the first turn, which starts the session's sandbox. Later edits to the file reach the model only when it reads the file itself. If the read fails, the turn continues without project instructions, and the next model call tries again. For other directories, the extension's instructions tell the model to read the nearest `AGENTS.md` or `CLAUDE.md` before working there.
 
-## Publish with the git extension
-
-`eve/extensions/git` adds the GitHub instructions and the `pr` skill. Mount it next to the code extension when the agent should open pull requests. `code()` rejects a `github` option, so configure GitHub here. Import `gh` and the GitHub sandbox helpers from `eve/extensions/git/tools` and `eve/extensions/git/sandbox`:
-
-```ts title="agent/extensions/git.ts"
-import git from "eve/extensions/git";
-
-export default git({});
-```
-
-`git({})` adds no tool and assumes the agent's shell already has GitHub credentials. The agent uses the `gh` and `git` CLIs in `bash`, and `git__pr` commits, pushes, and opens a draft with `gh pr create --draft`.
-
-Configure `github` to get GitHub tokens through Vercel Connect instead. The extension then adds the authenticated `git__gh` tool and tells the agent to use it for every authenticated GitHub operation. `git__pr` switches to `gh-signed-commit` for repositories that require verified signatures.
-
-`gh-signed-commit` adds or updates non-executable regular files and deletes tracked entries. It rejects additions or updates involving executable files, symlinks, submodules, or file-mode changes before contacting GitHub. Your staged changes remain intact. For those changes, use native `git commit -S` with a configured signing key, then `git push` through the authenticated tool.
-
-| Option                 | Required      | Effect                                                                                     |
-| ---------------------- | ------------- | ------------------------------------------------------------------------------------------ |
-| `github.connector`     | With `github` | Connector that mints a GitHub token                                                        |
-| `github.broker`        | With `github` | `broker(sandbox, rules)` callback that installs, then removes, the GitHub credential rules |
-| `github.principalType` | With `github` | `"app"` for GitHub App installation tokens, or `"user"` for the caller's own token         |
-| `github.authorize`     | With `github` | `authorize(request)` returns `true` to let a `gh` call run                                 |
-| `github.attribution`   | No            | `attribution(ctx)` returns the current turn's `{ name, email }` co-author, or `null`       |
-| `github.permissions`   | No            | With `"app"`, the installation permissions each token carries, such as `"contents:write"`  |
-
-With `"app"`, each token carries every permission the App holds unless `github.permissions` lists the ones it needs. Set it to keep tokens narrower than the App's installation without rewriting the credential rules in your broker.
-
-Each `gh` call runs one `gh`, `git`, or `gh-signed-commit` command. Processes in the sandbox see only a placeholder `GH_TOKEN`. The sandbox firewall replaces it with the real token on GitHub requests. Your `github.broker` callback receives the header rules before the command runs, then `null` after it to remove them. The callback must keep your other network rules. GitHub authentication has no `"command"` delivery option.
-
-### Control access with `authorize`
-
-`github.authorize` is the agent's only access control. A command runs only when it returns `true`; otherwise the token never reaches the sandbox. It runs before every `gh` call and receives the parsed `argv`, the caller's `auth`, `repository`, and the minted `token`. What the token can reach depends on `principalType`:
-
-| `principalType` | Token                                                                                                                                                          | `authorize` also receives      |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `"app"`         | A GitHub App installation token for the declared repository, or for the whole installation when the call declares only an owner.                               | `owner`                        |
-| `"user"`        | The caller's own token, which reaches everything the caller can reach on GitHub. eve asks the caller to sign in when needed and when GitHub rejects the token. | `repository: null`, no `owner` |
-
-With `"user"`, `authorize` always receives `repository: null`, even when the command declares a repository. Repository allowlists therefore deny user-token calls. Use `"app"` with a full `owner/name` declaration when your policy restricts repository access. Use `"user"` only when your policy permits the caller's full GitHub access, and authorize the caller through `auth`.
-
-In app-installation mode the token is shared, so `authorize` is the only check on the caller. While another person's message steers the turn, eve asks the caller before a `gh` command runs; see [A turn runs as one principal](/docs/concepts/security-model#a-turn-runs-as-one-principal). User mode uses the caller's own token, which eve holds instead.
-
-```ts title="agent/extensions/git.ts"
-import git from "eve/extensions/git";
-
-import { brokerGitHubLease } from "../lib/github";
-
-export default git({
-  github: {
-    connector: "github/my-agent",
-    broker: brokerGitHubLease,
-    principalType: "app",
-    authorize: ({ owner }) => owner.toLowerCase() === "acme",
-  },
-});
-```
-
-### Credit the person behind a turn
-
-The GitHub App is the author of commits that the `gh` tool makes. Return a verified user from
-`github.attribution` to add that person's `Co-authored-by` trailer. eve adds it to
-`gh-signed-commit` messages and to `gh pr create` bodies passed through `--body` or `--body-file`.
-The callback receives the tool context, including `ctx.session.auth.current` and `ctx.getToken`.
-Return `null` to omit attribution. eve keeps existing co-author trailers. Commands without a body
-flag and direct `gh api` calls get no attribution.
-
-For example, resolve the author through your application's user mapping:
-
-```ts title="agent/extensions/git.ts"
-import git from "eve/extensions/git";
-import { brokerGitHubLease, coAuthorFor } from "../lib/github";
-
-export default git({
-  github: {
-    connector: "github/my-agent",
-    broker: brokerGitHubLease,
-    principalType: "app",
-    authorize: ({ owner }) => owner.toLowerCase() === "acme",
-    attribution: (ctx) => coAuthorFor(ctx.session.auth.current),
-  },
-});
-```
-
-For a custom GitHub command tool, `eve/extensions/git/sandbox` exports `executeGitHubShell(input, config, dependencies)` and `githubShellApproval(input)`. `executeGitHubShell` parses the command, calls `authorize`, and installs the credential rules. `dependencies` supply the session ID and sandbox access. Use `githubShellApproval` as the tool's approval policy so invalid commands are still rejected. When the command's own input is refused before it runs, such as shell syntax, a `workingDirectory` outside the workspace, a `gh-signed-commit` directory that is not a repository root, or a missing `--body-file`, `executeGitHubShell` throws `GitHubCommandInputError`; detect it with `isGitHubCommandInputError(error)` to tell the agent's mistakes apart from configuration, Connect, and sandbox failures.
+[Publish with the Git Extension (Broker, Authorize, and Attribution)](./_parts/code-extension/git-publishing.mdx "eve:include")
 
 ## Prepare the sandbox
 
@@ -189,11 +106,12 @@ eve rebuilds a prepared environment only when the sandbox file or environment op
 
 ## Troubleshooting
 
-| What you see                                                                                                        | What to do                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `eve-code firewall credential delivery requires a sandbox provider with mutable network policy (setNetworkPolicy).` | Set `vercel.delivery: "command"`, or pass a top-level `broker` callback.                                                              |
-| `The current caller is not authorized to access <repository>.`                                                      | Your `github.authorize` callback returned `false` for that caller and repository. Check the callback's rule.                          |
-| `Invalid extension config: eve-code no longer ships a worker subagent; ...`                                         | Remove the `worker` option from `code()`. To delegate work, use the [built-in `agent` tool](/docs/subagents#the-built-in-agent-tool). |
+| What you see                                                                                                                                                                     | What to do                                                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eve-code firewall credential delivery requires a sandbox provider with mutable network policy (setNetworkPolicy).`                                                              | Set `vercel.delivery: "command"`, or pass a top-level `broker` callback.                                                                                                                                                                                         |
+| `The current caller is not authorized to run this command on <repository>.` (or `for <owner>.`, or without a target)                                                             | Check your `github.authorize` rule, because the callback returned `false` for that command, caller, or target.                                                                                                                                                   |
+| `ConnectError` or a subclass (`ConnectorInstallationRequiredError`, `NoValidTokenError`) on a `gh` call with `principalType: "app"` (such as `GitHub installation token failed`) | Inspect the error and check `github.connector`, `github.permissions`, and the GitHub App installation's access to the declared owner or repository. Vercel Connect failed to mint the token before `github.authorize` ran, so changing `authorize` won't fix it. |
+| `Invalid extension config: eve-code no longer ships a worker subagent; ...`                                                                                                      | Remove the `worker` option from `code()`. To delegate work, use the [built-in `agent` tool](/docs/subagents#the-built-in-agent-tool).                                                                                                                            |
 
 ## What to read next
 

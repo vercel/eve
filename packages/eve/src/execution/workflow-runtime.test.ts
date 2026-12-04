@@ -555,6 +555,7 @@ describe("createWorkflowRuntime#createSession", () => {
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
+          "$eve.stream_version": "27",
           "$eve.title": "hello",
           "$eve.trigger": "http",
           "$eve.type": "session",
@@ -562,7 +563,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
         deploymentId: "dpl_current",
         experimental_retention: 0,
-        experimental_hook: {
+        hook: {
           metadata: { sessionId: OWNER_RUN_ID },
           token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
         },
@@ -717,6 +718,27 @@ describe("createWorkflowRuntime#createSession", () => {
     });
   });
 
+  it("rejects creating a dynamic subagent session without a selected config", async () => {
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue({
+      compiledArtifactsSource,
+      resolvedAgent: { config: {} },
+      turnAgent: { ...createTestTurnAgent(), configResolver: true },
+    } as never);
+
+    await expect(
+      createWorkflowRuntime({
+        compiledArtifactsSource,
+        nodeId: "subagents/researcher",
+      }).createSession({
+        adapter,
+        auth: null,
+        input: { message: "research this" },
+      }),
+    ).rejects.toThrow("Dynamic subagent execution requires a selected concrete agent config.");
+    expect(startMock).not.toHaveBeenCalled();
+  });
+
   it("serializes a ctx.agent model override for the child workflow", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
     mockBundleAndRun(compiledArtifactsSource, 86_400_000);
@@ -778,6 +800,7 @@ describe("createWorkflowRuntime#createSession", () => {
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
+          "$eve.stream_version": "27",
           "$eve.title": "hello",
           "$eve.trigger": "http",
           "$eve.type": "session",
@@ -785,7 +808,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
         deploymentId: "dpl_current",
         experimental_retention: 0,
-        experimental_hook: {
+        hook: {
           metadata: { sessionId: OWNER_RUN_ID },
           token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
         },
@@ -830,6 +853,7 @@ describe("createWorkflowRuntime#createSession", () => {
         "$eve.parent_turn": "turn-1",
         "$eve.prewarm": "1",
         "$eve.root": "root-session",
+        "$eve.stream_version": "27",
         "$eve.subagent": "researcher",
         "$eve.is_trace_content_visible": "false",
         "$eve.trigger": "subagent",
@@ -838,7 +862,7 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       deploymentId: "dpl_current",
       experimental_retention: 0,
-      experimental_hook: {
+      hook: {
         metadata: { sessionId: OWNER_RUN_ID },
         token: sessionInboxHookToken("subagent:parent-session:call-1"),
       },
@@ -864,6 +888,7 @@ describe("createWorkflowRuntime#createSession", () => {
         "$eve.is_otel_trace_enabled": "false",
         "$eve.is_trace_content_visible": "false",
         "$eve.prewarm": "1",
+        "$eve.stream_version": "27",
         "$eve.title": "hello",
         "$eve.trigger": "http",
         "$eve.type": "session",
@@ -871,7 +896,7 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       deploymentId: "dpl_current",
       experimental_retention: 0,
-      experimental_hook: {
+      hook: {
         metadata: { sessionId: OWNER_RUN_ID },
         token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
       },
@@ -1310,5 +1335,159 @@ describe("createWorkflowRuntime#getLineStream", () => {
       }).getLineStream("session-1"),
     ).rejects.toBeInstanceOf(WorkflowRunNotFoundError);
     expect(cancel).toHaveBeenCalled();
+  });
+
+  it("pulls a historical stream in parallel with its tail lookup", async () => {
+    let releaseRun: (run: unknown) => void = () => {};
+    getRunRecordMock.mockReturnValue(new Promise((resolve) => (releaseRun = resolve)));
+    let pulled = false;
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled = true;
+              controller.enqueue(encoder.encode(`${JSON.stringify({ line: 1 })}\n`));
+              controller.close();
+            },
+          }),
+          { getTailIndex: async () => 0 },
+        ),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", { follow: false, startIndex: 0 });
+    await vi.waitFor(() => expect(pulled).toBe(true));
+    expect(getRunRecordMock).toHaveBeenCalledTimes(1);
+    releaseRun({ status: "running" });
+
+    const reader = lines.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: { line: 1 } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+  });
+
+  it("reuses a supplied tailIndex without extra tail lookups on follow: false", async () => {
+    const getTailIndex = vi.fn(async () => 0);
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(encoder.encode(`${JSON.stringify({ line: 1 })}\n`));
+              controller.close();
+            },
+          }),
+          { getTailIndex },
+        ),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", {
+      follow: false,
+      startIndex: 0,
+      tailIndex: Promise.resolve(0),
+    });
+    const reader = lines.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: { line: 1 } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(getRunRecordMock).not.toHaveBeenCalled();
+    expect(getTailIndex).not.toHaveBeenCalled();
+  });
+
+  it("cancels the eagerly pulled historical stream when the run is empty", async () => {
+    const cancel = vi.fn();
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}), cancel }),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", {
+      follow: false,
+      startIndex: 0,
+      tailIndex: Promise.resolve(-1),
+    });
+    const reader = lines.getReader();
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("awaits the underlying stream cancel handler when canceled before tail lookup finishes", async () => {
+    let releaseCancel: () => void = () => {};
+    let cancelFinished = false;
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        new ReadableStream<Uint8Array>({
+          pull: () => new Promise(() => {}),
+          cancel: () =>
+            new Promise<void>((resolve) => {
+              releaseCancel = () => {
+                cancelFinished = true;
+                resolve();
+              };
+            }),
+        }),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", {
+      follow: false,
+      startIndex: 0,
+      tailIndex: new Promise<number>(() => {}),
+    });
+
+    let outerCancelFinished = false;
+    const cancelPromise = lines.cancel().then(() => {
+      outerCancelFinished = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelFinished).toBe(false);
+    expect(outerCancelFinished).toBe(false);
+
+    releaseCancel();
+    await cancelPromise;
+    expect(cancelFinished).toBe(true);
+    expect(outerCancelFinished).toBe(true);
+  });
+});
+
+describe("createWorkflowRuntime#getStreamTailInfo", () => {
+  it("resolves tailIndex and streamVersion with a single runs.get call", async () => {
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "1.5.0" },
+      status: "running",
+    });
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(new ReadableStream<Uint8Array>(), { getTailIndex: async () => 4 }),
+    });
+
+    const info = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getStreamTailInfo!("session-1");
+
+    expect(info).toEqual({ streamVersion: "27", tailIndex: 4 });
+    expect(getRunRecordMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createWorkflowRuntime#getStreamVersion", () => {
+  it("reads the stream version from run attributes without opening the stream", async () => {
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "1.5.0" },
+      status: "running",
+    });
+
+    const version = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getStreamVersion!("session-1");
+
+    expect(version).toBe("27");
+    expect(getRunRecordMock).toHaveBeenCalledWith("session-1", { resolveData: "none" });
+    expect(getRunMock).not.toHaveBeenCalled();
   });
 });

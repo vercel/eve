@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ModelProfile } from "#harness/model-profile.js";
+import { omitPromptCaching } from "#harness/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
+import { isObject } from "#shared/guards.js";
 import { mergeObjects } from "#shared/objects.js";
 
 export function mergeProviderSafetyIdentifier(
@@ -30,22 +32,26 @@ export function mergeProviderSafetyIdentifier(
 export function resolveCallProviderOptions(input: {
   readonly auth: SessionAuthContext | null;
   readonly profile: ModelProfile;
+  readonly promptCache?: "none";
   readonly providerOptions: Readonly<Record<string, unknown>> | undefined;
   readonly session: Pick<HarnessSession, "rootSessionId" | "sessionId">;
 }): Record<string, unknown> | undefined {
   const { session } = input;
+  const noCache = input.promptCache === "none";
+  const baseOptions = noCache ? omitPromptCaching(input.providerOptions) : input.providerOptions;
   const providerOptions = mergeProviderSafetyIdentifier(
     input.profile.provider,
-    input.providerOptions,
+    baseOptions,
     input.auth,
   );
   if (input.profile.gateway) {
     return mergeGatewaySessionId(
       providerOptions,
       resolveConversationId(session.rootSessionId ?? session.sessionId),
+      noCache,
     );
   }
-  return PROMPT_CACHE_KEY_PROVIDERS.has(input.profile.provider)
+  return !noCache && PROMPT_CACHE_KEY_PROVIDERS.has(input.profile.provider)
     ? mergeOpenAIPromptCacheKey(providerOptions, session.sessionId)
     : providerOptions;
 }
@@ -63,18 +69,22 @@ function mergeOpenAIPromptCacheKey(
 function mergeGatewaySessionId(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
   conversationId: string,
+  disableAffinity: boolean,
 ): Record<string, unknown> | undefined {
   const gateway = providerOptions?.gateway;
-  const gatewayOptions =
-    gateway !== null && typeof gateway === "object" && !Array.isArray(gateway)
-      ? (gateway as Record<string, unknown>)
-      : undefined;
-  if (typeof gatewayOptions?.sessionId === "string" && gatewayOptions.sessionId.trim()) {
+  const gatewayOptions = isObject(gateway) ? gateway : undefined;
+  const hasSessionId =
+    typeof gatewayOptions?.sessionId === "string" && gatewayOptions.sessionId.trim().length > 0;
+  if (hasSessionId && (!disableAffinity || gatewayOptions?.sessionAffinity === false)) {
     return providerOptions;
   }
 
   return {
     ...providerOptions,
-    gateway: { ...gatewayOptions, sessionId: conversationId },
+    gateway: {
+      ...gatewayOptions,
+      ...(!hasSessionId && { sessionId: conversationId }),
+      ...(disableAffinity && { sessionAffinity: false }),
+    },
   };
 }

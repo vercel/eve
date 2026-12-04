@@ -45,11 +45,17 @@ accompany a PR.
 Use the [`gh-pr-description`](./.agents/skills/gh-pr-description/SKILL.md)
 skill when drafting or updating one.
 
+When the user asks to simplify a PR or branch with fresh eyes—a line-reduction
+pass that cuts production LOC by replacing bolted-on complexity with a simpler
+upfront design, unifying duplicate machinery, removing dead code paths, and
+pruning low-value tests—use the
+[`pr-simplify`](./.agents/skills/pr-simplify/SKILL.md) skill.
+
 When the user explicitly asks to shepherd, land, or merge a PR, or to get one
 green, use the [`pr-shepherd`](./.agents/skills/pr-shepherd/SKILL.md) skill
-to run a fresh-context review, address and resolve comments, get CI green,
-and merge. Do not start it on your own after an implementation or when only
-asked to open a PR.
+to run fresh-context review and simplification passes (via `pr-simplify`),
+address and resolve comments, get CI green, and merge. Do not start it on your
+own after an implementation or when only asked to open a PR.
 
 ## Commands
 
@@ -63,7 +69,7 @@ pnpm lint               # oxlint (auto-fixes)
 pnpm fmt                # oxfmt
 pnpm guard:invariants   # mechanical code-invariant checks (runs in CI)
 pnpm guard:docs-budget  # fixes and internal changes don't grow docs (pre-commit and CI)
-pnpm docs:check         # docs frontmatter and nav validation
+pnpm docs:check         # docs frontmatter, nav, and 20 KB per-page size guard
 
 pnpm test               # unit + integration
 pnpm test:unit          # unit tests (<3s)
@@ -96,7 +102,10 @@ CI.
 
 1. **Docs is priority #1.** Agents read your docs before they ever touch your
    product. If the docs are incomplete or ambiguous, the agent is lost before it
-   starts.
+   starts. Keep each Markdown page under `docs/` at or below **20,000 bytes**
+   (~5,000 tokens; enforced by `scripts/check-doc-size.mjs`) so coding agents
+   can read a page in a single tool call without hitting harness output
+   truncation or disk-spill limits. Split larger topics into focused pages.
 
 2. **Authentication is the biggest friction point.** Auth is where agent runs
    stall most often: hidden prerequisites, unset keys, and OAuth flows that
@@ -170,8 +179,9 @@ CI.
 10. **Comments document the public API, nothing else.** In `packages/`, the
     only comments are JSDoc on declarations users can see (what a published
     entry exports and the types it refers to), tool directives such as
-    `@ts-expect-error`, and license notices (`/*! ... */`, `@license`,
-    `SPDX-License-Identifier`) that credit adapted third-party code. Every
+    `@ts-expect-error` and the `// @linux-only:` test marker, and license
+    notices (`/*! ... */`, `@license`, `SPDX-License-Identifier`) that credit
+    adapted third-party code. Every
     published export has JSDoc. Do not add comments
     while fixing a bug or refactoring; well-named code is the documentation.
     Express an invariant as code that fails when it breaks: a named assert that

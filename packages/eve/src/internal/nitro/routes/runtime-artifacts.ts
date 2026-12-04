@@ -1,17 +1,20 @@
+import type { Runtime } from "#channel/types.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
   type RuntimeCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
 import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import { readDevelopmentRuntimeArtifactsSnapshotRoot } from "#internal/nitro/dev-runtime-artifacts.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export interface DevelopmentNitroArtifactsConfig {
   readonly appRoot: string;
-  readonly devRuntimeArtifactsPointerPath: string;
-  readonly durableArtifactsReference?: "development-generation";
+  readonly inProcess?: {
+    readonly getAgent: () => SessionAgent;
+    readonly runtime: Runtime;
+  };
   readonly kind: "development";
-  readonly moduleMapLoaderPath: string;
+  readonly moduleMapLoaderPath?: string;
 }
 
 export interface ProductionNitroArtifactsConfig {
@@ -25,12 +28,14 @@ export function resolveNitroCompiledArtifactsSource(
   config: NitroArtifactsConfig,
 ): RuntimeCompiledArtifactsSource {
   if (config.kind === "development") {
-    const runtimeAppRoot =
-      readDevelopmentRuntimeArtifactsSnapshotRoot(config.devRuntimeArtifactsPointerPath) ??
-      config.appRoot;
-
-    return createDiskRuntimeCompiledArtifactsSource(runtimeAppRoot, {
-      durableReference: config.durableArtifactsReference,
+    if (config.inProcess !== undefined) {
+      const compiled = config.inProcess.getAgent().compiled;
+      if (compiled === undefined) {
+        throw new Error("In-process development agent is missing a compiled runtime bundle.");
+      }
+      return compiled.compiledArtifactsSource;
+    }
+    return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
       moduleMapLoaderPath: config.moduleMapLoaderPath,
       sandboxAppRoot: config.appRoot,
     });

@@ -11,7 +11,10 @@ import {
   readTrustedDevelopmentPeer,
 } from "#internal/nitro/dev-client-address.js";
 import { createLogger } from "#internal/logging.js";
-import { authenticateHttpBasicStrategy } from "#channel/auth/http-basic.js";
+import {
+  authenticateHttpBasicStrategy,
+  isHttpBasicStrategyConfigured,
+} from "#channel/auth/http-basic.js";
 import { authenticateJwtEcdsaStrategy } from "#channel/auth/jwt-ecdsa.js";
 import { authenticateJwtHmacStrategy } from "#channel/auth/jwt-hmac.js";
 import { authenticateOidcStrategy } from "#channel/auth/oidc.js";
@@ -24,14 +27,16 @@ import {
   type RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
 import { isVercelOidcIssuer } from "#shared/vercel-project.js";
-
-const vercelOidcLog = createLogger("auth.vercel-oidc");
 import {
   createRuntimeIpAllowList,
   isRuntimeIpAllowed,
   type RuntimeIpAllowList,
 } from "#channel/ip-allow-list.js";
+import { HttpError } from "#channel/http-error.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
+
+const vercelOidcLog = createLogger("auth.vercel-oidc");
+const httpBasicLog = createLogger("auth.http-basic");
 
 /**
  * Result returned by the verifier helpers below. On success, `sessionAuth`
@@ -53,16 +58,16 @@ export interface HttpBasicCredentials {
 /**
  * Verifies an HTTP Basic credential against the supplied username and
  * password. Returns `{ ok: true, sessionAuth }` on success or `{ ok: false }`
- * on a missing or mismatched credential. The password is compared with
- * constant-time hash equality so a timing side channel cannot leak it. Both
- * values are normalized to Unicode NFC before comparison, matching the
+ * on a missing or mismatched credential or invalid configuration. Both values
+ * must be strings with non-whitespace content and are compared with constant-time
+ * hash equality after Unicode NFC normalization, matching the
  * `charset="UTF-8"` challenge advertised by {@link httpBasic}.
  */
 export function verifyHttpBasic(
   authorizationHeader: string | null,
   credentials: HttpBasicCredentials,
 ): VerifyResult {
-  if (authorizationHeader === null) {
+  if (authorizationHeader === null || credentials === null || credentials === undefined) {
     return { ok: false };
   }
 
@@ -372,28 +377,16 @@ export interface UnauthorizedResponseOptions {
  * challenge, and a `{ ok: false, code, error }` body.
  */
 export function createUnauthorizedResponse(opts: UnauthorizedResponseOptions = {}): Response {
-  const status = opts.status ?? 401;
-  const code = opts.code ?? (status === 403 ? "forbidden" : "unauthorized");
-  const message =
-    opts.message ?? (status === 403 ? "Forbidden." : "Authorization is required for this route.");
-  const challenges = opts.challenges ?? [];
+  const { status, ...rest } = opts;
+  return (status === 403 ? new ForbiddenError(rest) : new UnauthenticatedError(rest)).response;
+}
 
-  const headers = new Headers({ "cache-control": "no-store" });
+function challengeHeaders(challenges: readonly UnauthorizedChallenge[] = []): Headers {
+  const headers = new Headers();
   for (const challenge of challenges) {
     headers.append("www-authenticate", formatChallenge(challenge));
   }
-
-  return Response.json(
-    {
-      code,
-      error: message,
-      ok: false,
-    },
-    {
-      headers,
-      status,
-    },
-  );
+  return headers;
 }
 
 function formatChallenge(challenge: UnauthorizedChallenge): string {
@@ -440,32 +433,34 @@ function isValidMetadataPath(value: string): boolean {
 export type AuthErrorOptions = Omit<UnauthorizedResponseOptions, "status">;
 
 /**
- * Error thrown by auth callbacks to reject a route with a structured 401
- * response. `routeAuth` catches it and returns its response; other errors
- * propagate through the normal channel failure path.
+ * {@link HttpError} that rejects a route with a structured 401 response and its
+ * `www-authenticate` challenges.
  */
-export class UnauthenticatedError extends Error {
-  readonly response: Response;
+export class UnauthenticatedError extends HttpError {
+  static override readonly errorName = "UnauthenticatedError";
 
   constructor(opts: AuthErrorOptions = {}) {
-    super(opts.message ?? "Authorization is required for this route.");
-    this.name = "UnauthenticatedError";
-    this.response = createUnauthorizedResponse({ ...opts, status: 401 });
+    super(401, {
+      code: opts.code ?? "unauthorized",
+      message: opts.message ?? "Authorization is required for this route.",
+      headers: challengeHeaders(opts.challenges),
+    });
   }
 }
 
 /**
- * Error thrown by auth callbacks to reject a route with a structured 403
- * response. `routeAuth` catches it and returns its response; other errors
- * propagate through the normal channel failure path.
+ * {@link HttpError} that rejects a route with a structured 403 response and its
+ * `www-authenticate` challenges.
  */
-export class ForbiddenError extends Error {
-  readonly response: Response;
+export class ForbiddenError extends HttpError {
+  static override readonly errorName = "ForbiddenError";
 
   constructor(opts: AuthErrorOptions = {}) {
-    super(opts.message ?? "Forbidden.");
-    this.name = "ForbiddenError";
-    this.response = createUnauthorizedResponse({ ...opts, status: 403 });
+    super(403, {
+      code: opts.code ?? "forbidden",
+      message: opts.message ?? "Forbidden.",
+      headers: challengeHeaders(opts.challenges),
+    });
   }
 }
 
@@ -640,7 +635,8 @@ function collectDeclaredChallenges(
  * the empty-array case), returns a 401 {@link createUnauthorizedResponse}
  * whose `www-authenticate` challenges are collected from the entries'
  * declared schemes (see {@link withAuthChallenges}), falling back to
- * `Bearer` when none declared any.
+ * `Bearer` when none declared any. An entry that throws an {@link HttpError}
+ * ends the walk with that error's response; other errors propagate.
  *
  * Channel factories that share this resolution policy (e.g. `eveChannel`, or
  * a custom `defineChannel` route handler) should call `routeAuth` rather than
@@ -660,14 +656,7 @@ export async function routeAuth<TResult extends AuthResult = AuthResult>(
       if (result) return result;
     }
   } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "response" in error &&
-      error.response instanceof Response
-    ) {
-      return error.response;
-    }
+    if (HttpError.is(error)) return error.response;
     throw error;
   }
 
@@ -1110,8 +1099,18 @@ export function httpBasic(
     realm: options?.realm ?? "eve",
     charset: "UTF-8",
   };
+  let reportedMisconfiguration = false;
   return withAuthChallenges(
     (request) => {
+      if (!isHttpBasicStrategyConfigured(credentials)) {
+        if (!reportedMisconfiguration) {
+          reportedMisconfiguration = true;
+          httpBasicLog.error(
+            "httpBasic is misconfigured: set both username and password to strings with non-whitespace content. HTTP Basic authentication is disabled until both are configured.",
+          );
+        }
+        return null;
+      }
       const result = verifyHttpBasic(request.headers.get("authorization"), credentials);
       return result.ok ? result.sessionAuth : null;
     },

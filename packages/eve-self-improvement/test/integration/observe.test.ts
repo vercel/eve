@@ -6,8 +6,12 @@ import { config } from "./fixtures.js";
 import type { Observation } from "../../extension/lib/types.js";
 
 const c = config();
+let activeConfig = c;
 const samples: Observation[] = [];
+let observeAttempts = 0;
 let storageFailure: Error | undefined;
+let observeGate: ((sample: Observation) => Promise<void>) | undefined;
+const failIds = new Set<string>();
 let scope = {
   current: "turn",
   previous: null,
@@ -24,12 +28,23 @@ mock.module("eve/context", {
     }),
   },
 });
-mock.module("../../extension/extension.js", { exports: { default: { config: c } } });
+mock.module("../../extension/extension.js", {
+  exports: {
+    default: {
+      get config() {
+        return activeConfig;
+      },
+    },
+  },
+});
 mock.module("../../extension/lib/store.js", {
   exports: {
     store: () => ({
       async observe(sample: Observation) {
+        observeAttempts++;
+        if (observeGate) await observeGate(sample);
         if (storageFailure) throw storageFailure;
+        if (failIds.has(sample.id)) throw new Error(`transient failure for ${sample.id}`);
         samples.push(sample);
       },
     }),
@@ -122,5 +137,381 @@ test("telemetry failures warn once without exposing provider details or interrup
     assert.ok(!JSON.stringify(warnings).includes("storage.example.com"));
   } finally {
     storageFailure = undefined;
+  }
+});
+
+test("call.settled buffers tool observations and flushes them on turn.paused and turn.settled", async () => {
+  samples.length = 0;
+  const ctx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "buffered-session", auth: { current: null } },
+    occurrence: { idempotencyKey: "tool-1" },
+  };
+  await hook.events!["call.settled"]!(
+    { data: { callId: "call", outcome: "completed" } } as never,
+    ctx as never,
+  );
+  await hook.events!["call.settled"]!(
+    { data: { callId: "call", outcome: "completed" } } as never,
+    { ...ctx, occurrence: { idempotencyKey: "tool-2" } } as never,
+  );
+  assert.equal(samples.length, 0);
+
+  await hook.events!["turn.paused"]!(
+    { data: { turnId: "turn" } } as never,
+    { ...ctx, occurrence: { idempotencyKey: "pause" } } as never,
+  );
+  assert.equal(samples.length, 2);
+  assert.deepEqual(
+    samples.map((sample) => sample.kind),
+    ["tool", "tool"],
+  );
+
+  await hook.events!["call.settled"]!(
+    { data: { callId: "call", outcome: "completed" } } as never,
+    { ...ctx, occurrence: { idempotencyKey: "tool-3" } } as never,
+  );
+  assert.equal(samples.length, 2);
+
+  await hook.events!["turn.settled"]!(
+    { data: { turnId: "turn", outcome: "completed" } } as never,
+    { ...ctx, occurrence: { idempotencyKey: "turn-end" } } as never,
+  );
+  assert.equal(samples.length, 4);
+  assert.deepEqual(
+    samples.slice(2).map((sample) => sample.kind),
+    ["tool", "turn"],
+  );
+});
+
+test("non-completed tool outcomes flush immediately instead of buffering", async () => {
+  samples.length = 0;
+  const ctx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "failed-tool-session", auth: { current: null } },
+    occurrence: { idempotencyKey: "tool-fail" },
+  };
+  await hook.events!["call.settled"]!(
+    { data: { callId: "call", outcome: "failed" } } as never,
+    ctx as never,
+  );
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].outcome, "failed");
+});
+
+test("turn.started preserves buffered observations, >8 observations span batches, and 200 auto-flushes", async () => {
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+    pendingObservations: [],
+  } as typeof scope;
+  const baseCtx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "batch-session", auth: { current: null } },
+  };
+  for (let i = 0; i < 10; i++) {
+    await hook.events!["call.settled"]!(
+      { data: { callId: "call", outcome: "completed" } } as never,
+      { ...baseCtx, occurrence: { idempotencyKey: `k-${i}` } } as never,
+    );
+  }
+  await hook.events!["turn.started"]!({ data: { turnId: "turn-2" } } as never, baseCtx as never);
+  assert.equal(samples.length, 0);
+
+  await hook.events!["turn.paused"]!(
+    { data: { turnId: "turn-2" } } as never,
+    { ...baseCtx, occurrence: { idempotencyKey: "pause-2" } } as never,
+  );
+  assert.equal(samples.length, 10);
+
+  samples.length = 0;
+  for (let i = 0; i < 200; i++) {
+    await hook.events!["call.settled"]!(
+      { data: { callId: "call", outcome: "completed" } } as never,
+      { ...baseCtx, occurrence: { idempotencyKey: `cap-${i}` } } as never,
+    );
+  }
+  assert.equal(samples.length, 200);
+});
+
+test("observeBatch stops early on full-batch outage, keeps writing on partial failure, and respects AbortSignal", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const batch: Observation[] = Array.from({ length: 16 }, (_, i) => ({
+    at: 1000 + i,
+    id: `obs-${i}`,
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  }));
+
+  samples.length = 0;
+  observeAttempts = 0;
+  storageFailure = new Error("outage");
+  try {
+    const result = await observeBatch(c, batch);
+    assert.deepEqual(result, { status: "failed", unwritten: 16 });
+    assert.equal(observeAttempts, 8);
+  } finally {
+    storageFailure = undefined;
+  }
+
+  samples.length = 0;
+  observeAttempts = 0;
+  failIds.clear();
+  failIds.add("obs-1");
+  failIds.add("obs-10");
+  try {
+    const result = await observeBatch(c, batch);
+    assert.deepEqual(result, { status: "failed", unwritten: 2 });
+    assert.equal(observeAttempts, 16);
+    assert.equal(samples.length, 14);
+    assert.ok(!samples.some((sample) => sample.id === "obs-1" || sample.id === "obs-10"));
+  } finally {
+    failIds.clear();
+  }
+
+  samples.length = 0;
+  observeAttempts = 0;
+  const abort = new AbortController();
+  abort.abort();
+  assert.deepEqual(await observeBatch(c, batch, { signal: abort.signal }), {
+    status: "aborted",
+    unwritten: 16,
+  });
+  assert.equal(observeAttempts, 0);
+  assert.equal(samples.length, 0);
+
+  samples.length = 0;
+  observeAttempts = 0;
+  const inFlightAbort = new AbortController();
+  let releaseHung!: () => void;
+  const hungPromise = new Promise<void>((resolve) => {
+    releaseHung = resolve;
+  });
+  observeGate = () => hungPromise;
+  try {
+    const flushing = observeBatch(c, batch.slice(0, 2), { signal: inFlightAbort.signal });
+    await Promise.resolve();
+    inFlightAbort.abort();
+    assert.deepEqual(await flushing, { status: "aborted", unwritten: 2 });
+    assert.equal(observeAttempts, 2);
+  } finally {
+    observeGate = undefined;
+    releaseHung();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  samples.length = 0;
+  observeAttempts = 0;
+  const midBatchAbort = new AbortController();
+  const partialBatch = batch.slice(0, 10);
+  let releaseChunk2!: () => void;
+  const chunk2Gate = new Promise<void>((resolve) => {
+    releaseChunk2 = resolve;
+  });
+  let chunk2Started!: () => void;
+  const chunk2Entered = new Promise<void>((resolve) => {
+    chunk2Started = resolve;
+  });
+  observeGate = async () => {
+    if (observeAttempts > 4) {
+      chunk2Started();
+      await chunk2Gate;
+    }
+  };
+  try {
+    const flushing = observeBatch(c, partialBatch, {
+      concurrency: 4,
+      signal: midBatchAbort.signal,
+    });
+    await chunk2Entered;
+    midBatchAbort.abort();
+    const result = await flushing;
+    assert.deepEqual(result, { status: "aborted", unwritten: 6 });
+    assert.equal(samples.length, 4);
+  } finally {
+    observeGate = undefined;
+    releaseChunk2();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+});
+
+test("interrupted call.settled writes immediately even when occurrence.abortSignal is already aborted without warning", async (t) => {
+  const warnings: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => {
+    warnings.push(args);
+  });
+  samples.length = 0;
+  const abort = new AbortController();
+  abort.abort();
+  const ctx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "interrupted-session", auth: { current: null } },
+    occurrence: { abortSignal: abort.signal, idempotencyKey: "interrupted-tool" },
+  };
+  await hook.events!["call.settled"]!(
+    { data: { callId: "call", outcome: "interrupted" } } as never,
+    ctx as never,
+  );
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].outcome, "interrupted");
+  assert.equal(warnings.length, 0);
+});
+
+test("turn.settled logs a timeout warning once with unwritten count instead of spamming or failing silently", async (t) => {
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  });
+  const timeoutAbort = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => timeoutAbort.signal);
+
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+  };
+  const ctx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "timeout-session", auth: { current: null } },
+    occurrence: { idempotencyKey: "timeout-call-1" },
+  };
+  await hook.events!["call.settled"]!(
+    { data: { callId: "call", outcome: "completed" } } as never,
+    ctx as never,
+  );
+  assert.equal((scope as { pendingObservations?: Observation[] }).pendingObservations?.length, 1);
+
+  let releaseHung!: () => void;
+  const hungPromise = new Promise<void>((resolve) => {
+    releaseHung = resolve;
+  });
+  observeGate = () => hungPromise;
+  try {
+    const settling = hook.events!["turn.settled"]!(
+      { data: { turnId: "turn", outcome: "completed" } } as never,
+      { ...ctx, occurrence: { idempotencyKey: "timeout-turn" } } as never,
+    );
+    await Promise.resolve();
+    timeoutAbort.abort();
+    await settling;
+    assert.equal((scope as { pendingObservations?: Observation[] }).pendingObservations?.length, 0);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /timed out; 2 observation\(s\) were not written/);
+
+    await hook.events!["turn.settled"]!(
+      { data: { turnId: "turn", outcome: "completed" } } as never,
+      { ...ctx, occurrence: { idempotencyKey: "timeout-turn-2" } } as never,
+    );
+    assert.equal(warnings.length, 1);
+  } finally {
+    observeGate = undefined;
+    releaseHung();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+});
+
+test("call.settled still updates currentTargets when pseudonymization fails", async () => {
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+    pendingObservations: [],
+  } as typeof scope;
+  activeConfig = config({ hmacSecret: () => "" });
+  try {
+    const ctx = {
+      view,
+      now: new Date("2026-11-20T00:00:00Z"),
+      session: { id: "missing-hmac", auth: { current: null } },
+      occurrence: { idempotencyKey: "tool-no-hmac" },
+    };
+    await hook.events!["call.settled"]!(
+      { data: { callId: "call", outcome: "completed" } } as never,
+      ctx as never,
+    );
+    assert.deepEqual(scope.currentTargets, ["search"]);
+    assert.equal(samples.length, 0);
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("call.settled records delegated subagent targets for observations and explicit feedback", async () => {
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+    pendingObservations: [],
+  } as typeof scope;
+  const agentView = foldEvents(
+    emptySessionView(),
+    [
+      { type: "session.started", data: {} },
+      {
+        type: "turn.started",
+        data: { turnId: "turn", cause: { deliveryId: "delivery" }, follows: null },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId: "agent-call",
+          owner: { turnId: "turn" },
+          capability: { kind: "agent", name: "analyst" },
+        },
+      },
+      { type: "call.started", data: { callId: "agent-call" } },
+      { type: "call.settled", data: { callId: "agent-call", outcome: "failed", output: {} } },
+    ].map((fact, line) => ({
+      ...fact,
+      meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+    })) as ReceivedEvent[],
+  );
+  await hook.events!["call.settled"]!(
+    { data: { callId: "agent-call", outcome: "failed" } } as never,
+    {
+      view: agentView,
+      now: new Date("2026-11-20T00:00:00Z"),
+      session: { id: "agent-session", auth: { current: null } },
+      occurrence: { idempotencyKey: "agent-fail" },
+    } as never,
+  );
+  assert.equal(scope.currentTargets.length, 1);
+  assert.deepEqual(scope.currentTargets, ["analyst"]);
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].target, "analyst");
+  assert.equal(samples[0].outcome, "failed");
+});
+
+test("observation hooks skip recording on non-production Vercel deployments", async () => {
+  samples.length = 0;
+  const previousEnv = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = "preview";
+  try {
+    await record("preview-session", null);
+    assert.equal(samples.length, 0);
+  } finally {
+    if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousEnv;
   }
 });

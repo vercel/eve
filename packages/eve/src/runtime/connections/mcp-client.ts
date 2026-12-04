@@ -1,5 +1,5 @@
-import { ConnectionEventActions, isEventAction } from "#runtime/connections/events/actions.js";
-import type { MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
+import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
+import type { ListToolsResult, MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
 import type { ToolSet } from "ai";
 
 import {
@@ -34,8 +34,9 @@ import type {
   ConnectionToolMetadata,
   HeadersDefinition,
   HeaderValue,
-  ToolFilterDefinition,
 } from "#shared/connection-types.js";
+
+const MAX_TOOL_LIST_PAGES = 100;
 
 interface McpToolCache {
   readonly metadata: readonly ConnectionToolMetadata[];
@@ -83,11 +84,9 @@ export class McpConnectionClient implements ConnectionClient {
         this.#forwardingFetch(),
       );
       this.eventActions = {
-        ownsName: isEventAction,
-        recoveryMetadata: () => events.recoveryMetadata(),
-        metadata: async () => {
+        getEvents: async () => {
           try {
-            return await events.metadata();
+            return await events.getEvents();
           } catch (error) {
             return await this.#rethrowClassified(error);
           }
@@ -147,10 +146,17 @@ export class McpConnectionClient implements ConnectionClient {
       if (!isMcpHttpFallbackRetryableError(error)) {
         throw error;
       }
-      return await createMCPClient({
-        protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
-        transport: { fetch, headers, type: "sse", url },
-      });
+      try {
+        return await createMCPClient({
+          protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
+          transport: { fetch, headers, type: "sse", url },
+        });
+      } catch (fallbackError) {
+        if (isMcpSseTransportUnsupportedError(fallbackError)) {
+          throw error;
+        }
+        throw fallbackError;
+      }
     }
   }
 
@@ -297,14 +303,10 @@ export class McpConnectionClient implements ConnectionClient {
 
   async #fetchToolsInner(): Promise<McpToolCache> {
     const client = await this.connect();
-    const listResult = await withMcpToolsListSpan({
-      connectionName: this.#connection.connectionName,
-      execute: () => client.listTools(),
-      protocolVersion: client.initializeResult?.protocolVersion,
-    });
+    const listedTools = await this.#listAllTools(client);
 
     const providedArgumentNames = Object.keys(this.#connection.toolCall?.providedArguments ?? {});
-    const projectedTools = listResult.tools.map((tool) => ({
+    const projectedTools = listedTools.map((tool) => ({
       ...tool,
       inputSchema: omitProvidedArgumentsFromSchema(tool.inputSchema, providedArgumentNames),
     }));
@@ -325,6 +327,38 @@ export class McpConnectionClient implements ConnectionClient {
     return { metadata, tools };
   }
 
+  async #listAllTools(client: MCPClient): Promise<ListToolsResult["tools"]> {
+    const listedTools = new Map<string, ListToolsResult["tools"][number]>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    for (let page = 0; page < MAX_TOOL_LIST_PAGES; page += 1) {
+      const currentCursor = cursor;
+      const listResult = await withMcpToolsListSpan({
+        connectionName: this.#connection.connectionName,
+        execute: () =>
+          currentCursor === undefined
+            ? client.listTools()
+            : client.listTools({ params: { cursor: currentCursor } }),
+        protocolVersion: client.initializeResult?.protocolVersion,
+      });
+      for (const tool of listResult.tools) listedTools.set(tool.name, tool);
+
+      cursor = listResult.nextCursor;
+      if (!cursor) return [...listedTools.values()];
+      if (seenCursors.has(cursor)) {
+        throw new Error(
+          `MCP connection "${this.#connection.connectionName}" returned a repeated tools/list pagination cursor.`,
+        );
+      }
+      seenCursors.add(cursor);
+    }
+
+    throw new Error(
+      `MCP connection "${this.#connection.connectionName}" exceeded the ${MAX_TOOL_LIST_PAGES}-page tools/list pagination limit.`,
+    );
+  }
+
   async close(): Promise<void> {
     try {
       await this.#client?.close();
@@ -339,6 +373,17 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #rethrowClassified(error: unknown, aborted = false): Promise<never> {
+    if (isMcpResponseParseError(error)) {
+      const endpoint = formatSanitizedMcpEndpoint(this.#connection.url);
+      const target =
+        endpoint === undefined
+          ? `MCP connection "${this.#connection.connectionName}"`
+          : `MCP connection "${this.#connection.connectionName}" (${endpoint})`;
+      throw new Error(
+        `Couldn't parse the response from ${target}. Check the MCP server response and try again.`,
+        { cause: error },
+      );
+    }
     if (!isMcpAuthRequiredError(error)) {
       if (this.#sessionExpired || (!aborted && isTransportFailure(error))) this.#failed = true;
       throw error;
@@ -384,6 +429,23 @@ export class McpConnectionClient implements ConnectionClient {
   }
 }
 
+export const MCP_RESPONSE_PARSE_ERROR_MESSAGE = "Failed to parse server response";
+
+function isMcpResponseParseError(error: unknown): boolean {
+  for (const candidate of walkErrorChain(error)) {
+    if (isObject(candidate) && candidate.message === MCP_RESPONSE_PARSE_ERROR_MESSAGE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSanitizedMcpEndpoint(rawUrl: string): string | undefined {
+  const parsed = URL.parse(rawUrl);
+  if (parsed === null || parsed.origin === "null") return undefined;
+  return parsed.origin;
+}
+
 export function isMcpAuthRequiredError(error: unknown): boolean {
   return readHttpStatus(error) === 401;
 }
@@ -409,6 +471,11 @@ function isMcpHttpFallbackRetryableError(error: unknown): boolean {
   return status === 400 || status === 404 || status === 405;
 }
 
+function isMcpSseTransportUnsupportedError(error: unknown): boolean {
+  const status = readHttpStatus(error);
+  return status === 404 || status === 405;
+}
+
 export function readHttpStatus(error: unknown): number | undefined {
   for (const candidate of walkErrorChain(error)) {
     if (!isObject(candidate)) {
@@ -432,6 +499,10 @@ export function readHttpStatus(error: unknown): number | undefined {
       const match = /\bHTTP\s+(\d{3})\b/u.exec(candidate.message);
       if (match?.[1] !== undefined) {
         return Number(match[1]);
+      }
+      const transportMatch = /\bTransport Error:\s*(\d{3})\b/u.exec(candidate.message);
+      if (transportMatch?.[1] !== undefined) {
+        return Number(transportMatch[1]);
       }
     }
   }
@@ -462,19 +533,6 @@ function* walkErrorChain(error: unknown): Generator<unknown> {
     }
     current = current.cause;
   }
-}
-
-export function passesToolFilter(
-  names: readonly string[],
-  filter: Readonly<ToolFilterDefinition> | undefined,
-): boolean {
-  if (filter === undefined) {
-    return true;
-  }
-  if ("allow" in filter) {
-    return names.some((name) => filter.allow.includes(name));
-  }
-  return !names.some((name) => filter.block.includes(name));
 }
 
 export async function resolveHeaders(

@@ -4,6 +4,8 @@ export const EVE_DEV_ENV_FLAG = "EVE_DEV";
 
 export const EVE_DEV_STATE_DIR_ENV = "EVE_DEV_STATE_DIR";
 
+export const DEVELOPMENT_WORKER_APP_ROOT_ENV = "EVE_DEV_WORKER_APP_ROOT";
+
 export function resolveDevelopmentStateDirectory(appRoot: string): string {
   const override = process.env[EVE_DEV_STATE_DIR_ENV];
   if (!isEveDevEnvironment() || override === undefined || override.length === 0) {

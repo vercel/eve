@@ -9,6 +9,7 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import inkboxConnection from "../../registry/connections/inkbox";
 import sentConnection from "../../registry/connections/sent";
 
 // Connect's runtime pulls in channel auth; these tests exercise only the authored approval policy.
@@ -200,6 +201,49 @@ describe("Tavily connection setup", () => {
     expect(integrationMarkdown(integration)).toContain(
       "vercel connect create tavily --name tavily --connection-method mcp",
     );
+  });
+});
+
+describe("Upstash connection setup", () => {
+  it("documents the installed MCP connection and the native Vercel Connect create command", () => {
+    const integration = getIntegration("upstash")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/upstash.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/upstash");
+    expect(markdown).toContain("vercel connect create upstash-redis --name upstash");
+    expect(markdown.replace(/\s+/g, " ")).toContain(source.trim().replace(/\s+/g, " "));
+  });
+});
+
+describe("Inkbox connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
+    const integration = getIntegration("inkbox")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/inkbox.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/inkbox");
+    expect(markdown).toContain(
+      "vercel connect create inkbox --name inkbox --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+
+    const { approval } = inkboxConnection;
+    if (typeof approval !== "function") {
+      throw new Error("Inkbox requires a per-tool approval policy.");
+    }
+    expect(approval({ toolName: "inkbox__inkbox_identity_get" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "inkbox__inkbox_note_create" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "inkbox__inkbox_email_send" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "inkbox__inkbox_call_place" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "inkbox__inkbox_email_delete" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "inkbox__future_tool" } as never)).toBe("user-approval");
   });
 });
 

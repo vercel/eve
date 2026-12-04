@@ -8,7 +8,9 @@ import {
 import { authJson } from "./vercel.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
+  DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
   DEVELOPMENT_MODEL_REJECTED_HEADER,
+  createGatewayMissingCredentialsError,
   type DevelopmentModelCredential,
   type DevelopmentModelProvider,
 } from "./development-broker-protocol.js";
@@ -42,8 +44,11 @@ export async function readDevelopmentModelCredential(
     typeof value.token !== "string" ||
     !value.token ||
     !["api-key", "oauth", "oidc"].includes(String(value.kind))
-  )
+  ) {
+    if (provider === "gateway" && value.reason === DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON)
+      throw createGatewayMissingCredentialsError();
     throw new Error("The model connection is unavailable. Run /login to reconnect.");
+  }
   return {
     kind: value.kind as DevelopmentModelCredential["kind"],
     token: value.token,

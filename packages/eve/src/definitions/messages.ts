@@ -4,7 +4,7 @@ import {
   type HarnessModelMessage,
   turnAnchorOf,
 } from "#harness/messages.js";
-import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import type { AnchoredEntry, CallRecord } from "./definition.js";
 
 export function announce(
@@ -24,7 +24,11 @@ export function announce(
     const { [key]: _said, ...others } = messages ?? {};
     messages = others;
     if (content !== undefined) {
-      const message = createFrameworkUserMessage(announcement.kind ?? "context.state", content);
+      const message = createFrameworkUserMessage(
+        announcement.kind ?? "context.state",
+        content,
+        announcement.metadata,
+      );
       added.push(message);
       messages = { ...messages, [key]: announcementDigest(message.kind, message.content) };
     }

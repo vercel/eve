@@ -11,12 +11,13 @@ import type { SessionContext } from "#context/session-context.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
 import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
+import { passesToolFilter } from "#runtime/connections/tool-filter.js";
 import { ConnectionAuthorizationTokensKey } from "#runtime/connections/authorization-tokens.js";
 import {
   isMcpAuthChallengeResult,
   isMcpAuthRequiredError,
+  MCP_RESPONSE_PARSE_ERROR_MESSAGE,
   McpConnectionClient,
-  passesToolFilter,
   resolveHeaders,
 } from "#runtime/connections/mcp-client.js";
 
@@ -336,6 +337,32 @@ describe("McpConnectionClient", () => {
     });
   });
 
+  it("preserves the HTTP failure when the SSE fallback is unsupported", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): unsupported protocol version",
+    );
+    const sseError = new Error("MCP SSE Transport Error: 405 Method Not Allowed");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(httpError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates a non-transport SSE fallback failure", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): bad request",
+    );
+    const sseError = new Error("MCP SSE Transport Error: Connection closed unexpectedly");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(sseError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to SSE when HTTP transport reports method not allowed", async () => {
     const client = {
       close: vi.fn(),
@@ -530,6 +557,41 @@ describe("McpConnectionClient authorization recovery", () => {
     await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch(() => undefined);
 
     expect(mcpClient.reusable).toBe(false);
+  });
+
+  it("matches the parse-error message the vendored @ai-sdk/mcp bundle throws", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const bundlePath = new URL(
+      "../../../.generated/compiled/@ai-sdk/mcp/index.js",
+      import.meta.url,
+    );
+    const bundle = await readFile(bundlePath, "utf8");
+
+    expect(bundle).toContain(MCP_RESPONSE_PARSE_ERROR_MESSAGE);
+  });
+
+  it("reports the connection name and origin without leaking credentials in path or query", async () => {
+    const parseError = new Error(MCP_RESPONSE_PARSE_ERROR_MESSAGE, {
+      cause: new Error("Invalid input: expected array, received undefined"),
+    });
+    createMCPClient.mockResolvedValue(clientWhoseToolFails(parseError));
+
+    const mcpClient = new McpConnectionClient(
+      makeConnection({
+        url: "https://user:pass@mcp.example.com/secret-path-token/v1?api_key=sk_secret#frag",
+      }),
+    );
+    const err = await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch((e) => e);
+
+    expect(err).toEqual(
+      new Error(
+        'Couldn\'t parse the response from MCP connection "test" (https://mcp.example.com). Check the MCP server response and try again.',
+        { cause: parseError },
+      ),
+    );
+    expect(String(err)).not.toContain("secret-path-token");
+    expect(String(err)).not.toContain("sk_secret");
+    expect(String(err)).not.toContain("pass");
   });
 
   it("stays reusable when the server answers with a JSON-RPC error", async () => {
@@ -796,6 +858,145 @@ describe("McpConnectionClient without a token yet", () => {
       (e) => e,
     );
     expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
+  });
+});
+
+describe("McpConnectionClient tools/list pagination", () => {
+  beforeEach(() => {
+    createMCPClient.mockReset();
+  });
+
+  function mockPaginatedClient(
+    listToolsImpl: (options?: { params?: { cursor?: string } }) => Promise<{
+      nextCursor?: string;
+      tools: {
+        description?: string;
+        inputSchema: Record<string, unknown>;
+        name: string;
+      }[];
+    }>,
+  ) {
+    const listTools = vi.fn(listToolsImpl);
+    createMCPClient.mockResolvedValue({
+      close: vi.fn(),
+      listTools,
+      toolsFromDefinitions: vi.fn(() => ({})),
+    });
+    return listTools;
+  }
+
+  it("aggregates pages until nextCursor is empty, deduplicates repeated names, and caches the catalog", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      if (options?.params?.cursor === undefined) {
+        return {
+          nextCursor: "page-2",
+          tools: [
+            { description: "Create issue", inputSchema: { type: "object" }, name: "createIssue" },
+            { description: "Old read", inputSchema: { type: "object" }, name: "getJiraIssue" },
+          ],
+        };
+      }
+      if (options.params.cursor === "page-2") {
+        return {
+          nextCursor: "",
+          tools: [
+            { description: "Latest read", inputSchema: { type: "object" }, name: "getJiraIssue" },
+            {
+              description: "Search issues",
+              inputSchema: { type: "object" },
+              name: "searchJiraIssuesUsingJql",
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected cursor: ${options.params.cursor}`);
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const metadata = await mcpClient.getToolMetadata();
+    expect(metadata.map((tool) => [tool.name, tool.description])).toEqual([
+      ["createIssue", "Create issue"],
+      ["getJiraIssue", "Latest read"],
+      ["searchJiraIssuesUsingJql", "Search issues"],
+    ]);
+    await expect(mcpClient.getToolMetadata()).resolves.toEqual(metadata);
+
+    expect(listTools).toHaveBeenCalledTimes(2);
+    expect(listTools).toHaveBeenNthCalledWith(1);
+    expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "page-2" } });
+  });
+
+  it("does not cache a partial catalog when a later tools/list page fails", async () => {
+    let failSecondPage = true;
+    const listTools = mockPaginatedClient(async (options) => {
+      if (options?.params?.cursor === undefined) {
+        return {
+          nextCursor: "page-2",
+          tools: [{ inputSchema: { type: "object" }, name: "writeTool_1" }],
+        };
+      }
+      if (failSecondPage) {
+        throw new Error("HTTP 503 temporary failure");
+      }
+      return {
+        tools: [{ inputSchema: { type: "object" }, name: "getJiraIssue" }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow("HTTP 503 temporary failure");
+
+    failSecondPage = false;
+    const metadata = await mcpClient.getToolMetadata();
+    expect(metadata.map((tool) => tool.name)).toEqual(["writeTool_1", "getJiraIssue"]);
+    expect(listTools).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects repeated tools/list pagination cursors without caching partial results", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      const cursor = options?.params?.cursor;
+      if (cursor === undefined) {
+        return {
+          nextCursor: "cursor-a",
+          tools: [{ inputSchema: { type: "object" }, name: "tool_1" }],
+        };
+      }
+      if (cursor === "cursor-a") {
+        return {
+          nextCursor: "cursor-b",
+          tools: [{ inputSchema: { type: "object" }, name: "tool_2" }],
+        };
+      }
+      return {
+        nextCursor: "cursor-a",
+        tools: [{ inputSchema: { type: "object" }, name: "tool_3" }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/repeated.*cursor/i);
+    expect(listTools).toHaveBeenCalledTimes(3);
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/repeated.*cursor/i);
+    expect(listTools).toHaveBeenCalledTimes(6);
+  });
+
+  it("stops tools/list pagination when a server exceeds the page limit", async () => {
+    let page = 0;
+    const listTools = mockPaginatedClient(async () => {
+      page += 1;
+      return {
+        nextCursor: `page-${page + 1}`,
+        tools: [{ inputSchema: { type: "object" }, name: `tool_${page}` }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/100-page.*pagination limit/i);
+    expect(listTools).toHaveBeenCalledTimes(100);
   });
 });
 

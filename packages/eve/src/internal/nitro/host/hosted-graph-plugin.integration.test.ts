@@ -1,9 +1,10 @@
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { resolvePackageRoot } from "#internal/application/package.js";
+import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { bundleThroughPlugins } from "#internal/testing/rolldown-plugin-harness.js";
@@ -15,7 +16,6 @@ const APP_ROOT = join("/app");
 
 const NO_EXTERNALS: ExternalsPolicy = {
   checkedExternals: [],
-  pruneDevelopmentRuntime: false,
   pruneSandboxProviders: false,
   traceDeps: [],
   untracedExternals: [],
@@ -177,7 +177,7 @@ async function bundleImport(
 
 describe("hosted graph substitutions", () => {
   it("stubs development-only sandbox preparation and its engine installer", async () => {
-    const plugin = hostedGraph({ pruneDevelopmentRuntime: true });
+    const plugin = hostedGraph({});
 
     for (const specifier of [
       "/repo/packages/eve/dist/src/execution/sandbox/development-lazy-prewarm.js",
@@ -198,7 +198,7 @@ describe("hosted graph substitutions", () => {
     }
   });
 
-  it.each(["docker.ts", "just-bash.ts", "local.js", "local.ts"])(
+  it.each(["docker.ts", "host.ts", "just-bash.ts", "local.js", "local.ts"])(
     "stubs the local sandbox binding %s with every export of the local facade",
     async (fileName) => {
       const code = await bundleImport(
@@ -211,13 +211,16 @@ describe("hosted graph substitutions", () => {
     },
   );
 
-  it("stubs local sandbox provider constructors reached by path", async () => {
+  it.each([
+    ["docker.ts", "DockerSandbox"],
+    ["host.ts", "HostSandbox"],
+  ] as const)("stubs local sandbox provider constructor %s reached by path", async (file, name) => {
     expect(
       await bundleImport(
         hostedGraph({ pruneSandboxProviders: true }),
-        "/repo/packages/eve/src/sandbox/providers/docker.ts",
+        `/repo/packages/eve/src/sandbox/providers/${file}`,
       ),
-    ).toContain("DockerSandbox");
+    ).toContain(name);
   });
 
   it("keeps unconfigured optional engines as plain externals and leaves other packages alone", async () => {
@@ -239,7 +242,7 @@ describe("hosted graph substitutions", () => {
 
     const code = await bundleThroughPlugins({
       files: { [appModule]: lazyRolldown("loadForApp"), [eveModule]: lazyRolldown("loadForEve") },
-      plugins: [hostedGraph({ pruneDevelopmentRuntime: true })],
+      plugins: [hostedGraph({})],
       reexports: [eveModule, appModule],
     });
 
@@ -256,14 +259,59 @@ describe("hosted graph substitutions", () => {
     },
   );
 
-  it("applies only the substitutions the policy enables", async () => {
+  it("only prunes local sandbox providers when the policy enables it", async () => {
     const plugin = hostedGraph({ untracedExternals: ["just-bash"] });
 
-    expect(await bundleImport(plugin, "#execution/sandbox/development-lazy-prewarm.js")).toContain(
-      '"unresolved:#execution/sandbox/development-lazy-prewarm.js"',
-    );
     expect(
       await bundleImport(plugin, "/repo/packages/eve/dist/src/execution/sandbox/bindings/local.js"),
     ).not.toContain("isLinuxDockerDaemonAvailableSync");
+  });
+
+  it("fails a production host build when a chunk leaves an external eve package import, while allowing nested node_modules", async () => {
+    const appModule = join(APP_ROOT, "agent", "tools", "probe.js");
+    const packageRoot = resolvePackageRoot();
+    const internalFileUrl = pathToFileURL(
+      join(packageRoot, "dist", "src", "execution", "sandbox", "internal-shell.js"),
+    ).href;
+    const nestedDepUrl = pathToFileURL(join(packageRoot, "node_modules", "dep", "index.js")).href;
+    const externalize = (target: string) => ({
+      name: "test:externalize",
+      resolveId: {
+        order: "pre" as const,
+        handler(source: string) {
+          return source === target ? { external: true, id: target } : null;
+        },
+      },
+    });
+    const runWithExternal = (target: string) =>
+      bundleThroughPlugins({
+        files: {
+          [appModule]: `export * from ${JSON.stringify(target)};\n`,
+        },
+        plugins: [externalize(target), hostedGraph({})],
+        reexports: [appModule],
+      });
+
+    await expect(runWithExternal("eve/sandbox/host")).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*-> eve\/sandbox\/host/u,
+    );
+    await expect(runWithExternal("nitro:traced/0/eve/sandbox/host")).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*-> nitro:traced\/0\/eve\/sandbox\/host/u,
+    );
+    await expect(runWithExternal(internalFileUrl)).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*internal-shell\.js/u,
+    );
+    await expect(runWithExternal(nestedDepUrl)).resolves.toContain(JSON.stringify(nestedDepUrl));
+    const workflowExportPath = resolvePackageExportPath("eve/tools/workflow")!;
+    await expect(
+      bundleThroughPlugins({
+        files: {
+          [appModule]: 'export { workflow } from "eve/tools/workflow";\n',
+          [workflowExportPath]: 'export const workflow = "resolved-eve-export";\n',
+        },
+        plugins: [hostedGraph({})],
+        reexports: [appModule],
+      }),
+    ).resolves.toContain("resolved-eve-export");
   });
 });

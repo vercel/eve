@@ -106,7 +106,7 @@ async function loadSourceBackedRuntimeModelReference(
     definition: reference.source,
     kindLabel: `runtime model "${reference.id}"`,
     moduleMap: scope.moduleMap,
-    nodeId: scope.nodeId,
+    nodeId: reference.sourceNodeId ?? scope.nodeId,
   });
   if (reference.sourceModelOption !== undefined) {
     return agentToolOptionModel(definition, reference.sourceModelOption, reference.source);
@@ -224,17 +224,17 @@ export async function resolveRuntimeModelSelection(input: {
   if (typeof selectedModel === "string") {
     const id = formatLanguageModelGatewayId(selectedModel);
     if (promptCache !== undefined && !isAnthropicGatewayId(id)) throw gatewayPromptCacheError(id);
-    const contextWindowTokens =
-      selection.modelContextWindowTokens ??
-      (
-        await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
-          lookupCatalogModelBySlug(metadata, id),
-        )
-      ).contextWindowTokens;
+    const entry =
+      selection.modelContextWindowTokens === undefined
+        ? await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
+            lookupCatalogModelBySlug(metadata, id),
+          )
+        : undefined;
     return {
       reference: {
         id,
-        contextWindowTokens,
+        contextWindowTokens: selection.modelContextWindowTokens ?? entry!.contextWindowTokens,
+        maxOutputTokens: entry?.maxOutputTokens,
         promptCache,
         providerOptions,
         reasoning: selection.reasoning,
@@ -281,6 +281,7 @@ export async function resolveRuntimeModelSelection(input: {
   }
   let id = routesThroughGateway ? selectedModel.modelId : formattedId;
   let contextWindowTokens = selection.modelContextWindowTokens;
+  let maxOutputTokens: number | undefined;
   if (contextWindowTokens === undefined) {
     const entry = await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
       routesThroughGateway
@@ -293,6 +294,7 @@ export async function resolveRuntimeModelSelection(input: {
     );
     if (!routesThroughGateway) id = entry.slug;
     contextWindowTokens = entry.contextWindowTokens;
+    maxOutputTokens = entry.maxOutputTokens;
   }
 
   return {
@@ -300,6 +302,7 @@ export async function resolveRuntimeModelSelection(input: {
     reference: {
       id,
       contextWindowTokens,
+      maxOutputTokens,
       promptCache,
       providerOptions,
       reasoning: selection.reasoning,

@@ -9,6 +9,7 @@ import { agentSessionsOver } from "#execution/agent-sessions/sessions-over.js";
 import { dispatchCoordinationOn } from "#execution/coordination-dispatch-step.js";
 import {
   registerHost,
+  registerInProcessRemoteBinding,
   resumeRoutedHook,
   resumeRoutedSessionInbox,
   type DurableHost,
@@ -128,7 +129,9 @@ export function createInProcessHost(
   const dispatchSession: Runtime["dispatchSession"] = async ({ command, sessionId }) =>
     await deliverCommand(sessionCommandHookToken(sessionId), command);
 
+  const normalizedCallbackBaseUrl = options.callbackBaseUrl?.replace(/\/$/, "");
   const runs = createInProcessRuns({
+    ...(normalizedCallbackBaseUrl !== undefined && { callbackBaseUrl: normalizedCallbackBaseUrl }),
     dispatchSession,
     inboxes,
     runtimeFor,
@@ -149,7 +152,10 @@ export function createInProcessHost(
         await dispatchSession({ command, sessionId });
       },
     },
-    remote: undefined,
+    remote:
+      normalizedCallbackBaseUrl === undefined
+        ? undefined
+        : { callbackBaseUrl: () => normalizedCallbackBaseUrl },
   });
 
   const signInCallbacks: SignInCallbacks | undefined =
@@ -165,7 +171,12 @@ export function createInProcessHost(
   const runTurnStep = turnStepOn(stepHost);
 
   const applyRunMessages = applyRunMessagesOn({
-    recordRemoteBinding: async () => unavailable("A remote agent"),
+    recordRemoteBinding:
+      normalizedCallbackBaseUrl === undefined
+        ? async () => unavailable("A remote agent")
+        : async (parentSessionId, binding) => {
+            registerInProcessRemoteBinding(parentSessionId, binding.childSessionId, binding);
+          },
     stopLate,
   });
   const dispatchRuns = dispatchCoordinationOn(runs.startRun);

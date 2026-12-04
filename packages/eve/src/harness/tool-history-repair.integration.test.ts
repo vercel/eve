@@ -1,3 +1,4 @@
+// @linux-only: tool history repair
 import { jsonSchema, type ModelMessage } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -179,5 +180,39 @@ describe("saved tool history", () => {
       insertionIndex: 1,
     });
     expect(messages).toEqual(original);
+  });
+
+  it("closes a dangling provider call across split assistant messages without splicing between them", () => {
+    const deferred = { ...call, providerExecuted: true, toolCallId: "srvtoolu_code" };
+    const search = { ...call, providerExecuted: true, toolCallId: "srvtoolu_search" };
+    const searchResult = { ...result, toolCallId: search.toolCallId };
+    const split: ModelMessage[] = [
+      { role: "assistant", content: [deferred, search, searchResult] },
+      { role: "assistant", content: [call] },
+      { role: "tool", content: [result] },
+    ];
+
+    expect(repairToolHistory({ endsRequest: true, messages: split }).messages).toEqual(split);
+
+    const repaired = repairToolHistory({
+      endsRequest: true,
+      insertionIndex: 3,
+      messages: [...split, user],
+    });
+    expect(repaired).toEqual({
+      insertionIndex: 3,
+      messages: [
+        {
+          role: "assistant",
+          content: [{ ...deferred, providerExecuted: false }, search, searchResult],
+        },
+        { role: "assistant", content: [call] },
+        {
+          role: "tool",
+          content: [result, { ...unknownResult, toolCallId: deferred.toolCallId }],
+        },
+        user,
+      ],
+    });
   });
 });

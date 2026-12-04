@@ -29,7 +29,6 @@ import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
-import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
@@ -56,7 +55,6 @@ const mockedReadVercelProjectLink = vi.mocked(readVercelProjectLink);
 const runtime = {} as Runtime;
 const DEVELOPMENT_ARTIFACTS_CONFIG = {
   appRoot: "/app/agent",
-  devRuntimeArtifactsPointerPath: "/app/agent/.eve/dev-runtime/current.json",
   kind: "development",
   moduleMapLoaderPath: "/eve/src/internal/authored-module-map-loader.ts",
 } as const;
@@ -468,47 +466,6 @@ describe("dispatchChannelRequest", () => {
     );
   });
 
-  it("tags dev-worker sends with the generation that accepted them", async () => {
-    vi.stubEnv(DEVELOPMENT_WORKFLOW_SECRET_ENV, "secret");
-    const runtimeForTest = createRuntime({
-      dispatchContinuation: vi.fn().mockResolvedValue({
-        sessionId: "sess_route",
-        status: "accepted",
-      }),
-    });
-
-    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
-      agentName: "test-agent",
-      channels: [
-        {
-          handler: async (_req, args) => {
-            await args.from("route-token").send("hello", { auth: null });
-            return new Response("ok");
-          },
-          fetch: async () => new Response("ok"),
-          adapter: { kind: "channel:webhook" },
-          logicalPath: "agent/channels/webhook.ts",
-          method: "POST",
-          name: "webhook",
-          sourceId: "channel-webhook",
-          sourceKind: "module",
-          urlPath: "/webhook",
-        } satisfies ResolvedChannelDefinition,
-      ],
-      runtime: runtimeForTest,
-    });
-
-    await dispatchChannelRequest(
-      createEvent({ waitUntil: vi.fn() }),
-      "POST /webhook",
-      DEVELOPMENT_ARTIFACTS_CONFIG,
-    );
-
-    expect(vi.mocked(runtimeForTest.dispatchContinuation).mock.calls[0]?.[0].command).toMatchObject(
-      { delivery: { acceptedDeploymentId: "dpl_test" } },
-    );
-  });
-
   it("supplies a channel-scoped end helper", async () => {
     const runtimeForTest = createRuntime({
       dispatchContinuation: vi.fn().mockResolvedValue({
@@ -708,6 +665,72 @@ describe("dispatchChannelRequest", () => {
     }
     expect(thrown).toBeInstanceOf(Response);
     expect((thrown as Response).status).toBe(404);
+  });
+
+  it("answers 400 without calling the handler when a route param is malformed", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      channels: [
+        {
+          fetch,
+          logicalPath: "agent/channels/callback.ts",
+          method: "GET",
+          name: "callback",
+          sourceId: "channel-callback",
+          sourceKind: "module",
+          urlPath: "/callback/:token",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ params: { token: "%ZZ" }, url: "https://eve.test/callback/%ZZ" }),
+      "GET /callback/:token",
+      {} as never,
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "Malformed request path.", ok: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a websocket upgrade with 400 when a route param is malformed", async () => {
+    const websocket = vi.fn(async () => ({ upgrade: () => ({ context: {} }) }));
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      channels: [
+        {
+          fetch: async () => new Response("not used"),
+          websocket,
+          logicalPath: "agent/channels/voice.ts",
+          method: "WEBSOCKET",
+          name: "voice",
+          sourceId: "channel-voice",
+          sourceKind: "module",
+          urlPath: "/ws/:token",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const event = createEvent({ params: { token: "%ZZ" }, url: "https://eve.test/ws/%ZZ" });
+    const hooks = await dispatchChannelWebSocketRequest(event, "WEBSOCKET /ws/:token", {} as never);
+
+    let thrown: unknown;
+    try {
+      hooks.upgrade?.(event.req);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).status).toBe(400);
+    await expect((thrown as Response).json()).resolves.toEqual({
+      error: "Malformed request path.",
+      ok: false,
+    });
+    expect(websocket).not.toHaveBeenCalled();
   });
 
   it("logs and returns a 500 with an errorId when a handler throws", async () => {

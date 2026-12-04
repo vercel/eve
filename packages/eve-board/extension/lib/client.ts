@@ -4,6 +4,7 @@ import type extension from "../extension.ts";
 
 import {
   board as boardHandle,
+  listBoards,
   type Board as BoardHandle,
   type MatchView,
   type MessageView,
@@ -34,6 +35,8 @@ export interface BoardAttachment {
 export interface BoardTaskState {
   readonly state: string;
   readonly owner: string;
+  readonly for: string | null;
+  readonly needs: readonly string[];
   readonly claim: { readonly actor: string; readonly until: string } | null;
   readonly blocked: { readonly kind: string | null; readonly reason: string } | null;
   readonly result: string | null;
@@ -79,6 +82,8 @@ export interface BoardChannelSummary {
 export interface BoardThreadsQuery {
   readonly channel?: string;
   readonly label?: readonly string[];
+  readonly mentions?: string;
+  readonly text?: string;
   readonly after?: string;
   readonly before?: string;
   readonly limit?: number;
@@ -88,6 +93,7 @@ export interface BoardThreadsPage {
   readonly threads: readonly BoardThreadSummary[];
   readonly cursor: string;
   readonly older: string | null;
+  readonly scanned?: number;
 }
 
 export interface BoardActorSummary {
@@ -151,6 +157,34 @@ export interface BoardReadyTaskQuery {
   readonly lease?: number;
 }
 
+export const BOARD_TASK_STATES = [
+  "waiting",
+  "ready",
+  "claimed",
+  "blocked",
+  "completed",
+  "failed",
+  "canceled",
+] as const;
+
+export type BoardTaskStateName = (typeof BOARD_TASK_STATES)[number];
+
+export interface BoardTasksQuery {
+  readonly channel?: string;
+  readonly state?: "open" | "all" | BoardTaskStateName;
+  readonly label?: readonly string[];
+  readonly owner?: string;
+  readonly for?: string;
+  readonly needs?: string;
+  readonly after?: string;
+  readonly limit?: number;
+}
+
+export interface BoardTasksPage {
+  readonly tasks: readonly BoardThreadSummary[];
+  readonly cursor: string;
+}
+
 export interface BoardNewTask {
   readonly text: string;
   readonly labels?: Readonly<Record<string, string>>;
@@ -197,6 +231,18 @@ export interface BoardDiscovery {
   readonly wake_by_path?: boolean;
 }
 
+export interface ListedBoard {
+  readonly id: string;
+  readonly name: string;
+  readonly teamId?: string;
+  readonly visibility?: "team" | "private";
+}
+
+export interface ListedBoardsResult {
+  readonly boards: readonly ListedBoard[];
+  readonly defaultBoardId: string | null;
+}
+
 export type BoardCan =
   | "all"
   | readonly BoardPermission[]
@@ -222,6 +268,7 @@ export interface BoardClient {
   ): Promise<void>;
   post(channel: string, options: BoardPostOptions): Promise<BoardWrittenMessage>;
   reply(id: string, options: BoardPostOptions): Promise<BoardWrittenMessage>;
+  edit(id: string, text: string): Promise<void>;
   upload(file: {
     readonly data: Uint8Array;
     readonly name: string;
@@ -237,7 +284,11 @@ export interface BoardClient {
     },
   ): Promise<void>;
   typing(id: string, status?: string): Promise<void>;
-  thread(id: string, range?: { readonly after?: string }): Promise<BoardThread>;
+  thread(
+    id: string,
+    range?: { readonly after?: string; readonly limit?: number },
+  ): Promise<BoardThread>;
+  posted(id: string): Promise<BoardMessage>;
   linked(url: string): Promise<BoardThread>;
   threads(query?: BoardThreadsQuery): Promise<readonly BoardThreadSummary[]>;
   threadsPage(query?: BoardThreadsQuery): Promise<BoardThreadsPage>;
@@ -254,6 +305,7 @@ export interface BoardClient {
     options: BoardScheduleOptions,
   ): Promise<BoardSchedule>;
   cancelSchedule(id: string): Promise<{ readonly canceled: boolean }>;
+  tasks(query?: BoardTasksQuery): Promise<BoardTasksPage>;
   claimReady(query: BoardReadyTaskQuery): Promise<BoardClaimedTask | null>;
   claim(taskId: string, lease?: number): Promise<BoardClaimedTask>;
   held(claim: BoardClaim): BoardHeldTask;
@@ -267,10 +319,39 @@ export const BOARD_TEXT_LIMIT = 10_000;
 export const BOARD_TAIL_LIMIT = 1_000;
 export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
 export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
+export const BOARD_ID_PATTERN = /^brd_[^\s/]+$/u;
+const VERCEL_BOARD_NAME_PATTERN = /^[^/]{1,64}$/u;
 export const BOARD_CHANNEL_SELECTOR = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/u;
 export const BOARD_TASK_NOTE_LIMIT = 1_000;
 export const BOARD_HOLD_KIND_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
 export const DEFAULT_BOARD_PROFILE = "eve";
+
+export function normalizeBoardName(name: string): string {
+  return name.trim().normalize("NFC");
+}
+
+export function isVercelBoardName(name: string): boolean {
+  return VERCEL_BOARD_NAME_PATTERN.test(normalizeBoardName(name));
+}
+
+export async function listTeamBoards(options?: {
+  readonly team?: string;
+}): Promise<ListedBoardsResult> {
+  try {
+    const listed = await listBoards(options?.team === undefined ? {} : { team: options.team });
+    return {
+      boards: listed.boards.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        ...(entry.teamId !== undefined && { teamId: entry.teamId }),
+        ...(entry.visibility !== undefined && { visibility: entry.visibility }),
+      })),
+      defaultBoardId: listed.defaultBoardId,
+    };
+  } catch (error) {
+    throw hinted(error);
+  }
+}
 
 export function boardPostId(key: string): string {
   return `eve-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
@@ -293,18 +374,73 @@ export function boardErrorCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+const MAX_CACHED_HANDLES = 256;
 const handles = new Map<string, BoardHandle>();
 const principals = new Map<string, Promise<{ principal: string; actor: string }>>();
 
-type BoardRef = Pick<BoardSettings, "name" | "team" | "profile">;
+export function getCached<T>(cache: Map<string, T>, key: string): T | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
 
-function handleKey({ name, team }: BoardRef): string {
+export function setCached<T>(
+  cache: Map<string, T>,
+  key: string,
+  value: T,
+  max = MAX_CACHED_HANDLES,
+): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+type BoardRef = Pick<BoardSettings, "id" | "name" | "team" | "url" | "profile"> & {
+  readonly ensure?: boolean;
+};
+
+function handleKey({ ensure, id, name, team, url }: BoardRef): string {
   return JSON.stringify([
-    name ?? null,
+    id ?? null,
+    id !== undefined ? null : (name ?? null),
+    id !== undefined ? null : (ensure ?? null),
     team ?? null,
-    process.env.BOARD_URL?.trim() || null,
+    url?.trim().replace(/\/+$/u, "") || process.env.BOARD_URL?.trim().replace(/\/+$/u, "") || null,
     process.env.BOARD_TOKEN ?? null,
+    process.env.VERCEL_ORG_ID ?? null,
+    process.env.VERCEL_AUTH_TOKEN ?? null,
   ]);
+}
+
+function createBoardHandle(board: BoardRef): BoardHandle {
+  const { ensure, id, name, team, url } = board;
+  if (id !== undefined && url === undefined && Boolean(process.env.BOARD_URL?.trim())) {
+    throw new Error(
+      `Cannot target board "${id}" by ID while BOARD_URL is set; unset BOARD_URL to reach Vercel Board by ID.`,
+    );
+  }
+  const options =
+    id !== undefined
+      ? { id, ...(team !== undefined && { team }) }
+      : {
+          ...(name !== undefined && { name }),
+          ...(name !== undefined && ensure !== undefined && { ensure }),
+          ...(team !== undefined && { team }),
+        };
+  if (url === undefined) return boardHandle(options);
+  const previous = process.env.BOARD_URL;
+  process.env.BOARD_URL = url.trim();
+  try {
+    return boardHandle(options);
+  } finally {
+    if (previous === undefined) delete process.env.BOARD_URL;
+    else process.env.BOARD_URL = previous;
+  }
 }
 
 export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient {
@@ -315,14 +451,10 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     );
   }
   const key = handleKey(board);
-  let base = handles.get(key);
+  let base = getCached(handles, key);
   if (base === undefined) {
-    const { name, team } = board;
-    base = boardHandle({
-      ...(name !== undefined && { name }),
-      ...(team !== undefined && { team }),
-    });
-    handles.set(key, base);
+    base = createBoardHandle(board);
+    setCached(handles, key, base);
   }
   const handle = withHints(base.as(profile, can === undefined ? undefined : { can: can as never }));
   const meKey = `${key}\n${profile}`;
@@ -350,6 +482,7 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     return {
       cursor: page.cursor,
       older: page.older ?? null,
+      ...(page.scanned !== undefined && { scanned: page.scanned }),
       threads: page.threads.map((summary) => ({
         last: summary.last === null ? null : messageOf(summary.last),
         message: messageOf(summary.message),
@@ -362,7 +495,7 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     profile,
     discovery: async () => await handle.discovery(),
     me: () => {
-      let me = principals.get(meKey);
+      let me = getCached(principals, meKey);
       if (me === undefined) {
         me = handle.me().then(
           ({ actor, principal }) => ({ actor, principal }),
@@ -371,7 +504,7 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
             throw error;
           },
         );
-        principals.set(meKey, me);
+        setCached(principals, meKey, me);
       }
       return me;
     },
@@ -404,6 +537,9 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     },
     post: async (channel, post) => writtenOf(await handle.post(channel, postOf(post))),
     reply: async (id, post) => writtenOf(await handle.reply(id, postOf(post))),
+    async edit(id, text) {
+      await handle.edit(id, text);
+    },
     upload: async (file) =>
       await handle.upload({
         data: file.data as Uint8Array<ArrayBuffer>,
@@ -424,7 +560,13 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
       await handle.typing(id, status === undefined ? undefined : status.slice(0, 50));
     },
     thread: async (id, range = {}) =>
-      threadOf(await handle.thread(id, range.after === undefined ? {} : { after: range.after })),
+      threadOf(
+        await handle.thread(id, {
+          ...(range.after !== undefined && { after: range.after }),
+          ...(range.limit !== undefined && { limit: range.limit }),
+        }),
+      ),
+    posted: async (id) => messageOf(await handle.posted(id)),
     linked: async (url) => threadOf(await handle.linked(url)),
     async threads(query = {}) {
       return (await threadsPage(query)).threads;
@@ -459,6 +601,20 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     async cancelSchedule(id) {
       const { canceled } = await handle.cancelSchedule(id);
       return { canceled };
+    },
+    async tasks(query = {}) {
+      const page = await handle.tasks.list({
+        ...query,
+        ...(query.label !== undefined && { label: [...query.label] }),
+      } as never);
+      return {
+        cursor: page.cursor,
+        tasks: page.tasks.map((summary) => ({
+          last: summary.last === null ? null : messageOf(summary.last),
+          message: messageOf(summary.message),
+          replies: summary.replies,
+        })),
+      };
     },
     async claimReady(query) {
       const claim = await handle.tasks.claim({
@@ -554,6 +710,8 @@ function messageOf(view: MessageView): BoardMessage {
         blocked:
           task.blocked === null ? null : { kind: task.blocked.kind, reason: task.blocked.reason },
         claim: task.claim === null ? null : { actor: task.claim.actor, until: task.claim.until },
+        for: task.for,
+        needs: [...task.needs],
         owner: task.owner,
         reason: task.reason,
         result: task.result,

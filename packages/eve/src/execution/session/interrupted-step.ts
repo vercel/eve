@@ -1,13 +1,29 @@
 import type { ContextContainer } from "#context/container.js";
 import { serializeContext } from "#context/serialize.js";
-import { preserveStoppedTurnMessage } from "#execution/cancelled-model-call-batch.js";
+import {
+  hasMessageFileParts,
+  preserveStoppedTurnMessage,
+  withAttachmentStagingScope,
+} from "#execution/cancelled-model-call-batch.js";
+import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
+import { hasUserFileParts, stageHistoryAttachments } from "#harness/attachment-staging.js";
 import type { OrphanedLine } from "#execution/publish-session-events.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
-import { createImportedHistoryMessages } from "#harness/messages.js";
+import {
+  createImportedHistoryMessages,
+  followsToolResults,
+  frameworkMessageKindForStepInput,
+  normalizeMessage,
+  TOOL_RESULT_BOUNDARY,
+} from "#harness/messages.js";
+import { compactInput, isEmptyInput, withoutSettledInput } from "#harness/hitl/index.js";
 import { supersede } from "#harness/session-machine/cascade.js";
+import { isProgramCall, programsOf } from "#harness/session-machine/programs.js";
+import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
+import { answeredCallIds } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {
   applyTransition,
@@ -79,7 +95,11 @@ export function readInterruptedAttempt(
           call(event.data.callId).started = true;
           break;
         case "call.settled":
-          call(event.data.callId).outcome = event.data.outcome;
+          Object.assign(call(event.data.callId), {
+            error: event.data.error?.message,
+            outcome: event.data.outcome,
+            output: event.data.output,
+          });
           break;
         case "interaction.settled":
           settledInteractions.add(event.data.interactionId);
@@ -190,10 +210,29 @@ export async function recoverInterruptedStep(input: {
 
   const { settledTurn } = attempt;
   if (settledTurn !== undefined && activeTurnIdOf(currentProjection(ctx)) === undefined) {
-    session = changeHistory(session, {
-      append: createImportedHistoryMessages(input.stepInput?.history ?? []),
+    const rawImported = createImportedHistoryMessages(
+      input.stepInput?.history ?? [],
+      session.history,
+    );
+    const hasFiles =
+      rawImported.some(hasUserFileParts) || hasMessageFileParts(input.stepInput?.message);
+    session = await withAttachmentStagingScope(ctx, session, hasFiles, async (current) => {
+      const imported = await stageHistoryAttachments(rawImported);
+      const hasUserMessage =
+        normalizeMessage(input.stepInput?.message) !== undefined &&
+        frameworkMessageKindForStepInput(input.stepInput) === undefined;
+      const prefix = [
+        ...(followsToolResults(current.history) && imported[0]?.role === "user"
+          ? [{ content: TOOL_RESULT_BOUNDARY, role: "assistant" } as const]
+          : []),
+        ...imported,
+      ];
+      if (hasUserMessage && followsToolResults([...current.history, ...prefix])) {
+        prefix.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
+      }
+      const withImported = prefix.length > 0 ? changeHistory(current, { append: prefix }) : current;
+      return await preserveCancelledTurnMessage(withImported, input.stepInput);
     });
-    session = await preserveStoppedTurnMessage(ctx, session, input.stepInput);
     if (settledTurn.text !== undefined) {
       session = changeHistory(session, {
         append: [{ content: settledTurn.text, role: "assistant" }],
@@ -207,19 +246,27 @@ export async function recoverInterruptedStep(input: {
   }
 
   const stop = stopInterruptedSteps(view(), attempt);
+  const programs = programsOf(stop.turn).map(({ callId }) => callId);
+  const programCall = (callId: string) =>
+    programs.some((program) => isProgramCall(program, callId));
   const asked = new Set(
-    view()
-      .turn.suspended.filter((step) => !stop.turn.suspended.includes(step))
-      .flatMap((step) => step.requests.map((request) => request.interactionId)),
+    stop.stopped.flatMap((step) => step.requests.map((request) => request.interactionId)),
   );
+  const stoppedCalls = new Set([
+    ...stop.stopped.flatMap((step) => [...stepCallIds(step)]),
+    ...stop.turn.suspended.flatMap((step) => [...answeredCallIds(step.messages)]),
+  ]);
   await closeAttempt(({ family, id }, row) => {
     switch (family) {
       case "run":
       case "change":
         return introduced(row);
       case "call":
+        if (row.taskId !== undefined || programs.includes(id)) return false;
         return (
-          row.taskId === undefined && (introduced(row) || attempt.calls.get(id)?.started === true)
+          attempt.calls.get(id)?.started === true ||
+          stoppedCalls.has(id) ||
+          (introduced(row) && !programCall(id))
         );
       case "interaction":
         return !view().relayedRequestIds.has(id) && (introduced(row) || asked.has(id));
@@ -228,32 +275,54 @@ export async function recoverInterruptedStep(input: {
     }
   });
 
+  const tables = currentProjection(ctx).view;
+  const coalescedDeliveryId =
+    input.stepInput?.message === undefined
+      ? input.stepInput?.deliveries?.at(-1)?.deliveryId
+      : undefined;
+  const queued = withoutSettledInput(tables, attempt.settledInteractions, stop.turn.queued, {
+    coalescedDeliveryId,
+    since: attempt.since,
+  });
+  const stepInput = withoutSettledInput(tables, attempt.settledInteractions, input.stepInput, {
+    since: attempt.since,
+  });
+  const transition =
+    queued === stop.turn.queued
+      ? stop
+      : {
+          ...stop,
+          turn: {
+            ...stop.turn,
+            queued: queued === undefined || isEmptyInput(queued) ? undefined : compactInput(queued),
+          },
+        };
   const turnId = activeTurnIdOf(currentProjection(ctx));
   const interruptions = turnId === undefined ? 0 : turnInterruptions(session.state, turnId) + 1;
-  session = saveTransition(session, stop);
-  const note = interruptedAttemptNote(attempt.calls);
+  session = saveTransition(session, transition);
+  const note = interruptedAttemptNote(
+    new Map(
+      [...attempt.calls].filter(([callId]) => !programs.includes(callId) && !programCall(callId)),
+    ),
+  );
   if (note !== undefined) session = changeHistory(session, { append: [note] });
   const stopped = input.failed?.stopped === true;
   if (stopped || (input.failed === undefined && interruptions <= MAX_TURN_INTERRUPTIONS)) {
-    const { settledInteractions } = attempt;
-    const answers = input.stepInput?.answers?.filter(
-      (answer) => !settledInteractions.has(answer.interactionId),
-    );
     return {
       session:
         turnId === undefined ? session : withTurnInterruptions(session, turnId, interruptions),
-      stepInput: input.stepInput === undefined ? undefined : { ...input.stepInput, answers },
+      stepInput,
     };
   }
 
   if (input.admission.length > 0) await publish(input.admission);
-  const deliveries = (input.stepInput?.deliveries ?? []).filter(
+  const deliveries = (stepInput?.deliveries ?? []).filter(
     ({ deliveryId }) => currentProjection(ctx).view.deliveries[deliveryId]?.status === "admitted",
   );
   if (deliveries.length > 0) await publish(commitTransitions([receive(view(), { deliveries })]));
   const failing = activeTurnIdOf(currentProjection(ctx));
   if (failing === undefined) return finish({ next: null, session });
-  session = await preserveStoppedTurnMessage(ctx, session, input.stepInput);
+  session = await preserveStoppedTurnMessage(ctx, session, stepInput);
   const failure =
     input.failed === undefined
       ? {

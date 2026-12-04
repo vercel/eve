@@ -68,11 +68,14 @@ export async function createBashSandbox(input: {
 
   await mkdir(filesystemRootPath, { recursive: true });
 
-  const defaultFilesystem = new justBash.ReadWriteFs({
-    allowSymlinks: true,
-    maxFileReadSize: Number.MAX_SAFE_INTEGER,
-    root: filesystemRootPath,
-  });
+  const defaultFilesystem = runFilesystemMutationsTrusted(
+    new justBash.ReadWriteFs({
+      allowSymlinks: true,
+      maxFileReadSize: Number.MAX_SAFE_INTEGER,
+      root: filesystemRootPath,
+    }),
+    justBash.DefenseInDepthBox,
+  );
   let filesystem: JustBashFilesystem = defaultFilesystem;
   const customFilesystem = input.experimental?.filesystem;
   if (customFilesystem !== undefined) {
@@ -85,6 +88,9 @@ export async function createBashSandbox(input: {
       });
     } catch (error) {
       throw new Error("Failed to create the custom just-bash filesystem.", { cause: error });
+    }
+    if (filesystem !== defaultFilesystem) {
+      filesystem = runFilesystemMutationsTrusted(filesystem, justBash.DefenseInDepthBox);
     }
   }
 
@@ -158,6 +164,7 @@ export async function createBashSandbox(input: {
         signal: options.signal,
       });
       return adaptMultiplexedCommandToSandboxProcess({
+        abortSignal: options.signal,
         command,
         getOutput: (log) => log.type,
       });
@@ -213,4 +220,104 @@ async function writeLocalMetadata(
 
 function isStringRecord(value: unknown): value is Readonly<Record<string, string>> {
   return isObject(value) && Object.values(value).every((entry) => typeof entry === "string");
+}
+
+const FILESYSTEM_MUTATION_METHODS = new Set<PropertyKey>([
+  "appendFile",
+  "chmod",
+  "cp",
+  "createExclusive",
+  "link",
+  "mkdir",
+  "mv",
+  "rm",
+  "symlink",
+  "utimes",
+  "writeFile",
+]);
+
+function wrapFilesystemMethod(
+  target: JustBashFilesystem,
+  property: PropertyKey,
+  value: (...args: readonly unknown[]) => unknown,
+  defenseInDepthBox: JustBashModule["DefenseInDepthBox"],
+): (...args: readonly unknown[]) => unknown {
+  if (!FILESYSTEM_MUTATION_METHODS.has(property)) return value.bind(target);
+  return (...args: readonly unknown[]) =>
+    defenseInDepthBox.runTrustedAsync(() => Reflect.apply(value, target, args) as Promise<unknown>);
+}
+
+function runFilesystemMutationsTrusted(
+  filesystem: JustBashFilesystem,
+  defenseInDepthBox: JustBashModule["DefenseInDepthBox"],
+): JustBashFilesystem {
+  const prototype: object | null = Object.getPrototypeOf(filesystem) as object | null;
+  if (prototype === Object.prototype || prototype === null) {
+    const wrapped = Object.create(prototype) as JustBashFilesystem;
+    for (const property of Reflect.ownKeys(filesystem)) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(filesystem, property);
+      if (descriptor === undefined) continue;
+      if ("value" in descriptor) {
+        Object.defineProperty(wrapped, property, {
+          ...descriptor,
+          value:
+            typeof descriptor.value === "function"
+              ? wrapFilesystemMethod(
+                  filesystem,
+                  property,
+                  descriptor.value as (...args: readonly unknown[]) => unknown,
+                  defenseInDepthBox,
+                )
+              : descriptor.value,
+        });
+      } else {
+        Object.defineProperty(wrapped, property, {
+          ...descriptor,
+          get:
+            descriptor.get === undefined
+              ? undefined
+              : () => {
+                  const value: unknown = Reflect.apply(descriptor.get!, filesystem, []);
+                  return typeof value === "function"
+                    ? wrapFilesystemMethod(
+                        filesystem,
+                        property,
+                        value as (...args: readonly unknown[]) => unknown,
+                        defenseInDepthBox,
+                      )
+                    : value;
+                },
+          set:
+            descriptor.set === undefined
+              ? undefined
+              : (next: unknown) => {
+                  Reflect.apply(descriptor.set!, filesystem, [next]);
+                },
+        });
+      }
+    }
+    return wrapped;
+  }
+
+  return new Proxy(filesystem, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== "function" || property === "constructor") return value;
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, property);
+      if (
+        descriptor !== undefined &&
+        !descriptor.configurable &&
+        "value" in descriptor &&
+        !descriptor.writable
+      ) {
+        return value;
+      }
+      return wrapFilesystemMethod(
+        target,
+        property,
+        value as (...args: readonly unknown[]) => unknown,
+        defenseInDepthBox,
+      );
+    },
+  });
 }

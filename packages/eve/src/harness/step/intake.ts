@@ -1,4 +1,8 @@
-import { stageAttachmentsToSandbox, stageToolResultMedia } from "#harness/attachment-staging.js";
+import {
+  stageAttachmentsToSandbox,
+  stageHistoryAttachments,
+  stageToolResultMedia,
+} from "#harness/attachment-staging.js";
 import { stepCatalog } from "#definitions/step.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#harness/coordination.js";
 import { endsTurnTools } from "#harness/model-call/tools.js";
@@ -8,6 +12,7 @@ import {
   createFrameworkUserMessage,
   createImportedHistoryMessages,
   createUserMessage,
+  followsToolResults,
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
   normalizeMessage,
@@ -18,6 +23,7 @@ import {
 import { finishRun, settle } from "#harness/session-machine/transitions.js";
 import { recordLateSpend as recordLateSpendFact } from "#harness/session-machine/runs.js";
 import { activeTurnId, parkedCallsAnswered, runtimeWait } from "#harness/session-machine/view.js";
+import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#internal/client-context.js";
@@ -52,7 +58,16 @@ export async function settleRuntimeWork(
   step.session = finished.session;
   await step.apply(finishRun(step.view(), { requestIds: finished.requestIds }));
   const catalog = await stepCatalog(step);
-  const results = await runtimeResultCalls(ready, catalog);
+  const view = step.view();
+  const rawResultCalls = new Set([
+    ...view.turn.suspended.flatMap((parked) =>
+      parked.program === undefined ? [] : [...stepCallIds(parked)],
+    ),
+    ...ready.flatMap((result) =>
+      view.projection.view.calls[result.callId]?.taskId !== undefined ? [result.callId] : [],
+    ),
+  ]);
+  const results = await runtimeResultCalls(ready, catalog, rawResultCalls);
   const staged = await stageToolResultMedia([
     { role: "tool", content: results.map(({ part }) => part) },
   ]);
@@ -120,8 +135,11 @@ export async function prepareTurnInput(
     (clientContext ?? storedClientContext?.messages)?.map((content) =>
       createFrameworkUserMessage("context.instruction", content),
     ) ?? [];
+  const imported = await stageHistoryAttachments(
+    createImportedHistoryMessages(input?.history ?? [], step.session.history),
+  );
   const messages: HarnessModelMessage[] = [
-    ...createImportedHistoryMessages(input?.history ?? []),
+    ...imported,
     ...(input?.context ?? []).map((entry) =>
       anchorToTurn(createFrameworkUserMessage("context.instruction", entry), turnId),
     ),
@@ -132,6 +150,10 @@ export async function prepareTurnInput(
     content !== undefined && !options.consumedMessage
       ? await stageAttachmentsToSandbox(userContentOf(content))
       : undefined;
+  const hasUserMessage = staged !== undefined && kind === undefined;
+  if (hasUserMessage && followsToolResults(imported)) {
+    messages.splice(imported.length, 0, { content: TOOL_RESULT_BOUNDARY, role: "assistant" });
+  }
   if (staged !== undefined) {
     if (isContinuation(step, input)) {
       messages.push(
@@ -150,7 +172,7 @@ export async function prepareTurnInput(
   return {
     clientContext,
     ephemeral,
-    hasUserMessage: staged !== undefined && kind === undefined,
+    hasUserMessage,
     message: staged as HarnessStepInput["message"],
     messages,
     storedClientContext,

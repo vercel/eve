@@ -9,6 +9,7 @@ import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
 import { defineChannel, WS } from "#public/definitions/channel.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { defineDynamicSchedules } from "#public/schedules/subscription.js";
+import { HostSandbox } from "#sandbox/providers/host.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { defineTool } from "#tools/definition.js";
@@ -17,15 +18,14 @@ import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { z } from "zod";
 
 const APP_ROOT = "/tmp/weather-agent";
-const DEVELOPMENT: HostMode = { kind: "development" };
-const PRODUCTION: HostMode = { kind: "production", preset: undefined };
-const VERCEL: HostMode = { kind: "production", preset: "vercel" };
+const PRODUCTION: HostMode = { preset: undefined };
+const VERCEL: HostMode = { preset: "vercel" };
 
 type Modules = Array<NonNullable<Parameters<typeof compileFromMemory>[0]["modules"]>[number]>;
 
 interface AgentVariant {
   readonly externalDependencies?: readonly string[];
-  readonly sandbox?: "just-bash" | "vercel";
+  readonly sandbox?: "host" | "just-bash" | "vercel";
   readonly tool?: "ordinary" | "workflow" | "workflow-program";
   readonly websocket?: boolean;
   readonly dynamicSchedules?: boolean;
@@ -35,7 +35,12 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
   const agentRoot = `${APP_ROOT}/agent`;
   const modules: Modules = [];
   if (variant.sandbox !== undefined) {
-    const provider = variant.sandbox === "just-bash" ? JustBashSandbox : VercelSandbox;
+    const provider =
+      variant.sandbox === "host"
+        ? HostSandbox
+        : variant.sandbox === "just-bash"
+          ? JustBashSandbox
+          : VercelSandbox;
     modules.push({
       logicalPath: "sandbox.ts",
       loadNamespace: async () => {
@@ -164,39 +169,14 @@ afterEach(() => {
 });
 
 describe("createHostSpec", () => {
-  it("captures traces locally in dev and adds no other runtime plugin", async () => {
-    const development = spec(await compileAgent(), DEVELOPMENT);
-    expect(development.runtime.localTracing).toBe(true);
-    expect(development.runtimePlugins).toEqual([]);
+  it("adds instrumentation runtime plugin when authored instrumentation is present", async () => {
+    const instrumented = spec(await compileAgent(), PRODUCTION, { instrumented: true });
+    expect(instrumented.runtimePlugins).toContain("instrumentation");
   });
 
-  it("adds the local schedules consumer under vc dev only for an agent with a Vercel collection", async () => {
-    vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", undefined);
-    vi.stubEnv("VERCEL_SCHEDULE_DEV_API_VERSION", "1");
-    const staticOnly = await compileAgent();
-    expect(spec(staticOnly, DEVELOPMENT).runtimePlugins).not.toContain("local-schedules");
-    const dynamic = await compileAgent({ dynamicSchedules: true });
-    expect(dynamic.scheduleCollections?.map(({ providerKind }) => providerKind)).toEqual([
-      "vercel",
-    ]);
-    expect(spec(dynamic, DEVELOPMENT).runtimePlugins).toContain("local-schedules");
-    expect(spec(dynamic, PRODUCTION).runtimePlugins).not.toContain("local-schedules");
-  });
-
-  it("lets authored instrumentation replace local tracing and wrap the server entry", async () => {
-    for (const mode of [DEVELOPMENT, PRODUCTION]) {
-      const instrumented = spec(await compileAgent(), mode, { instrumented: true });
-      expect(instrumented.instrumented).toBe(true);
-      expect(instrumented.runtimePlugins).toContain("instrumentation");
-      expect(instrumented.runtime.localTracing).toBe(false);
-    }
-  });
-
-  it("adds embedded skill files, sandbox shutdown, and development-runtime pruning only to production hosts", async () => {
+  it("adds embedded skill files and sandbox shutdown to production hosts", async () => {
     const manifest = await compileAgent();
     const production = spec(manifest, PRODUCTION);
-    const development = spec(manifest, DEVELOPMENT);
 
     expect(production.runtimePlugins).toEqual([
       "skill-files",
@@ -204,11 +184,6 @@ describe("createHostSpec", () => {
       "connection-drain",
     ]);
     expect(spec(manifest, VERCEL).runtimePlugins).not.toContain("connection-drain");
-    expect(production.runtime.localTracing).toBe(false);
-    expect(production.externals.pruneDevelopmentRuntime).toBe(true);
-    expect(development.runtimePlugins).not.toContain("skill-files");
-    expect(development.runtimePlugins).not.toContain("sandbox-shutdown");
-    expect(development.externals.pruneDevelopmentRuntime).toBe(false);
   });
 
   it.each([
@@ -234,9 +209,9 @@ describe("createHostSpec", () => {
   it.each([
     ["Vercel without a sandbox", VERCEL, undefined, true],
     ["Vercel with Vercel Sandbox", VERCEL, "vercel", true],
+    ["Vercel with host sandbox", VERCEL, "host", false],
     ["Vercel with just-bash", VERCEL, "just-bash", false],
     ["a self-hosted build", PRODUCTION, undefined, false],
-    ["dev", DEVELOPMENT, undefined, false],
   ] as const)(
     "prunes local sandbox providers from %s: %s",
     async (_label, mode, sandbox, expected) => {
@@ -266,10 +241,6 @@ describe("createHostSpec", () => {
     expect(externals.checkedExternals).toEqual(
       expect.arrayContaining(["fixture-external", "sharp", "subagent-external"]),
     );
-    expect(spec(manifest, DEVELOPMENT).externals).toMatchObject({
-      checkedExternals: [],
-      traceDeps: [],
-    });
   });
 
   it("fully traces mounted extensions' dependencies in production", async () => {
@@ -291,9 +262,8 @@ describe("createHostSpec", () => {
     expect(spec(manifest, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
   });
 
-  it("enables WebSocket support in dev and for production hosts that declare a WebSocket route", async () => {
+  it("enables WebSocket support for production hosts that declare a WebSocket route", async () => {
     const plain = await compileAgent();
-    expect(spec(plain, DEVELOPMENT).websocket).toBe(true);
     expect(spec(plain, VERCEL).websocket).toBe(false);
     expect(spec(await compileAgent({ websocket: true }), VERCEL).websocket).toBe(true);
   });
@@ -308,6 +278,5 @@ describe("createHostSpec", () => {
       maxDuration: "max",
     });
     expect(spec(manifest, PRODUCTION).vercel).toBeUndefined();
-    expect(spec(manifest, DEVELOPMENT).vercel).toBeUndefined();
   });
 });

@@ -70,6 +70,22 @@ export const MODEL_PROVIDER_RULES: readonly SemanticErrorRule[] = [
     hint: "Review the request against your model provider's usage policies.",
   },
   {
+    id: "model-request-invalid-prompt-refused",
+    name: "Model request refused",
+    tags: ["model-provider", "recoverable", "refused"],
+    when: codeIs("invalid_prompt"),
+    message: "The model provider refused this request for a possible usage policy violation.",
+    hint: "Review the request against your model provider's usage policies.",
+  },
+  {
+    id: "model-request-content-filter-refused",
+    name: "Model request refused",
+    tags: ["model-provider", "recoverable", "refused"],
+    when: codeIs("content_filter"),
+    message: "The model provider's content filter blocked this request.",
+    hint: "Review the request and its context against your model provider's content policy.",
+  },
+  {
     id: "model-capability-unsupported",
     name: "Model capability not supported",
     tags: ["model-provider"],

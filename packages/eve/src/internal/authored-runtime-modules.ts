@@ -18,34 +18,24 @@ export interface PreparedAuthoredRuntimeModules {
   readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
   readonly moduleMapCode: string;
   readonly hostBundledPackageRoots: readonly string[];
-  readonly sourceModules: readonly string[];
-  readonly workflowSourceFingerprint: string | undefined;
 }
 
 export async function prepareAuthoredRuntimeModules(input: {
   readonly appRoot: string;
   readonly manifest: CompiledAgentManifest;
   readonly moduleMapPath: string;
-  readonly hostBundled?: boolean;
 }): Promise<PreparedAuthoredRuntimeModules> {
-  const hostBundle =
-    input.hostBundled === true
-      ? {
-          tracedDependencies: collectHostTracedDependencies(input.manifest),
-          externalPackageRoots: new Set<string>(),
-        }
-      : undefined;
-  const {
-    authoredWorkflowModules,
-    code: moduleMapCode,
-    sourceModules,
-    workflowSourceFingerprint,
-  } = await bundleAuthoredModuleMapForGeneration({
-    appRoot: input.appRoot,
-    manifest: input.manifest,
-    moduleMapPath: input.moduleMapPath,
-    hostBundle,
-  });
+  const hostBundle = {
+    tracedDependencies: collectHostTracedDependencies(input.manifest),
+    externalPackageRoots: new Set<string>(),
+  };
+  const { authoredWorkflowModules, code: moduleMapCode } =
+    await bundleAuthoredModuleMapForGeneration({
+      appRoot: input.appRoot,
+      manifest: input.manifest,
+      moduleMapPath: input.moduleMapPath,
+      hostBundle,
+    });
   const layout = resolveInstrumentationLayout({ agentRoot: input.manifest.agentRoot });
   const externalDependencies = input.manifest.config.build?.externalDependencies ?? [];
   const bundleInstrumentationModule = async (sourcePath: string): Promise<string> =>
@@ -60,10 +50,8 @@ export async function prepareAuthoredRuntimeModules(input: {
 
   return {
     authoredWorkflowModules,
-    hostBundledPackageRoots: [...(hostBundle?.externalPackageRoots ?? [])].sort(),
+    hostBundledPackageRoots: [...hostBundle.externalPackageRoots].sort(),
     instrumentation,
     moduleMapCode,
-    sourceModules,
-    workflowSourceFingerprint,
   };
 }

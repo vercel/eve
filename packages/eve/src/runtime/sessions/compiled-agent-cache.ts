@@ -1,7 +1,6 @@
 import { pathToFileURL } from "node:url";
 
 import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
@@ -37,38 +36,12 @@ export interface CompiledRuntimeAgentBundle {
 
 const isCacheDisabled = process.env.EVE_DISABLE_AGENT_CACHE === "1";
 
-const DEVELOPMENT_RUNTIME_SNAPSHOT_SEGMENT =
-  /\/\.eve\/(?:eval-servers\/[^/]+\/)?dev-runtime\/snapshots\//;
-
-function isDevelopmentRuntimeSnapshotRoot(appRoot: string): boolean {
-  return DEVELOPMENT_RUNTIME_SNAPSHOT_SEGMENT.test(appRoot.replaceAll("\\", "/"));
-}
-
-function normalizeCompiledArtifactsSource(
-  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
-): RuntimeCompiledArtifactsSource {
-  if (
-    compiledArtifactsSource.kind !== "disk" ||
-    compiledArtifactsSource.moduleMapLoaderPath !== undefined ||
-    !isDevelopmentRuntimeSnapshotRoot(compiledArtifactsSource.appRoot)
-  ) {
-    return compiledArtifactsSource;
-  }
-
-  return {
-    ...compiledArtifactsSource,
-    moduleMapLoaderPath: resolvePackageSourceFilePath("src/internal/authored-module-map-loader.ts"),
-  };
-}
-
 async function loadFullBundle(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
-  const normalizedCompiledArtifactsSource =
-    normalizeCompiledArtifactsSource(compiledArtifactsSource);
   const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({ compiledArtifactsSource: normalizedCompiledArtifactsSource }),
-    loadRuntimeCompiledModuleMap(normalizedCompiledArtifactsSource),
+    loadCompiledManifest({ compiledArtifactsSource }),
+    loadRuntimeCompiledModuleMap(compiledArtifactsSource),
   ]);
   const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const rootNode = graph.root;
@@ -78,15 +51,13 @@ async function loadFullBundle(
     adapterRegistry: createRuntimeAdapterRegistry({
       channels: collectResolvedChannels(graph),
     }),
-    compiledArtifactsSource: normalizedCompiledArtifactsSource,
+    compiledArtifactsSource,
     graph,
     modelMetadata: () => {
-      modelMetadata ??= loadModelMetadata(normalizedCompiledArtifactsSource).catch(
-        (error: unknown) => {
-          modelMetadata = undefined;
-          throw error;
-        },
-      );
+      modelMetadata ??= loadModelMetadata(compiledArtifactsSource).catch((error: unknown) => {
+        modelMetadata = undefined;
+        throw error;
+      });
       return modelMetadata;
     },
     moduleMap,
@@ -131,18 +102,13 @@ async function loadAuthoredSourceCompiledModuleMap(
 async function getOrLoadFullBundle(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
-  const normalizedCompiledArtifactsSource =
-    normalizeCompiledArtifactsSource(compiledArtifactsSource);
-
   if (isCacheDisabled) {
-    return loadFullBundle(normalizedCompiledArtifactsSource);
+    return loadFullBundle(compiledArtifactsSource);
   }
 
   const session = getActiveRuntimeSession();
-  const sourceKey = getRuntimeCompiledArtifactsCacheKey(normalizedCompiledArtifactsSource);
-  const cacheKey = await resolveRuntimeCompiledArtifactsVersionedCacheKey(
-    normalizedCompiledArtifactsSource,
-  );
+  const sourceKey = getRuntimeCompiledArtifactsCacheKey(compiledArtifactsSource);
+  const cacheKey = await resolveRuntimeCompiledArtifactsVersionedCacheKey(compiledArtifactsSource);
   const previousKey = session.bundleCacheKeyBySourceKey.get(sourceKey);
 
   if (previousKey !== undefined && previousKey !== cacheKey) {
@@ -156,7 +122,7 @@ async function getOrLoadFullBundle(
     return cached;
   }
 
-  const bundlePromise = loadFullBundle(normalizedCompiledArtifactsSource).catch((error) => {
+  const bundlePromise = loadFullBundle(compiledArtifactsSource).catch((error) => {
     session.bundleCache.delete(cacheKey);
 
     if (session.bundleCacheKeyBySourceKey.get(sourceKey) === cacheKey) {

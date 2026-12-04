@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ContextReader } from "#context/key.js";
 import { ContextKey } from "#context/key.js";
-import type { AlsContext } from "#context/container.js";
+import type { AlsContext, ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import type { JsonValue } from "#shared/json.js";
 import { isNonEmptyString } from "#shared/guards.js";
@@ -122,12 +122,8 @@ interface LiveEntry {
   readonly live: unknown;
 }
 
-const LIVE_GLOBAL_KEY = Symbol.for("eve.reactions.live");
 const MAX_CACHED_SESSIONS = 1_024;
-type LiveGlobal = typeof globalThis & {
-  [LIVE_GLOBAL_KEY]?: Map<string, Map<string, LiveEntry>>;
-};
-const liveSessions = ((globalThis as LiveGlobal)[LIVE_GLOBAL_KEY] ??= new Map());
+const liveSessions = new Map<string, Map<string, LiveEntry>>();
 
 export function sessionIdOf(ctx: Pick<ContextReader, "get">): string {
   const id = ctx.get(SessionIdKey);
@@ -135,29 +131,18 @@ export function sessionIdOf(ctx: Pick<ContextReader, "get">): string {
   return id;
 }
 
-function sessionLive(ctx: Pick<ContextReader, "get">): Map<string, LiveEntry> {
-  const sessionId = sessionIdOf(ctx);
-  let entries = liveSessions.get(sessionId);
-  if (entries === undefined) {
-    entries = new Map();
-    liveSessions.set(sessionId, entries);
-    if (liveSessions.size > MAX_CACHED_SESSIONS) {
-      liveSessions.delete(liveSessions.keys().next().value!);
-    }
-  } else {
-    liveSessions.delete(sessionId);
-    liveSessions.set(sessionId, entries);
-  }
-  return entries;
-}
-
 export function readLive(
   ctx: Pick<ContextReader, "get">,
   id: string,
   slot: Slot,
 ): { readonly live: unknown } | undefined {
-  const entry = sessionLive(ctx).get(id);
+  const sessionId = sessionIdOf(ctx);
+  const entries = liveSessions.get(sessionId);
+  if (entries === undefined) return undefined;
+  const entry = entries.get(id);
   if (entry === undefined || entry.digest !== slot.digest) return undefined;
+  liveSessions.delete(sessionId);
+  liveSessions.set(sessionId, entries);
   return { live: entry.live };
 }
 
@@ -167,11 +152,22 @@ export function writeLive(
   slot: Slot,
   live: unknown,
 ): void {
-  sessionLive(ctx).set(id, { digest: slot.digest, live });
+  const sessionId = sessionIdOf(ctx);
+  const entries = liveSessions.get(sessionId) ?? new Map<string, LiveEntry>();
+  liveSessions.delete(sessionId);
+  liveSessions.set(sessionId, entries);
+  if (liveSessions.size > MAX_CACHED_SESSIONS) {
+    liveSessions.delete(liveSessions.keys().next().value!);
+  }
+  entries.set(id, { digest: slot.digest, live });
 }
 
 export function clearLive(ctx: Pick<ContextReader, "get">, id: string): void {
-  sessionLive(ctx).delete(id);
+  const sessionId = sessionIdOf(ctx);
+  const entries = liveSessions.get(sessionId);
+  if (entries === undefined) return;
+  entries.delete(id);
+  if (entries.size === 0) liveSessions.delete(sessionId);
 }
 
 export function forgetSessionLive(sessionId: string): void {
@@ -201,4 +197,9 @@ export function entryVersions(
 
 export function readSlot(ctx: Pick<ContextReader, "get">, id: string): Slot | undefined {
   return readDefinitionsState(ctx).slots[id];
+}
+
+export function writeSlot(ctx: ContextContainer, id: string, slot: Slot): void {
+  const state = readDefinitionsState(ctx);
+  writeDefinitionsState(ctx, { ...state, slots: { ...state.slots, [id]: slot } });
 }

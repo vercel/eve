@@ -1,0 +1,52 @@
+schema_version = "1.3"
+artifacts = ["/logs/artifacts/model.patch"]
+[task]
+name = "datacurve/optique-conditional-option-dependencies"
+description = ""
+authors = []
+keywords = []
+[metadata]
+ext_id = "kh79vadftp8bjw2qzqjw8a0b9s82ytpj"
+task_id = "optique-conditional-option-dependencies"
+display_title = "Add conditional option dependencies to Optique"
+display_description = "Add conditional dependencies so options can require or hide based on other option presence or values."
+original_title = "Option Dependency System"
+category = "feature_request"
+language = "typescript"
+repository_url = "https://github.com/dahlia/optique"
+base_commit_hash = "14bbe4efc7ded67932771b9ca18d9d637bb4cf27"
+[verifier]
+network_mode = "no-network"
+environment_mode = "separate"
+timeout_sec = 1800.0
+
+[verifier.env]
+[verifier.environment]
+build_timeout_sec = 1800.0
+cpus = 2
+memory_mb = 8192
+storage_mb = 20480
+
+[[verifier.collect]]
+command = "cd /app && mkdir -p /logs/artifacts && git config --global --add safe.directory /app && git diff --binary 14bbe4efc7ded67932771b9ca18d9d637bb4cf27 HEAD > /logs/artifacts/model.patch"
+timeout_sec = 300.0
+
+[agent]
+network_mode = "no-network"
+timeout_sec = 1200.0
+[environment]
+build_timeout_sec = 1800.0
+docker_image = "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh79vadftp8bjw2qzqjw8a0b9s82ytpj-v1.1"
+os = "linux"
+cpus = 2
+memory_mb = 8192
+storage_mb = 20480
+gpus = 0
+mcp_servers = []
+
+[environment.env]
+GIT_AUTHOR_NAME = "eve-bench"
+GIT_AUTHOR_EMAIL = "eve-bench@localhost"
+GIT_COMMITTER_NAME = "eve-bench"
+GIT_COMMITTER_EMAIL = "eve-bench@localhost"
+[solution.env]

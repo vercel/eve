@@ -1,6 +1,24 @@
+import type { CompileMetadata } from "#compiler/artifact-contract.js";
+import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
+
 export type RuntimeCompiledArtifactsSource =
   | RuntimeBundledCompiledArtifactsSource
-  | RuntimeDiskCompiledArtifactsSource;
+  | RuntimeDiskCompiledArtifactsSource
+  | RuntimeMemoryCompiledArtifactsSource;
+
+export interface RuntimeMemoryCompiledArtifactsSource {
+  readonly appRoot: string;
+  readonly id: string;
+  readonly kind: "memory";
+  readonly manifest: CompiledAgentManifest;
+  readonly metadata: CompileMetadata;
+  readonly modelMetadata: ModelMetadata;
+  readonly moduleMap?: CompiledModuleMap;
+  readonly sandboxAppRoot?: string;
+  readonly sandboxScope?: string;
+}
 
 export interface RuntimeBundledCompiledArtifactsSource {
   readonly kind: "bundled";
@@ -13,7 +31,6 @@ export interface RuntimeDiskCompiledArtifactsSource {
   readonly moduleMapLoaderPath?: string;
   readonly sandboxScope?: string;
   readonly sandboxAppRoot?: string;
-  readonly durableReference?: "development-generation";
 }
 
 export function createBundledRuntimeCompiledArtifactsSource(
@@ -25,7 +42,6 @@ export function createBundledRuntimeCompiledArtifactsSource(
 export function createDiskRuntimeCompiledArtifactsSource(
   appRoot: string,
   options: {
-    readonly durableReference?: "development-generation";
     readonly moduleMapLoaderPath?: string;
     readonly sandboxAppRoot?: string;
     readonly sandboxScope?: string;
@@ -34,12 +50,10 @@ export function createDiskRuntimeCompiledArtifactsSource(
   if (
     options.moduleMapLoaderPath !== undefined ||
     options.sandboxAppRoot !== undefined ||
-    options.sandboxScope !== undefined ||
-    options.durableReference !== undefined
+    options.sandboxScope !== undefined
   ) {
     return {
       appRoot,
-      durableReference: options.durableReference,
       kind: "disk",
       moduleMapLoaderPath: options.moduleMapLoaderPath,
       sandboxAppRoot: options.sandboxAppRoot,
@@ -53,15 +67,37 @@ export function createDiskRuntimeCompiledArtifactsSource(
   };
 }
 
+export function createMemoryRuntimeCompiledArtifactsSource(input: {
+  readonly appRoot: string;
+  readonly id: string;
+  readonly manifest: CompiledAgentManifest;
+  readonly metadata: CompileMetadata;
+  readonly modelMetadata: ModelMetadata;
+  readonly moduleMap?: CompiledModuleMap;
+  readonly sandboxAppRoot?: string;
+  readonly sandboxScope?: string;
+}): RuntimeMemoryCompiledArtifactsSource {
+  return {
+    ...input,
+    kind: "memory",
+  };
+}
+
 export function getRuntimeCompiledArtifactsSandboxAppRoot(
   source: RuntimeCompiledArtifactsSource,
 ): string | undefined {
-  return source.kind === "disk" ? (source.sandboxAppRoot ?? source.appRoot) : undefined;
+  return source.kind === "disk" || source.kind === "memory"
+    ? (source.sandboxAppRoot ?? source.appRoot)
+    : undefined;
 }
 
 export function getRuntimeCompiledArtifactsCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): string {
+  if (source.kind === "memory") {
+    return `memory:${source.id}`;
+  }
+
   if (source.kind !== "disk") {
     return "bundled";
   }

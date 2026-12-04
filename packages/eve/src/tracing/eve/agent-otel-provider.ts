@@ -43,6 +43,7 @@ import type {
   ModelOperation,
 } from "#compiled/@vercel/agent-runs/index.js";
 import { isUserMessageKind } from "#harness/messages.js";
+import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { isObject } from "#shared/guards.js";
 
 export interface AgentOtelInstrumentationInput {
@@ -158,16 +159,26 @@ export function createAgentOtelInstrumentation(
   };
 
   const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
-    const failure = attemptFailed(event) ? { error: event.error } : undefined;
-    await drainOpenSpans(event);
-    await tools.drain(attemptIdempotencyKey(event.scope), failure);
-    const attempt =
-      steps.get(attemptIdempotencyKey(event.scope)) ?? (await attemptFor(event.scope));
-    steps.delete(attemptIdempotencyKey(event.scope));
-    if (failure !== undefined) {
-      await attempt?.fail(failure.error);
-      await tools.forgetAttempt(event.scope);
-    } else await attempt?.complete();
+    const key = attemptIdempotencyKey(event.scope);
+    const failure = attemptFailed(event)
+      ? {
+          outcome: "failed" as const,
+          error: event.error,
+          errorType:
+            event.errorCode ?? (event.error instanceof Error ? event.error.name : undefined),
+        }
+      : undefined;
+    for (const operation of modelSpans.get(key)?.values() ?? []) {
+      await operation.complete(
+        failure ?? { outcome: "completed", result: { finishReason: "unknown", usage: {} } },
+      );
+    }
+    modelSpans.delete(key);
+    await tools.drain(key, failure);
+    const attempt = steps.get(key) ?? (await attemptFor(event.scope));
+    steps.delete(key);
+    await attempt?.complete(failure);
+    if (failure !== undefined) await tools.forgetAttempt(event.scope);
   };
 
   const onSessionEnded = async (event: InstrumentationSessionEndedEvent): Promise<void> => {
@@ -224,16 +235,19 @@ export function createAgentOtelInstrumentation(
     if (event.outcome === "completed" && target !== undefined) {
       const cost = readGatewayCostData(event.providerMetadata);
       if (cost !== undefined) target.attributes(gatewayCostAttributes(cost));
+      if (cost?.generationId !== undefined && operation !== undefined && operation !== target)
+        operation.attributes({ "gen_ai.generation.id": cost.generationId });
       const routing = gatewayRoutingAttributes(event.providerMetadata);
       if (routing !== undefined) target.attributes(routing);
     }
     if (operation === undefined) return;
-    if (event.outcome === "failed") await operation.fail(event.error);
-    else
+    if (event.outcome === "completed")
       await operation.complete({
         outcome: "completed",
         result: { ...event, content: recordOutputs ? event.content : undefined },
       });
+    else if (isTurnCancellation(event.error)) await operation.complete({ outcome: "cancelled" });
+    else await operation.fail(event.error);
   };
 
   const channelDeliveries = createAgentChannelDeliveryInstrumentation({
@@ -293,18 +307,6 @@ export function createAgentOtelInstrumentation(
       return model !== undefined && !model.finished ? model.run(execute, ceiling) : inTurn();
     },
   };
-
-  async function drainOpenSpans(event: InstrumentationModelTerminalEvent): Promise<void> {
-    for (const operation of modelSpans.get(attemptIdempotencyKey(event.scope))?.values() ?? []) {
-      if (attemptFailed(event)) await operation.fail(event.error);
-      else
-        await operation.complete({
-          outcome: "completed",
-          result: { finishReason: "unknown", usage: {} },
-        });
-    }
-    modelSpans.delete(attemptIdempotencyKey(event.scope));
-  }
 }
 
 function attemptFailed(event: InstrumentationModelTerminalEvent): boolean {

@@ -11,6 +11,7 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
 import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -23,7 +24,7 @@ import {
   runPackageManagerInstall,
 } from "#setup/primitives/index.js";
 import type { ProcessOutputLine } from "#setup/primitives/process-output.js";
-import { blockingCreateInPlaceEntries } from "#setup/scaffold/create-in-place.js";
+import { assertCanCreateInPlace } from "#setup/scaffold/create-in-place.js";
 import {
   DEFAULT_EVE_PACKAGE_CONTRACT,
   type EvePackageContract,
@@ -47,6 +48,7 @@ export type ExtensionInitSetupStep =
   | "handoff";
 
 export interface ExtensionInitCommandDependencies {
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   isCodingAgentLaunch: typeof isCodingAgentLaunch;
@@ -57,6 +59,7 @@ export interface ExtensionInitCommandDependencies {
 }
 
 const defaultDependencies: ExtensionInitCommandDependencies = {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   isCodingAgentLaunch,
@@ -82,20 +85,6 @@ async function resolveTargetDirectory(
   const targetPath = resolve(parentDirectory, target);
   const stats = await stat(targetPath).catch(() => undefined);
   return stats?.isDirectory() ? targetPath : undefined;
-}
-
-async function assertCanScaffoldInPlace(targetRoot: string): Promise<void> {
-  const entries = await readdir(targetRoot);
-  const blocking = blockingCreateInPlaceEntries(entries);
-  if (blocking.length === 0) {
-    return;
-  }
-
-  const visible = blocking.slice(0, 5).join(", ");
-  const suffix = blocking.length > 5 ? `, and ${blocking.length - 5} more` : "";
-  throw new Error(
-    `Cannot create project in current directory because it is not empty. Found: ${visible}${suffix}. Use an empty directory.`,
-  );
 }
 
 async function moveDirectoryContents(sourceRoot: string, targetRoot: string): Promise<void> {
@@ -136,7 +125,11 @@ async function resolveScaffoldPackageManager(
   if (detected.source !== "default") {
     return detected.kind;
   }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
+  return (
+    dependencies.detectInvokingPackageManager() ??
+    dependencies.detectDefaultPackageManager?.() ??
+    "pnpm"
+  );
 }
 
 async function scaffoldExtension(
@@ -150,7 +143,7 @@ async function scaffoldExtension(
   const createInPlace = projectName === CURRENT_DIRECTORY_PROJECT_NAME;
   const projectPath = createInPlace ? parentPath : join(parentPath, projectName);
   if (createInPlace) {
-    await assertCanScaffoldInPlace(projectPath);
+    await assertCanCreateInPlace(projectPath, false);
   } else if (await pathExists(projectPath)) {
     throw new Error(`Cannot create project because "${projectPath}" already exists.`);
   }

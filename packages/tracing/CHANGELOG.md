@@ -1,5 +1,14 @@
 # @vercel/agent-runs
 
+## 1.1.1
+
+Released 2026-12-03 · [Compare with 1.1.0](https://github.com/vercel/eve/compare/%40vercel%2Fagent-runs%401.1.0...%40vercel%2Fagent-runs%401.1.1)
+
+### Features
+
+- Keep eve error codes such as `MODEL_CALL_FAILED` on failed turn and model attempt spans even when error details are redacted.
+  Instrumentation providers can read `errorCode` on `turn.settled`, `session.ended`, `model.settled`, and `model.retried` events without recording outputs. Agent Runs also passes a failed parent's error code to the open spans it closes. ([#6643](https://github.com/vercel/eve/pull/6643))
+
 ## 1.1.0
 
 Released 2026-11-19 · [Compare with 1.0.2](https://github.com/vercel/eve/compare/%40vercel%2Fagent-runs%401.0.2...%40vercel%2Fagent-runs%401.1.0)

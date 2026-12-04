@@ -115,6 +115,7 @@ export const runtimeWorkflowTaskRequestSchema = z
     executeInput: jsonValueSchema.optional(),
     input: jsonObjectSchema,
     kind: z.literal("workflow-task"),
+    preview: z.string().optional(),
     toolName: z.string(),
     workflowId: z.string(),
   })
@@ -178,6 +179,7 @@ export interface RuntimeSubagentChildResult {
   readonly origin: "child";
   readonly outcome: import("#shared/agent-turn-outcome.js").AgentTurnOutcome;
   readonly output: import("#shared/json.js").JsonValue;
+  readonly replyId?: string;
   readonly subagentName: string;
   readonly usage?: import("#shared/token-usage.js").TokenUsage;
 }
