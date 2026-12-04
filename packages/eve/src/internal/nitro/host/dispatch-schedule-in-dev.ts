@@ -28,11 +28,8 @@ export async function dispatchScheduleInDev(input: {
   readonly artifactsConfig: DevelopmentNitroArtifactsConfig;
   readonly scheduleId: string;
 }): Promise<DispatchScheduleInDevResult> {
-  const { appRoot, moduleMapLoaderPath } = input.artifactsConfig;
-  if (!appRoot || !moduleMapLoaderPath) {
-    throw new Error(
-      'Dev schedule dispatch requires "appRoot" and "moduleMapLoaderPath" in the artifacts config.',
-    );
+  if (!input.artifactsConfig.appRoot) {
+    throw new Error('Dev schedule dispatch requires "appRoot" in the artifacts config.');
   }
 
   const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(input.artifactsConfig);

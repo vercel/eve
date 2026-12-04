@@ -31,7 +31,6 @@ export interface RuntimeDiskCompiledArtifactsSource {
   readonly moduleMapLoaderPath?: string;
   readonly sandboxScope?: string;
   readonly sandboxAppRoot?: string;
-  readonly durableReference?: "development-generation";
 }
 
 export function createBundledRuntimeCompiledArtifactsSource(
@@ -43,7 +42,6 @@ export function createBundledRuntimeCompiledArtifactsSource(
 export function createDiskRuntimeCompiledArtifactsSource(
   appRoot: string,
   options: {
-    readonly durableReference?: "development-generation";
     readonly moduleMapLoaderPath?: string;
     readonly sandboxAppRoot?: string;
     readonly sandboxScope?: string;
@@ -52,12 +50,10 @@ export function createDiskRuntimeCompiledArtifactsSource(
   if (
     options.moduleMapLoaderPath !== undefined ||
     options.sandboxAppRoot !== undefined ||
-    options.sandboxScope !== undefined ||
-    options.durableReference !== undefined
+    options.sandboxScope !== undefined
   ) {
     return {
       appRoot,
-      durableReference: options.durableReference,
       kind: "disk",
       moduleMapLoaderPath: options.moduleMapLoaderPath,
       sandboxAppRoot: options.sandboxAppRoot,

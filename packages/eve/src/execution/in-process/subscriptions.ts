@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
-import { serializeDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
@@ -67,7 +66,7 @@ export function createInProcessSubscriptionOwners(): {
     const event: SubscriptionEvent = {
       ...occurrence,
       origin: {
-        compiledArtifactsSource: serializeDurableCompiledArtifactsSource(source),
+        compiledArtifactsSource: source,
         deploymentId: "in-process",
       },
     };

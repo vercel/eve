@@ -6,18 +6,15 @@ import {
 } from "#runtime/compiled-artifacts-source.js";
 import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import { readDevelopmentRuntimeArtifactsSnapshotRoot } from "#internal/nitro/dev-runtime-artifacts.js";
 
 export interface DevelopmentNitroArtifactsConfig {
   readonly appRoot: string;
-  readonly devRuntimeArtifactsPointerPath: string;
-  readonly durableArtifactsReference?: "development-generation";
   readonly inProcess?: {
     readonly getAgent: () => SessionAgent;
     readonly runtime: Runtime;
   };
   readonly kind: "development";
-  readonly moduleMapLoaderPath: string;
+  readonly moduleMapLoaderPath?: string;
 }
 
 export interface ProductionNitroArtifactsConfig {
@@ -38,12 +35,7 @@ export function resolveNitroCompiledArtifactsSource(
       }
       return compiled.compiledArtifactsSource;
     }
-    const runtimeAppRoot =
-      readDevelopmentRuntimeArtifactsSnapshotRoot(config.devRuntimeArtifactsPointerPath) ??
-      config.appRoot;
-
-    return createDiskRuntimeCompiledArtifactsSource(runtimeAppRoot, {
-      durableReference: config.durableArtifactsReference,
+    return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
       moduleMapLoaderPath: config.moduleMapLoaderPath,
       sandboxAppRoot: config.appRoot,
     });

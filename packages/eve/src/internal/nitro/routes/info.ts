@@ -8,19 +8,19 @@ import { resolveGatewayModelCredential } from "#internal/model-auth/gateway-cred
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
-import {
-  loadAgentInfoManifestData,
-  resolveAgentInfoCompiledArtifactsSource,
-} from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
+import { loadAgentInfoManifestData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import type { GatewayCredentialPresence } from "#internal/resolve-model-endpoint-status.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import {
+  resolveNitroCompiledArtifactsSource,
+  type NitroArtifactsConfig,
+} from "#internal/nitro/routes/runtime-artifacts.js";
 import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
 export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
   const data = await loadAgentInfoManifestData({
-    compiledArtifactsSource: resolveAgentInfoCompiledArtifactsSource(input),
+    compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input),
   });
 
   const routing =

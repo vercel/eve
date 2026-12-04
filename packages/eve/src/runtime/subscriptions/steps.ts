@@ -12,7 +12,6 @@ import {
   startWorkflowOnDeployment,
 } from "#execution/workflow-runtime.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { resolveDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { resumeKey, resumeOwner } from "#runtime/subscriptions/hooks.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
@@ -201,9 +200,7 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
   "use step";
   const { binding, event } = input;
   const bundle = await getCompiledRuntimeAgentBundle({
-    compiledArtifactsSource: resolveDurableCompiledArtifactsSource(
-      event.origin.compiledArtifactsSource,
-    ),
+    compiledArtifactsSource: event.origin.compiledArtifactsSource,
   });
   const ctx = await deserializeContext(await bindingContext(binding, bundle));
   await contextStorage.run(ctx, async () => {

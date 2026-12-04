@@ -54,9 +54,6 @@ vi.mock("#execution/session-inbox/resume.js", async (importOriginal) => ({
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: async () => mocks.bundle,
 }));
-vi.mock("#runtime/durable-compiled-artifacts-source.js", () => ({
-  resolveDurableCompiledArtifactsSource: (source: unknown) => source,
-}));
 vi.mock("#execution/agent-sessions/target.js", () => {
   const action = { callId: "call-1", name: "reviewer", nodeId: "reviewer" };
   return {

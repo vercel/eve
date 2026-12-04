@@ -5,10 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { resolveCompilerArtifactPaths } from "../../src/compiler/artifacts.js";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import {
-  loadAgentInfoManifestData,
-  resolveAgentInfoCompiledArtifactsSource,
-} from "../../src/internal/nitro/routes/agent-info/load-agent-info-data.js";
+import { loadAgentInfoManifestData } from "../../src/internal/nitro/routes/agent-info/load-agent-info-data.js";
+import { resolveNitroCompiledArtifactsSource } from "../../src/internal/nitro/routes/runtime-artifacts.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
 import { installBundledCompiledArtifacts } from "../../src/runtime/loaders/bundled-artifacts.js";
 import { loadCompiledManifest } from "../../src/runtime/loaders/manifest.js";
@@ -71,7 +69,7 @@ describe("loadAgentInfoData", () => {
         recursive: true,
       });
 
-      const agentInfoCompiledArtifactsSource = resolveAgentInfoCompiledArtifactsSource({
+      const agentInfoCompiledArtifactsSource = resolveNitroCompiledArtifactsSource({
         kind: "production",
         sandboxScope: "test-sandbox-scope",
       });

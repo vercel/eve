@@ -5,7 +5,7 @@ import type { H3Event } from "nitro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { createDevelopmentNitroArtifactsConfig } from "../../src/internal/nitro/host/artifacts-config.js";
+import { resolvePackageSourceFilePath } from "../../src/internal/application/package.js";
 import type { AgentInfoResponse } from "../../src/internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { dispatchChannelRequest } from "../../src/internal/nitro/routes/channel-dispatch.js";
 import { EVE_INFO_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "../../src/protocol/routes.js";
@@ -40,11 +40,11 @@ function createInfoEvent(request: Request): H3Event {
 }
 
 async function requestAgentInfo(appRoot: string, request: Request): Promise<Response> {
-  return await dispatchChannelRequest(
-    createInfoEvent(request),
-    INFO_ROUTE_KEY,
-    createDevelopmentNitroArtifactsConfig({ configuredWorld: undefined, appRoot }),
-  );
+  return await dispatchChannelRequest(createInfoEvent(request), INFO_ROUTE_KEY, {
+    appRoot,
+    kind: "development",
+    moduleMapLoaderPath: resolvePackageSourceFilePath("src/internal/authored-module-map-loader.ts"),
+  });
 }
 
 describe("eve agent info route", () => {

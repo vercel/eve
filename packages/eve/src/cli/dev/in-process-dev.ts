@@ -22,8 +22,8 @@ import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execu
 import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
 import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
 import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import type {
   DevelopmentServer,
@@ -34,7 +34,6 @@ import {
   createEveScheduleQueueTrigger,
   hasVercelScheduleCollections,
 } from "#internal/schedules/consumer-route.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
@@ -152,11 +151,12 @@ export async function startInProcessDev(
     try {
       const { createAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
       return await createAgentInfoPayload({
-        ...createDevelopmentNitroArtifactsConfig({ appRoot: options.appRoot }),
+        appRoot: options.appRoot,
         inProcess: {
           getAgent: () => watched.agent,
           runtime: undefined as never,
         },
+        kind: "development",
       });
     } catch {
       return undefined;
@@ -447,11 +447,12 @@ export function createInProcessDevelopmentServer(
             token: queueToken,
           });
           const consumer = createScheduleCollectionConsumer({
-            ...createDevelopmentNitroArtifactsConfig({ appRoot }),
+            appRoot,
             inProcess: {
               getAgent: () => dev.watched.agent,
               runtime,
             },
+            kind: "development",
           });
           let closedPoller = false;
           let pollerTimer: ReturnType<typeof setTimeout> | undefined;

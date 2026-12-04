@@ -8,10 +8,7 @@ import {
   SESSION_AGENT_CONTEXT_KEY_NAME,
 } from "#context/key-names.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
-import {
-  type DurableCompiledArtifactsSource,
-  resolveDurableCompiledArtifactsSource,
-} from "#runtime/durable-compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import {
@@ -30,7 +27,7 @@ export type CompiledBundle = CompiledRuntimeAgentBundle;
 
 interface SerializedBundleReference {
   readonly nodeId?: string;
-  readonly source: DurableCompiledArtifactsSource;
+  readonly source: RuntimeCompiledArtifactsSource;
 }
 
 export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAME, {
@@ -73,7 +70,7 @@ export async function resolveSessionAgent(reference: SessionAgentReference): Pro
   switch (reference.kind) {
     case "bundle":
       return await loadCompiledSessionAgent({
-        compiledArtifactsSource: resolveDurableCompiledArtifactsSource(reference.source),
+        compiledArtifactsSource: reference.source,
         nodeId: reference.nodeId,
       });
     case "runtime":

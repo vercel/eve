@@ -16,7 +16,6 @@ const APP_ROOT = join("/app");
 
 const NO_EXTERNALS: ExternalsPolicy = {
   checkedExternals: [],
-  pruneDevelopmentRuntime: false,
   pruneSandboxProviders: false,
   traceDeps: [],
   untracedExternals: [],
@@ -178,7 +177,7 @@ async function bundleImport(
 
 describe("hosted graph substitutions", () => {
   it("stubs development-only sandbox preparation and its engine installer", async () => {
-    const plugin = hostedGraph({ pruneDevelopmentRuntime: true });
+    const plugin = hostedGraph({});
 
     for (const specifier of [
       "/repo/packages/eve/dist/src/execution/sandbox/development-lazy-prewarm.js",
@@ -243,7 +242,7 @@ describe("hosted graph substitutions", () => {
 
     const code = await bundleThroughPlugins({
       files: { [appModule]: lazyRolldown("loadForApp"), [eveModule]: lazyRolldown("loadForEve") },
-      plugins: [hostedGraph({ pruneDevelopmentRuntime: true })],
+      plugins: [hostedGraph({})],
       reexports: [eveModule, appModule],
     });
 
@@ -260,12 +259,9 @@ describe("hosted graph substitutions", () => {
     },
   );
 
-  it("applies only the substitutions the policy enables", async () => {
+  it("only prunes local sandbox providers when the policy enables it", async () => {
     const plugin = hostedGraph({ untracedExternals: ["just-bash"] });
 
-    expect(await bundleImport(plugin, "#execution/sandbox/development-lazy-prewarm.js")).toContain(
-      '"unresolved:#execution/sandbox/development-lazy-prewarm.js"',
-    );
     expect(
       await bundleImport(plugin, "/repo/packages/eve/dist/src/execution/sandbox/bindings/local.js"),
     ).not.toContain("isLinuxDockerDaemonAvailableSync");
@@ -292,7 +288,7 @@ describe("hosted graph substitutions", () => {
         files: {
           [appModule]: `export * from ${JSON.stringify(target)};\n`,
         },
-        plugins: [externalize(target), hostedGraph({ pruneDevelopmentRuntime: true })],
+        plugins: [externalize(target), hostedGraph({})],
         reexports: [appModule],
       });
 
@@ -313,7 +309,7 @@ describe("hosted graph substitutions", () => {
           [appModule]: 'export { workflow } from "eve/tools/workflow";\n',
           [workflowExportPath]: 'export const workflow = "resolved-eve-export";\n',
         },
-        plugins: [hostedGraph({ pruneDevelopmentRuntime: true })],
+        plugins: [hostedGraph({})],
         reexports: [appModule],
       }),
     ).resolves.toContain("resolved-eve-export");

@@ -23,7 +23,6 @@ import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
 import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
-import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import {
   dispatchChannelRequest,
@@ -244,11 +243,12 @@ export async function startInProcessHttpServer(
     };
 
     const resolveArtifactsConfig = (): DevelopmentNitroArtifactsConfig => ({
-      ...createDevelopmentNitroArtifactsConfig({ appRoot: resolveAppRoot() }),
+      appRoot: resolveAppRoot(),
       inProcess: {
         getAgent,
         runtime: runtime!,
       },
+      kind: "development",
     });
 
     let mountedState: MountedRouterState | undefined;

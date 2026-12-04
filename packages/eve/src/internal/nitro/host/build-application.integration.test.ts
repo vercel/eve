@@ -235,7 +235,6 @@ describe("buildApplication", () => {
     expect(createHostNitroMock).toHaveBeenCalledTimes(1);
     expect(createHostNitroMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        development: false,
         locations: expect.objectContaining({
           appRoot,
           buildDir: expect.stringContaining(join(appRoot, ".eve", "builds")),

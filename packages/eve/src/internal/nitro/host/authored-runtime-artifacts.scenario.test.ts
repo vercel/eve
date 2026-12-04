@@ -10,20 +10,13 @@ import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
 } from "#internal/application/build-workspace.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "#internal/application/runtime-compiled-artifacts-source.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
-import type { MaterializedInstrumentation } from "#internal/materialized-authored-modules.js";
-import {
-  discardDevelopmentGeneration,
-  stageDevelopmentGeneration,
-} from "#internal/nitro/development-generation.js";
 import { prepareProductionApplicationHost } from "#internal/nitro/host/prepare-application-host.js";
 import { useScenarioApp } from "#internal/testing/scenario-app.js";
 
 describe("authored runtime artifacts", () => {
   const scenarioApp = useScenarioApp();
 
-  it("keeps compile-only asset imports out of equivalent development and production maps", async () => {
+  it("keeps compile-only asset imports out of the production module map and loads runtime assets from a foreign cwd", async () => {
     const app = await scenarioApp({
       files: {
         "assets/runtime.bin": "BINARY",
@@ -59,7 +52,6 @@ describe("authored runtime artifacts", () => {
     const previousCwd = process.cwd();
     const previousLogPath = process.env.EVE_TEST_INSTRUCTIONS_LOG;
     process.env.EVE_TEST_INSTRUCTIONS_LOG = lifecycleLogPath;
-    let developmentGeneration: Awaited<ReturnType<typeof stageDevelopmentGeneration>> | undefined;
 
     try {
       const productionHost = await prepareProductionApplicationHost(workspace);
@@ -75,13 +67,6 @@ describe("authored runtime artifacts", () => {
       });
       expect(await readFile(lifecycleLogPath, "utf8")).toBe("evaluated\n");
 
-      developmentGeneration = await stageDevelopmentGeneration(productionHost.compileResult);
-      const developmentMap = await loadCompiledModuleMapFromAuthoredSource({
-        compiledArtifactsSource: createAuthoredSourceRuntimeCompiledArtifactsSource(
-          developmentGeneration.runtimeAppRoot,
-        ),
-      });
-
       process.chdir(foreignCwd);
       const productionModulePath = join(
         workspace.host.artifactsDir,
@@ -92,29 +77,20 @@ describe("authored runtime artifacts", () => {
       )) as { readonly default: CompiledModuleMap };
       const productionMap = productionNamespace.default;
       const productionRoot = productionMap.nodes.__root__;
-      const developmentRoot = developmentMap.nodes.__root__;
-      if (productionRoot === undefined || developmentRoot === undefined) {
-        throw new Error("Expected root module-map scopes.");
+      if (productionRoot === undefined) {
+        throw new Error("Expected root module-map scope.");
       }
 
-      expect(moduleKeys(productionMap)).toEqual(moduleKeys(developmentMap));
       expect(productionRoot.modules[instructions.sourceId]).toBeUndefined();
-      expect(developmentRoot.modules[instructions.sourceId]).toBeUndefined();
       expect(await executeAssetTool(productionMap, tool.sourceId)).toEqual({
         binary: "data:application/octet-stream;base64,QklOQVJZ",
         text: "runtime text\n",
       });
-      expect(await executeAssetTool(developmentMap, tool.sourceId)).toEqual(
-        await executeAssetTool(productionMap, tool.sourceId),
-      );
       expect(await readFile(lifecycleLogPath, "utf8")).toBe("evaluated\n");
     } finally {
       process.chdir(previousCwd);
       if (previousLogPath === undefined) delete process.env.EVE_TEST_INSTRUCTIONS_LOG;
       else process.env.EVE_TEST_INSTRUCTIONS_LOG = previousLogPath;
-      if (developmentGeneration !== undefined) {
-        await discardDevelopmentGeneration(developmentGeneration);
-      }
       await Promise.all([
         removeApplicationBuildWorkspace(workspace),
         rm(foreignCwd, { force: true, recursive: true }),
@@ -122,7 +98,7 @@ describe("authored runtime artifacts", () => {
     }
   });
 
-  it("prepares provider-directory instrumentation identically for development and production", async () => {
+  it("prepares provider-directory instrumentation with bundled assets for production", async () => {
     const app = await scenarioApp({
       files: {
         "agent/agent.ts": [
@@ -142,7 +118,6 @@ describe("authored runtime artifacts", () => {
       name: "provider-runtime-assets",
     });
     const workspace = await createApplicationBuildWorkspace(app.appRoot);
-    let developmentGeneration: Awaited<ReturnType<typeof stageDevelopmentGeneration>> | undefined;
 
     try {
       const productionHost = await prepareProductionApplicationHost(workspace);
@@ -153,43 +128,15 @@ describe("authored runtime artifacts", () => {
       );
       expect(productionProviderPath).not.toContain(join(app.appRoot, "agent", "instrumentation"));
 
-      developmentGeneration = await stageDevelopmentGeneration(productionHost.compileResult);
-      const compileRoot = join(developmentGeneration.runtimeAppRoot, ".eve", "compile");
-      const index = JSON.parse(
-        await readFile(join(compileRoot, "authored-modules.json"), "utf8"),
-      ) as { readonly instrumentation?: MaterializedInstrumentation };
-      expect(index.instrumentation?.kind).toBe("directory");
-      if (index.instrumentation?.kind !== "directory") {
-        throw new Error("Expected provider-directory instrumentation.");
-      }
-      const developmentProviderPath = join(
-        compileRoot,
-        index.instrumentation.modulePathsBySlot.otel!,
+      const productionProvider = await import(
+        `${pathToFileURL(productionProviderPath!).href}?target=production`
       );
-      const [productionProvider, developmentProvider] = await Promise.all([
-        import(`${pathToFileURL(productionProviderPath!).href}?target=production`),
-        import(`${pathToFileURL(developmentProviderPath).href}?target=development`),
-      ]);
-
       expect(productionProvider.default.marker).toBe("provider asset\n");
-      expect(developmentProvider.default.marker).toBe(productionProvider.default.marker);
     } finally {
-      if (developmentGeneration !== undefined) {
-        await discardDevelopmentGeneration(developmentGeneration);
-      }
       await removeApplicationBuildWorkspace(workspace);
     }
   });
 });
-
-function moduleKeys(moduleMap: CompiledModuleMap): Record<string, string[]> {
-  return Object.fromEntries(
-    Object.entries(moduleMap.nodes).map(([nodeId, node]) => [
-      nodeId,
-      Object.keys(node.modules).sort(),
-    ]),
-  );
-}
 
 async function executeAssetTool(moduleMap: CompiledModuleMap, sourceId: string): Promise<unknown> {
   const namespace = moduleMap.nodes.__root__?.modules[sourceId] as

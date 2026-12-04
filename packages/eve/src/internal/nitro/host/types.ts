@@ -4,9 +4,6 @@ import type { ResolvedScheduleDefinition } from "#runtime/types.js";
 import type { GeneratedCompiledArtifactsFiles } from "#internal/application/compiled-artifacts.js";
 import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
-import type { DevelopmentGeneration } from "#internal/nitro/development-generation.js";
-import type { DevelopmentHostWorkspace } from "#internal/nitro/host/dev-host-workspace.js";
-import type { WorkspaceExtension } from "#internal/nitro/host/workspace-extensions.js";
 
 export interface ApplicationBuildOptions {
   readonly profileOutputPath?: string;
@@ -61,10 +58,4 @@ export interface PreparedApplicationHost {
   scheduleRegistrations: readonly ScheduleRegistration[];
   schedules: readonly ResolvedScheduleDefinition[];
   workflowBuildDir: string;
-}
-
-export interface PreparedDevelopmentApplicationHost extends PreparedApplicationHost {
-  generation: DevelopmentGeneration;
-  workspaceExtensions: readonly WorkspaceExtension[];
-  workspace: DevelopmentHostWorkspace;
 }
