@@ -1,7 +1,7 @@
 import type { CallState } from "#protocol/session-projection/selectors.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 import type { CapabilityKind } from "#protocol/session-events/families/call.js";
-import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import type { ErrorInfo, JsonValue } from "#protocol/session-events/envelope.js";
 
 /**
  * One message of a conversation: what a person sent, or what the agent's turn produced.
@@ -70,6 +70,13 @@ export type EveMessagePart =
       readonly url?: string;
     }
   | EveInteractionPart
+  | {
+      readonly id?: string;
+      readonly kind: string;
+      readonly stepIndex?: number;
+      readonly type: "data";
+      readonly value: JsonValue;
+    }
   | EveToolPart;
 
 /**

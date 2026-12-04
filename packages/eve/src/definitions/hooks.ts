@@ -3,7 +3,18 @@ import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextContainer } from "#context/container.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { serializeFilePartsInMessage } from "#channel/send-input.js";
-import { AuthKey, ChannelDeliveryKey, ChannelInstrumentationKey } from "#context/keys.js";
+import {
+  AuthKey,
+  ChannelDeliveryKey,
+  ChannelInstrumentationKey,
+  PendingDataPublicationsKey,
+  type PendingDataIntent,
+} from "#context/keys.js";
+import type { JsonValue, Scope } from "#protocol/session-events/envelope.js";
+import {
+  validateCustomDataPayload,
+  type EmitDataOptions,
+} from "#protocol/session-events/families/data.js";
 import { normalizeMessage } from "#harness/messages.js";
 import {
   HOOK_CONTINUE_KEYS,
@@ -50,6 +61,7 @@ export function hookDefinition(hook: ResolvedHookDefinition): Definition {
       effects: () =>
         (ctx.commit?.written ?? []).flatMap(({ event: written, position, progress, view }) => {
           const { meta, ...event } = written;
+          if (event.type === "data.emitted") return [];
           return (progress ? [event.type] : [event.type, "*"]).flatMap((key): Effect[] => {
             const handler = hook.events[key];
             if (handler === undefined) return [];
@@ -110,11 +122,33 @@ async function runHandler(call: {
     sessionId,
   });
   const requested: Command[] = [];
+  const emittedData: PendingDataIntent[] = [];
   const assertOpen = (method: string): void => {
     if (!settled) return;
     throw new Error(
       `Hook "${label}" called ctx.${method}() after its handler settled. Await the work that calls it before the handler returns.`,
     );
+  };
+  const emitData = (kind: string, value: JsonValue, options?: EmitDataOptions): void => {
+    assertOpen("emitData");
+    if (call.event.type === "session.ended") return;
+    const validated = validateCustomDataPayload(kind, value, options);
+    const isSessionLevelEvent =
+      call.event.type.startsWith("delivery.") || call.event.type.startsWith("session.");
+    let scope: Scope | undefined;
+    if (options?.scope !== "session" && (!isSessionLevelEvent || options?.scope === "turn")) {
+      const eventScope: Scope | undefined =
+        "scope" in call.event && call.event.scope !== undefined ? call.event.scope : undefined;
+      const turnId =
+        call.event.type === "turn.started" ||
+        call.event.type === "turn.paused" ||
+        call.event.type === "turn.settled" ||
+        call.event.type === "delivery.consumed"
+          ? (call.event.data as { readonly turnId?: string }).turnId
+          : undefined;
+      scope = eventScope ?? (turnId !== undefined ? { turnId } : undefined);
+    }
+    emittedData.push({ kind: validated.kind, value: validated.value, options, scope });
   };
   const cancel = (reason?: string): void => {
     assertOpen("cancel");
@@ -181,6 +215,7 @@ async function runHandler(call: {
     ...frame,
     agent: agentOf(ctx),
     cancel,
+    emitData,
     end,
     memo: memos.memo,
     occurrence: { abortSignal, idempotencyKey },
@@ -192,6 +227,11 @@ async function runHandler(call: {
     await call.handler(call.event, hookContext);
     keepMemos(ctx, memoScope, memos.used());
     settled = true;
+    if (emittedData.length > 0) {
+      const pending = ctx.get(PendingDataPublicationsKey) ?? [];
+      pending.push(...emittedData);
+      ctx.setVirtualContext(PendingDataPublicationsKey, pending);
+    }
     const beforeTurn =
       (call.event.type === "delivery.admitted" || call.event.type === "session.started") &&
       activeTurnIdOf(currentProjection(ctx)) === undefined

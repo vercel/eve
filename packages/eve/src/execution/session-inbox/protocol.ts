@@ -12,7 +12,10 @@ type DecodedSessionInbox =
   | SessionPrewarmPayload
   | DeliverHookPayload
   | SessionTimeoutHookPayload
-  | Extract<SessionCommand, { readonly kind: "cancel" | "clear" | "compact" | "reset" }>;
+  | Extract<
+      SessionCommand,
+      { readonly kind: "cancel" | "clear" | "compact" | "reset" | "emit-data" }
+    >;
 
 export class SessionInboxPayloadError extends Error {
   constructor(message: string) {
@@ -79,6 +82,11 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
     case "reset":
       if (typeof payload.deliveryId !== "string" || payload.deliveryId.length === 0) {
         throw new SessionInboxPayloadError("Session controls require a nonempty deliveryId.");
+      }
+      return value as DecodedSessionInbox;
+    case "emit-data":
+      if (typeof payload.dataKind !== "string" || payload.dataKind.trim().length === 0) {
+        throw new SessionInboxPayloadError("Session emit-data command needs a non-empty dataKind.");
       }
       return value as DecodedSessionInbox;
     case "session-timeout":

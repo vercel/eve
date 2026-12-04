@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import {
@@ -90,7 +91,9 @@ export interface UseEveAgentReturn extends UseEveAgentSnapshot {
  * For credentials or headers that must change without remounting, pass function
  * values to `auth` or `headers`; the client resolves those before each request.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Named agent mounted by a framework integration such as `withEve({ agents })`.
    *
@@ -163,7 +166,9 @@ export interface UseEveAgentOptions extends SessionStoreCallbacks {
  * callbacks (`onError`, `onEvent`, `onFinish`, `onSessionChange`, `prepareSend`)
  * and `followWhile` refresh on every render.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn {
   const storeRef = useRef<SessionStore | undefined>(undefined);
   const followWhileRef = useRef(options.followWhile);
   followWhileRef.current = options.followWhile;
@@ -196,6 +201,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
 
   const store = storeRef.current;
   store.setCallbacks({
+    onData: options.onData as SessionStoreCallbacks["onData"],
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,

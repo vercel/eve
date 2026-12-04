@@ -1,7 +1,10 @@
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import { contextStorage } from "#context/container.js";
-import { ToolChannelKey } from "#context/keys.js";
+import { HandleEventKey, ToolChannelKey } from "#context/keys.js";
+import { buildDataPublication } from "#harness/session-machine/data.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import type {
@@ -21,15 +24,30 @@ type ToolExecuteWithAuthInput<TInput> = {
 export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInput<TInput>) {
   return (toolInput: TInput, options: ToolExecuteOptions) => {
     const auth = createAuthorizationContext({ scope: input.scope });
+    const base = buildBaseToolContext({ options, toolName: input.scope });
+    const store = contextStorage.getStore();
+    const handleEvent = store?.get(HandleEventKey);
     const ctx: ToolContext = {
-      ...buildBaseToolContext({ options, toolName: input.scope }),
+      ...base,
       messages: options.messages,
-      ...(contextStorage.getStore()?.get(ToolChannelKey) ?? {
+      ...(store?.get(ToolChannelKey) ?? {
         channel: { kind: "unknown", metadata: {} },
         to: unavailableChannelTo,
       }),
       getToken: auth.getToken,
       requireAuth: auth.requireAuth,
+      emitData: (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+        const turnId = emitOptions?.scope === "session" ? undefined : base.session.turn?.id;
+        const publication = buildDataPublication({
+          kind,
+          value,
+          options: emitOptions,
+          scope: turnId === undefined ? undefined : { turnId },
+        });
+        if (handleEvent !== undefined) {
+          void Promise.resolve(handleEvent(publication)).catch(() => undefined);
+        }
+      },
       ...(options.approval !== undefined && {
         approval: approvalOf(options.approval.responder, auth),
       }),

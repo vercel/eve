@@ -1,6 +1,7 @@
 import type { AuthoringEventType } from "#protocol/session-events/authoring.js";
 import type { SessionEvent } from "../../protocol/session-event.js";
-import type { FactPosition } from "../../protocol/session-events/envelope.js";
+import type { FactPosition, JsonValue } from "../../protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "../../protocol/session-events/families/data.js";
 import type { Memo, Occurrence, SessionFrame } from "../../dynamic/definition.js";
 import type { SessionSendOptions } from "#channel/session.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -142,6 +143,13 @@ export interface HookBaseContext extends SessionContext, Omit<SessionFrame, "ses
    * is safe; on `session.ended`, it does nothing. Throws after the handler has settled.
    */
   end(reason?: string): void;
+  /**
+   * Appends an app-defined custom data event to the session stream after the handler finishes,
+   * inheriting the triggering event's scope. Pass `{ id }` to reconcile updates in place, or
+   * `{ scope: "session" | "turn" }` to override the default scope. Throws after the handler has
+   * settled; no-op on `session.ended`.
+   */
+  emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 }
 
 /** What `turn.settled` and `*` handlers receive besides {@link HookBaseContext}. */

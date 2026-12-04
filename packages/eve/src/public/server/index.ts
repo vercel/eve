@@ -8,10 +8,16 @@ import {
   assertFollowableSession,
   dispatchWorkflowSessionCommand,
 } from "#execution/workflow-runtime.js";
+import { buildDataPublication } from "#harness/session-machine/data.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionReader } from "#shared/session.js";
+
+/** Options for emitting session-scoped custom data with `sessions.emitData()`. */
+export type SessionEmitDataOptions = Pick<EmitDataOptions, "id">;
 
 export type { PrewarmSessionResult };
 
@@ -86,5 +92,32 @@ export const sessions = {
    */
   async prewarm(sessionId: string): Promise<PrewarmSessionResult> {
     return await prewarmWorkflowSession(sessionId, await resolveCurrentPrewarmDeploymentId());
+  },
+
+  /**
+   * Appends a session-scoped app-defined custom data event to an active session's stream by ID.
+   * Throws `SessionNotActiveError` when the session is not active. Runs without
+   * channel auth, so check that the caller may write to the session before passing
+   * an ID from a request.
+   */
+  async emitData(
+    sessionId: string,
+    kind: string,
+    value: JsonValue,
+    options?: SessionEmitDataOptions,
+  ): Promise<void> {
+    buildDataPublication({ kind, value, options });
+    const result = await dispatchWorkflowSessionCommand({
+      command: {
+        kind: "emit-data",
+        dataKind: kind,
+        value,
+        ...(options?.id !== undefined && { id: options.id }),
+      },
+      sessionId,
+    });
+    if (result.status !== "accepted") {
+      throw new SessionNotActiveError();
+    }
   },
 };

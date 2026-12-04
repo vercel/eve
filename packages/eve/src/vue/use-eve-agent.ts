@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { shallowRef, computed, onScopeDispose, type ComputedRef } from "vue";
 import type { MessageContent } from "#shared/message-content.js";
 
@@ -109,7 +110,9 @@ export interface UseEveAgentReturn {
  * `prepareSend`) are inherited from {@link SessionStoreCallbacks} and synced on
  * every render.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Named agent mounted by a framework integration such as `withEve({ agents })`.
    *
@@ -171,7 +174,9 @@ export interface UseEveAgentOptions extends SessionStoreCallbacks {
  * remount to change it. On scope dispose, the in-flight request is detached and
  * the store unsubscribed.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn {
   if (options.resume && options.initialSession === undefined && options.session === undefined) {
     throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
   }
@@ -189,6 +194,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
   });
 
   store.setCallbacks({
+    onData: options.onData as SessionStoreCallbacks["onData"],
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,

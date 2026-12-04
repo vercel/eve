@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { onMount } from "svelte";
 import { createSubscriber } from "svelte/reactivity";
 import type { MessageContent } from "#shared/message-content.js";
@@ -109,7 +110,9 @@ export interface UseEveAgentReturn {
  * recreating the binding, pass function values to `auth` or `headers`, which
  * the client resolves before each HTTP request.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Named agent mounted by a framework integration such as `withEve({ agents })`.
    *
@@ -264,7 +267,9 @@ class SvelteEveAgent implements UseEveAgentReturn {
  * directly; derive anything else from `events`.
  * Configuration is read once; create a new binding to change base URL or session.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn {
   if (options.resume && options.initialSession === undefined && options.session === undefined) {
     throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
   }
@@ -282,6 +287,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
   });
 
   store.setCallbacks({
+    onData: options.onData as SessionStoreCallbacks["onData"],
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,

@@ -49,6 +49,7 @@ export function emptySessionView(): SessionView {
     calls: dictionary(),
     changes: dictionary(),
     children: dictionary(),
+    data: [],
     deliveries: dictionary(),
     interactions: dictionary(),
     parts: dictionary(),
@@ -157,6 +158,7 @@ export function copyView(view: SessionView): SessionView {
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
+    data: [...(view.data ?? [])],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -241,6 +243,52 @@ function foldFact(
         ...child,
         deliveries: [...(child.deliveries ?? []), { callId, deliveryId }],
       };
+      return;
+    }
+    case "data.emitted": {
+      const { id, kind, value } = fact.data;
+      if (typeof kind !== "string" || kind.length === 0) return;
+      const scope = fact.scope;
+      const turnId = scope?.turnId;
+      const taskId = scope?.taskId;
+      const runId = scope?.runId;
+      const changeId = scope?.changeId;
+      const existingData = view.data ?? [];
+      if (id !== undefined) {
+        const existingIndex = existingData.findIndex(
+          (row) => row.kind === kind && row.id === id && row.turnId === turnId,
+        );
+        if (existingIndex !== -1) {
+          const existing = existingData[existingIndex]!;
+          const next = [...existingData];
+          next[existingIndex] = {
+            ...existing,
+            ...(taskId !== undefined && { taskId }),
+            ...(runId !== undefined && { runId }),
+            ...(changeId !== undefined && { changeId }),
+            updatedAt: at.position,
+            updatedAtTime: at.at,
+            value,
+          };
+          view.data = next;
+          return;
+        }
+      }
+      view.data = [
+        ...existingData,
+        {
+          ...introduced,
+          ...(id !== undefined && { id }),
+          kind,
+          ...(turnId !== undefined && { turnId }),
+          ...(taskId !== undefined && { taskId }),
+          ...(runId !== undefined && { runId }),
+          ...(changeId !== undefined && { changeId }),
+          updatedAt: at.position,
+          updatedAtTime: at.at,
+          value,
+        },
+      ];
       return;
     }
     case "usage.recorded": {
@@ -576,6 +624,15 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
   }
   for (const row of Object.values(view.calls)) {
     if (row.status === "settled" && !pinned.has(`calls:${row.callId}`)) withholdLarge(view, row);
+  }
+  const dataRows = view.data ?? [];
+  if (dataRows.length > 0) {
+    view.data = dataRows.filter((row) => {
+      const size = JSON.stringify(row.value)?.length ?? 0;
+      if (size > MAX_KEPT_VALUE_LENGTH) return false;
+      if (row.turnId !== undefined) return turns.has(row.turnId);
+      return row.id !== undefined;
+    });
   }
 }
 

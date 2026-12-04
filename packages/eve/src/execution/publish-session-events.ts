@@ -11,6 +11,7 @@ import {
   AuthKey,
   InitiatorAuthKey,
   ParentSessionKey,
+  PendingDataPublicationsKey,
   SessionKey,
   SteeredByKey,
 } from "#context/keys.js";
@@ -73,6 +74,7 @@ import { initialSessionProjection, type SessionProjection } from "#protocol/sess
 import type { Cause, ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { endSession } from "#harness/session-machine/deliveries.js";
+import { buildDataPublication } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -434,10 +436,22 @@ export function openSessionEventPublisher(input: {
 }): SessionEventPublisher {
   const { ctx } = input;
   const orphaned = [...(input.orphaned ?? [])];
-  const dispatcher = createSessionEventDispatcher(input);
   const writer = openSessionEventWriter(input.sessionWritable);
   const committing = createLineCommitter();
   let before: SessionView | undefined;
+  let emit: (publication: SessionPublication) => Promise<readonly WrittenEvent[]>;
+  const dispatcher = createSessionEventDispatcher({
+    ...input,
+    flushPendingData: async () => {
+      const pendingData = ctx.get(PendingDataPublicationsKey);
+      if (pendingData === undefined || pendingData.length === 0) return;
+      const queued = pendingData.splice(0);
+      if (currentView(ctx).session.status === "ended") return;
+      for (const dataIntent of queued) {
+        await emit(buildDataPublication(dataIntent));
+      }
+    },
+  });
   const emitOne = async (publication: SessionPublication): Promise<readonly WrittenEvent[]> => {
     const committer = await committing;
     if (before === undefined) before = copyView(currentView(ctx));
@@ -481,7 +495,7 @@ export function openSessionEventPublisher(input: {
     await dispatcher.settle();
   };
   let publicationTail: Promise<unknown> = Promise.resolve();
-  const emit = (publication: SessionPublication): Promise<readonly WrittenEvent[]> => {
+  emit = (publication: SessionPublication): Promise<readonly WrittenEvent[]> => {
     const next = publicationTail.then(() => emitOne(publication));
     publicationTail = next.then(
       () => undefined,
@@ -522,9 +536,10 @@ export function openSessionEventPublisher(input: {
 
 function createSessionEventDispatcher(input: {
   readonly ctx: ContextContainer;
+  readonly flushPendingData: () => Promise<void>;
   readonly inputSource?: string;
 }): EventDispatcher {
-  const { ctx, inputSource } = input;
+  const { ctx, flushPendingData, inputSource } = input;
   const adapter = ctx.require(ChannelKey);
   const adapterCtx = buildAdapterContext(adapter, ctx);
   const deliveryCtx = inputSource === undefined ? adapterCtx : { ...adapterCtx, inputSource };
@@ -578,7 +593,10 @@ function createSessionEventDispatcher(input: {
     close: background.close,
     react(written, options) {
       if (written.length === 0) return Promise.resolve();
-      const reacted = reacting.then(() => runEffects(ctx, { ...options, written }));
+      const reacted = reacting.then(async () => {
+        await runEffects(ctx, { ...options, written });
+        await flushPendingData();
+      });
       reacting = reacted.catch(() => undefined);
       return reacted;
     },
