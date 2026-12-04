@@ -15,10 +15,15 @@ import {
 
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
-import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
+import {
+  registerInProcessRuntime,
+  registerInProcessSubscriptions,
+  registerInProcessWebhooks,
+} from "#execution/hosts.js";
 import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
 import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
 import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
+import { createInProcessWebhookDispatcher } from "#execution/in-process/webhooks.js";
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
@@ -160,6 +165,7 @@ export async function startInProcessHttpServer(
   let runtime: InProcessRuntime | undefined = options.runtime;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
+  let unregisterWebhooks: (() => void) | undefined;
   let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
   let server: Server | undefined;
   let wsAdapterPromise: Promise<CrosswsNodeAdapter> | undefined;
@@ -174,6 +180,7 @@ export async function startInProcessHttpServer(
     wsAdapter?.closeAll?.();
     unregisterSubscriptions?.();
     subscriptions?.close();
+    unregisterWebhooks?.();
     unregisterRuntime?.();
     if (closeServer && server !== undefined) {
       await new Promise<void>((resolveClose) => {
@@ -228,6 +235,7 @@ export async function startInProcessHttpServer(
       unregisterRuntime = registerInProcessRuntime(runtime);
       subscriptions = createInProcessSubscriptionOwners();
       unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+      unregisterWebhooks = registerInProcessWebhooks(createInProcessWebhookDispatcher());
     }
 
     const resolveAppRoot = (): string => {

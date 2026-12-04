@@ -5,6 +5,7 @@ export const WORKFLOW_TOOL_RUN_WORKFLOW_NAME = "workflowToolRunWorkflow";
 export const SUBSCRIPTION_WORKFLOW_NAME = "subscriptionWorkflow";
 export const SUBSCRIPTION_KEY_WORKFLOW_NAME = "subscriptionKeyWorkflow";
 export const SUBSCRIPTION_DELIVERY_WORKFLOW_NAME = "subscriptionDeliveryWorkflow";
+export const WEBHOOK_DELIVERY_WORKFLOW_NAME = "webhookDeliveryWorkflow";
 
 export type StableWorkflowName =
   | typeof WORKFLOW_ENTRY_NAME
@@ -13,7 +14,8 @@ export type StableWorkflowName =
   | typeof WORKFLOW_TOOL_RUN_WORKFLOW_NAME
   | typeof SUBSCRIPTION_WORKFLOW_NAME
   | typeof SUBSCRIPTION_KEY_WORKFLOW_NAME
-  | typeof SUBSCRIPTION_DELIVERY_WORKFLOW_NAME;
+  | typeof SUBSCRIPTION_DELIVERY_WORKFLOW_NAME
+  | typeof WEBHOOK_DELIVERY_WORKFLOW_NAME;
 
 export const STABLE_WORKFLOW_NAMES: ReadonlySet<StableWorkflowName> = new Set([
   WORKFLOW_ENTRY_NAME,
@@ -23,4 +25,5 @@ export const STABLE_WORKFLOW_NAMES: ReadonlySet<StableWorkflowName> = new Set([
   SUBSCRIPTION_WORKFLOW_NAME,
   SUBSCRIPTION_KEY_WORKFLOW_NAME,
   SUBSCRIPTION_DELIVERY_WORKFLOW_NAME,
+  WEBHOOK_DELIVERY_WORKFLOW_NAME,
 ]);

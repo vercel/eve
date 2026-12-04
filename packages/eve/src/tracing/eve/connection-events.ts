@@ -127,7 +127,7 @@ export async function withConnectionEventSpan<T>(
     });
     const attributes = connectionEventAttributes({
       ...input,
-      sessionId: input.ctx.require(SessionIdKey),
+      sessionId: input.ctx.get(SessionIdKey),
     });
     const run = async (reference?: SpanContext) => {
       try {
@@ -201,8 +201,11 @@ export function sideSpanHost(
 ): Context | undefined {
   const settings = getInstrumentationRuntime()?.otelSettings;
   if (settings === undefined) return undefined;
-  const sessionId = ctx.require(SessionIdKey);
-  const saved = new ContextAgentTraceStateStore().get("session", sessionId);
+  const sessionId = ctx.get(SessionIdKey);
+  const saved =
+    sessionId === undefined
+      ? undefined
+      : new ContextAgentTraceStateStore().get("session", sessionId);
   const session = readInstrumentationSessionContext(ctx);
   const decision =
     session.traceSeed?.decision ??

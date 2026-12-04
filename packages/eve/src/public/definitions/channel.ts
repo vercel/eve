@@ -35,7 +35,23 @@ import type {
   ChannelSendOptions,
   ChannelSource,
 } from "#channel/channel-operations.js";
-import type { RouteDefinition } from "#channel/routes.js";
+import type {
+  ChannelRouteInput,
+  HttpRouteDefinition,
+  RouteDefinition,
+  WebhookRouteDefinition,
+} from "#channel/routes.js";
+import {
+  readRouteChannelName,
+  readRouteWebhookContext,
+} from "#internal/nitro/routes/channel-route-context.js";
+import { handleWebhookIngress } from "#runtime/webhooks/ingress.js";
+import { joinEveRoutePath } from "#shared/eve-route-path.js";
+import {
+  EVE_PUBLIC_ROUTE_PREFIX_ENV,
+  normalizePublicRoutePrefix,
+} from "#shared/public-route-prefix.js";
+import type { WebhookHandleFn } from "#shared/webhook-events.js";
 import type { ChannelContext, ChannelContinuationOps } from "#shared/channel-context.js";
 export type { ChannelContext, ChannelContinuationOps } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -304,9 +320,11 @@ export function defineChannel<
       "experimental.subscriptions requires `catalog`, a list of the events the channel emits or a function that returns it.",
     );
 
+  const { expandedRoutes, webhookHandlers } = expandWebhookRoutes(definition.routes);
+
   const compiled: CompiledChannel<TState, TReceiveTarget, TMetadata> = {
     __kind: CHANNEL_SENTINEL,
-    routes: definition.routes,
+    routes: expandedRoutes,
     adapter,
     cors,
     receive: definition.receive,
@@ -314,9 +332,63 @@ export function defineChannel<
     onEvent: definition.experimental?.subscriptions?.onEvent,
     onSubscribe: definition.experimental?.subscriptions?.onSubscribe,
     catalog: definition.experimental?.subscriptions?.catalog,
+    webhookHandlers: webhookHandlers.size > 0 ? webhookHandlers : undefined,
   };
 
   return compiled;
+}
+
+function expandWebhookRoutes<TState>(routes: readonly ChannelRouteInput<TState>[]): {
+  readonly expandedRoutes: readonly RouteDefinition<TState>[];
+  readonly webhookHandlers: ReadonlyMap<string, WebhookHandleFn>;
+} {
+  const expandedRoutes: RouteDefinition<TState>[] = [];
+  const webhookHandlers = new Map<string, WebhookHandleFn>();
+  for (const route of routes) {
+    if (route.transport !== "webhook") {
+      expandedRoutes.push(route);
+      continue;
+    }
+    if (webhookHandlers.has(route.path)) {
+      throw new Error(`Channel declares duplicate WEBHOOK() route for path "${route.path}".`);
+    }
+    webhookHandlers.set(route.path, route.handle);
+    expandedRoutes.push(...compileWebhookHttpRoutes<TState>(route));
+  }
+  return { expandedRoutes, webhookHandlers };
+}
+
+function compileWebhookHttpRoutes<TState>(
+  route: WebhookRouteDefinition,
+): readonly HttpRouteDefinition<TState>[] {
+  return route.methods.map((method): HttpRouteDefinition<TState> => ({
+    transport: "http",
+    method,
+    path: route.path,
+    handler: async (request, args) => {
+      const channelName = readRouteChannelName(args) ?? "unknown";
+      const webhookContext = readRouteWebhookContext(args);
+      if (webhookContext === undefined) {
+        throw new Error(
+          `WEBHOOK("${route.path}") on channel "${channelName}" requires runtime route context.`,
+        );
+      }
+      const path = joinEveRoutePath(
+        normalizePublicRoutePrefix(process.env[EVE_PUBLIC_ROUTE_PREFIX_ENV]) ?? "",
+        route.path,
+      );
+      return await handleWebhookIngress({
+        request,
+        source: { kind: "channel", name: channelName, routePath: route.path },
+        path,
+        methods: route.methods,
+        verify: route.verify,
+        requestIp: args.requestIp,
+        compiledArtifactsSource: webhookContext.compiledArtifactsSource(),
+        bundle: webhookContext.inProcessBundle?.(),
+      });
+    },
+  }));
 }
 
 const eventTypes = [...authoringEventTypes, "committed"] as const;

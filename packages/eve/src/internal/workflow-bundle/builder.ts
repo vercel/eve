@@ -75,6 +75,7 @@ export class WorkflowBundleBuilder {
       resolvePackageSourceDirectoryPath("src/execution"),
       resolvePackageSourceDirectoryPath("src/runtime/subagents"),
       resolvePackageSourceDirectoryPath("src/runtime/subscriptions"),
+      resolvePackageSourceDirectoryPath("src/runtime/webhooks"),
       resolvePackageSourceDirectoryPath("src/subagents"),
       resolvePackageSourceDirectoryPath("src/tools/provided"),
     ];
