@@ -24,6 +24,9 @@ export class FakeSession implements AhpSessionOps {
   lastAuth: AuthResult | null = null;
   ended = false;
   respondHook: ((answers: readonly Answer[]) => void | Promise<void>) | undefined;
+  deliveryPrincipal:
+    | { readonly id: string; readonly type: string; readonly issuer?: string }
+    | undefined;
   private line = 0;
   private waiters: Waiter[] = [];
 

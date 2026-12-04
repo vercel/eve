@@ -154,7 +154,7 @@ export class ChatTracker {
   authorOfDelivery(delivery: {
     readonly deliveryId: string;
     readonly turnId?: string;
-    readonly principal?: { readonly id: string; readonly type: string };
+    readonly principal?: { readonly id: string; readonly type: string; readonly issuer?: string };
     readonly source?: {
       readonly channel?: string;
       readonly control?: string;
@@ -273,10 +273,15 @@ export class ChatTracker {
       this.deliveryAuthors.set(delivery.deliveryId, author);
       if (delivery.turnId === undefined) continue;
       this.turnAuthors.set(delivery.turnId, author);
-      const principalKey = this.host.principalKeyFor(this.chat.session.namespace, author.id);
+      const principalKey = this.host.principalKeyFor(
+        this.chat.session.namespace,
+        author.id,
+        delivery.principal?.issuer,
+      );
       if (principalKey !== undefined) this.turnAuthorKeys.set(delivery.turnId, principalKey);
-      const issuer = this.host.principalIssuerFor(this.chat.session.namespace, author.id);
-      if (issuer !== undefined) this.turnAuthorIssuers.set(delivery.turnId, issuer);
+      if (delivery.principal?.issuer !== undefined) {
+        this.turnAuthorIssuers.set(delivery.turnId, delivery.principal.issuer);
+      }
     }
     for (const turn of turns(this.view)) {
       this.startedTurns.add(turn.turnId);

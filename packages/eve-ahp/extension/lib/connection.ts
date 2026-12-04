@@ -271,6 +271,21 @@ export class AhpConnection {
       : [];
     this.subscriptions.clear();
     for (const uri of requested) this.subscriptions.add(uri);
+    const sessionIds = requested
+      .map((uri) => parseSessionUri(uri))
+      .filter((id): id is string => id !== undefined);
+    if (sessionIds.length === 1) {
+      const [sessionId] = sessionIds;
+      for (const uri of requested) {
+        const chatId = parseChatUri(uri);
+        if (chatId !== undefined && chatId !== sessionId) {
+          this.host.associateChat(this.namespace, chatId, sessionId);
+        }
+      }
+    }
+    for (const uri of requested) {
+      if (parseChatUri(uri) !== undefined) await this.trySnapshot(uri);
+    }
     const lastSeen = typeof params.lastSeenServerSeq === "number" ? params.lastSeenServerSeq : 0;
     if (this.host.canReplay(lastSeen, this.namespace, this.principalKey)) {
       const missing: URI[] = [];
@@ -638,12 +653,11 @@ export class AhpConnection {
     if (this.host.allowedPrincipals === undefined) {
       const authorKey = chat.tracker.authorKeyOfTurn(interaction.turnId);
       if (authorKey !== undefined) return authorKey === this.principalKey;
-      if (allowed.length === 0) return this.host.sessionNamespace === undefined;
+      if (!allowed.includes(this.principal.id)) return false;
       const authorIssuer = chat.tracker.authorIssuerOfTurn(interaction.turnId);
-      return (
-        allowed.includes(this.principal.id) &&
-        (authorIssuer === undefined || this.auth?.issuer === authorIssuer)
-      );
+      return authorIssuer === undefined
+        ? this.auth?.issuer === undefined
+        : this.auth?.issuer === authorIssuer;
     }
     return (
       allowed.length === 0 ||
@@ -658,6 +672,7 @@ export class AhpConnection {
     action: StateAction,
     origin: ActionOrigin,
   ): Promise<void> {
+    await chat.tracker.ready;
     switch (action.type) {
       case ActionType.ChatTurnStarted: {
         const blocked = openInteractions(chat.tracker.view).some(

@@ -132,7 +132,7 @@ export function createAhpChannelInternal(
       });
       const chatId = target.chat ?? target.session;
       let chat = sessionRecord.chats.get(chatId);
-      const address = channelAddress(namespace, target.session, chatId);
+      const address = channelAddress(namespace, chatId);
       if (chat === undefined) {
         const existing = await runtime.resolve(address);
         const ops =
@@ -162,6 +162,7 @@ export function createAhpChannelInternal(
         });
         current.summaryChanged(sessionRecord);
       }
+      await chat.tracker.ready;
       const principal = auth == null ? undefined : current.principalFor(auth);
       const blocked = openInteractions(chat.tracker.view).some((interaction) => {
         if (interaction.request.kind === "sign-in") return false;

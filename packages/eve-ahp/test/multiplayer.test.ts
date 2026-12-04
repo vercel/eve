@@ -6,6 +6,7 @@ import type { ActionEnvelope, ChatState, SessionState } from "@microsoft/agent-h
 
 import { AhpHost } from "../extension/lib/host.ts";
 import { principalKeyOf } from "../extension/lib/multiplayer.ts";
+import { createAhpChannelInternal } from "../extension/lib/create.ts";
 import ahp from "../extension/extension.ts";
 import { none } from "eve/channels/auth";
 import type { AuthResult } from "eve/channels/auth";
@@ -135,7 +136,7 @@ async function initialize(client: AhpClient, clientId: string) {
 }
 
 function deliveryIndex(runtime: FakeRuntime, session: string, chat: string): FakeSession {
-  return runtime.sessions.get(`ahp:acme:${session}:${chat}`)!;
+  return runtime.sessions.get(`ahp:acme:${chat}`)!;
 }
 
 async function createSharedChat(
@@ -955,7 +956,7 @@ test("same local principal id from different issuers cannot hijack sign-ins or a
         ),
       "approval ready",
     );
-    const fake = runtime.sessions.get(`ahp:acme:${session}:approvals`)!;
+    const fake = runtime.sessions.get("ahp:acme:approvals")!;
     const answersBefore = fake.answers.length;
     socketB.client.dispatch(
       approvalUri,
@@ -1044,7 +1045,7 @@ test("authenticate rejects unknown and already-settled resources", async () => {
     } as never);
     assert.deepEqual(captured, ["https://api.github.com"]);
 
-    const fake = runtime.sessions.get("ahp:acme:shared:shared")!;
+    const fake = runtime.sessions.get("ahp:acme:shared")!;
     fake.emit("interaction.settled", { interactionId: "int-auth", outcome: "accepted" });
     await new Promise((resolve) => setTimeout(resolve, 30));
     await assert.rejects(
@@ -1131,7 +1132,7 @@ test("an unauthorized requester cannot trigger typed approval intake by sending 
         ),
       "approval ready",
     );
-    const fake = runtime.sessions.get(`ahp:acme:${session}:${chat}`)!;
+    const fake = runtime.sessions.get(`ahp:acme:${chat}`)!;
     const sendsBefore = fake.sent.length;
 
     requester.client.dispatch(chatUri, {
@@ -1226,7 +1227,7 @@ test("two users can authenticate concurrent sign-ins for the same connector", as
 
 test("a cold host hydrates a pending sign-in for its target principal only", async () => {
   const runtime = new FakeRuntime();
-  const history = new FakeSession("s-cold-auth", "ahp:acme:cold-auth:cold-auth");
+  const history = new FakeSession("s-cold-auth", "ahp:acme:cold-auth");
   history.emit("delivery.admitted", {
     deliveryId: "d-cold-auth",
     principal: { id: "alice", type: "user" },
@@ -1290,7 +1291,7 @@ test("a cold host hydrates a pending sign-in for its target principal only", asy
 
 test("a cold host keeps hydrated approvals scoped to their requester", async () => {
   const runtime = new FakeRuntime();
-  const history = new FakeSession("s-cold-approval", "ahp:acme:cold-approval:cold-approval");
+  const history = new FakeSession("s-cold-approval", "ahp:acme:cold-approval");
   history.emit("delivery.admitted", {
     deliveryId: "d-cold-approval",
     principal: { id: "alice", type: "user" },
@@ -1381,4 +1382,219 @@ test("the extension config type accepts an onAuthenticate handler with auth and 
     },
   });
   assert.ok(mounted);
+});
+
+test("a cold host keeps hydrated approvals and questions scoped by issuer", async () => {
+  const issuerA = "https://issuer-a.example";
+  const issuerB = "https://issuer-b.example";
+  const runtime = new FakeRuntime();
+  const history = new FakeSession("s-cold-scope", "ahp:acme:cold-scope");
+  history.emit("delivery.admitted", {
+    deliveryId: "d-cold-scope",
+    principal: { id: "dup", type: "user", issuer: issuerA },
+    source: { channel: "web" },
+  });
+  history.emit("delivery.consumed", {
+    deliveryId: "d-cold-scope",
+    turnId: "turn-cold-scope",
+    parts: [{ kind: "text", text: "approve" }],
+  });
+  history.emit("turn.started", { turnId: "turn-cold-scope", cause: { kind: "delivery" } });
+  history.emit("model.requested", { runId: "r-cold", owner: { turnId: "turn-cold-scope" } });
+  history.emit("call.requested", {
+    callId: "call-cold-scope",
+    owner: { runId: "r-cold" },
+    capability: { kind: "tool", name: "write_file", label: "Write file" },
+    input: { path: "a.txt" },
+  });
+  history.emit("interaction.opened", {
+    interactionId: "int-cold-approval",
+    subject: { callId: "call-cold-scope" },
+    request: {
+      kind: "approval",
+      prompt: "Allow writing a.txt?",
+      title: "Write file",
+      options: [
+        { id: "approve", label: "Allow", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
+      ],
+    },
+  });
+  history.emit("interaction.opened", {
+    interactionId: "int-cold-question",
+    subject: { turnId: "turn-cold-scope" },
+    request: {
+      kind: "question",
+      prompt: "Which environment?",
+      options: [
+        { id: "staging", label: "Staging" },
+        { id: "production", label: "Production" },
+      ],
+    },
+  });
+  runtime.sessions.set(history.address, history);
+
+  const cold = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+  });
+  const dupB = await connect(cold, runtime, authFromIssuer(issuerB));
+  const bobSocket = await connect(cold, runtime, bob);
+  try {
+    await initialize(dupB.client, "dup-b");
+    await initialize(bobSocket.client, "bob-cold-scope");
+    await dupB.client.subscribe("ahp-session:/cold-scope");
+    await dupB.client.subscribe("ahp-chat:/cold-scope");
+    await bobSocket.client.subscribe("ahp-chat:/cold-scope");
+
+    for (const socket of [dupB, bobSocket]) {
+      socket.client.dispatch(
+        "ahp-chat:/cold-scope",
+        {
+          type: "chat/toolCallConfirmed",
+          turnId: "turn-cold-scope",
+          toolCallId: "call-cold-scope",
+          approved: true,
+          confirmed: "user-action",
+        } as never,
+        1,
+      );
+      socket.client.dispatch(
+        "ahp-chat:/cold-scope",
+        {
+          type: "chat/inputCompleted",
+          requestId: "int-cold-question",
+          response: "accept",
+        } as never,
+        2,
+      );
+      socket.client.dispatch(
+        "ahp-chat:/cold-scope",
+        {
+          type: "chat/turnStarted",
+          turnId: "forged-turn",
+          startedAt: new Date().toISOString(),
+          message: { text: "approve", origin: { kind: "user" } } as never,
+        } as never,
+        3,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(history.answers.length, 0);
+    assert.equal(history.sent.length, 0);
+
+    const dupA = await connect(cold, runtime, authFromIssuer(issuerA));
+    try {
+      await initialize(dupA.client, "dup-a");
+      await dupA.client.subscribe("ahp-chat:/cold-scope");
+      dupA.client.dispatch(
+        "ahp-chat:/cold-scope",
+        {
+          type: "chat/toolCallConfirmed",
+          turnId: "turn-cold-scope",
+          toolCallId: "call-cold-scope",
+          approved: true,
+          confirmed: "user-action",
+        } as never,
+        4,
+      );
+      dupA.client.dispatch(
+        "ahp-chat:/cold-scope",
+        {
+          type: "chat/inputCompleted",
+          requestId: "int-cold-question",
+          response: "accept",
+        } as never,
+        5,
+      );
+      await waitFor(() => (history.answers.length >= 2 ? true : undefined), "scoped answers");
+    } finally {
+      await dupA.close();
+    }
+  } finally {
+    await dupB.close();
+    await bobSocket.close();
+  }
+});
+
+test("a cold cross-channel send waits for hydration before checking open interactions", async () => {
+  const runtime = new FakeRuntime();
+  const history = new FakeSession("s-cold-receive", "ahp:acme:cold-receive");
+  history.emit("delivery.admitted", {
+    deliveryId: "d-cold-receive",
+    principal: { id: "alice", type: "user", issuer: "https://id.test" },
+    source: { channel: "web" },
+  });
+  history.emit("delivery.consumed", {
+    deliveryId: "d-cold-receive",
+    turnId: "turn-cold-receive",
+    parts: [{ kind: "text", text: "approve" }],
+  });
+  history.emit("turn.started", { turnId: "turn-cold-receive", cause: { kind: "delivery" } });
+  history.emit("model.requested", { runId: "r-receive", owner: { turnId: "turn-cold-receive" } });
+  history.emit("call.requested", {
+    callId: "call-receive",
+    owner: { runId: "r-receive" },
+    capability: { kind: "tool", name: "write_file", label: "Write file" },
+    input: { path: "a.txt" },
+  });
+  history.emit("interaction.opened", {
+    interactionId: "int-receive",
+    subject: { callId: "call-receive" },
+    request: {
+      kind: "approval",
+      prompt: "Allow writing a.txt?",
+      title: "Write file",
+      options: [
+        { id: "approve", label: "Allow", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
+      ],
+    },
+  });
+  runtime.sessions.set(history.address, history);
+
+  const host = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+    allowedPrincipals: () => ["admin"],
+  });
+  const { channel } = createAhpChannelInternal(
+    () => ({ allowedPrincipals: () => ["admin"] }),
+    host,
+  );
+  const sources = (address: string) => ({
+    async create() {
+      return { created: true, session: runtime.session(address) };
+    },
+    async send(message: string, options: { readonly auth?: AuthResult | null }) {
+      await runtime
+        .session(address)
+        .send(message, { auth: options.auth ?? null, idempotencyKey: "receive" });
+      return {
+        sessionId: "s",
+        deliveryId: "d",
+        stream: async function* () {},
+        result: Promise.resolve({}),
+      };
+    },
+  });
+  await assert.rejects(
+    channel.receive!(
+      {
+        message: "approve",
+        target: { session: "cold-receive", chat: "cold-receive" },
+        auth: alice,
+      } as never,
+      {
+        from: ((address: string) => sources(address)) as never,
+        resolveSession: (async (address: string) => runtime.resolve(address)) as never,
+      } as never,
+    ),
+    /allowed to answer/,
+  );
+  assert.equal(history.sent.length, 0);
 });

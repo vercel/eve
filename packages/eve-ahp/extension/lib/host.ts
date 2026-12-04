@@ -269,12 +269,14 @@ export class AhpHost {
     this.connections.delete(connection);
   }
 
-  principalKeyFor(namespace: string, principalId: string): string | undefined {
+  principalKeyFor(namespace: string, principalId: string, issuer?: string): string | undefined {
     const keys = new Set(
       [...this.connections]
         .filter(
           (connection) =>
-            connection.namespace === namespace && connection.principal.id === principalId,
+            connection.namespace === namespace &&
+            connection.principal.id === principalId &&
+            (issuer === undefined || connection.auth?.issuer === issuer),
         )
         .map((connection) => connection.principalKey),
     );
@@ -555,6 +557,18 @@ export class AhpHost {
     return undefined;
   }
 
+  associateChat(namespace: string, chatId: string, sessionId: string): void {
+    const uri = chatUri(chatId);
+    this.chatLocations.set(sessionKey(namespace, uri), { sessionId });
+    const found = this.findChat(namespace, uri);
+    if (found === undefined || found.session.id === sessionId) return;
+    found.session.chats.delete(chatId);
+    const target =
+      this.sessionRecord(namespace, sessionId) ?? this.ensureSession(namespace, { id: sessionId });
+    found.chat.session = target;
+    target.chats.set(chatId, found.chat);
+  }
+
   clearSignIn(namespace: string, resource: string, interactionId?: string): void {
     const key = `${namespace}\u0000${resource}`;
     const targets = this.signInTargets.get(key);
@@ -704,7 +718,7 @@ export class AhpHost {
     const title = input.title ?? this.name;
     const createdAt = now();
     const ops = await runtime.create(
-      channelAddress(input.namespace, id, id),
+      channelAddress(input.namespace, id),
       { ahpSession: sessionUri(id), ahpChat: chatUri(id), title },
       title,
       input.auth,
@@ -730,7 +744,7 @@ export class AhpHost {
     }
     const title = input.title ?? "Chat";
     const ops = await runtime.create(
-      channelAddress(namespace, input.session.id, input.id),
+      channelAddress(namespace, input.id),
       {
         ahpSession: input.session.uri,
         ahpChat: chatUri(input.id),
@@ -916,7 +930,7 @@ export class AhpHost {
     if (pending !== undefined) return (await pending) as AhpSessionRecord;
     const task = (async () => {
       const bound = runtime ?? this.requireRuntime(namespace);
-      const ops = await bound.resolve(channelAddress(namespace, id, id));
+      const ops = await bound.resolve(channelAddress(namespace, id));
       if (ops === undefined) throw new AhpRequestError(-32001, "Session not found");
       const record = new AhpSessionRecord(this, {
         id,
@@ -953,7 +967,7 @@ export class AhpHost {
     }
     const task = (async () => {
       const bound = runtime ?? this.requireRuntime(namespace);
-      const ops = await bound.resolve(channelAddress(namespace, sessionId, chatId));
+      const ops = await bound.resolve(channelAddress(namespace, chatId));
       if (ops === undefined) throw new AhpRequestError(-32001, "Chat not found");
       const session =
         this.sessionRecord(namespace, sessionId) ??
@@ -1044,7 +1058,7 @@ export class AhpSessionRecord {
 }
 
 export class AhpChatRecord {
-  readonly session: AhpSessionRecord;
+  session: AhpSessionRecord;
   readonly id: string;
   readonly uri: URI;
   readonly ops: AhpSessionOps;

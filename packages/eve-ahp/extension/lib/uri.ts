@@ -24,8 +24,8 @@ export function parseChatUri(uri: URI): string | undefined {
     : undefined;
 }
 
-export function channelAddress(principal: string, sessionId: string, chatId: string): string {
-  return `ahp:${encodeURIComponent(principal)}:${encodeURIComponent(sessionId)}:${encodeURIComponent(chatId)}`;
+export function channelAddress(namespace: string, chatId: string): string {
+  return `ahp:${encodeURIComponent(namespace)}:${encodeURIComponent(chatId)}`;
 }
 
 export function isRootUri(uri: URI): boolean {
