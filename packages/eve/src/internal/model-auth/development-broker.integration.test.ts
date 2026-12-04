@@ -25,9 +25,9 @@ vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({ getToken: mocks.chatgpt }),
 }));
 import { generateText } from "ai";
-import { classifyModelCallError } from "#harness/model-call/errors.js";
-import { modelCallErrorInfo } from "#harness/model-call/failure.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { classifyModelCallError } from "#execution/model-port/call/errors.js";
+import { modelCallErrorInfo } from "#execution/model-port/call/failure.js";
+import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { handleDevelopmentModelCredentialRequest } from "./development-broker-server.js";
 import { readDevelopmentModelCredential } from "./development-broker-client.js";
 import {

@@ -27,7 +27,7 @@ import {
   requireSignIn,
   responsePolicyRequestIds,
 } from "./approvals.js";
-import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
+import { applyEndingSignIns, stepCallsBack } from "#execution/hitl/sign-in-callbacks.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
 import { isEmptyInput } from "./delivery.js";
 
@@ -165,5 +165,5 @@ export {
   type SignInAnswer,
   type SignInCallback,
   type SignInEnding,
-} from "./sign-in-callbacks.js";
+} from "#execution/hitl/sign-in-callbacks.js";
 export { holdsHitlRequests } from "./view.js";

@@ -1,7 +1,7 @@
 import { stepCatalog } from "#definitions/step.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
@@ -11,9 +11,9 @@ import {
   turnAnchorOf,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { hasUnansweredToolCall } from "#harness/model-call/response.js";
+import { hasUnansweredToolCall } from "#execution/model-port/call/response.js";
 import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
-import { repairToolHistory } from "#harness/tool-history-repair.js";
+import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
 import {
   getTurnClientContextState,
   setTurnClientContextState,

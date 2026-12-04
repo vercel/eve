@@ -32,7 +32,7 @@ import {
 import {
   resolveWebSearchActivityLabel,
   WEB_SEARCH_TOOL_NAME,
-} from "#harness/provider-tool-schemas.js";
+} from "#execution/model-port/provider-tool-schemas.js";
 import type { KernelConfig } from "#harness/types.js";
 
 const log = createLogger("execution.node-step");

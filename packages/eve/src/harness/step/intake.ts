@@ -2,10 +2,10 @@ import {
   stageAttachmentsToSandbox,
   stageHistoryAttachments,
   stageToolResultMedia,
-} from "#harness/attachment-staging.js";
+} from "#execution/attachments/staging.js";
 import { stepCatalog } from "#definitions/step.js";
-import { forgetFinishedRuns, runtimeResultCalls } from "#harness/coordination.js";
-import { endsTurnTools } from "#harness/model-call/tools.js";
+import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
+import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn } from "#harness/step/after-model.js";
 import {
   anchorToTurn,

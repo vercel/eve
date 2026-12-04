@@ -1,9 +1,9 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
-import { compactHistory } from "#harness/compaction/step.js";
+import { compactHistory } from "#execution/compaction/step.js";
 import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
-import { runModelStep } from "#harness/model-call/run.js";
+import { runModelStep } from "#execution/model-port/call/run.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import {
@@ -22,7 +22,7 @@ import {
   withoutTurnInput,
 } from "#harness/hitl/index.js";
 import { blocked, hasQueuedTurnInput, park } from "#harness/step/park.js";
-import { runProgramStep, stopProgram } from "#harness/program-step.js";
+import { runProgramStep, stopProgram } from "#execution/code-mode/program-step.js";
 import { runnableProgram } from "#harness/session-machine/programs.js";
 import {
   clear,

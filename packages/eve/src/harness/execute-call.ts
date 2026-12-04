@@ -1,6 +1,6 @@
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 
-import type { HarnessStepResult } from "#harness/step-hooks.js";
+import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import type { CallResolver, ResolvedCall, ToolCallLike } from "#harness/types.js";
 import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";

@@ -1,24 +1,24 @@
 import { changeHistory } from "#harness/session-machine/history.js";
-import { stageToolResultMedia } from "#harness/attachment-staging.js";
+import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { createFrameworkUserMessage, resolveAssistantStepText } from "#harness/messages.js";
-import type { HarnessStepResult } from "#harness/step-hooks.js";
+import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import {
   appendMissingToolResultMessages,
   extractToolResultCallIds,
-} from "#harness/model-call/response.js";
-import type { ModelResponse } from "#harness/model-call/run.js";
-import type { EndsTurnTools } from "#harness/model-call/tools.js";
+} from "#execution/model-port/call/response.js";
+import type { ModelResponse } from "#execution/model-port/call/run.js";
+import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
 import { failTurnForEffect, type Step, stepReference } from "#harness/step/context.js";
 import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#harness/coordination.js";
+import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
@@ -28,15 +28,15 @@ import { hasQueuedTurnInput, park } from "#harness/step/park.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
-} from "#harness/tool-call-input-errors.js";
+} from "#execution/tool-port/tool-call-input-errors.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
 import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
-import { isProgramTool } from "#harness/program-calls.js";
+import { isProgramTool } from "#execution/code-mode/program-calls.js";
 import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { withPromptMeasurement } from "#harness/compaction/engine.js";
+import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#internal/logging.js";
 
 const log = createLogger("harness.tool-loop");

@@ -8,7 +8,7 @@ import type {
 } from "#approval/definition.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
-import { toolCallModelOutput } from "#harness/tool-call-io.js";
+import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { offloadContent } from "#tools/offload-content.js";
 import { resolveHeaders } from "#runtime/connections/mcp-client.js";

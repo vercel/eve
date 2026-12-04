@@ -9,7 +9,7 @@ import {
   executeToolCall,
   type CallResult,
   type ToolSignIn,
-} from "#harness/call-executor.js";
+} from "#execution/tool-port/call-executor.js";
 import {
   changedSinceOffered,
   changedToolMessage,
@@ -34,7 +34,7 @@ import {
   type PromotedTaskCall,
 } from "#tools/task-handoff.js";
 
-export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#harness/call-executor.js";
+export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
 export interface SignInReports {
   readonly report: (call: ApprovedCall, failure?: Error | string) => Promise<void>;

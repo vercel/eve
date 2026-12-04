@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { EndsTurnTools } from "#harness/model-call/tools.js";
+import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, type EndingCall } from "#harness/step/after-model.js";
 
 function call(toolName: string, overrides: Partial<EndingCall> = {}): EndingCall {
