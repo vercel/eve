@@ -37,6 +37,7 @@ import type { Interaction } from "#channel/interaction-prompts.js";
 import {
   buildSlackBinding,
   buildSlackWorkspaceHandle,
+  fetchSlackFileInfo,
   fetchSlackThreadWindow,
   slackCodeChannelContinuationToken,
   slackContinuationToken,
@@ -2231,6 +2232,7 @@ async function deliverSlackMessage(input: {
         ? Promise.resolve([])
         : collectInboundFileParts({
             botUserId: input.botUserId,
+            fetchFileInfo: (fileId) => fetchSlackFileInfo(thread, fileId),
             fetchThreadWindow: (latest, size) => fetchSlackThreadWindow(thread, latest, size),
             isMentioned: input.kind === "app_mention",
             mention: rawMessage,
