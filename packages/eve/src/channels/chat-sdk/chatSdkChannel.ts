@@ -312,10 +312,13 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   const streaming = config.streaming ?? true;
   const streamingEditIntervalMs =
     config.streamingEditIntervalMs ?? DEFAULT_STREAMING_EDIT_INTERVAL_MS;
-  const mergedEvents: ChatSdkChannelEvents<TAdapters> = {
-    ...defaultEvents<TAdapters>(inputActionPrefix),
+  const initialize = chatInitializer(bot);
+  const builtInEvents = defaultEvents<TAdapters>(inputActionPrefix);
+  if (!streaming) delete builtInEvents["content.delta"];
+  const mergedEvents = initializeBeforeEvents(initialize, {
+    ...builtInEvents,
     ...config.events,
-  };
+  });
 
   bot.onAction(async (event: ActionEvent) => {
     const response = decodeInputAction(event.actionId, inputActionPrefix, event.value);
@@ -357,7 +360,7 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     ChatSdkInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
-    fetchFile: (url) => fetchAttachment(bot, url),
+    fetchFile: (url) => fetchAttachment(bot, initialize, url),
     state: initialState(),
     ...chatSdkInstrumentation,
     context(state) {
@@ -375,6 +378,7 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
         request: Request,
         args: RouteHandlerArgs<ChatSdkChannelState>,
       ): Promise<Response> => {
+        await initialize();
         const webhook = bot.webhooks[adapterName];
         const ctx = new ContextContainer();
         ctx.setVirtualContext(ActiveWebhookKey, { from: args.from });
@@ -710,17 +714,63 @@ function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelSt
   return active.from;
 }
 
+function chatInitializer<TAdapters extends ChatSdkAdapters>(
+  bot: Chat<TAdapters>,
+): () => Promise<void> {
+  let ready: Promise<void> | undefined;
+  return () => {
+    ready ??= bot.initialize().catch((error: unknown) => {
+      ready = undefined;
+      forgetFailedInitialization(bot);
+      log.warn("Chat SDK initialization failed; eve retries it on the next channel event", {
+        error,
+      });
+      throw error;
+    });
+    return ready;
+  };
+}
+
+function forgetFailedInitialization(bot: Chat<ChatSdkAdapters>): void {
+  (bot as unknown as { initPromise: Promise<void> | null }).initPromise = null;
+}
+
+function initializeBeforeEvents<TAdapters extends ChatSdkAdapters>(
+  initialize: () => Promise<void>,
+  events: ChatSdkChannelEvents<TAdapters>,
+): ChatSdkChannelEvents<TAdapters> {
+  const wrapped: Record<string, unknown> = {};
+  for (const [type, handler] of Object.entries(events)) {
+    if (typeof handler !== "function") continue;
+    wrapped[type] = async (...args: unknown[]) => {
+      await initialize().catch(() => undefined);
+      return (handler as (...handlerArgs: unknown[]) => unknown)(...args);
+    };
+  }
+  return wrapped as ChatSdkChannelEvents<TAdapters>;
+}
+
 function initialState(): ChatSdkChannelState {
   return { pendingAuthMessageIds: {}, thread: null };
 }
 
 async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
   bot: Chat<TAdapters>,
+  initialize: () => Promise<void>,
   url: string,
 ): Promise<FetchFileResult | null> {
   const ref = parseChatSdkFileRef(new URL(url));
   if (ref === null) return null;
-  await bot.initialize();
+  try {
+    await initialize();
+  } catch (cause) {
+    throw new EveAttachmentError({
+      adapterKind: "chat-sdk",
+      cause,
+      kind: "resolver-threw",
+      message: `the ${ref.adapter} adapter failed to initialize.`,
+    });
+  }
   const rehydrated = bot.getAdapter(ref.adapter).rehydrateAttachment?.(ref.attachment);
   if (rehydrated?.fetchData === undefined) {
     throw new EveAttachmentError({
