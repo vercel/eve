@@ -1,3 +1,5 @@
+import { PassThrough } from "node:stream";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
@@ -7,6 +9,7 @@ import type { CommandLifecycle } from "../../shutdown.js";
 import type { AgentTUIConversationView } from "./conversation-view.js";
 import { interruptedError } from "./errors.js";
 import { EveTUIRunner, type AgentTUIAgentHeader, type AgentTUIRenderer } from "./runner.js";
+import { TerminalRenderer } from "./terminal-renderer.js";
 import { createStubSessionHandle, replyEvents } from "./test/stub-session.js";
 
 function sampleAgentInfo(name = "weather-agent") {
@@ -147,13 +150,19 @@ describe("EveTUIRunner async boot", () => {
     const createSession = vi.fn(async () => createFakeSessionHandle("unused").handle);
     const phases: Array<string | undefined> = [];
     const errors: Array<{ readonly title: string; readonly message: string }> = [];
-    const restoredDrafts: Array<{ readonly text: string; readonly notice?: boolean }> = [];
+    const restoredDrafts: Array<{
+      readonly merge?: boolean;
+      readonly notice?: boolean;
+      readonly text: string;
+    }> = [];
+    const initialDrafts: Array<string | undefined> = [];
     let readCount = 0;
     let exit = false;
 
     const renderer: AgentTUIRenderer = {
       exitRequested: () => exit,
-      readInput: vi.fn(async () => {
+      readInput: vi.fn(async (options) => {
+        initialDrafts.push(options?.initialDraft);
         readCount += 1;
         if (readCount === 1) {
           return { text: "Check forecast", type: "submit" as const };
@@ -171,7 +180,7 @@ describe("EveTUIRunner async boot", () => {
         errorRendered.resolve();
       },
       restoreDraft: (text, options) => {
-        restoredDrafts.push({ notice: options?.notice, text });
+        restoredDrafts.push({ merge: options?.merge, notice: options?.notice, text });
       },
       setQueuedMessages: vi.fn(),
       setStartupPhase: (phase) => phases.push(phase),
@@ -204,7 +213,130 @@ describe("EveTUIRunner async boot", () => {
         title: "Startup failed",
       },
     ]);
-    expect(restoredDrafts).toEqual([{ notice: false, text: "Check forecast" }]);
+    expect(restoredDrafts).toEqual([{ merge: true, notice: false, text: "Check forecast" }]);
+    expect(initialDrafts).toEqual([undefined, undefined, "Try again after failure"]);
+  });
+
+  it("keeps messages submitted while readAgentInfo is pending queued behind earlier startup messages", async () => {
+    const serverReady = Promise.withResolvers<void>();
+    const infoReadStarted = Promise.withResolvers<void>();
+    const releaseInfoRead = Promise.withResolvers<ReturnType<typeof sampleAgentInfo>>();
+    const thirdRead = Promise.withResolvers<void>();
+    const replyReceived = Promise.withResolvers<void>();
+    const fakeSession = createFakeSessionHandle("Both answered");
+    let readCount = 0;
+    let exit = false;
+
+    const renderer: AgentTUIRenderer = {
+      exitRequested: () => exit,
+      readInput: vi.fn(async () => {
+        readCount += 1;
+        if (readCount === 1) return { text: "First queued", type: "submit" as const };
+        if (readCount === 2) {
+          await infoReadStarted.promise;
+          return { text: "Second during info read", type: "submit" as const };
+        }
+        thirdRead.resolve();
+        await replyReceived.promise;
+        exit = true;
+        return undefined;
+      }),
+      renderConversation: (view) => {
+        if (JSON.stringify(view).includes("Both answered")) replyReceived.resolve();
+      },
+      setQueuedMessages: vi.fn(),
+    };
+
+    const runner = new EveTUIRunner({
+      createSession: async () => fakeSession.handle,
+      name: "Weather Agent",
+      readAgentInfo: async () => {
+        infoReadStarted.resolve();
+        return await releaseInfoRead.promise;
+      },
+      renderer,
+      serverReady: serverReady.promise,
+      serverUrl: "http://127.0.0.1:2000",
+    });
+
+    const runPromise = runner.run();
+    serverReady.resolve();
+    await thirdRead.promise;
+
+    expect(fakeSession.sentMessages).toEqual([]);
+    releaseInfoRead.resolve(sampleAgentInfo("weather-agent"));
+    await runPromise;
+
+    expect(fakeSession.sentMessages).toEqual(["First queued\n\nSecond during info read"]);
+  });
+
+  it("does not run an extension command if Ctrl+C stops async boot while waiting for readiness", async () => {
+    const serverReady = Promise.withResolvers<void>();
+    const commandSubmitted = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const stopped = Promise.withResolvers<NodeJS.Signals | undefined>();
+    const lifecycle: CommandLifecycle = {
+      dispose: () => {},
+      requestStop: () => {
+        controller.abort("SIGINT");
+        stopped.resolve("SIGINT");
+      },
+      signal: controller.signal,
+      stopped: stopped.promise,
+    };
+    const handleCommand = vi.fn(async () => undefined);
+    const promptCommandHandler = { handle: handleCommand };
+
+    const renderer: AgentTUIRenderer = {
+      readInput: vi.fn(async () => {
+        commandSubmitted.resolve();
+        return { text: "/model", type: "submit" as const };
+      }),
+      renderError: vi.fn(),
+    };
+
+    const runner = new EveTUIRunner({
+      createSession: vi.fn(async () => createFakeSessionHandle("unused").handle),
+      lifecycle,
+      name: "Weather Agent",
+      promptCommandHandler,
+      readAgentInfo: async () => sampleAgentInfo("weather-agent"),
+      renderer,
+      serverReady: serverReady.promise,
+      serverUrl: "http://127.0.0.1:2000",
+    });
+
+    const runPromise = runner.run();
+    await commandSubmitted.promise;
+    await Promise.resolve();
+
+    lifecycle.requestStop();
+    serverReady.reject(new Error("In-process development server was closed during startup."));
+    await runPromise;
+
+    expect(handleCommand).not.toHaveBeenCalled();
+  });
+
+  it("merges a restored startup draft ahead of text already typed in TerminalRenderer", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough() as PassThrough & {
+      columns?: number;
+      isTTY?: boolean;
+      rows?: number;
+    };
+    output.columns = 80;
+    output.rows = 24;
+    output.isTTY = false;
+    const renderer = new TerminalRenderer({ captureForeignOutput: false, input, output });
+    try {
+      const pendingRead = renderer.readInput({ initialDraft: "Follow-up typing" });
+      renderer.restoreDraft("Queued prompt", { merge: true, notice: false });
+      input.write("\r");
+      const submitted = await pendingRead;
+      expect(submitted).toEqual({ text: "Queued prompt\n\nFollow-up typing", type: "submit" });
+    } finally {
+      renderer.shutdown();
+    }
   });
 
   it("exits cleanly on Ctrl+C during pending async boot without surfacing shutdown as an error", async () => {

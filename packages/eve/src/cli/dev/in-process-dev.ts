@@ -39,14 +39,12 @@ const log = createLogger("cli.dev.in-process");
 
 export interface InProcessDevHandle {
   readonly watched: WatchedAgent;
-  readonly initialAgentInfo?: AgentInfoResult;
   readonly readAgentInfo: () => Promise<AgentInfoResult | undefined>;
   createSession(): Promise<SessionHandle>;
   close(): Promise<void>;
 }
 
 export interface InProcessDevelopmentServer extends DevelopmentServer {
-  readonly initialAgentInfo?: AgentInfoResult;
   readonly ready?: Promise<void>;
   readAgentInfo(): Promise<AgentInfoResult | undefined>;
   createSession(): Promise<SessionHandle>;
@@ -172,11 +170,9 @@ export async function startInProcessDev(
       return undefined;
     }
   };
-  const initialAgentInfo = await readAgentInfo();
   const sessions = new Set<EmbeddedSession>();
 
   return {
-    initialAgentInfo,
     readAgentInfo,
     watched,
     async createSession(): Promise<SessionHandle> {
@@ -215,6 +211,7 @@ export function createInProcessDevelopmentServer(
   let unregisterSubscriptions: (() => void) | undefined;
   let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
   let activePreboundServer: Server | undefined;
+  let deferredHttpTimer: ReturnType<typeof setImmediate> | undefined;
   let restoreEnv: (() => void) | undefined;
   let stopSchedulePoller: (() => void) | undefined;
   let wroteServerState = false;
@@ -232,15 +229,30 @@ export function createInProcessDevelopmentServer(
     });
   };
 
-  const cleanup = async (): Promise<void> => {
+  let cleanupPromise: Promise<void> | undefined;
+
+  const assertOpen = (): void => {
+    if (closed) throw new Error("In-process development server was closed during startup.");
+  };
+
+  const stopPoller = (): void => {
     stopSchedulePoller?.();
     stopSchedulePoller = undefined;
+  };
+
+  const runCleanup = async (): Promise<void> => {
+    if (deferredHttpTimer !== undefined) {
+      clearImmediate(deferredHttpTimer);
+      deferredHttpTimer = undefined;
+    }
+    stopPoller();
     await closePreboundServer().catch(() => undefined);
     if (bootDevPromise !== undefined) {
       const pendingDev = bootDevPromise;
       bootDevPromise = undefined;
       await pendingDev.catch(() => undefined);
     }
+    stopPoller();
     if (bootHttpPromise !== undefined) {
       const pendingHttp = bootHttpPromise;
       bootHttpPromise = undefined;
@@ -268,10 +280,17 @@ export function createInProcessDevelopmentServer(
     devHandle = undefined;
   };
 
+  const cleanup = (): Promise<void> => {
+    cleanupPromise ??= runCleanup().finally(() => {
+      cleanupPromise = undefined;
+    });
+    return cleanupPromise;
+  };
+
   return {
     async start(): Promise<DevelopmentServerHandle> {
       const existing = await serverState.read();
-      if (closed) throw new Error("In-process development server was closed during startup.");
+      assertOpen();
       if (existing !== undefined) {
         let alive = false;
         try {
@@ -313,7 +332,7 @@ export function createInProcessDevelopmentServer(
           });
         });
         activePreboundServer = preboundServer;
-        if (closed) throw new Error("In-process development server was closed during startup.");
+        assertOpen();
 
         const address = preboundServer.address();
         const boundPort = typeof address === "object" && address !== null ? address.port : 0;
@@ -332,6 +351,10 @@ export function createInProcessDevelopmentServer(
         let ensureHttpServer: (() => Promise<InProcessHttpServerHandle>) | undefined;
 
         const bootDev = async (): Promise<void> => {
+          if (options.interactiveClient === true) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assertOpen();
+          }
           const dev = await startInProcessDev({
             appRoot,
             developmentExtensions: options.developmentExtensions,
@@ -346,7 +369,7 @@ export function createInProcessDevelopmentServer(
             },
           });
           devHandle = dev;
-          if (closed) throw new Error("In-process development server was closed during startup.");
+          assertOpen();
 
           const [
             { registerInProcessRuntime, registerInProcessSubscriptions },
@@ -361,7 +384,7 @@ export function createInProcessDevelopmentServer(
             import("#execution/in-process/subscriptions.js"),
             import("#runtime/sessions/session-agent.js"),
           ]);
-          if (closed) throw new Error("In-process development server was closed during startup.");
+          assertOpen();
 
           const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
           const liveAgent = new Proxy(dev.watched.agent, {
@@ -396,9 +419,7 @@ export function createInProcessDevelopmentServer(
           ensureHttpServer = (): Promise<InProcessHttpServerHandle> => {
             bootHttpPromise ??= import("#cli/dev/in-process-http.js").then(
               async ({ startInProcessHttpServer }) => {
-                if (closed) {
-                  throw new Error("In-process development server was closed during startup.");
-                }
+                assertOpen();
                 const started = await startInProcessHttpServer({
                   agent: dev.watched.agent,
                   appRoot,
@@ -423,7 +444,7 @@ export function createInProcessDevelopmentServer(
                 });
                 if (closed) {
                   await started.close().catch(() => undefined);
-                  throw new Error("In-process development server was closed during startup.");
+                  assertOpen();
                 }
                 httpServer = started;
                 activePreboundServer = undefined;
@@ -433,18 +454,9 @@ export function createInProcessDevelopmentServer(
             return bootHttpPromise;
           };
 
-          if (options.interactiveClient === true) {
-            const startDeferredHttp = ensureHttpServer;
-            setImmediate(() => {
-              if (!closed) {
-                void startDeferredHttp().catch((error) => {
-                  logError(log, "deferred in-process HTTP router startup failed", error);
-                });
-              }
-            }).unref?.();
-          } else {
+          if (options.interactiveClient !== true) {
             await ensureHttpServer();
-            if (closed) throw new Error("In-process development server was closed during startup.");
+            assertOpen();
           }
 
           const queueBaseUrl = process.env.VERCEL_QUEUE_BASE_URL;
@@ -461,6 +473,7 @@ export function createInProcessDevelopmentServer(
               import("#internal/schedules/consumer-route.js"),
               import("#runtime/loaders/manifest.js"),
             ]);
+            assertOpen();
             const endpoint = new URL(queueBaseUrl);
             const queue = new PollingQueueClient({
               deploymentId: null,
@@ -519,22 +532,24 @@ export function createInProcessDevelopmentServer(
             };
           }
 
+          assertOpen();
           await serverState.write({ id: serverId, pid: process.pid, url: boundUrl });
           wroteServerState = true;
+          if (options.interactiveClient === true) {
+            const startDeferredHttp = ensureHttpServer;
+            deferredHttpTimer = setImmediate(() => {
+              deferredHttpTimer = undefined;
+              if (!closed) {
+                void startDeferredHttp().catch((error) => {
+                  logError(log, "deferred in-process HTTP router startup failed", error);
+                });
+              }
+            });
+            deferredHttpTimer.unref?.();
+          }
         };
 
-        const activeBoot =
-          options.interactiveClient === true
-            ? new Promise<void>((resolve, reject) => {
-                setImmediate(() => {
-                  if (closed) {
-                    reject(new Error("In-process development server was closed during startup."));
-                    return;
-                  }
-                  void bootDev().then(resolve, reject);
-                });
-              })
-            : bootDev();
+        const activeBoot = bootDev();
         bootDevPromise = activeBoot;
 
         const waitForHttpServer = async (): Promise<InProcessHttpServerHandle> => {
@@ -568,13 +583,16 @@ export function createInProcessDevelopmentServer(
         });
 
         if (options.interactiveClient === true) {
-          readyPromise = activeBoot;
+          readyPromise = activeBoot.catch(async (error) => {
+            if (!closed) await cleanup();
+            throw error;
+          });
           void readyPromise.catch(() => undefined);
           return { appRoot, kind: "started", url: boundUrl };
         }
 
         await activeBoot;
-        if (closed) throw new Error("In-process development server was closed during startup.");
+        assertOpen();
         return { appRoot, kind: "started", url: boundUrl };
       } catch (error) {
         await cleanup();
@@ -584,9 +602,6 @@ export function createInProcessDevelopmentServer(
     async close(): Promise<void> {
       closed = true;
       await cleanup();
-    },
-    get initialAgentInfo() {
-      return devHandle?.initialAgentInfo;
     },
     get ready() {
       return readyPromise;

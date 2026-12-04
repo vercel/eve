@@ -212,23 +212,31 @@ type AiAsSchema = typeof import("ai").asSchema;
 
 let cachedAsSchema: AiAsSchema | undefined;
 
+const LEGACY_ZOD_ERROR =
+  "Zod 3 input schemas require a Node.js runtime with the `ai` package available. Upgrade to Zod 4 or provide a plain JSON Schema object.";
+
 function loadLegacyZodAsSchema(): AiAsSchema {
   if (cachedAsSchema !== undefined) return cachedAsSchema;
-  const nodeModule = (
-    process as { readonly getBuiltinModule?: (id: string) => unknown }
-  ).getBuiltinModule?.("node:module") as typeof import("node:module") | undefined;
+  const nodeModule =
+    typeof process === "undefined"
+      ? undefined
+      : ((process as { readonly getBuiltinModule?: (id: string) => unknown }).getBuiltinModule?.(
+          "node:module",
+        ) as typeof import("node:module") | undefined);
   if (nodeModule === undefined) {
-    throw new Error(
-      "Zod 3 input schemas require a Node.js runtime with the `ai` package available. Upgrade to Zod 4 or provide a plain JSON Schema object.",
-    );
+    throw new Error(LEGACY_ZOD_ERROR);
   }
   let ai: { readonly asSchema: AiAsSchema };
   try {
     ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
   } catch {
-    ai = nodeModule.createRequire(`${process.cwd()}/package.json`)("ai") as {
-      readonly asSchema: AiAsSchema;
-    };
+    try {
+      ai = nodeModule.createRequire(`${process.cwd()}/package.json`)("ai") as {
+        readonly asSchema: AiAsSchema;
+      };
+    } catch (cause) {
+      throw new Error(LEGACY_ZOD_ERROR, { cause });
+    }
   }
   cachedAsSchema = ai.asSchema;
   return cachedAsSchema;

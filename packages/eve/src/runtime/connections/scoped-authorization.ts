@@ -38,27 +38,6 @@ import {
 
 const LOCAL_HTTP_VERCEL_CONNECT_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "[::1]"]);
 
-let harnessAuthorizationPromise: Promise<typeof import("#harness/authorization.js")> | undefined;
-let harnessCurrentPromise:
-  | Promise<typeof import("#harness/session-machine/current.js")>
-  | undefined;
-let harnessSignInsPromise: Promise<typeof import("#harness/hitl/sign-ins.js")> | undefined;
-
-function loadHarnessAuthorization() {
-  harnessAuthorizationPromise ??= import("#harness/authorization.js");
-  return harnessAuthorizationPromise;
-}
-
-function loadHarnessCurrent() {
-  harnessCurrentPromise ??= import("#harness/session-machine/current.js");
-  return harnessCurrentPromise;
-}
-
-function loadHarnessSignIns() {
-  harnessSignInsPromise ??= import("#harness/hitl/sign-ins.js");
-  return harnessSignInsPromise;
-}
-
 type InFlightTokenMap = Map<string, Promise<TokenResult>>;
 
 const ConnectionAuthorizationInFlightTokensKey = new ContextKey<InFlightTokenMap>(
@@ -216,8 +195,8 @@ export async function handleAuthorizationError(
   }
 
   const [{ liveProjection }, { terminalSignInFailure }] = await Promise.all([
-    loadHarnessCurrent(),
-    loadHarnessSignIns(),
+    import("#harness/session-machine/current.js"),
+    import("#harness/hitl/sign-ins.js"),
   ]);
   const projection = liveProjection();
   const refused =
@@ -357,7 +336,8 @@ export async function completeScopedAuthorization(
   if (!supportsInteractiveAuthorization(authorization)) return false;
 
   const ctx: AlsContext = loadContext();
-  const { SignInCompletedKey, consumeAuthorizationResult } = await loadHarnessAuthorization();
+  const { SignInCompletedKey, consumeAuthorizationResult } =
+    await import("#harness/authorization.js");
   const report = ctx.get(SignInCompletedKey);
   const owner: object = report ?? ctx;
   const result = consumeAuthorizationResult(scope, input.instanceId);
@@ -375,7 +355,7 @@ export async function completeScopedAuthorization(
   const run = async (): Promise<void> => {
     try {
       if (result.callback.params.error !== undefined) {
-        const { SIGN_IN_DECLINED } = await loadHarnessSignIns();
+        const { SIGN_IN_DECLINED } = await import("#harness/hitl/sign-ins.js");
         if (result.callback.params.error === SIGN_IN_DECLINED)
           throw new ConnectionAuthorizationFailedError(scope, {
             message: `Sign-in to "${scope}" was declined.`,
@@ -456,7 +436,8 @@ async function startScopedAuthorization(
   const { scope, authorization, connection } = input;
   if (!supportsInteractiveAuthorization(authorization)) return undefined;
 
-  const { createAuthorizationAttempt, requestAuthorization } = await loadHarnessAuthorization();
+  const { createAuthorizationAttempt, requestAuthorization } =
+    await import("#harness/authorization.js");
   const attempt = createAuthorizationAttempt(scope);
   if (attempt === undefined) return undefined;
 

@@ -1420,10 +1420,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#paint();
   }
 
-  restoreDraft(text: string, options?: { readonly notice?: boolean }): void {
+  restoreDraft(
+    text: string,
+    options?: { readonly merge?: boolean; readonly notice?: boolean },
+  ): void {
     const apply = this.#inputActive ? this.#applyDraft : undefined;
-    if ((apply === undefined ? this.#draft.text : this.#inputText).length > 0) return;
-    const line = lineOf(stripPromptControlCharacters(text));
+    const current = apply === undefined ? this.#draft.text : this.#inputText;
+    if (current.length > 0 && options?.merge !== true) return;
+    const restored = stripPromptControlCharacters(text);
+    const line = lineOf(current.length > 0 ? `${restored}\n\n${current}` : restored);
     if (apply === undefined) this.#draft = line;
     else apply(line);
     if (options?.notice !== false) {

@@ -35,7 +35,6 @@ export type { DevelopmentTuiTarget } from "./target.js";
 export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
   readonly target: DevelopmentTuiTarget;
   readonly createSession?: () => Promise<SessionHandle>;
-  readonly initialAgentInfo?: AgentInfoResult;
   readonly readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
   readonly serverReady?: Promise<void>;
   readonly headers?: Readonly<Record<string, string>>;
@@ -94,7 +93,6 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   const {
     target,
     createSession,
-    initialAgentInfo,
     readAgentInfo,
     serverReady,
     headers,
@@ -142,7 +140,6 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   };
   if (createSession !== undefined) {
     options.createSession = createSession;
-    if (initialAgentInfo !== undefined) options.initialAgentInfo = initialAgentInfo;
     if (serverUrl !== "") options.serverUrl = serverUrl;
     if (readAgentInfo !== undefined) options.readAgentInfo = readAgentInfo;
     if (serverReady !== undefined) options.serverReady = serverReady;

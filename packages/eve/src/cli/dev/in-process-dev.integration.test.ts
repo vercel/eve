@@ -280,7 +280,7 @@ export default defineTool({
     }
   });
 
-  it("surfaces an initial compile failure cleanly in EveTUIRunner during interactive async boot", async () => {
+  it("resolves start() immediately and rejects server.ready on an initial compile failure", async () => {
     const app = await createAppRoot("eve-in-process-async-compile-err-", {
       files: {
         "agent/agent.ts": "export default defineAgent({ broken syntax !!!\n",
@@ -288,41 +288,11 @@ export default defineTool({
     });
 
     const server = createInProcessDevelopmentServer(app.appRoot, { interactiveClient: true });
-    const handle = await server.start();
-    expect(handle.kind).toBe("started");
-    expect(server.ready).toBeDefined();
-
-    const errorSeen = Promise.withResolvers<void>();
-    const errors: Array<{ readonly title: string; readonly message: string }> = [];
-    let exit = false;
-
-    const renderer: AgentTUIRenderer = {
-      exitRequested: () => exit,
-      readInput: async () => {
-        await errorSeen.promise;
-        exit = true;
-        return undefined;
-      },
-      renderError: (title, message) => {
-        errors.push({ message, title });
-        errorSeen.resolve();
-      },
-    };
-
     try {
-      const runner = new EveTUIRunner({
-        createSession: () => server.createSession(),
-        name: "Broken Agent",
-        readAgentInfo: () => server.readAgentInfo(),
-        renderer,
-        serverReady: server.ready,
-        serverUrl: handle.url,
-      });
-      await runner.run();
-
-      expect(errors).toHaveLength(1);
-      expect(errors[0]?.title).toBe("Startup failed");
-      expect(errors[0]?.message.length).toBeGreaterThan(0);
+      const handle = await server.start();
+      expect(handle.kind).toBe("started");
+      expect(server.ready).toBeDefined();
+      await expect(server.ready).rejects.toThrow();
     } finally {
       await server.close();
     }

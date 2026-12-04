@@ -53,7 +53,7 @@ import {
 
 import { probeAgentInfo } from "#services/dev-client/agent-info-probe.js";
 import { parseLogDisplayMode } from "./log-display-mode.js";
-import { coalesceQueuedMessages } from "./message-queue.js";
+import { coalesceQueuedMessages, MessageQueue } from "./message-queue.js";
 import {
   formatPromptCommandHelp,
   parsePromptCommand,
@@ -173,7 +173,10 @@ export type AgentTUIRenderer = {
   setStartupPhase?(phase: "starting" | "compiling" | "connecting" | "updating" | undefined): void;
   setQueuedMessages?(messages: readonly string[]): void;
   renderNotice?(text: string): void;
-  restoreDraft?(text: string, options?: { readonly notice?: boolean }): void;
+  restoreDraft?(
+    text: string,
+    options?: { readonly merge?: boolean; readonly notice?: boolean },
+  ): void;
   renderSessionBoundary?(): void;
   renderSetupWarning?(text: string): void;
   clearSetupWarning?(): void;
@@ -245,7 +248,6 @@ export type EveTUIRunnerOptions = TuiDisplayOptions & {
   client?: Client;
   session?: SessionHandle;
   createSession?: () => Promise<SessionHandle>;
-  initialAgentInfo?: AgentInfoResult;
   readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
   serverReady?: Promise<void>;
   renderer?: AgentTUIRenderer;
@@ -294,12 +296,12 @@ function hasOpenTurn(snapshot: SessionStore["snapshot"]): boolean {
 
 export class EveTUIRunner {
   readonly #client?: Client;
-  readonly #initialAgentInfo?: AgentInfoResult;
   readonly #readAgentInfoOverride?: () => Promise<AgentInfoResult | undefined>;
   readonly #serverReady?: Promise<void>;
+  #serverReadyTask?: Promise<void>;
   #serverBootState: "ready" | "pending" | "failed" = "ready";
   #serverBootError?: unknown;
-  readonly #pendingStartupMessages: string[] = [];
+  readonly #pendingStartupMessages = new MessageQueue();
   #pendingInitialOnboarding = false;
   readonly #store: SessionStore;
   readonly #renderer: AgentTUIRenderer;
@@ -310,7 +312,6 @@ export class EveTUIRunner {
   readonly #appRoot?: string;
   readonly #initialInput?: string;
   readonly #startup?: TuiStartup;
-  #startupPrompt?: string;
   readonly #onboard: boolean;
   readonly #startupOnboarding: StartupOnboardingResult | undefined;
   #reportedFirstResponse = false;
@@ -352,7 +353,6 @@ export class EveTUIRunner {
 
   constructor(options: EveTUIRunnerOptions) {
     this.#client = options.client;
-    if (options.initialAgentInfo !== undefined) this.#initialAgentInfo = options.initialAgentInfo;
     if (options.readAgentInfo !== undefined) this.#readAgentInfoOverride = options.readAgentInfo;
     if (options.serverReady !== undefined) {
       this.#serverReady = options.serverReady;
@@ -430,8 +430,12 @@ export class EveTUIRunner {
   async #loadInitialAgentInfo(): Promise<void> {
     const serverUrl = this.#serverUrl;
     if (this.#client === undefined || serverUrl === undefined) {
+      const info =
+        this.#readAgentInfoOverride === undefined
+          ? undefined
+          : await this.#readAgentInfo().catch(() => undefined);
       this.#reportBeforeFirstPaint();
-      const headerInfo = this.#replaceAgentInfo(this.#initialAgentInfo);
+      const headerInfo = this.#replaceAgentInfo(info);
       if (!this.#onboard) await this.#renderSetupIssues(headerInfo);
       return;
     }
@@ -460,10 +464,26 @@ export class EveTUIRunner {
     if (!this.#onboard) await this.#renderSetupIssues(headerInfo);
   }
 
-  #finishStartup(): string | undefined {
-    const startup = this.#startup?.finish();
-    this.#startupPrompt = coalesceQueuedMessages(startup?.queued ?? []);
-    return startup?.draft ?? this.#initialInput;
+  #completeStartup(input: {
+    readonly initialDraft?: string;
+    readonly outcome?: PromptCommandOutcome;
+    readonly queued?: string;
+    readonly showSuccessMessage: boolean;
+  }): { readonly initialDraft?: string; readonly prompt?: string } {
+    const failedOrCancelled = input.outcome?.cancelled === true || input.outcome?.failed === true;
+    this.#startupActive = false;
+    this.#replaceAgentInfo(this.#agentInfo);
+    this.#paintSetupAttention();
+    this.#renderer.setStartupPhase?.(undefined);
+    if ((input.showSuccessMessage || failedOrCancelled) && input.outcome?.message !== undefined) {
+      this.#finishCommand({ kind: "result", message: input.outcome.message });
+    }
+    return failedOrCancelled
+      ? {
+          initialDraft:
+            [input.queued, input.initialDraft].filter(Boolean).join("\n\n") || undefined,
+        }
+      : { initialDraft: input.initialDraft, prompt: input.queued };
   }
 
   #replaceAgentInfo(info: AgentInfoResult | undefined): AgentInfoResult | undefined {
@@ -524,10 +544,7 @@ export class EveTUIRunner {
       this.#mcpConnectionStatus?.refresh();
       const startup = this.#startup?.finish();
       initialDraft = startup?.draft ?? this.#initialInput;
-      if (startup !== undefined && startup.queued.length > 0) {
-        this.#pendingStartupMessages.push(...startup.queued);
-        this.#renderer.setQueuedMessages?.(this.#pendingStartupMessages);
-      }
+      prompt = coalesceQueuedMessages(startup?.queued ?? []);
       if (this.#startup === undefined) {
         this.#renderer.renderAgentHeader?.({
           name: this.#name,
@@ -535,7 +552,7 @@ export class EveTUIRunner {
           localDevelopment: this.#appRoot !== undefined,
         });
       }
-      void this.#awaitServerReady(this.#serverReady);
+      this.#serverReadyTask = this.#awaitServerReady(this.#serverReady);
     } else {
       this.#renderer.setStartupPhase?.("starting");
       await this.#loadInitialAgentInfo();
@@ -581,41 +598,41 @@ export class EveTUIRunner {
       if (this.#startupOnboarding?.reported === true)
         await this.#renderSetupIssues(this.#agentInfo);
 
-      initialDraft = this.#finishStartup();
-      if (startupOutcome?.cancelled || startupOutcome?.failed) {
-        initialDraft =
-          [this.#startupPrompt, initialDraft].filter(Boolean).join("\n\n") || undefined;
-      } else {
-        prompt = this.#startupPrompt;
-      }
-      this.#startupActive = false;
-      this.#replaceAgentInfo(this.#agentInfo);
-      this.#paintSetupAttention();
-      this.#renderer.setStartupPhase?.(undefined);
-      if (!initialAgentOnboarding || startupOutcome?.cancelled || startupOutcome?.failed) {
-        if (startupOutcome?.message !== undefined)
-          this.#finishCommand({ kind: "result", message: startupOutcome.message });
-      }
+      const startup = this.#startup?.finish();
+      const completed = this.#completeStartup({
+        initialDraft: startup?.draft ?? this.#initialInput,
+        outcome: startupOutcome,
+        queued: coalesceQueuedMessages(startup?.queued ?? []),
+        showSuccessMessage: !initialAgentOnboarding,
+      });
+      initialDraft = completed.initialDraft;
+      prompt = completed.prompt;
     }
 
     while (this.#lifecycle?.signal.aborted !== true && this.#renderer.exitRequested?.() !== true) {
       if (this.#pendingInitialOnboarding) {
         this.#pendingInitialOnboarding = false;
+        this.#serverBootState = "ready";
         this.#renderer.setStartupPhase?.("connecting");
+        const deferredPrompt = prompt;
+        prompt = undefined;
         const startupOutcome = await this.#runInitialAgentOnboarding(title);
         if (this.#startupOnboarding?.reported === true)
           await this.#renderSetupIssues(this.#agentInfo);
-        this.#startupActive = false;
-        this.#replaceAgentInfo(this.#agentInfo);
-        this.#paintSetupAttention();
-        this.#renderer.setStartupPhase?.(undefined);
-        const queued = this.#takePendingStartupPrompt();
-        if (startupOutcome?.cancelled || startupOutcome?.failed) {
-          initialDraft = [queued, initialDraft].filter(Boolean).join("\n\n") || undefined;
-          if (startupOutcome.message !== undefined)
-            this.#finishCommand({ kind: "result", message: startupOutcome.message });
-        } else {
-          prompt = queued;
+        const completed = this.#completeStartup({
+          initialDraft,
+          outcome: startupOutcome,
+          queued: this.#takePendingStartupPrompt(),
+          showSuccessMessage: false,
+        });
+        initialDraft = completed.initialDraft;
+        if (!startupOutcome?.cancelled && !startupOutcome?.failed) {
+          if (deferredPrompt !== undefined) {
+            if (completed.prompt !== undefined) this.#submitMessage(completed.prompt);
+            prompt = deferredPrompt;
+          } else {
+            prompt = completed.prompt;
+          }
         }
         continue;
       }
@@ -660,7 +677,7 @@ export class EveTUIRunner {
       const command = parsePromptCommand(text);
       if (command === null) {
         if (this.#serverBootState === "pending") {
-          this.#enqueuePendingStartupMessage(text);
+          if (!this.#enqueuePendingStartupMessage(text)) initialDraft = text;
           continue;
         }
         if (this.#serverBootState === "failed") {
@@ -668,10 +685,23 @@ export class EveTUIRunner {
             "Startup failed",
             this.#formatTransportError(this.#serverBootError),
           );
+          initialDraft = text;
           continue;
         }
         this.#submitMessage(text);
         continue;
+      }
+      if (
+        command.type === "extension" &&
+        this.#serverBootState === "pending" &&
+        this.#serverReadyTask !== undefined
+      ) {
+        await this.#serverReadyTask;
+        if (this.#isStopped()) return;
+        if (this.#pendingInitialOnboarding) {
+          prompt = text;
+          continue;
+        }
       }
       const outcome = await this.#runCommand(command, title);
       if (outcome === "exit") return;
@@ -689,13 +719,14 @@ export class EveTUIRunner {
     );
   }
 
-  #enqueuePendingStartupMessage(message: string): void {
-    this.#pendingStartupMessages.push(message);
-    this.#renderer.setQueuedMessages?.(this.#pendingStartupMessages);
+  #enqueuePendingStartupMessage(message: string): boolean {
+    if (!this.#pendingStartupMessages.enqueue(message)) return false;
+    this.#renderer.setQueuedMessages?.(this.#pendingStartupMessages.view().messages);
+    return true;
   }
 
   #takePendingStartupPrompt(): string | undefined {
-    const queued = coalesceQueuedMessages(this.#pendingStartupMessages.splice(0));
+    const queued = coalesceQueuedMessages(this.#pendingStartupMessages.take());
     this.#renderer.setQueuedMessages?.([]);
     return queued;
   }
@@ -716,20 +747,18 @@ export class EveTUIRunner {
       this.#renderer.setStartupPhase?.(undefined);
       this.#renderer.renderError?.("Startup failed", this.#formatTransportError(error));
       const queued = this.#takePendingStartupPrompt();
-      if (queued !== undefined) this.#renderer.restoreDraft?.(queued, { notice: false });
+      if (queued !== undefined)
+        this.#renderer.restoreDraft?.(queued, { merge: true, notice: false });
       return;
     }
     if (this.#isStopped()) return;
-    this.#serverBootState = "ready";
     const info = await this.#readAgentInfo().catch(() => undefined);
     if (this.#isStopped()) return;
-    const normalizedInfo =
-      this.#appRoot === undefined ? info : normalizeLocalModelEndpoint(info, process.env);
+    const normalizedInfo = this.#replaceAgentInfo(info);
     if (
       this.#needsInitialAgentOnboarding(normalizedInfo) &&
       this.#startupOnboarding?.reported !== true
     ) {
-      this.#agentInfo = normalizedInfo;
       this.#pendingInitialOnboarding = true;
       this.#inputController?.abort();
       return;
@@ -742,6 +771,7 @@ export class EveTUIRunner {
     }
     if (this.#isStopped()) return;
     this.#paintSetupAttention();
+    this.#serverBootState = "ready";
     const queued = this.#takePendingStartupPrompt();
     if (queued !== undefined) this.#submitMessage(queued);
   }
@@ -1248,9 +1278,7 @@ export class EveTUIRunner {
       readonly suppressCancelledTranscript?: true;
     },
   ): Promise<PromptCommandOutcome | undefined> {
-    if (this.#serverBootState === "pending" && this.#serverReady !== undefined) {
-      await this.#serverReady.catch(() => undefined);
-    }
+    if (this.#isStopped()) return undefined;
     if (this.#serverBootState === "failed") {
       const outcome: PromptCommandOutcome = {
         failed: true,

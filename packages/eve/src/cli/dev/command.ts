@@ -482,7 +482,6 @@ export function registerDevelopmentCommand(input: {
               appRoot: handle.appRoot,
               ...(inProcessServer !== undefined && {
                 createSession: () => inProcessServer.createSession(),
-                initialAgentInfo: inProcessServer.initialAgentInfo,
                 readAgentInfo: () => inProcessServer.readAgentInfo(),
                 ...(inProcessServer.ready !== undefined && {
                   ready: inProcessServer.ready,
@@ -500,8 +499,8 @@ export function registerDevelopmentCommand(input: {
         tuiStartup = await tuiStartupPromise?.catch(() => undefined);
         await tuiStartup?.shutdown();
       }
-      await closeServer();
       const interruptedStartup = lifecycle.signal.aborted && !startSettled;
+      await closeServer();
       const stopSignal = interruptedStartup
         ? await Promise.race([lifecycle.stopped, Promise.resolve(undefined)])
         : undefined;
