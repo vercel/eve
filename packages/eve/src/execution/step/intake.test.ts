@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { Step } from "#harness/step/context.js";
-import { settleRuntimeWork } from "#harness/step/intake.js";
+import type { Step } from "#execution/step/context.js";
+import { settleRuntimeWork } from "#execution/step/intake.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 
 describe("settleRuntimeWork", () => {

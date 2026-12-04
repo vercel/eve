@@ -7,7 +7,7 @@ import { buildFinalOutputTool } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import { toModelSchema } from "#tools/schema.js";
 

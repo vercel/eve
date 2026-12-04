@@ -36,7 +36,7 @@ import {
   endingStepKeys,
   turnPosition,
 } from "#harness/session-machine/view.js";
-import { settleTurn } from "#harness/step/after-model.js";
+import { settleTurn } from "#execution/step/after-model.js";
 import {
   blocked,
   createStep,
@@ -45,8 +45,8 @@ import {
   openTurn,
   park,
   type Step,
-} from "#harness/step/context.js";
-import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#harness/step/intake.js";
+} from "#execution/step/context.js";
+import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#execution/step/intake.js";
 import type {
   HarnessSession,
   HarnessStepInput,

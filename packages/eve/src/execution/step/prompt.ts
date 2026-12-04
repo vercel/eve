@@ -28,15 +28,6 @@ export interface Prompt {
   clientContext: ClientContext | undefined;
 }
 
-export async function buildPrompt(step: Step, turn: TurnInput): Promise<Prompt> {
-  const built = await settleHistory(step, turn);
-  step.session = built.session;
-  return {
-    clientContext: getTurnClientContextState(step.session.state, turn.turnId),
-    messages: built.messages,
-  };
-}
-
 async function settleHistory(
   step: Step,
   turn: TurnInput,

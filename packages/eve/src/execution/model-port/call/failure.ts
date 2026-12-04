@@ -9,7 +9,7 @@ import type { CompactionOverLimitError } from "#shared/compaction-over-limit-err
 import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import type { StepResult } from "#harness/types.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";

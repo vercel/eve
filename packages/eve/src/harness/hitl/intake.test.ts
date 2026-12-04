@@ -14,7 +14,7 @@ import { applyHumanDecisions } from "#harness/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";

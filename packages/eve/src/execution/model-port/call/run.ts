@@ -1,6 +1,6 @@
 import { suspendedSteps } from "#harness/session-machine/view.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
-import { handleStepResult } from "#harness/step/after-model.js";
+import { handleStepResult } from "#execution/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
 import { DefinitionFailedError } from "#definitions/kernel.js";
@@ -25,20 +25,20 @@ import {
   failTurn,
   prepareModelCall,
   type Step,
-} from "#harness/step/context.js";
-import type { TurnInput } from "#harness/step/intake.js";
+} from "#execution/step/context.js";
+import type { TurnInput } from "#execution/step/intake.js";
 import {
   commitTurnInput,
   previewPrompt,
   projectPrompt,
   type Prompt,
   withClientContext,
-} from "#harness/step/prompt.js";
+} from "#execution/step/prompt.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
-import { stepReference } from "#harness/step/context.js";
+import { stepReference } from "#execution/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";

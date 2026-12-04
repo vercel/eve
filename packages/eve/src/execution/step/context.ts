@@ -24,7 +24,7 @@ import {
 } from "#harness/session-machine/commit.js";
 import { recordAppliedSession, type StepProjection } from "#harness/session-machine/current.js";
 import { fail, receive } from "#harness/session-machine/transitions.js";
-import { withClientContext, type Prompt } from "#harness/step/prompt.js";
+import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { decidePark, resumesOnPerson } from "#kernel/park.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { runnableProgram } from "#harness/session-machine/programs.js";
@@ -42,11 +42,11 @@ import type {
   HarnessSession,
   StepFn,
   HarnessStepInput,
+  StepInstrumentation,
   StepResult,
   KernelConfig,
   Commit,
 } from "#harness/types.js";
-import type { InstrumentationStepScope } from "#instrumentation/runtime.js";
 import { createErrorId, createLogger } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 
@@ -61,7 +61,7 @@ export interface Step {
   readonly runStep: StepFn;
   readonly publish: Publish;
   readonly emit: HarnessEmitFn | undefined;
-  readonly instrumentation: InstrumentationStepScope<HarnessSession> | undefined;
+  readonly instrumentation: StepInstrumentation | undefined;
   readonly hasDelegatedCaller: boolean;
   readonly finalReplyOnly: boolean;
   readonly endsTurn: boolean;
@@ -113,7 +113,7 @@ export function createStep(input: {
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
   readonly emit: HarnessEmitFn | undefined;
-  readonly instrumentation: InstrumentationStepScope<HarnessSession> | undefined;
+  readonly instrumentation: StepInstrumentation | undefined;
   readonly live: StepProjection;
   readonly publish: Publish;
   readonly runStep: StepFn;
