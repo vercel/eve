@@ -3659,6 +3659,35 @@
       }
     },
     {
+      "name": "channel/chat-sdk-inkbox",
+      "type": "registry:item",
+      "title": "Inkbox",
+      "description": "Receive and reply to email, SMS/MMS, iMessage, Slack, and post-call follow-ups through Inkbox.",
+      "dependencies": [
+        "chat",
+        "@inkbox/chat-sdk-adapter",
+        "@chat-adapter/state-memory"
+      ],
+      "envVars": {
+        "INKBOX_API_KEY": "",
+        "INKBOX_AGENT_HANDLE": "",
+        "INKBOX_SIGNING_SECRET": ""
+      },
+      "files": [
+        {
+          "path": "registry/channels/chat-sdk-inkbox.ts",
+          "type": "registry:file",
+          "target": "agent/channels/inkbox.ts"
+        }
+      ],
+      "meta": {
+        "eve": {
+          "docs": "/integrations/chat-sdk-inkbox#configure",
+          "implementation": "chat-sdk"
+        }
+      }
+    },
+    {
       "name": "instrumentation/braintrust",
       "type": "registry:item",
       "title": "Braintrust",
