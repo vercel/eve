@@ -732,7 +732,7 @@ function chatInitializer<TAdapters extends ChatSdkAdapters>(
 }
 
 function forgetFailedInitialization(bot: Chat<ChatSdkAdapters>): void {
-  (bot as unknown as { initPromise: Promise<void> | null }).initPromise = null;
+  Reflect.set(bot, "initPromise", null);
 }
 
 function initializeBeforeEvents<TAdapters extends ChatSdkAdapters>(
