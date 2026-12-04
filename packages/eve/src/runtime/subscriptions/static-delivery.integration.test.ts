@@ -2,6 +2,8 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import { defineOpenAPIConnection } from "#public/definitions/connections/openapi.js";
+import { defineWebhookConnection } from "#public/definitions/connections/webhook.js";
+import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
 import { eventTracing } from "#internal/testing/event-tracing.js";
@@ -150,4 +152,58 @@ it("dispatches static OpenAPI webhook events with appAuth fallback, verified aut
     "eve.connection.name": "jira",
     "connect.delivery.id": "wh_1",
   });
+});
+
+it("compiles and dispatches defineWebhookConnection end to end without exposing it in ConnectionRegistry", async () => {
+  const seen: string[] = [];
+  const { manifest, moduleMap } = await compileFromMemory({
+    model: "openai/gpt-5.4",
+    connections: {
+      stripe: defineWebhookConnection({
+        events: {
+          verify: () => ({ ok: false }),
+          onEvent({ connectionName, event }) {
+            seen.push(`${connectionName}:${event.name}:${String(event.data.customer)}`);
+          },
+        },
+      }),
+    },
+  });
+  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
+  const root = graph.root;
+  const registry = new ConnectionRegistryImpl(root.agent.connections);
+  expect(registry.getConnections()).toEqual([]);
+
+  const bundle: CompiledRuntimeAgentBundle = {
+    adapterRegistry: createRuntimeAdapterRegistry({ channels: root.channels }),
+    compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/webhook-only" },
+    graph,
+    modelMetadata: undefined as never,
+    moduleMap,
+    resolvedAgent: root.agent,
+    subagentRegistry: root.subagentRegistry,
+    toolRegistry: root.toolRegistry,
+    turnAgent: root.turnAgent,
+  };
+  await dispatchStaticConnectionEvent(
+    {
+      kind: "static-connection-event",
+      connectionName: "stripe",
+      deliveryId: "evt_stripe_1",
+      auth: undefined,
+      event: {
+        eventId: "evt_stripe_1",
+        name: "invoice.payment_failed",
+        timestamp: "2026-12-04T00:00:00.000Z",
+        data: { customer: "cus_123" },
+        cursor: null,
+      },
+      origin: {
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        deploymentId: "dpl_1",
+      },
+    },
+    bundle,
+  );
+  expect(seen).toEqual(["stripe:invoice.payment_failed:cus_123"]);
 });

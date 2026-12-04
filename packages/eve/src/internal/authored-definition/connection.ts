@@ -5,6 +5,7 @@ import type {
 } from "#public/definitions/connections/events.js";
 import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
 import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
+import type { WebhookConnectionDefinition } from "#public/definitions/connections/webhook.js";
 import type {
   ConnectionToolCallDefinition,
   ProvidedArgumentsDefinition,
@@ -44,6 +45,7 @@ const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "spec",
   "toolCall",
 ] as const;
+const KNOWN_WEBHOOK_TOP_LEVEL_KEYS = ["auth", "description", "events"] as const;
 const KNOWN_STATIC_EVENTS_KEYS = ["methods", "onEvent", "verify"] as const;
 const VALID_STATIC_EVENT_METHODS = new Set<ConnectionEventMethod>(["POST", "GET"]);
 const KNOWN_AUTHORIZATION_KEYS = [
@@ -347,6 +349,28 @@ export function normalizeStaticConnectionEvents(
   };
   if (methods !== undefined) normalized.methods = methods;
   return normalized;
+}
+
+export function normalizeWebhookConnectionDefinition(
+  value: unknown,
+  message: string,
+): WebhookConnectionDefinition {
+  const record = expectObjectRecord(value, message);
+  expectOnlyKnownKeys(record, KNOWN_WEBHOOK_TOP_LEVEL_KEYS, message);
+  if (record.description !== undefined && typeof record.description !== "string") {
+    throw new Error(`${message} The "description" field must be a string.`);
+  }
+  const authorization = normalizeAuthorization(record, message);
+  const events = normalizeStaticConnectionEvents(record.events, message);
+  if (events === undefined) {
+    throw new Error(`${message} A webhook connection requires an "events" configuration.`);
+  }
+  const result: {
+    -readonly [K in keyof WebhookConnectionDefinition]: WebhookConnectionDefinition[K];
+  } = { events };
+  if (record.description !== undefined) result.description = record.description;
+  if (authorization !== undefined) result.auth = authorization;
+  return result;
 }
 
 function validateSpec(record: Record<string, unknown>, message: string): void {

@@ -70,6 +70,7 @@ export async function connectionToolOutputSchema(
   { readonly protocol: "mcp" | "openapi"; readonly schema: Record<string, unknown> } | undefined
 > {
   for (const connection of connections) {
+    if (connection.protocol === "webhook") continue;
     const prefix = connectionToolName(connection.connectionName, "");
     if (fullToolName.length <= prefix.length || !fullToolName.startsWith(prefix)) continue;
     const bareName = fullToolName.slice(prefix.length);
@@ -250,6 +251,9 @@ async function runConnectionTool(
     throw error;
   }
 
+  if (connection.protocol === "webhook") {
+    throw new Error(`Webhook connection "${connection.connectionName}" does not expose tools.`);
+  }
   const result = toConnectionToolResult(connection.protocol, tool, raw);
   if (!result.ok) throw new Error(result.error);
   return result.value;

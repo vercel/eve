@@ -47,7 +47,7 @@ export interface VercelEveToolEntry {
   readonly logicalPath: string;
 }
 
-export type VercelEveConnectionType = "mcp" | "openapi";
+export type VercelEveConnectionType = "mcp" | "openapi" | "webhook";
 
 export interface VercelEveConnectionEntry {
   readonly name: string;

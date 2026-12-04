@@ -110,7 +110,12 @@ export function hydrateResolvedConnection(
     };
   }
 
-  const filter = definition.protocol === "openapi" ? record.operations : record.tools;
+  const filter =
+    definition.protocol === "webhook"
+      ? undefined
+      : definition.protocol === "openapi"
+        ? record.operations
+        : record.tools;
   return omitUndefined({
     approval:
       record.approval === undefined
@@ -190,6 +195,12 @@ export function resolveDynamicConnectionValue(
     logicalPath: source.logicalPath,
     name: source.connectionName,
   });
+
+  if (protocol === "webhook") {
+    throw new Error(
+      `${message} defineWebhookConnection() requires a statically authored connection so eve can mount its receiver at build time.`,
+    );
+  }
 
   if (protocol === "openapi") {
     const n = normalizeOpenApiConnectionDefinition(value, message);

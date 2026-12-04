@@ -32,6 +32,7 @@ function collectExternalResources(
   publicRoutePrefix: string | undefined,
 ): void {
   for (const connection of manifest.connections) {
+    if (connection.protocol === "webhook") continue;
     const credentials = connection.vercelConnect?.requirement;
     if (credentials === undefined) continue;
     if (connection.protocol === "openapi" && connection.url.length === 0) {

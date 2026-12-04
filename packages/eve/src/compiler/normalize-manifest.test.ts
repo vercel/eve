@@ -1222,7 +1222,7 @@ describe("compileAgentManifest source graph", () => {
       },
     ]);
     await expect(compileWithModules(sourceRegistry)).rejects.toThrow(
-      'Connection "connections/issues.ts" exports a plain object. Wrap it in defineMcpClientConnection({...}) or defineOpenAPIConnection({...}) from "eve/connections"; plain objects no longer default to MCP.',
+      'Connection "connections/issues.ts" exports a plain object. Wrap it in defineMcpClientConnection({...}), defineOpenAPIConnection({...}), or defineWebhookConnection({...}) from "eve/connections"; plain objects no longer default to MCP.',
     );
   });
 

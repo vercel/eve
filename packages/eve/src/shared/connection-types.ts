@@ -26,7 +26,7 @@ export interface TokenResult {
   readonly providerSubject?: string;
 }
 
-export type ConnectionProtocol = "mcp" | "openapi";
+export type ConnectionProtocol = "mcp" | "openapi" | "webhook";
 
 /**
  * Context passed to a connection's `headers` and `toolCall.providedArguments`

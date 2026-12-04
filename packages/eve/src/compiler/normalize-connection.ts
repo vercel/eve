@@ -8,6 +8,7 @@ import type { ConnectionSourceRef } from "#discover/manifest.js";
 import {
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
+  normalizeWebhookConnectionDefinition,
 } from "#internal/authored-definition/connection.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
@@ -34,7 +35,7 @@ export function compileConnectionValue(
   const protocol = readStampedConnectionProtocol(loaded);
   if (protocol === undefined) {
     throw new Error(
-      `Connection "${source.logicalPath}" exports a plain object. Wrap it in defineMcpClientConnection({...}) or defineOpenAPIConnection({...}) from "eve/connections"; plain objects no longer default to MCP.`,
+      `Connection "${source.logicalPath}" exports a plain object. Wrap it in defineMcpClientConnection({...}), defineOpenAPIConnection({...}), or defineWebhookConnection({...}) from "eve/connections"; plain objects no longer default to MCP.`,
     );
   }
 
@@ -47,7 +48,17 @@ export function compileConnectionValue(
   };
   let compiled: CompiledConnectionDefinition;
   let auth: unknown;
-  if (protocol === "openapi") {
+  if (protocol === "webhook") {
+    const normalized = normalizeWebhookConnectionDefinition(loaded, message);
+    compiled = {
+      ...shared,
+      description: normalized.description ?? "",
+      protocol: "webhook",
+      static_events: { methods: [...(normalized.events.methods ?? ["POST"])] },
+      url: "",
+    };
+    auth = normalized.auth;
+  } else if (protocol === "openapi") {
     const normalized = normalizeOpenApiConnectionDefinition(loaded, message);
     compiled = {
       ...shared,

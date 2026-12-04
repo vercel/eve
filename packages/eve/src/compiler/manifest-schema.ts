@@ -436,7 +436,7 @@ export const compiledConnectionDefinitionSchema = z
     connectionName: z.string(),
     description: z.string(),
     experimental_events: z.literal(true).optional(),
-    protocol: z.enum(["mcp", "openapi"]).default("mcp"),
+    protocol: z.enum(["mcp", "openapi", "webhook"]).default("mcp"),
     static_events: z
       .object({
         methods: z.array(z.enum(["POST", "GET"])).min(1),

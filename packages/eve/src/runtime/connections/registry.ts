@@ -24,8 +24,11 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
     connections: readonly ResolvedConnectionDefinition[],
     sharing?: ConnectionClientSharing,
   ) {
-    this.#staticConnections = connections;
-    this.#connections = connections;
+    const toolConnections = connections.some((connection) => connection.protocol === "webhook")
+      ? connections.filter((connection) => connection.protocol !== "webhook")
+      : connections;
+    this.#staticConnections = toolConnections;
+    this.#connections = toolConnections;
     this.#sharing = sharing;
   }
 
@@ -83,6 +86,9 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
       throw new Error(`Connection "${connectionName}" is not registered.`);
     }
 
+    if (connection.protocol === "webhook") {
+      throw new Error(`Webhook connection "${connectionName}" does not expose an outbound client.`);
+    }
     const client: ConnectionClient =
       connection.protocol === "openapi"
         ? new OpenApiConnectionClient(connection)

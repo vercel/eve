@@ -40,10 +40,12 @@
   "ToolFilterDefinition",
   "VerifyConnectionEventContext",
   "VerifyConnectionEventResult",
+  "WebhookConnectionDefinition",
   "defineDynamic",
   "defineInteractiveAuthorization",
   "defineMcpClientConnection",
   "defineOpenAPIConnection",
+  "defineWebhookConnection",
   "isConnectionAuthorizationFailedError",
   "isConnectionAuthorizationRequiredError"
 ]

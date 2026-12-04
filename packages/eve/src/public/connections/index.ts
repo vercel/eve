@@ -53,6 +53,10 @@ export {
   type OpenAPISpecSource,
 } from "#public/definitions/connections/openapi.js";
 export {
+  defineWebhookConnection,
+  type WebhookConnectionDefinition,
+} from "#public/definitions/connections/webhook.js";
+export {
   type ConnectionAuthorizationChallenge,
   ConnectionAuthorizationFailedError,
   type ConnectionAuthorizationFailedErrorOptions,
