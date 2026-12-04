@@ -323,9 +323,9 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     config.streamingEditIntervalMs ?? DEFAULT_STREAMING_EDIT_INTERVAL_MS;
   const initialize = chatInitializer(bot);
   const builtInEvents = defaultEvents<TAdapters>(inputActionPrefix);
-  if (!streaming) delete builtInEvents["content.delta"];
+  const { "content.delta": _, ...nonStreamingEvents } = builtInEvents;
   const mergedEvents = initializeBeforeEvents(initialize, {
-    ...builtInEvents,
+    ...(streaming ? builtInEvents : nonStreamingEvents),
     ...config.events,
   });
 
