@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPresentedRuntimeActionRequestFromToolCall } from "#harness/action-presentation.js";
+import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   assertUniqueCoordinationCallIds,
   createCoordinationRequestFromToolCall,

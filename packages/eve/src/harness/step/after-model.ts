@@ -8,6 +8,8 @@ import { createFrameworkUserMessage, resolveAssistantStepText } from "#harness/m
 import {
   appendMissingToolResultMessages,
   extractToolResultCallIds,
+  getInvalidToolCallInputError,
+  isInvalidToolCall,
   type EndsTurnTools,
   type HarnessStepResult,
   type ModelResponse,
@@ -17,23 +19,19 @@ import { failTurnForEffect, type Step, stepReference } from "#harness/step/conte
 import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
 } from "#harness/action-result-helpers.js";
 import { askStepApprovals, stopForSignIn } from "#harness/hitl/index.js";
 import { hasQueuedTurnInput, park } from "#harness/step/park.js";
+import { isProgramTool, isWorkflowTool } from "#harness/execute-tool.js";
 import {
-  getInvalidToolCallInputError,
-  isInvalidToolCall,
-} from "#execution/tool-port/tool-call-input-errors.js";
-import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
-import { isProgramTool } from "#harness/execute-tool.js";
-import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
+  DEFAULT_PROGRAM_MAX_SUBAGENTS,
+  newProgram,
+  savePrograms,
+} from "#harness/session-machine/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
-import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { createLogger } from "#internal/logging.js";
 
@@ -137,14 +135,14 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     authorizationInterrupt
   ) {
     const { sequence, stepIndex, turnId } = step.position();
-    const dispatched = collectWorkflowCalls({
+    const dispatched = step.toolPort.collectWorkflowCalls({
       clearances: result.policyApprovals ?? {},
       session: step.session,
       toolCalls: workflowToolCalls,
       tools: input.catalog,
       turnId,
     });
-    const promoted = collectPromotedTasks({
+    const promoted = step.toolPort.collectPromotedTasks({
       promotedTasks,
       session: dispatched.session,
       turnId,
@@ -172,7 +170,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
           toolCall.toolName,
           toolCall.input,
           { sequence, stepIndex, turnId },
-          definition?.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
+          definition?.workflowProgram?.maxSubagents ?? DEFAULT_PROGRAM_MAX_SUBAGENTS,
         );
       });
       await step.apply(savePrograms(step.view(), programs));
@@ -184,10 +182,14 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
   const finalOutput =
     step.session.outputSchema === undefined ? undefined : extractFinalOutput(result);
   const calledFinalOutput = finalOutput !== undefined;
-  const workingTasks = workingTaskIds(step.session);
+  const workingTasks = step.taskPort.workingTaskIds(step.session);
   const finalOutputRejected = calledFinalOutput && workingTasks.length > 0;
   const responseTail: readonly ModelMessage[] = finalOutputRejected
-    ? rejectFinalOutput(responseMessages, result, workingTasks)
+    ? rejectFinalOutput(
+        responseMessages,
+        result,
+        step.taskPort.renderFinalOutputWhileWorkingError(workingTasks),
+      )
     : responseMessages;
   const historyTail: readonly ModelMessage[] =
     calledFinalOutput && !finalOutputRejected
@@ -334,12 +336,12 @@ async function callEndsTurn(
 function rejectFinalOutput(
   responseMessages: readonly ModelMessage[],
   result: HarnessStepResult,
-  workingTasks: readonly string[],
+  errorText: string,
 ): ModelMessage[] {
   const call = (result.toolCalls ?? []).find((toolCall) => toolCall.toolName === REPLY_TOOL_NAME);
   if (call === undefined) return [...responseMessages];
   const rejection: ToolResultPart = {
-    output: { type: "error-text", value: renderFinalOutputWhileWorkingError(workingTasks) },
+    output: { type: "error-text", value: errorText },
     toolCallId: call.toolCallId,
     toolName: REPLY_TOOL_NAME,
     type: "tool-result",

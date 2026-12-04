@@ -3,15 +3,16 @@ import type {
   ModelMessage,
   SystemModelMessage,
   TelemetryOptions,
+  ToolResultPart,
   ToolSet,
   UserContent,
 } from "ai";
 
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { CallOutcome } from "#harness/call-outcomes.js";
+import type { Clearance } from "#harness/clearance.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import type { PendingResponder } from "#harness/hitl/index.js";
 import type { CallsBack } from "#harness/hitl/sign-ins.js";
@@ -25,11 +26,17 @@ import type { RunnableTool } from "#harness/tools.js";
 import type {
   CompactionState,
   HandleEventFn,
+  HarnessSession,
   HarnessToolLookup,
+  KernelStepCatalog,
+  SessionStateMap,
   StepResult,
 } from "#harness/types.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import type { RuntimeActionResult, RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { Answer } from "#shared/input.js";
+import type { JsonObject } from "#shared/json.js";
+import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 export interface HydrateAttachmentsOptions {
   readonly filesOutsideToolResults?: boolean;
@@ -151,6 +158,19 @@ export interface ExecuteToolCallInput {
   readonly responder?: SessionAuthContext;
 }
 
+export interface CoordinationToolCall {
+  readonly input: unknown;
+  readonly toolCallId: string;
+  readonly toolName: string;
+}
+
+export interface ProgramWorkflowCall {
+  readonly callId: string;
+  readonly clearance: Clearance;
+  readonly input: JsonObject;
+  readonly toolName: string;
+}
+
 export interface ToolPort {
   executeToolCall(
     call: { readonly callId: string; readonly input: unknown; readonly toolName: string },
@@ -159,6 +179,39 @@ export interface ToolPort {
   ): Promise<CallOutcome>;
   runProgramStep(step: Step, program: ProgramRun): Promise<StepResult>;
   stopProgram(step: Step, program: ProgramRun): Promise<void>;
+  collectPromotedTasks(input: {
+    readonly promotedTasks: readonly PromotedTaskCall[];
+    readonly session: HarnessSession;
+    readonly turnId: string;
+  }): {
+    readonly session: HarnessSession;
+    readonly workflowRequests: readonly RuntimeWorkflowTaskRequest[];
+  };
+  collectWorkflowCalls(input: {
+    readonly clearances: Readonly<Record<string, Clearance>>;
+    readonly session: HarnessSession;
+    readonly toolCalls: readonly CoordinationToolCall[];
+    readonly tools: HarnessToolLookup;
+    readonly turnId: string;
+  }): {
+    readonly session: HarnessSession;
+    readonly workflowRequests: readonly RuntimeWorkflowTaskRequest[];
+  };
+  collectProgramWorkflowCalls(
+    calls: readonly ProgramWorkflowCall[],
+    tools: HarnessToolLookup,
+  ): readonly RuntimeWorkflowTaskRequest[];
+  withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup;
+  forgetFinishedRuns(
+    session: HarnessSession,
+    results: readonly RuntimeActionResult[],
+    turnId: string,
+  ): { readonly requestIds: readonly string[]; readonly session: HarnessSession };
+  runtimeResultCalls(
+    results: readonly RuntimeActionResult[],
+    tools: HarnessToolLookup | undefined,
+    programCalls?: ReadonlySet<string>,
+  ): Promise<{ readonly part: ToolResultPart; readonly result: RuntimeActionResult }[]>;
 }
 
 export const NOOP_TOOL_PORT: ToolPort = {
@@ -171,6 +224,24 @@ export const NOOP_TOOL_PORT: ToolPort = {
   async stopProgram() {
     throw new Error("ToolPort is not configured.");
   },
+  collectPromotedTasks({ session }) {
+    return { session, workflowRequests: [] };
+  },
+  collectWorkflowCalls({ session }) {
+    return { session, workflowRequests: [] };
+  },
+  collectProgramWorkflowCalls() {
+    return [];
+  },
+  withOwnOutputs(tools) {
+    return tools;
+  },
+  forgetFinishedRuns(session) {
+    return { requestIds: [], session };
+  },
+  async runtimeResultCalls() {
+    return [];
+  },
 };
 
 export interface PolicyPort {
@@ -181,7 +252,7 @@ export interface PolicyPort {
       readonly conversation: readonly HarnessModelMessage[];
     },
   ): Promise<void>;
-  stepCatalog(step: Step): Promise<StepCatalog>;
+  stepCatalog(step: Step): Promise<KernelStepCatalog>;
   takeTurnFailure(step: Step): string | undefined;
   isDefinitionFailure(error: unknown): boolean;
   isModelSelectionError(error: unknown): boolean;
@@ -240,5 +311,34 @@ export const NOOP_HITL_PORT: HitlPort = {
   async notifyEndedSignIns() {},
   isModelSignInName() {
     return false;
+  },
+};
+
+export interface TaskPort {
+  clearUnreadResults<T extends { readonly state?: SessionStateMap }>(session: T): T;
+  workingTaskIds(session: Pick<HarnessSession, "state">): readonly string[];
+  appendTaskContext(input: {
+    readonly messages: readonly HarnessModelMessage[];
+    readonly session: HarnessSession;
+    readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
+  }): Promise<{
+    readonly messages: readonly HarnessModelMessage[];
+    readonly session: HarnessSession;
+  }>;
+  renderFinalOutputWhileWorkingError(taskIds: readonly string[]): string;
+}
+
+export const NOOP_TASK_PORT: TaskPort = {
+  clearUnreadResults(session) {
+    return session;
+  },
+  workingTaskIds() {
+    return [];
+  },
+  async appendTaskContext({ messages, session }) {
+    return { messages: [...messages], session };
+  },
+  renderFinalOutputWhileWorkingError(taskIds) {
+    return `Final output cannot be returned while background tasks are still working: ${taskIds.join(", ")}.`;
   },
 };

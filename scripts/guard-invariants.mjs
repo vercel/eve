@@ -1240,7 +1240,7 @@ function checkRule63(posix, lines, violations) {
 // ---------- Rule 70: the kernel does not re-import evicted subsystems ----------
 
 const KERNEL_FORBIDDEN_SPECIFIER_RE =
-  /^(?:#definitions\/|#execution\/attachments\/|#execution\/compaction\/|#execution\/hitl\/|#execution\/model-port\/|#execution\/policy\/|#execution\/tool-port\/call-executor\.js$|#execution\/tool-port\/index\.js$|#execution\/code-mode\/program-step\.js$|#models\/|#compiled\/|#public\/|#internal\/attachments\/|#internal\/application\/package\.js$|#channel\/adapter|#channel\/resolve-text\.js$|#channel\/session\.js$|#runtime\/agent\/resolve-model\.js$|#runtime\/connections\/|#runtime\/subagents\/)/;
+  /^(?:#definitions\/|#execution\/|#models\/|#compiled\/|#public\/|#internal\/attachments\/|#internal\/application\/package\.js$|#channel\/adapter|#channel\/resolve-text\.js$|#channel\/session\.js$|#runtime\/agent\/resolve-model\.js$|#runtime\/connections\/|#runtime\/subagents\/)/;
 
 /** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
 function checkRule70(posix, lines, violations) {

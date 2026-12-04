@@ -7,7 +7,6 @@ import {
 } from "ai";
 
 import type { RememberRequest } from "#approval/evaluation.js";
-import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
 import { projectToolLabel } from "#harness/action-presentation.js";
 import { TOOL_EXECUTION_DENIED_MESSAGE } from "#harness/approval-outcome.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
@@ -20,6 +19,10 @@ import { displayTitle } from "#protocol/session-projection/display-name.js";
 import type { JsonObject } from "#shared/json.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";
+
+export type SkillLoadResultPart = ToolResultPart & {
+  readonly skillLoad?: { readonly identity: string; readonly revision: string };
+};
 
 export interface CallResult {
   readonly part: SkillLoadResultPart;

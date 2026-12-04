@@ -34,12 +34,14 @@ import {
   NOOP_HITL_PORT,
   NOOP_MODEL_PORT,
   NOOP_POLICY_PORT,
+  NOOP_TASK_PORT,
   NOOP_TOOL_PORT,
   type AttachmentPort,
   type CompactionPort,
   type HitlPort,
   type ModelPort,
   type PolicyPort,
+  type TaskPort,
   type ToolPort,
 } from "#harness/ports.js";
 import type {
@@ -66,6 +68,7 @@ export interface Step {
   readonly hitl: HitlPort;
   readonly modelPort: ModelPort;
   readonly policy: PolicyPort;
+  readonly taskPort: TaskPort;
   readonly toolPort: ToolPort;
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
@@ -110,6 +113,7 @@ export function createStep(input: {
     hitl: input.config.hitl ?? NOOP_HITL_PORT,
     modelPort: input.config.modelPort ?? NOOP_MODEL_PORT,
     policy: input.config.policy ?? NOOP_POLICY_PORT,
+    taskPort: input.config.taskPort ?? NOOP_TASK_PORT,
     toolPort: input.config.toolPort ?? NOOP_TOOL_PORT,
     config: input.config,
     ctx: ctx as AlsContext,

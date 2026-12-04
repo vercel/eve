@@ -1,6 +1,4 @@
 import { changeHistory } from "#harness/session-machine/history.js";
-import { appendTaskContext } from "#execution/tasks/model-step.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
@@ -59,9 +57,8 @@ async function settleHistory(
     session = setTurnClientContextState(session, storedClientContext);
   }
   if (!hasUnansweredToolCall(messages)) {
-    const taskContext = await appendTaskContext({
+    const taskContext = await step.taskPort.appendTaskContext({
       messages,
-      outputContext: toolModelOutputContext,
       session,
       tools: () => step.policy.stepCatalog(step),
     });

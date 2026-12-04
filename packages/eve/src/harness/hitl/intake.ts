@@ -4,16 +4,15 @@ import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import { transition } from "#harness/session-machine/commit.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
-import {
-  collectProgramWorkflowCalls,
-  isProgramTool,
-  withOwnOutputs,
-} from "#execution/code-mode/program-calls.js";
+import { isProgramTool } from "#harness/execute-tool.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { newProgram, savePrograms, type ProgramRun } from "#harness/session-machine/programs.js";
+import {
+  DEFAULT_PROGRAM_MAX_SUBAGENTS,
+  newProgram,
+  savePrograms,
+  type ProgramRun,
+} from "#harness/session-machine/programs.js";
 import { completeSignIn, runnableCalls, settle } from "#harness/session-machine/transitions.js";
 import {
   type ApprovalAsk,
@@ -26,8 +25,12 @@ import { signInInteractionId } from "#harness/interaction-facts.js";
 import type { Step } from "#harness/step/context.js";
 import { park } from "#harness/step/park.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
+import type {
+  HarnessToolLookup,
+  HarnessStepInput,
+  KernelStepCatalog,
+  StepResult,
+} from "#harness/types.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { Transition } from "#harness/session-machine/commit.js";
 import type { ModelMessage } from "ai";
@@ -281,7 +284,9 @@ async function runApproved(
   for (const [parked, approvals] of byStep) {
     const asked = asks.length;
     const tools =
-      parked.program === undefined ? await toolsOf(step) : withOwnOutputs(await toolsOf(step));
+      parked.program === undefined
+        ? await toolsOf(step)
+        : step.toolPort.withOwnOutputs(await toolsOf(step));
     const workflows = new Map<string, { approval: ApprovedCall; clearance: Clearance }>();
     for (const approval of approvals) {
       const tool = tools.get(approval.call.toolName);
@@ -326,7 +331,7 @@ async function runApproved(
               approval.call.toolName,
               approval.call.input,
               parked.event,
-              tool.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
+              tool.workflowProgram?.maxSubagents ?? DEFAULT_PROGRAM_MAX_SUBAGENTS,
             ),
           );
           continue;
@@ -346,7 +351,7 @@ async function runApproved(
     if (workflows.size === 0) continue;
     if (parked.program !== undefined) {
       tasks.push(
-        ...collectProgramWorkflowCalls(
+        ...step.toolPort.collectProgramWorkflowCalls(
           [...workflows.values()].map(({ approval: { call }, clearance }) => ({
             callId: call.callId,
             clearance,
@@ -358,7 +363,7 @@ async function runApproved(
       );
       continue;
     }
-    const dispatched = collectWorkflowCalls({
+    const dispatched = step.toolPort.collectWorkflowCalls({
       clearances: Object.fromEntries(
         [...workflows.entries()].map(([callId, { clearance }]) => [callId, clearance]),
       ),
@@ -448,7 +453,7 @@ async function runApproved(
       const promotedRequests: RuntimeWorkflowTaskRequest[] = [];
       for (const run of fulfilled) {
         if (run.promotedTasks.length === 0) continue;
-        const promoted = collectPromotedTasks({
+        const promoted = step.toolPort.collectPromotedTasks({
           promotedTasks: run.promotedTasks,
           session: step.session,
           turnId: run.turnId,
@@ -509,9 +514,9 @@ function reportingOnce(view: SessionView, call: ApprovedCall, claimed: Set<strin
   return { ...call, signIns };
 }
 
-const stepTools = new WeakMap<Step, Promise<StepCatalog>>();
+const stepTools = new WeakMap<Step, Promise<KernelStepCatalog>>();
 
-function toolsOf(step: Step): Promise<StepCatalog> {
+function toolsOf(step: Step): Promise<KernelStepCatalog> {
   let tools = stepTools.get(step);
   if (tools === undefined) {
     tools = step.policy.stepCatalog(step);

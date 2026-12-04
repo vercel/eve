@@ -8,7 +8,7 @@ import {
   isAuthorizationSignal,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { withToolOutputSerializationError } from "#execution/tool-port/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;

@@ -1,7 +1,6 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
-import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import {
@@ -37,7 +36,6 @@ import { createStep, failTurnForEffect, openTurn, type Step } from "#harness/ste
 import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#harness/step/intake.js";
 import { readClientContext } from "#internal/client-context.js";
 import { settleTurn } from "#harness/step/after-model.js";
-import { workingTaskIds } from "#execution/tasks/model-step.js";
 import type {
   HarnessSession,
   StepFn,
@@ -153,7 +151,7 @@ export function createKernel(config: KernelConfig): StepFn {
     }
     const endsTurn = runtime.endsTurn || committedEndingStep(step.view(), ending);
     if (endsTurn && turn.messages.length === 0 && !hasQueuedTurnInput(step.view())) {
-      const workingTasks = workingTaskIds(step.session);
+      const workingTasks = step.taskPort.workingTaskIds(step.session);
       if (workingTasks.length > 0) {
         return {
           held: { kind: "tasks", taskIds: workingTasks },
@@ -239,8 +237,7 @@ async function turnInput(
 async function clearContext(step: Step): Promise<StepResult> {
   const delivery = controlDeliveryFor(step.view(), step.config.controlDelivery);
   await step.apply(controlled(delivery, "clear", (cause) => clear(step.view(), { cause })));
-  const unread = takeTaskResults(readTaskTable(step.session.state)).table;
-  return { next: null, session: writeTaskTable(step.session, unread) };
+  return { next: null, session: step.taskPort.clearUnreadResults(step.session) };
 }
 
 function deliveriesOf(

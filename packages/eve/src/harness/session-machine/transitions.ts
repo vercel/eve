@@ -30,7 +30,7 @@ import type {
   TraceContext,
   SessionPredecessor,
 } from "#protocol/session-events/families/session.js";
-import type { TaskCancelReason } from "#execution/tasks/table.js";
+type TaskCancelReason = "task-cancel" | "turn-cancelled" | "turn-ended";
 import {
   interactionSettled,
   responseSettled,

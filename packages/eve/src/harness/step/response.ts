@@ -1,28 +1,77 @@
-import {
-  getInvalidToolCallInputError,
-  isInvalidToolCall,
-} from "#execution/tool-port/tool-call-input-errors.js";
 import type {
   ModelMessage,
   StepResult as AiStepResult,
   ToolSet,
   TypedToolCall,
+  TypedToolError,
   TypedToolResult,
 } from "ai";
 
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import { isWorkflowTool } from "#execution/tasks/model-step.js";
 import { historyCallNames } from "#harness/execute-call.js";
-import { isProgramTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import {
+  isProgramTool,
+  isWorkflowTool,
+  type HarnessToolDefinition,
+} from "#harness/execute-tool.js";
 import type { InlineCallResults, ToolSignIn } from "#harness/call-outcomes.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { ApprovalAsk } from "#harness/session-machine/view.js";
 import { isRunnableTool } from "#harness/tools.js";
-import type { HarnessToolLookup } from "#harness/types.js";
+import type { HarnessToolLookup, KernelStepCatalog } from "#harness/types.js";
 import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { parseJsonObject } from "#shared/json.js";
 import type { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";
+
+export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {
+  return toolCall.invalid === true;
+}
+
+export function createInvalidToolCallInputError(input: {
+  readonly error: unknown;
+  readonly toolCall: TypedToolCall<ToolSet>;
+}): TypedToolError<ToolSet> {
+  const { toolCall } = input;
+  const toolError: {
+    dynamic?: true;
+    error: unknown;
+    input: unknown;
+    providerExecuted?: true;
+    providerMetadata?: TypedToolCall<ToolSet>["providerMetadata"];
+    toolCallId: string;
+    toolMetadata?: TypedToolCall<ToolSet>["toolMetadata"];
+    toolName: string;
+    type: "tool-error";
+  } = {
+    type: "tool-error",
+    toolCallId: toolCall.toolCallId,
+    toolName: toolCall.toolName,
+    input: toolCall.input,
+    error: input.error,
+  };
+  if (toolCall.dynamic === true) toolError.dynamic = true;
+  if (toolCall.providerExecuted === true) toolError.providerExecuted = true;
+  if (toolCall.providerMetadata !== undefined) {
+    toolError.providerMetadata = toolCall.providerMetadata;
+  }
+  if (toolCall.toolMetadata !== undefined) toolError.toolMetadata = toolCall.toolMetadata;
+  return toolError as TypedToolError<ToolSet>;
+}
+
+export function getInvalidToolCallInputError(input: {
+  readonly toolCall: TypedToolCall<ToolSet>;
+}): TypedToolError<ToolSet> | undefined {
+  const { toolCall } = input;
+  if (isInvalidToolCall(toolCall)) return undefined;
+  try {
+    if (toolCall.input !== undefined && toolCall.input !== null) parseJsonObject(toolCall.input);
+    return undefined;
+  } catch (error) {
+    if (error instanceof TypeError) return createInvalidToolCallInputError({ error, toolCall });
+    throw error;
+  }
+}
 
 export type HarnessStepResult = Pick<
   AiStepResult<ToolSet>,
@@ -46,7 +95,7 @@ export type HarnessStepResult = Pick<
 export type EndsTurnTools = ReadonlyMap<string, NonNullable<HarnessToolDefinition["endsTurn"]>>;
 
 export interface ModelResponse {
-  readonly catalog: StepCatalog;
+  readonly catalog: KernelStepCatalog;
   readonly durableModelPromptMessageCount?: number;
   readonly endsTurnTools: EndsTurnTools;
   readonly profile: Parameters<typeof normalizeProviderToolHistory>[0]["profile"];
@@ -55,7 +104,7 @@ export interface ModelResponse {
   readonly result: HarnessStepResult;
 }
 
-export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnTools {
+export function endsTurnTools(catalog: KernelStepCatalog, applies: boolean): EndsTurnTools {
   if (!applies) return new Map();
   return new Map(
     [...catalog.entries].flatMap(([name, definition]) =>
@@ -66,7 +115,7 @@ export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnT
   );
 }
 
-export function frameworkToolNames(catalog: StepCatalog): ReadonlySet<string> {
+export function frameworkToolNames(catalog: KernelStepCatalog): ReadonlySet<string> {
   return new Set(
     [
       ...catalog.advertised.values(),

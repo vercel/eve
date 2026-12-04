@@ -2,7 +2,6 @@ import type { JSONValue } from "ai";
 
 import { z } from "#compiled/zod/index.js";
 import { createLogger } from "#internal/logging.js";
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SandboxKey } from "#context/keys.js";
@@ -14,7 +13,12 @@ import {
   type WarnOnceContext,
 } from "#tools/model-output.js";
 import { formatValidationError } from "#runtime/validation.js";
-import { withToolOutputSerializationError } from "#execution/tool-port/tool-output-serialization.js";
+import {
+  normalizeToolJsonOutput,
+  withToolOutputSerializationError,
+} from "#shared/tool-output-serialization.js";
+
+export { normalizeToolJsonOutput };
 
 export type ToolModelOutputValue =
   | { readonly type: "json"; readonly value: JSONValue }
@@ -86,20 +90,6 @@ const toolModelOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("json"), value: z.unknown() }),
   z.object({ type: z.literal("content"), value: z.array(toolModelOutputPartSchema).min(1) }),
 ]);
-
-export function normalizeToolJsonOutput(input: {
-  readonly boundary: "execute" | "toModelOutput";
-  readonly output: unknown;
-  readonly toolCallId?: string;
-  readonly toolName: string;
-}): JsonValue {
-  const candidate = input.output === undefined ? null : input.output;
-
-  return withToolOutputSerializationError(input, () => {
-    parseJsonValue(candidate);
-    return candidate as JsonValue;
-  });
-}
 
 export function normalizeToolModelOutput(input: {
   readonly output: unknown;

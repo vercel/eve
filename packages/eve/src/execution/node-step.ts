@@ -12,6 +12,7 @@ import { createExecutionCompactionPort } from "#execution/compaction/index.js";
 import { createExecutionHitlPort } from "#execution/hitl/index.js";
 import { createExecutionModelPort } from "#execution/model-port/index.js";
 import { createExecutionPolicyPort } from "#execution/policy/index.js";
+import { createExecutionTaskPort } from "#execution/tasks/port.js";
 import { createExecutionToolPort } from "#execution/tool-port/index.js";
 import { createKernel } from "#harness/kernel.js";
 import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
@@ -78,6 +79,7 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
     hitl: createExecutionHitlPort(),
     modelPort: createExecutionModelPort(),
     policy: createExecutionPolicyPort(),
+    taskPort: createExecutionTaskPort(),
     toolPort: createExecutionToolPort(),
     steeringSignal: input.steeringSignal,
     abortSignal: input.abortSignal,

@@ -5,6 +5,7 @@ export {
   NOOP_HITL_PORT,
   NOOP_MODEL_PORT,
   NOOP_POLICY_PORT,
+  NOOP_TASK_PORT,
   NOOP_TOOL_PORT,
   type AttachmentPort,
   type CompactionBeforeCallInput,
@@ -17,6 +18,7 @@ export {
   type PolicyPort,
   type RepairToolHistoryInput,
   type ResponderDecision,
+  type TaskPort,
   type ToolPort,
   type WeighResponderInput,
 } from "#harness/ports.js";

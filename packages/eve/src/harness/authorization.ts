@@ -1,17 +1,28 @@
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey, type SessionAuthContext } from "#context/keys.js";
-import { createBrowserCallbackUrl } from "#execution/workflow-callback-url.js";
 import type { ConnectionAuthorizationChallenge } from "#connections/errors.js";
 import type { AuthorizationCallback, ConnectionPrincipal } from "#shared/connection-types.js";
+import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import type { JsonValue } from "#shared/json.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { createUlid } from "#shared/ulid.js";
+
+function sessionCommandHookToken(sessionId: string): string {
+  return `eve:session:${sessionId}:inbox`;
+}
+
+function sessionInboxHookToken(token: string): string {
+  return `eve:inbox:v1:${token}`;
+}
+
+function createBrowserCallbackUrl(baseUrl: string, callbackPath: string): string {
+  const callback = new URL(callbackPath, "http://eve.local");
+  const url = new URL(baseUrl);
+  url.pathname = joinEveRoutePath(url.pathname, callback.pathname);
+  url.search = callback.search;
+  return url.toString();
+}
 
 const AUTHORIZATION_PENDING_BRAND = "__eveAuthorizationPending" as const;
 

@@ -56,6 +56,8 @@ export function newProgram(
   };
 }
 
+export const DEFAULT_PROGRAM_MAX_SUBAGENTS = 100;
+
 export function programsOf(turn: Pick<TurnState, "programs">): readonly ProgramRun[] {
   return turn.programs ?? [];
 }

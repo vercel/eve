@@ -2,7 +2,7 @@ import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { ToolSignIn } from "#harness/call-outcomes.js";
 import { resolveActiveAuthorizationChallenges } from "#harness/hitl/sign-ins.js";
 import type { ApprovedCall } from "#harness/session-machine/view.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import { parseJsonObject } from "#shared/json.js";
 
 export interface StoppedCall {
   readonly call: ApprovedCall["call"];
@@ -24,7 +24,7 @@ export function resolveInlineAuthorizationInterrupt(input: {
       return {
         call: {
           callId,
-          input: resolveToolCallInputObject(args, { callId, toolName }),
+          input: args === undefined || args === null ? {} : parseJsonObject(args),
           toolName,
           ...(version !== undefined && { version }),
         },

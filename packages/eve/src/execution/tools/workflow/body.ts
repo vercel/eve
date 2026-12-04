@@ -25,7 +25,7 @@ import type { WorkflowToolRunInbox } from "#execution/tools/workflow/owner.js";
 import type { RunHost } from "#execution/run-host.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { readRegisteredWorkflow } from "#execution/workflow-registry.js";
-import { withToolOutputSerializationError } from "#execution/tool-port/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 import type { WorkflowToolRunEntry } from "#shared/action-types.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import type { ToolContext } from "#tools/definition.js";

@@ -1,4 +1,3 @@
-import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#harness/step/response.js";
 import { callsEndTurn } from "#harness/step/after-model.js";
 import {
@@ -48,7 +47,7 @@ export async function settleRuntimeWork(
     results: input?.runtimeActionResults ?? [],
   });
   if (ready === undefined) return undefined;
-  const finished = forgetFinishedRuns(step.session, ready, runtime.event.turnId);
+  const finished = step.toolPort.forgetFinishedRuns(step.session, ready, runtime.event.turnId);
   step.session = finished.session;
   await step.apply(finishRun(step.view(), { requestIds: finished.requestIds }));
   const catalog = await step.policy.stepCatalog(step);
@@ -61,7 +60,7 @@ export async function settleRuntimeWork(
       view.projection.view.calls[result.callId]?.taskId !== undefined ? [result.callId] : [],
     ),
   ]);
-  const results = await runtimeResultCalls(ready, catalog, rawResultCalls);
+  const results = await step.toolPort.runtimeResultCalls(ready, catalog, rawResultCalls);
   const staged = await step.attachments.stageToolMedia([
     { role: "tool", content: results.map(({ part }) => part) },
   ]);

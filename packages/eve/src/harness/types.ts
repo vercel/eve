@@ -24,6 +24,7 @@ import type {
   HitlPort,
   ModelPort,
   PolicyPort,
+  TaskPort,
   ToolPort,
 } from "#harness/ports.js";
 
@@ -121,6 +122,12 @@ export type HarnessToolMap = ReadonlyMap<string, HarnessToolDefinition>;
 
 export type HarnessToolLookup = Pick<HarnessToolMap, "get">;
 
+export interface KernelStepCatalog extends HarnessToolLookup {
+  readonly advertised: HarnessToolMap;
+  readonly entries: HarnessToolMap;
+  readonly resolve: CallResolver;
+}
+
 export interface ToolCallLike {
   readonly input: unknown;
   readonly toolName: string;
@@ -165,6 +172,7 @@ export interface KernelConfig {
   readonly modelPort?: ModelPort;
   readonly policy?: PolicyPort;
   readonly stepContext?: KernelStepContext;
+  readonly taskPort?: TaskPort;
   readonly toolPort?: ToolPort;
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;

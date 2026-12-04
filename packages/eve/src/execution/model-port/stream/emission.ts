@@ -36,8 +36,8 @@ import type {
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   type RuntimeActionRequestProjection,
-} from "#harness/action-presentation.js";
-import { projectToolLabel } from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
+import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { createProviderStreamActionBatch } from "#execution/model-port/stream/stream-actions.js";
 import { createOrderedStreamEmitter } from "#execution/model-port/stream/ordered-stream-emitter.js";
 import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";

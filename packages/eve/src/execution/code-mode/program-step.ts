@@ -27,7 +27,7 @@ import { stepCatalog } from "#definitions/step.js";
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   projectToolLabel,
-} from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
   approvalRequest,

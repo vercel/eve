@@ -39,3 +39,11 @@ export interface HarnessToolDefinition {
 export function isProgramTool(definition: HarnessToolDefinition | undefined): boolean {
   return definition?.workflowProgram?.tools === true;
 }
+
+export function isWorkflowTool(definition: HarnessToolDefinition | undefined): boolean {
+  return (
+    definition?.workflowId !== undefined ||
+    definition?.frameworkAction === "task-wait" ||
+    definition?.frameworkAction === "task-cancel"
+  );
+}
