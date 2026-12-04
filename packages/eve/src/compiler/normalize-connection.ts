@@ -55,16 +55,24 @@ export function compileConnectionValue(
       protocol: "openapi",
       url: normalized.baseUrl ?? "",
     };
+    if (normalized.experimental?.webhooks !== undefined) {
+      compiled.experimental_webhooks = compileConnectionWebhooks(normalized.experimental.webhooks);
+    }
     auth = normalized.auth;
   } else {
     const normalized = normalizeMcpClientConnectionDefinition(loaded, message);
     compiled = {
       ...shared,
       description: normalized.description,
-      ...(normalized.experimental?.events !== undefined && { experimental_events: true as const }),
       protocol: "mcp",
       url: normalized.url,
     };
+    if (normalized.experimental?.events !== undefined) {
+      compiled.experimental_events = true;
+    }
+    if (normalized.experimental?.webhooks !== undefined) {
+      compiled.experimental_webhooks = compileConnectionWebhooks(normalized.experimental.webhooks);
+    }
     auth = normalized.auth;
   }
 
@@ -75,6 +83,17 @@ export function compileConnectionValue(
   );
   if (vercelConnect !== undefined) compiled.vercelConnect = vercelConnect;
   return { definition: compiled, kind: "connection" };
+}
+
+function compileConnectionWebhooks(webhooks: {
+  readonly methods?: readonly ("POST" | "GET")[];
+  readonly subscriptions?: unknown;
+}): NonNullable<CompiledConnectionDefinition["experimental_webhooks"]> {
+  const compiled: { hasSubscriptions?: true; methods: ("POST" | "GET")[] } = {
+    methods: [...(webhooks.methods ?? ["POST"])],
+  };
+  if (webhooks.subscriptions !== undefined) compiled.hasSubscriptions = true;
+  return compiled;
 }
 
 export async function compileConnectionDefinition(
