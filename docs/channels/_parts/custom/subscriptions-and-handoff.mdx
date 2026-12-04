@@ -36,12 +36,12 @@ export default defineChannel({
       // Verify the provider's signature over the raw body before you parse or emit.
       const build = await verifyAndParseBuild(req);
       if (!build) return new Response("unauthorized", { status: 401 });
-      if (!ownsProject(build.source, build.project))
-        return new Response("forbidden", { status: 403 });
+      const project = String(build.project).toLowerCase();
+      if (!ownsProject(build.source, project)) return new Response("forbidden", { status: 403 });
       if (build.status === "finished") {
         await experimental.subscriptions.emit(
           "build.finished",
-          { project: String(build.project).toLowerCase() },
+          { project },
           { id: build.id, data: { status: build.status } },
         );
       }
