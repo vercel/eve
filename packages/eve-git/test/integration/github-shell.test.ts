@@ -1629,20 +1629,33 @@ test("runs isolated commands privileged, dropping to the dedicated user", async 
     },
   );
   const run = runs[0]!;
+  const env = run.env!;
+  const home = env.GH_CONFIG_DIR!;
   assert.equal(run.privileged, true);
   assert.match(
     run.command,
-    /^setpriv --reuid='eve-github' --regid='eve-github' --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- bash --noprofile --norc -c /u,
+    /setpriv --reuid="\$uid" --regid="\$gid" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- env HOME=/u,
   );
-  assert.match(
-    run.command,
-    /chown -hR --from='eve-github' "\$\(stat -c %u:%g '\/workspace'\)" '\/workspace'/u,
+  for (const variable of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]) {
+    assert.ok(run.command.includes(`${variable}='${home}'`), variable);
+    assert.equal(env[variable], undefined, variable);
+  }
+  assert.match(run.command, /^ws='\/workspace' dir='\/workspace' user='eve-github'$/mu);
+  assert.match(run.command, new RegExp(`^cleanup=\\('${home}'\\)$`, "mu"));
+  assert.doesNotMatch(run.command, new RegExp(env.GH_TOKEN!, "u"));
+  assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
+  assert.equal(env.GIT_CONFIG_GLOBAL, "/dev/null");
+  assert.equal(env.GIT_ATTR_NOSYSTEM, "1");
+  assert.equal(env.GIT_CEILING_DIRECTORIES, "/");
+  const pins = Object.fromEntries(
+    Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [
+      env[`GIT_CONFIG_KEY_${index}`],
+      env[`GIT_CONFIG_VALUE_${index}`],
+    ]),
   );
-  assert.match(run.command, new RegExp(`rm -rf -- '${run.env!.GH_CONFIG_DIR}'`, "u"));
-  assert.equal(run.env!.HOME, run.env!.GH_CONFIG_DIR);
-  assert.equal(run.env!.XDG_DATA_HOME, run.env!.GH_CONFIG_DIR);
-  assert.doesNotMatch(run.command, new RegExp(run.env!.GH_TOKEN!, "u"));
-  assert.match(JSON.stringify(run.env), /"safe\.directory"/u);
+  assert.equal(pins["safe.directory"], undefined);
+  assert.equal(pins["core.attributesFile"], "/dev/null");
+  assert.equal(pins["safe.bareRepository"], "explicit");
 });
 
 test("rejects isolation users that are not plain usernames", () => {
@@ -1650,6 +1663,7 @@ test("rejects isolation users that are not plain usernames", () => {
     () =>
       isolatedCommand({
         cleanup: [],
+        home: "/tmp/home",
         invocation: "'gh' 'api' 'user'",
         user: "root; id",
         workingDirectory: "/workspace",

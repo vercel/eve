@@ -57,9 +57,10 @@ interface GitHubConfigBase {
   readonly connector: string;
   /**
    * Runs each brokered command as this dedicated sandbox user instead of the agent's user, so other
-   * sandbox processes cannot read the command's credential placeholder from `/proc`. Requires a
-   * provider that runs privileged commands, an image where the user exists, and an agent user
-   * without root access.
+   * sandbox processes cannot read the command's credential placeholder from `/proc`. The user owns
+   * the workspace while the command runs, and the command is refused when repository git config
+   * sets a key outside a short allowlist. Requires a provider that runs privileged commands, an
+   * image where the user exists, and an agent user without root access.
    */
   readonly isolation?: { readonly user: string };
 }
@@ -163,6 +164,12 @@ const HARDENED_GIT_CONFIG: readonly [string, string][] = [
   ["http.proxy", ""],
   ["http.sslVerify", "true"],
 ];
+const ISOLATED_GIT_CONFIG: readonly [string, string][] = [
+  ["core.attributesFile", "/dev/null"],
+  ["safe.bareRepository", "explicit"],
+];
+const TRUSTED_PATH = "/usr/local/bin:/usr/bin:/bin";
+export const ISOLATION_REFUSED_EXIT_CODE = 78;
 const leaseQueues = new Map<string, Promise<void>>();
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
@@ -315,13 +322,15 @@ export async function executeGitHubShell(
     token,
   });
   const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
+  const workspace = posix.resolve("/", sandbox.resolvePath(""));
   const command = isolation
     ? isolatedCommand({
         cleanup: cleanupPaths,
+        home: githubConfig,
         invocation,
         user: isolation.user,
         workingDirectory,
-        workspace: posix.resolve("/", sandbox.resolvePath("")),
+        workspace,
       })
     : `cd ${shellQuote(workingDirectory)} && exec ${invocation}`;
   let cleanupPathsRemoved = false;
@@ -348,7 +357,7 @@ export async function executeGitHubShell(
           ["protocol.allow", "never"],
           ["protocol.https.allow", "always"],
           ...HARDENED_GIT_CONFIG,
-          ...(isolation ? ([["safe.directory", "*"]] as [string, string][]) : []),
+          ...(isolation ? ISOLATED_GIT_CONFIG : []),
         ];
         env.GIT_CONFIG_COUNT = String(gitConfig.length);
         gitConfig.forEach(([key, value], index) => {
@@ -356,13 +365,12 @@ export async function executeGitHubShell(
           env[`GIT_CONFIG_VALUE_${index}`] = value;
         });
         env.GIT_TERMINAL_PROMPT = "0";
-        env.PATH = "/usr/local/bin:/usr/bin:/bin";
+        env.PATH = TRUSTED_PATH;
         if (isolation) {
-          env.HOME = githubConfig;
-          env.XDG_CONFIG_HOME = githubConfig;
-          env.XDG_CACHE_HOME = githubConfig;
-          env.XDG_DATA_HOME = githubConfig;
-          env.XDG_STATE_HOME = githubConfig;
+          env.GIT_ATTR_NOSYSTEM = "1";
+          env.GIT_CONFIG_GLOBAL = "/dev/null";
+          env.GIT_CONFIG_NOSYSTEM = "1";
+          env.GIT_CEILING_DIRECTORIES = posix.dirname(workspace);
           return sandbox.run({ command, env, privileged: true });
         }
         return sandbox.run({ command, env });
@@ -460,8 +468,67 @@ async function withGitHubCredentialLease<T>(
   }
 }
 
+const ISOLATION_SCRIPT = [
+  "set -u",
+  "unset CDPATH",
+  'ws=$(cd -- "$ws" && pwd -P) || exit 1',
+  'uid=$(id -u -- "$user") && gid=$(id -g -- "$user") || exit 1',
+  'owner=$(stat -c %u:%g -- "$ws") || exit 1',
+  'if [ "${owner%%:*}" = "$uid" ]; then',
+  '  [ -n "${SUDO_UID:-}" ] || { printf "eve: %s is owned by %s; give it back to the agent user and retry.\\n" "$ws" "$user" >&2; exit 1; }',
+  '  owner="$SUDO_UID:${SUDO_GID:-$SUDO_UID}"',
+  "fi",
+  "pid=",
+  'eve_restore() { chown -hR --from="$uid" -- "$owner" "$ws"; rm -rf -- "${cleanup[@]}"; }',
+  'eve_signal() { if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null; wait "$pid"; fi; eve_restore; exit 143; }',
+  "trap eve_signal TERM INT HUP",
+  'eve_refuse() { printf "eve: refusing to run this GitHub command as %s: %s\\n" "$user" "$1" >&2; return 1; }',
+  "eve_allowed() {",
+  '  case "$1" in',
+  "    core.repositoryformatversion | core.filemode | core.bare | core.logallrefupdates | core.ignorecase | core.precomposeunicode | core.symlinks | core.autocrlf | core.eol | core.safecrlf | core.sparsecheckout | core.sparsecheckoutcone | core.untrackedcache | core.fsmonitor | core.hookspath) ;;",
+  "    remote.*.url | remote.*.pushurl | remote.*.fetch | remote.*.push | remote.*.tagopt | remote.*.prune | remote.*.mirror | remote.*.promisor | remote.*.partialclonefilter | remote.*.gh-resolved) ;;",
+  "    branch.*.remote | branch.*.merge | branch.*.rebase | branch.*.pushremote | submodule.*.url | submodule.*.active) ;;",
+  "    user.name | user.email | init.defaultbranch | pull.rebase | pull.ff | push.default | push.autosetupremote | fetch.prune | gc.auto | http.postbuffer | index.sparse) ;;",
+  "    extensions.objectformat | extensions.partialclone | extensions.refstorage | extensions.worktreeconfig | lfs.repositoryformatversion) ;;",
+  "    *) return 1 ;;",
+  "  esac",
+  "}",
+  'eve_fresh() { local tmp; tmp=$(mktemp -- "$1.eve-XXXXXX") && cat -- "$1" >"$tmp" && chown -- "$uid:$gid" "$tmp" && chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$1"; }',
+  'eve_target() { local target=; IFS= read -r target <"$1" || [ -n "$target" ] || return 1; target=${target#"$2"}; [ -n "$target" ] && (cd -- "$(dirname -- "$1")" && cd -- "$target" && pwd -P); }',
+  'eve_gitpath() { case "$1/" in "$ws"/.git/* | "$ws"/*/.git/*) return 0 ;; esac; return 1; }',
+  "eve_validate() {",
+  "  local cwd entry file key keys target",
+  '  cwd=$(cd -- "$dir" && pwd -P) || return 1',
+  '  case "$cwd/" in "$ws"/*) ;; *) eve_refuse "$dir resolves outside $ws"; return ;; esac',
+  '  while IFS= read -r -d "" entry; do',
+  '    if [ -L "$entry" ] || { [ ! -d "$entry" ] && [ ! -f "$entry" ]; }; then eve_refuse "$entry is not a regular file or directory"; return; fi',
+  '    if [ -f "$entry" ]; then',
+  '      eve_fresh "$entry" || return',
+  '      target=$(eve_target "$entry" "gitdir: ") && eve_gitpath "$target" || { eve_refuse "$entry points outside the git directories in $ws"; return; }',
+  "      continue",
+  "    fi",
+  '    [ -z "$(cd -- "$entry" && find . \\( -type d -perm -0002 -o -type l ! -path "./hooks/*" \\) -print -quit)" ] || { eve_refuse "$entry contains a world-writable directory or a symbolic link"; return; }',
+  '    while IFS= read -r -d "" file; do',
+  '      file="$entry/${file#./}"',
+  '      eve_fresh "$file" || return',
+  '      if [ "${file##*/}" = commondir ]; then',
+  '        target=$(eve_target "$file" "") && eve_gitpath "$target" || { eve_refuse "$file points outside the git directories in $ws"; return; }',
+  "        continue",
+  "      fi",
+  '      keys=$(cd / && git config --file "$file" --no-includes --name-only --list) || { eve_refuse "git cannot read $file"; return; }',
+  "      while IFS= read -r key; do",
+  '        [ -z "$key" ] || eve_allowed "$key" || { eve_refuse "$file sets $key, which isolated commands do not allow in repository config. Remove it with: git config --file $file --unset-all $key"; return; }',
+  '      done <<<"$keys"',
+  '    done < <(cd -- "$entry" && find . \\( -name config -o -name config.worktree -o -name commondir \\) ! -path "./refs/*" ! -path "./logs/*" -type f -print0)',
+  '  done < <(find "$ws" -name .git -prune -print0)',
+  "}",
+  'chown -hR --from="${owner%%:*}" -- "$uid:$gid" "$ws" || { eve_restore; exit 1; }',
+  `status=${ISOLATION_REFUSED_EXIT_CODE}`,
+].join("\n");
+
 export function isolatedCommand(options: {
   readonly cleanup: readonly string[];
+  readonly home: string;
   readonly invocation: string;
   readonly user: string;
   readonly workingDirectory: string;
@@ -471,14 +538,21 @@ export function isolatedCommand(options: {
     throw new Error(`Invalid GitHub isolation user ${JSON.stringify(options.user)}.`);
   }
   const user = shellQuote(options.user);
-  const workspace = shellQuote(options.workspace);
+  const home = shellQuote(options.home);
   const inner = `cd ${shellQuote(options.workingDirectory)} && exec ${options.invocation}`;
+  const environment = [
+    `HOME=${home}`,
+    ...["CONFIG", "CACHE", "DATA", "STATE"].map((kind) => `XDG_${kind}_HOME=${home}`),
+    `PATH=${TRUSTED_PATH}`,
+  ].join(" ");
+  const drop = `setpriv --reuid="$uid" --regid="$gid" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- env ${environment} bash --noprofile --norc -c ${shellQuote(inner)}`;
   return [
-    `setpriv --reuid=${user} --regid=${user} --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- bash --noprofile --norc -c ${shellQuote(inner)}`,
-    `status=$?`,
-    `chown -hR --from=${user} "$(stat -c %u:%g ${workspace})" ${workspace}`,
-    `rm -rf -- ${options.cleanup.map(shellQuote).join(" ")}`,
-    `exit "$status"`,
+    `ws=${shellQuote(options.workspace)} dir=${shellQuote(options.workingDirectory)} user=${user}`,
+    `cleanup=(${options.cleanup.map(shellQuote).join(" ")})`,
+    ISOLATION_SCRIPT,
+    `if eve_validate; then ${drop} & pid=$!; wait "$pid"; status=$?; fi`,
+    "eve_restore",
+    'exit "$status"',
   ].join("\n");
 }
 
