@@ -241,6 +241,14 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "chat-sdk-inkbox",
+    name: "Inkbox",
+    kind: "channel",
+    tagline:
+      "Receive and reply to email, SMS/MMS, iMessage, Slack, and post-call follow-ups through Inkbox.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "agent-browser",
     name: "agent-browser",
     kind: "extension",
