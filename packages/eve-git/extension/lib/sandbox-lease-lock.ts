@@ -95,13 +95,6 @@ function waitForRetry(signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
-export interface SandboxLeaseLockOptions {
-  readonly cleanup?: () => PromiseLike<void>;
-  readonly cleanupPaths?: readonly string[];
-  readonly onCleanupPathsRemoved?: () => void;
-  readonly signal?: AbortSignal;
-}
-
 export async function acquireSandboxLeaseLock(
   sandbox: SandboxSession,
   owner: string,
@@ -147,20 +140,6 @@ export async function acquireSandboxLeaseLock(
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
     span.end();
-  }
-}
-
-export async function withSandboxLeaseLock<T>(
-  sandbox: SandboxSession,
-  owner: string,
-  run: () => PromiseLike<T>,
-  { cleanup, cleanupPaths, onCleanupPathsRemoved, signal }: SandboxLeaseLockOptions = {},
-): Promise<T> {
-  await acquireSandboxLeaseLock(sandbox, owner, signal);
-  try {
-    return await run();
-  } finally {
-    await releaseSandboxLeaseLock(sandbox, owner, cleanup, cleanupPaths, onCleanupPathsRemoved);
   }
 }
 
