@@ -420,6 +420,41 @@ test("runner stops sending follow-ups when a turn does not settle completed", as
   assert.equal(result.failure.type, "session.failed");
 });
 
+test("runner fails the trial when a turn pauses for a non-question request before all follow-ups are sent", async () => {
+  const lines = [
+    commit({ type: "session.started", data: {} }),
+    ...settledTurn("t0", "First answer"),
+    commit({ type: "turn.started", data: { turnId: "t1" } }),
+    commit({ type: "turn.paused", data: { turnId: "t1", awaiting: [{ kind: "approval" }] } }),
+  ];
+  const { exitCode, result, answer, posted } = await runRunner(lines, {
+    wireVersion: 27,
+    turns: JSON.stringify(["Now do B.", "Never sent."]),
+    stream: (startIndex, sent) => lines.slice(0, 3 + 2 * sent).slice(startIndex),
+  });
+  assert.notEqual(exitCode, 0);
+  assert.deepEqual(posted, ["Now do B."]);
+  assert.equal(result.failure.type, "replay.incomplete");
+  assert.match(result.failure.message, /settled 1 of 3 turns/u);
+  assert.notEqual(answer, "First answer");
+});
+
+test("runner fails the trial when the session ends before the last follow-up settles", async () => {
+  const lines = [
+    commit({ type: "session.started", data: {} }),
+    ...settledTurn("t0", "First answer"),
+    commit({ type: "session.ended", data: { outcome: "completed" } }),
+  ];
+  const { exitCode, result, posted } = await runRunner(lines, {
+    wireVersion: 27,
+    turns: JSON.stringify(["Sent but never answered."]),
+  });
+  assert.notEqual(exitCode, 0);
+  assert.deepEqual(posted, ["Sent but never answered."]);
+  assert.equal(result.failure.type, "replay.incomplete");
+  assert.match(result.failure.message, /settled 1 of 2 turns/u);
+});
+
 test("runner fails the trial when the session never becomes ready for a follow-up", async () => {
   const lines = [commit({ type: "session.started", data: {} }), ...settledTurn("t0", "First")];
   const { exitCode, result, posted } = await runRunner(lines, {
