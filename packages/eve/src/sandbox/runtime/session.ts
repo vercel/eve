@@ -194,6 +194,7 @@ export function createConnectionSession<Extensions extends object>(
   const connectionRunFast = fastPaths?.runFast;
   const connectionSkillsRoot = fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
+  const connectionWriteCanonicalFiles = fastPaths?.writeCanonicalFiles;
   if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
     throw new Error(
       `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
@@ -250,6 +251,15 @@ export function createConnectionSession<Extensions extends object>(
             workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
           }),
         ),
+    }),
+    ...(connectionWriteCanonicalFiles !== undefined && {
+      writeCanonicalFiles: async (options) => {
+        try {
+          await connectionWriteCanonicalFiles(options);
+        } finally {
+          evict(options.files.map((file) => file.path));
+        }
+      },
     }),
   });
   return combined;
