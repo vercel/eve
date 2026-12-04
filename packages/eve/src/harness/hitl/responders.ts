@@ -1,49 +1,23 @@
-import {
-  REQUESTER_ONLY_FEEDBACK,
-  requesterOnlyResponse,
-  sameResponder,
-} from "#approval/requester-only.js";
-import { isSteeredApprovalPolicy } from "#tools/approval/policies.js";
+import { REQUESTER_ONLY_FEEDBACK, sameResponder } from "#approval/requester-only.js";
 import { transition } from "#harness/session-machine/commit.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import {
-  buildApprovalResponseAuth,
-  handleApprovalResponsePolicyError,
-} from "#execution/tool-auth.js";
-import {
-  getAuthorizationResult,
-  isAuthorizationSignal,
-  type AuthorizationChallenge,
-} from "#harness/authorization.js";
+import { getAuthorizationResult, type AuthorizationChallenge } from "#harness/authorization.js";
 import { responseAdmitted, responseSettled } from "#harness/interaction-facts.js";
+import type { HitlPort } from "#harness/ports.js";
 import type { Transition } from "#harness/session-machine/commit.js";
-import {
-  stepForRequest,
-  type ApprovalAsk,
-  type SessionView,
-  type SuspendedStep,
-} from "#harness/session-machine/view.js";
+import { stepForRequest, type SessionView } from "#harness/session-machine/view.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
-import { snapshotValue } from "#shared/value-delta.js";
 
 const UNAUTHENTICATED_FEEDBACK = "Authentication is required to respond to this approval.";
 const INVALID_FEEDBACK = "Respond to this approval with Approve or Cancel.";
 const UNAVAILABLE_REASON =
   "The tool this approval was for is no longer available, so the call won't run.";
-const TEMPORARILY_UNAVAILABLE_REASON =
-  "Approval authorization is temporarily unavailable. Please try again.";
-const FAILED_REASON = "We couldn’t verify your response. Please try again.";
 const EXPIRED_REASON = "The approval response expired. Please submit a new response.";
-const AUTHORIZER_TIMEOUT_MS = 10_000;
 const RESPONSE_TTL_MS = 10 * 60_000;
-
-const log = createLogger("harness.hitl");
 
 export interface PendingResponder {
   readonly responder: SessionAuthContext;
@@ -99,7 +73,7 @@ export function checkResponders(
       continue;
     }
     if (responseId === undefined) continue;
-    const responder = auth !== undefined ? auth : buildCallbackContext().session.auth.current;
+    const responder = auth !== undefined ? auth : currentResponder();
     if (responder === null) {
       refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
       continue;
@@ -120,6 +94,7 @@ export async function weighResponders(
   input: {
     readonly now: number;
     readonly tools: () => Promise<HarnessToolLookup>;
+    readonly weighResponder: HitlPort["weighResponder"];
   },
 ): Promise<WeighedResponders> {
   const tables = view.projection.view;
@@ -151,7 +126,7 @@ export async function weighResponders(
     const request = step?.requests.find((asked) => asked.interactionId === row.interactionId);
     const decision = row.value?.optionId === "approve" ? "approve" : "deny";
     if (step === undefined || request === undefined) continue;
-    const weighed = await weigh({
+    const weighed = await input.weighResponder({
       decision,
       pending,
       request,
@@ -234,86 +209,6 @@ function revisedAnswers(view: SessionView, now: number): ReadonlySet<string> {
   return revised;
 }
 
-type Weighed =
-  | { readonly kind: "allowed" | "unavailable" }
-  | { readonly kind: "refused" | "failed"; readonly reason: string }
-  | { readonly kind: "sign-in"; readonly challenges: readonly AuthorizationChallenge[] };
-
-async function weigh(input: {
-  readonly decision: "approve" | "deny";
-  readonly pending: PendingResponder;
-  readonly request: ApprovalAsk;
-  readonly responseId: string;
-  readonly step: SuspendedStep;
-  readonly tools: () => Promise<HarnessToolLookup>;
-}): Promise<Weighed> {
-  let tools: HarnessToolLookup;
-  try {
-    tools = await input.tools();
-  } catch (error) {
-    logError(log, "approval tools could not be restored", error, {
-      interactionId: input.request.interactionId,
-    });
-    return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
-  }
-  const definition = tools.get(input.request.call.toolName);
-  if (definition === undefined) return { kind: "unavailable" };
-  const { approval } = definition;
-  const policy =
-    approval !== undefined && typeof approval !== "function" ? approval.response : undefined;
-  if (policy === undefined) return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
-  try {
-    const context = buildCallbackContext();
-    const requestContext = {
-      callId: input.request.call.callId,
-      interactionId: input.request.interactionId,
-      principal: input.step.requester ?? null,
-      toolInput: snapshotValue(input.request.call.input),
-      toolName: input.request.call.toolName,
-    };
-    const responseContext = { decision: input.decision, principal: input.pending.responder };
-    if (
-      input.request.callerOnly === true ||
-      (approval !== undefined &&
-        typeof approval !== "function" &&
-        isSteeredApprovalPolicy(approval.request) &&
-        (context.session.auth.steeredBy ?? []).length > 0)
-    ) {
-      const callerOnly = requesterOnlyResponse({
-        request: requestContext,
-        response: responseContext,
-      });
-      if (callerOnly.status === "rejected") {
-        return { kind: "refused", reason: callerOnly.reason };
-      }
-    }
-    const outcome = await withTimeout(
-      policy({
-        auth: buildApprovalResponseAuth({
-          responder: input.pending.responder,
-          scope: input.responseId,
-        }),
-        request: requestContext,
-        response: responseContext,
-        session: {
-          id: context.session.id,
-          initiator: context.session.auth.initiator,
-          parent: context.session.parent,
-          turn: context.session.turn,
-        },
-      }),
-    );
-    if (outcome.status === "rejected") return { kind: "refused", reason: outcome.reason ?? "" };
-    if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };
-    return { kind: "allowed" };
-  } catch (error) {
-    const authorization = await handleApprovalResponsePolicyError(error).catch(() => undefined);
-    if (isAuthorizationSignal(authorization))
-      return { challenges: authorization.challenges, kind: "sign-in" };
-    return { kind: "failed", reason: FAILED_REASON };
-  }
-}
-
 function currentResponder(): SessionAuthContext | null {
   const context = contextStorage.getStore();
   return context?.get(AuthKey) ?? context?.get(SessionKey)?.auth.current ?? null;
@@ -323,21 +218,4 @@ function decisionOf(response: Answer): "approve" | "deny" | undefined {
   if (response.optionId === "approve") return "approve";
   if (response.optionId === "deny") return "deny";
   return undefined;
-}
-
-async function withTimeout<T>(promise: Promise<T> | T): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve(promise),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("Approval response authorizer timed out.")),
-          AUTHORIZER_TIMEOUT_MS,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }

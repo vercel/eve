@@ -3,6 +3,7 @@ import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";
 import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
 import { createExecutionCompactionPort } from "#execution/compaction/index.js";
+import { createExecutionHitlPort } from "#execution/hitl/index.js";
 import { createExecutionModelPort } from "#execution/model-port/index.js";
 import { createExecutionPolicyPort } from "#execution/policy/index.js";
 import { createExecutionToolPort } from "#execution/tool-port/index.js";
@@ -26,6 +27,7 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
   const kernelConfig: KernelConfig = {
     attachments: createExecutionAttachmentPort(),
     compaction: createExecutionCompactionPort(),
+    hitl: createExecutionHitlPort(),
     modelPort: createExecutionModelPort(),
     policy: createExecutionPolicyPort(),
     toolPort: createExecutionToolPort(),

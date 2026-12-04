@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 
+import { answerFromText } from "#channel/resolve-text.js";
 import {
   deliver,
   resolveTextInput,
@@ -54,7 +55,7 @@ it.each([
     0,
   );
   const input = { message: "approve", deliveries: [{ deliveryId: "incoming", parts: [] }] };
-  const result = resolveTextInput(view, input);
+  const result = resolveTextInput(view, input, answerFromText);
   if (expected === undefined) {
     expect(result).toBe(input);
   } else {
@@ -96,11 +97,15 @@ it("drops the history a typed answer brought, from its input and its deliveries"
     0,
   );
   const history = [{ role: "user" as const, text: "Alice asked for the weekly report." }];
-  const result = resolveTextInput(view, {
-    deliveries: [{ deliveryId: "incoming", history, parts: [{ kind: "text", text: "approve" }] }],
-    history,
-    message: "approve",
-  });
+  const result = resolveTextInput(
+    view,
+    {
+      deliveries: [{ deliveryId: "incoming", history, parts: [{ kind: "text", text: "approve" }] }],
+      history,
+      message: "approve",
+    },
+    answerFromText,
+  );
   expect(result?.messageConsumed).toBe(true);
   expect(result?.history).toBeUndefined();
   expect(result?.deliveries).toEqual([
@@ -152,7 +157,7 @@ it.each([
     const result = deliver(
       view,
       { message: "approve", deliveries: [{ deliveryId: "incoming", parts: [] }] },
-      { takeQueued: true, typedAnswers },
+      { answerFromText, takeQueued: true, typedAnswers },
     );
     expect(
       result.input?.answers?.map(({ interactionId, optionId }) => ({ interactionId, optionId })),

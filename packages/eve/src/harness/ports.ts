@@ -1,12 +1,17 @@
 import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet, UserContent } from "ai";
 
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
+import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
+import type { PendingResponder } from "#harness/hitl/index.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { ProgramRun } from "#harness/session-machine/programs.js";
+import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/view.js";
 import type { Step } from "#harness/step/context.js";
 import type { TurnInput } from "#harness/step/intake.js";
-import type { CompactionState, StepResult } from "#harness/types.js";
+import type { CompactionState, HarnessToolLookup, StepResult } from "#harness/types.js";
+import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import type { Answer } from "#shared/input.js";
 
 export interface HydrateAttachmentsOptions {
   readonly filesOutsideToolResults?: boolean;
@@ -155,5 +160,35 @@ export const NOOP_POLICY_PORT: PolicyPort = {
   },
   isModelSelectionError() {
     return false;
+  },
+};
+
+export type ResponderDecision =
+  | { readonly kind: "allowed" }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "failed"; readonly reason: string }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "sign-in"; readonly challenges: readonly AuthorizationChallenge[] };
+
+export interface WeighResponderInput {
+  readonly decision: "approve" | "deny";
+  readonly pending: PendingResponder;
+  readonly request: ApprovalAsk;
+  readonly responseId: string;
+  readonly step: SuspendedStep;
+  readonly tools: () => Promise<HarnessToolLookup>;
+}
+
+export interface HitlPort {
+  weighResponder(input: WeighResponderInput): Promise<ResponderDecision>;
+  answerFromText(text: string, request: InteractionRow): Answer | undefined;
+}
+
+export const NOOP_HITL_PORT: HitlPort = {
+  async weighResponder() {
+    return { kind: "allowed" };
+  },
+  answerFromText() {
+    return undefined;
   },
 };

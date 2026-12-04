@@ -9,6 +9,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ExecutionInstrumentation } from "#instrumentation/runtime.js";
 import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
 import { createExecutionCompactionPort } from "#execution/compaction/index.js";
+import { createExecutionHitlPort } from "#execution/hitl/index.js";
 import { createExecutionModelPort } from "#execution/model-port/index.js";
 import { createExecutionPolicyPort } from "#execution/policy/index.js";
 import { createExecutionToolPort } from "#execution/tool-port/index.js";
@@ -74,6 +75,7 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
   const step = createKernel({
     attachments: createExecutionAttachmentPort(),
     compaction: createExecutionCompactionPort(),
+    hitl: createExecutionHitlPort(),
     modelPort: createExecutionModelPort(),
     policy: createExecutionPolicyPort(),
     toolPort: createExecutionToolPort(),

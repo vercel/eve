@@ -1,8 +1,8 @@
 import type { MessageContent } from "#shared/message-content.js";
 import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
 
-import { answerFromText } from "#channel/resolve-text.js";
 import { coalesceTurnInputs } from "#harness/messages.js";
+import type { HitlPort } from "#harness/ports.js";
 import {
   convertStaleResponsesToUserMessage,
   dropStaleSessionLimitContinuationResponses,
@@ -18,7 +18,11 @@ import type { SessionView } from "#harness/session-machine/view.js";
 export function deliver(
   view: SessionView,
   input: HarnessStepInput | undefined,
-  options: { readonly takeQueued: boolean; readonly typedAnswers?: boolean },
+  options: {
+    readonly answerFromText: HitlPort["answerFromText"];
+    readonly takeQueued: boolean;
+    readonly typedAnswers?: boolean;
+  },
 ): {
   readonly input?: HarnessStepInput;
   readonly displayMessage?: MessageContent;
@@ -28,7 +32,7 @@ export function deliver(
   const limit = openRequests(view.projection.view).find((row) => row.request.kind === "budget");
   const incoming =
     queued !== undefined && limit !== undefined && options.typedAnswers !== false
-      ? resolveTextInput(view.projection.view, input)
+      ? resolveTextInput(view.projection.view, input, options.answerFromText)
       : input;
   const merged =
     queued === undefined
@@ -64,6 +68,7 @@ export type ResolvedStepInput = HarnessStepInput & { readonly messageConsumed?: 
 export function resolveTextInput(
   view: SessionTables,
   stepInput: HarnessStepInput | undefined,
+  parseTextAnswer: HitlPort["answerFromText"],
 ): ResolvedStepInput | undefined {
   const text = readAnswerText(stepInput);
   if (stepInput === undefined || text === undefined) return stepInput;
@@ -72,7 +77,7 @@ export function resolveTextInput(
     return stepInput;
   }
   const first = promptQueueHead(view);
-  const response = first === undefined ? undefined : answerFromText(text, first);
+  const response = first === undefined ? undefined : parseTextAnswer(text, first);
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;
   return compactInput(consumeTypedMessage(stepInput, answers));
@@ -81,6 +86,7 @@ export function resolveTextInput(
 export function resolveTypedApproval(
   view: Pick<SessionView, "projection" | "turn">,
   stepInput: HarnessStepInput | undefined,
+  parseTextAnswer: HitlPort["answerFromText"],
 ): ResolvedStepInput | undefined {
   const text = readAnswerText(stepInput);
   if (stepInput === undefined || text === undefined) return stepInput;
@@ -92,7 +98,7 @@ export function resolveTypedApproval(
     step.requests.some((ask) => ask.interactionId === first?.interactionId),
   );
   if (first === undefined || !parked || first.request.kind !== "approval") return stepInput;
-  const response = answerFromText(text, first);
+  const response = parseTextAnswer(text, first);
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;
   return consumeTypedMessage(stepInput, answers);

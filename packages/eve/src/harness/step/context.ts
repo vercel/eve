@@ -31,11 +31,13 @@ import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellati
 import {
   NOOP_ATTACHMENT_PORT,
   NOOP_COMPACTION_PORT,
+  NOOP_HITL_PORT,
   NOOP_MODEL_PORT,
   NOOP_POLICY_PORT,
   NOOP_TOOL_PORT,
   type AttachmentPort,
   type CompactionPort,
+  type HitlPort,
   type ModelPort,
   type PolicyPort,
   type ToolPort,
@@ -61,6 +63,7 @@ export interface Step {
   frameworkToolNames: ReadonlySet<string>;
   readonly attachments: AttachmentPort;
   readonly compaction: CompactionPort;
+  readonly hitl: HitlPort;
   readonly modelPort: ModelPort;
   readonly policy: PolicyPort;
   readonly toolPort: ToolPort;
@@ -101,6 +104,7 @@ export function createStep(input: {
     frameworkToolNames: new Set(),
     attachments: input.config.attachments ?? NOOP_ATTACHMENT_PORT,
     compaction: input.config.compaction ?? NOOP_COMPACTION_PORT,
+    hitl: input.config.hitl ?? NOOP_HITL_PORT,
     modelPort: input.config.modelPort ?? NOOP_MODEL_PORT,
     policy: input.config.policy ?? NOOP_POLICY_PORT,
     toolPort: input.config.toolPort ?? NOOP_TOOL_PORT,

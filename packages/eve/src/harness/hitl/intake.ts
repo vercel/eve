@@ -97,6 +97,7 @@ export async function admitHumanInput(
   const weighed = await weighResponders(step.view(), {
     now: Date.now(),
     tools: () => toolsOf(step),
+    weighResponder: step.hitl.weighResponder,
   });
   await step.apply(weighed);
   if (weighed.clientContext !== undefined) {
@@ -124,11 +125,17 @@ export async function admitHumanInput(
   }
   const typedAnswers = config.typedAnswers !== false;
   const priorQueued = options.takeQueued ? step.view().turn.queued : undefined;
-  const delivered = deliver(step.view(), input, { ...options, typedAnswers });
+  const delivered = deliver(step.view(), input, {
+    ...options,
+    answerFromText: step.hitl.answerFromText,
+    typedAnswers,
+  });
   if (delivered.takeQueued && step.view().turn.queued !== undefined) {
     await step.apply(transition({ events: [], turn: { ...step.view().turn, queued: undefined } }));
   }
-  const typed = typedAnswers ? resolveTypedApproval(step.view(), delivered.input) : delivered.input;
+  const typed = typedAnswers
+    ? resolveTypedApproval(step.view(), delivered.input, step.hitl.answerFromText)
+    : delivered.input;
   const limit = openLimit(step.view());
   const messaged =
     (delivered.input?.message !== undefined && typed?.message !== undefined) ||
@@ -139,7 +146,7 @@ export async function admitHumanInput(
   const answered: ResolvedStepInput | undefined =
     limit === undefined || !typedAnswers
       ? steered
-      : resolveTextInput(step.view().projection.view, steered);
+      : resolveTextInput(step.view().projection.view, steered, step.hitl.answerFromText);
   const check = checkResponders(step.view(), answered, Date.now());
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =

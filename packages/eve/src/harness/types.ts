@@ -22,6 +22,7 @@ import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type {
   AttachmentPort,
   CompactionPort,
+  HitlPort,
   ModelPort,
   PolicyPort,
   ToolPort,
@@ -155,6 +156,7 @@ export type HandleEventFn = (
 export interface KernelConfig {
   readonly attachments?: AttachmentPort;
   readonly compaction?: CompactionPort;
+  readonly hitl?: HitlPort;
   readonly modelPort?: ModelPort;
   readonly policy?: PolicyPort;
   readonly toolPort?: ToolPort;

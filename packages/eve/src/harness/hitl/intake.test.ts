@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
+import { weighResponder } from "#execution/hitl/index.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -279,6 +280,7 @@ it("gives approval response policies an editable copy of frozen tool input", asy
     weighResponders(view, {
       now: 100,
       tools: async () => new Map([["sorter", definition]]),
+      weighResponder,
     }),
   );
 
