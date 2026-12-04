@@ -13,6 +13,7 @@ import { isCardElement } from "#compiled/chat/index.js";
 import type { CardElement, FileUpload } from "#public/channels/slack/cards.js";
 
 import { createLogger, logError } from "#internal/logging.js";
+import { isObject } from "#shared/guards.js";
 import { cardToBlocks, cardToFallbackText } from "#public/channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#public/channels/slack/inbound-content.js";
 import {
@@ -422,6 +423,17 @@ export async function fetchSlackThreadWindow(
   return await threadWindowFetchers.get(thread)?.(latest, size);
 }
 
+type FileInfoFetcher = (fileId: string) => Promise<Record<string, unknown> | undefined>;
+
+const fileInfoFetchers = new WeakMap<SlackThread, FileInfoFetcher>();
+
+export async function fetchSlackFileInfo(
+  thread: SlackThread,
+  fileId: string,
+): Promise<Record<string, unknown> | undefined> {
+  return await fileInfoFetchers.get(thread)?.(fileId);
+}
+
 export function buildSlackBinding(input: {
   readonly api?: SlackTransportOptions;
   readonly appId?: string;
@@ -560,6 +572,17 @@ export function buildSlackBinding(input: {
     return undefined;
   }
 
+  async function fetchFileInfo(fileId: string): Promise<Record<string, unknown> | undefined> {
+    const response = await send("files.info", { file: fileId });
+    if (response.ok !== true) {
+      throw new Error(`Slack files.info failed: ${response.error ?? "unknown_error"}`);
+    }
+    if (!isObject(response.file)) {
+      throw new Error("Slack files.info returned no file.");
+    }
+    return response.file;
+  }
+
   const thread: SlackThread = {
     get recentMessages() {
       return messages;
@@ -678,6 +701,7 @@ export function buildSlackBinding(input: {
   };
 
   threadWindowFetchers.set(thread, fetchWindow);
+  fileInfoFetchers.set(thread, fetchFileInfo);
   return { thread, slack };
 }
 
