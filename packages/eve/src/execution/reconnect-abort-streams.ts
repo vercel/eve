@@ -118,7 +118,7 @@ function createReconnectingAbortStream(
   let sleepTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeSleep: (() => void) | undefined;
 
-  /** Sleeps before the next attempt. Returns false once the reconnect budget is spent. */
+  // Returns false once the reconnect budget is spent.
   async function waitBackoff(attemptStartedAt: number): Promise<boolean> {
     if (cancelled) return true;
     totalReconnects += 1;
