@@ -38,10 +38,7 @@ import {
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import {
-  bindSessionInstrumentation,
-  type ExecutionInstrumentation,
-} from "#instrumentation/runtime.js";
+import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#harness/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
 import * as agentTraceState from "#tracing/eve/agent-trace-context-store.js";
@@ -152,7 +149,7 @@ interface PendingStepAttributes {
 }
 
 interface PendingInstrumentationFlush {
-  instrumentation?: ExecutionInstrumentation;
+  flush?: () => Promise<void>;
   inFlight?: Promise<void>;
 }
 
@@ -160,17 +157,14 @@ function ensureInstrumentationFlush(
   pending: PendingInstrumentationFlush,
   options?: { readonly force?: boolean },
 ): Promise<void> {
-  const instrumentation = pending.instrumentation;
-  if (instrumentation === undefined) return Promise.resolve();
+  const flush = pending.flush;
+  if (flush === undefined) return Promise.resolve();
   if (pending.inFlight !== undefined && options?.force !== true) return pending.inFlight;
-  const invoke = (): Promise<void> => {
+  const invoke = async (): Promise<void> => {
     try {
-      return Promise.resolve(instrumentation.flush()).catch((error: unknown) => {
-        log.warn("instrumentation flush failed", { error: formatError(error) });
-      });
+      await flush();
     } catch (error) {
       log.warn("instrumentation flush failed", { error: formatError(error) });
-      return Promise.resolve();
     }
   };
   pending.inFlight = pending.inFlight === undefined ? invoke() : pending.inFlight.then(invoke);
@@ -409,7 +403,7 @@ async function runSessionStepBody(
     rootSessionId: initialSession.rootSessionId ?? initialSession.sessionId,
     sessionId: initialSession.sessionId,
   });
-  pendingFlush.instrumentation = instrumentation;
+  pendingFlush.flush = instrumentation?.flush;
   bindMemoryInstrumentation(ctx, instrumentation?.memory);
   if (
     !initialEmissionState.sessionStarted &&

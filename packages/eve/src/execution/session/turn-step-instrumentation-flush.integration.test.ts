@@ -8,10 +8,7 @@ import { createInitialSessionValues } from "#execution/initial-session-values.js
 import { stampSessionIdentity } from "#execution/session/owner-boot.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
-import {
-  registerInstrumentationRuntime,
-  type InstrumentationRuntime,
-} from "#instrumentation/runtime.js";
+import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
 import { resetTestRealm } from "#internal/testing/reset-test-realm.js";
@@ -73,9 +70,18 @@ function createStepHost(setAttributes: SessionStepHost["setAttributes"]): Sessio
   };
 }
 
-function installFlushRuntime(forceFlush: () => Promise<void>): InstrumentationRuntime {
-  return registerInstrumentationRuntime({
-    forceFlush,
+function createGatedFlush(onStart?: () => void) {
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+
+  registerInstrumentationRuntime({
+    forceFlush: async () => {
+      calls += 1;
+      onStart?.();
+      started.resolve();
+      await gate.promise;
+    },
     hooks: createInstrumentationHooks({ parallel: [] }),
     memoryOperations: false,
     otelSettings: undefined,
@@ -83,6 +89,35 @@ function installFlushRuntime(forceFlush: () => Promise<void>): InstrumentationRu
     runInContext: (_operation, execute) => execute(),
     shutdown: async () => undefined,
   });
+
+  return {
+    get calls() {
+      return calls;
+    },
+    gate,
+    started: started.promise,
+  };
+}
+
+function trackSettlement<T>(promise: Promise<T>) {
+  let settled = false;
+  const tracked = promise.then(
+    (value) => {
+      settled = true;
+      return value;
+    },
+    (error) => {
+      settled = true;
+      throw error;
+    },
+  );
+  tracked.catch(() => undefined);
+  return {
+    get settled() {
+      return settled;
+    },
+    promise: tracked,
+  };
 }
 
 describe("turnStepOn instrumentation flush", () => {
@@ -95,17 +130,9 @@ describe("turnStepOn instrumentation flush", () => {
     const drainGate = Promise.withResolvers<void>();
     const usageStarted = Promise.withResolvers<void>();
     const usageGate = Promise.withResolvers<void>();
-    const flushStarted = Promise.withResolvers<void>();
-    const flushGate = Promise.withResolvers<void>();
+    const flush = createGatedFlush();
 
-    let flushCalls = 0;
     let flushesBeforeSecondCall: number | undefined;
-
-    installFlushRuntime(async () => {
-      flushCalls += 1;
-      flushStarted.resolve();
-      await flushGate.promise;
-    });
 
     const lookup = defineTool({
       description: "Look up an item",
@@ -139,7 +166,7 @@ describe("turnStepOn instrumentation flush", () => {
                   usage: { inputTokens: 10, outputTokens: 5 },
                 };
               }
-              flushesBeforeSecondCall = flushCalls;
+              flushesBeforeSecondCall = flush.calls;
               return {
                 text: "Done.",
                 usage: { inputTokens: 20, outputTokens: 8 },
@@ -166,34 +193,28 @@ describe("turnStepOn instrumentation flush", () => {
         }),
       );
 
-      let settled = false;
-      const stepPromise = runStep(createTurnStepInput("sess-flush-multi", "Look it up.")).then(
-        (result) => {
-          settled = true;
-          return result;
-        },
-      );
+      const step = trackSettlement(runStep(createTurnStepInput("sess-flush-multi", "Look it up.")));
 
       try {
-        await Promise.all([flushStarted.promise, usageStarted.promise, drainStarted.promise]);
+        await Promise.all([flush.started, usageStarted.promise, drainStarted.promise]);
 
         expect(flushesBeforeSecondCall).toBe(0);
-        expect(flushCalls).toBe(1);
+        expect(flush.calls).toBe(1);
 
         drainGate.resolve();
         usageGate.resolve();
         await drainPendingTurns();
-        expect(settled).toBe(false);
+        expect(step.settled).toBe(false);
 
-        flushGate.resolve();
-        const result = await stepPromise;
+        flush.gate.resolve();
+        const result = await step.promise;
         expect(result.action).toBe("parked");
-        expect(flushCalls).toBe(1);
+        expect(flush.calls).toBe(1);
       } finally {
         drainGate.resolve();
         usageGate.resolve();
-        flushGate.resolve();
-        await stepPromise.catch(() => undefined);
+        flush.gate.resolve();
+        await step.promise.catch(() => undefined);
       }
     });
   });
@@ -201,18 +222,10 @@ describe("turnStepOn instrumentation flush", () => {
   it("flushes once and awaits completion when a batched step cancels", async () => {
     const usageStarted = Promise.withResolvers<void>();
     const usageGate = Promise.withResolvers<void>();
-    const flushStarted = Promise.withResolvers<void>();
-    const flushGate = Promise.withResolvers<void>();
+    const flush = createGatedFlush();
     const abortController = new AbortController();
 
-    let flushCalls = 0;
     let modelCalls = 0;
-
-    installFlushRuntime(async () => {
-      flushCalls += 1;
-      flushStarted.resolve();
-      await flushGate.promise;
-    });
 
     const lookup = defineTool({
       description: "Look up an item",
@@ -267,45 +280,35 @@ describe("turnStepOn instrumentation flush", () => {
         }),
       );
 
-      let settled = false;
-      const stepPromise = runStep({
-        ...createTurnStepInput("sess-flush-cancel", "Cancel mid-batch."),
-        abortSignal: abortController.signal,
-      }).then((result) => {
-        settled = true;
-        return result;
-      });
+      const step = trackSettlement(
+        runStep({
+          ...createTurnStepInput("sess-flush-cancel", "Cancel mid-batch."),
+          abortSignal: abortController.signal,
+        }),
+      );
 
       try {
-        await Promise.all([flushStarted.promise, usageStarted.promise]);
-        expect(flushCalls).toBe(1);
+        await Promise.all([flush.started, usageStarted.promise]);
+        expect(flush.calls).toBe(1);
 
         usageGate.resolve();
         await drainPendingTurns();
-        expect(settled).toBe(false);
+        expect(step.settled).toBe(false);
 
-        flushGate.resolve();
-        const result = await stepPromise;
+        flush.gate.resolve();
+        const result = await step.promise;
         expect(result.action).toBe("cancelled");
-        expect(flushCalls).toBe(1);
+        expect(flush.calls).toBe(1);
       } finally {
         usageGate.resolve();
-        flushGate.resolve();
-        await stepPromise.catch(() => undefined);
+        flush.gate.resolve();
+        await step.promise.catch(() => undefined);
       }
     });
   });
 
   it("flushes once and awaits completion when a step fails", async () => {
-    const flushStarted = Promise.withResolvers<void>();
-    const flushGate = Promise.withResolvers<void>();
-    let flushCalls = 0;
-
-    installFlushRuntime(async () => {
-      flushCalls += 1;
-      flushStarted.resolve();
-      await flushGate.promise;
-    });
+    const flush = createGatedFlush();
 
     const channel = defineChannel({
       routes,
@@ -333,31 +336,20 @@ describe("turnStepOn instrumentation flush", () => {
 
     await app.run(async () => {
       const runStep = turnStepOn(createStepHost(async () => undefined));
-      let settled = false;
-      const stepPromise = runStep(createTurnStepInput("sess-flush-error", "Fail.")).then(
-        (result) => {
-          settled = true;
-          return result;
-        },
-        (error) => {
-          settled = true;
-          throw error;
-        },
-      );
-      stepPromise.catch(() => undefined);
+      const step = trackSettlement(runStep(createTurnStepInput("sess-flush-error", "Fail.")));
 
       try {
-        await flushStarted.promise;
-        expect(flushCalls).toBe(1);
+        await flush.started;
+        expect(flush.calls).toBe(1);
         await drainPendingTurns();
-        expect(settled).toBe(false);
+        expect(step.settled).toBe(false);
 
-        flushGate.resolve();
-        await expect(stepPromise).rejects.toThrow("boom");
-        expect(flushCalls).toBe(1);
+        flush.gate.resolve();
+        await expect(step.promise).rejects.toThrow("boom");
+        expect(flush.calls).toBe(1);
       } finally {
-        flushGate.resolve();
-        await stepPromise.catch(() => undefined);
+        flush.gate.resolve();
+        await step.promise.catch(() => undefined);
       }
     });
   });
@@ -365,17 +357,10 @@ describe("turnStepOn instrumentation flush", () => {
   it("flushes after step cleanup drains when runStep fails", async () => {
     const drainStarted = Promise.withResolvers<void>();
     const drainGate = Promise.withResolvers<void>();
-    const flushStarted = Promise.withResolvers<void>();
-    const flushGate = Promise.withResolvers<void>();
     let drainFinished = false;
     let drainFinishedWhenFlushed: boolean | undefined;
-    let flushCalls = 0;
-
-    installFlushRuntime(async () => {
-      flushCalls += 1;
+    const flush = createGatedFlush(() => {
       drainFinishedWhenFlushed = drainFinished;
-      flushStarted.resolve();
-      await flushGate.promise;
     });
 
     const channel = defineChannel({
@@ -417,41 +402,32 @@ describe("turnStepOn instrumentation flush", () => {
 
     await app.run(async () => {
       const runStep = turnStepOn(createStepHost(async () => undefined));
-      let settled = false;
-      const stepPromise = runStep({
-        ...createTurnStepInput("sess-flush-cleanup-err", "Fail."),
-        sessionWritable: failingWritable,
-      }).then(
-        (result) => {
-          settled = true;
-          return result;
-        },
-        (error) => {
-          settled = true;
-          throw error;
-        },
+      const step = trackSettlement(
+        runStep({
+          ...createTurnStepInput("sess-flush-cleanup-err", "Fail."),
+          sessionWritable: failingWritable,
+        }),
       );
-      stepPromise.catch(() => undefined);
 
       try {
         await drainStarted.promise;
         await drainPendingTurns();
-        expect(flushCalls).toBe(0);
+        expect(flush.calls).toBe(0);
 
         drainGate.resolve();
-        await flushStarted.promise;
+        await flush.started;
         expect(drainFinishedWhenFlushed).toBe(true);
-        expect(flushCalls).toBe(1);
+        expect(flush.calls).toBe(1);
         await drainPendingTurns();
-        expect(settled).toBe(false);
+        expect(step.settled).toBe(false);
 
-        flushGate.resolve();
-        await expect(stepPromise).rejects.toThrow("stream-write-failed");
-        expect(flushCalls).toBe(1);
+        flush.gate.resolve();
+        await expect(step.promise).rejects.toThrow("stream-write-failed");
+        expect(flush.calls).toBe(1);
       } finally {
         drainGate.resolve();
-        flushGate.resolve();
-        await stepPromise.catch(() => undefined);
+        flush.gate.resolve();
+        await step.promise.catch(() => undefined);
       }
     });
   });
