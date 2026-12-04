@@ -34,6 +34,7 @@ export async function runInteractiveDevelopmentUi(input: {
     readonly readAgentInfo?: () => Promise<
       import("#client/agent-info-types.js").AgentInfoResult | undefined
     >;
+    readonly ready?: Promise<void>;
     readonly serverUrl: string;
   };
   readonly startup?: DevelopmentTuiStartup;
@@ -72,6 +73,9 @@ export async function runInteractiveDevelopmentUi(input: {
       }),
       ...(input.server.readAgentInfo !== undefined && {
         readAgentInfo: input.server.readAgentInfo,
+      }),
+      ...(input.server.ready !== undefined && {
+        serverReady: input.server.ready,
       }),
     }),
     ...display,

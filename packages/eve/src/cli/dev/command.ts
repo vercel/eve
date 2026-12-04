@@ -6,7 +6,6 @@ import { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal } from "#cli/shutdown.js
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import type { EveCliSetupStepEvent, EveCliTelemetry } from "#cli/telemetry/index.js";
-import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
 import { createDevBootProgressReporter } from "./boot-progress.js";
@@ -337,10 +336,12 @@ export function registerDevelopmentCommand(input: {
         options.port === undefined &&
         options.host === undefined &&
         options.url === undefined;
+      const developmentExtensions =
+        options.defaultExtensions === false
+          ? (await import("#compiler/development-extensions.js")).noDevelopmentExtensions()
+          : undefined;
       server = startHost(applicationContext.root, {
-        ...(options.defaultExtensions === false
-          ? { developmentExtensions: noDevelopmentExtensions() }
-          : {}),
+        ...(developmentExtensions !== undefined && { developmentExtensions }),
         ...(useInProcessSession && { interactiveClient: true }),
         resume: options.resume,
         existing: mode === "tui" ? "attach-if-unconfigured" : "reject",
@@ -456,6 +457,14 @@ export function registerDevelopmentCommand(input: {
         useInProcessSession && handle.kind === "started" && "createSession" in server
           ? (server as import("./in-process-dev.js").InProcessDevelopmentServer)
           : undefined;
+      if (inProcessServer?.ready !== undefined) {
+        startSettled = false;
+        void inProcessServer.ready
+          .finally(() => {
+            startSettled = true;
+          })
+          .catch(() => undefined);
+      }
       await waitForUiOrServer({
         handle,
         lifecycle,
@@ -475,6 +484,9 @@ export function registerDevelopmentCommand(input: {
                 createSession: () => inProcessServer.createSession(),
                 initialAgentInfo: inProcessServer.initialAgentInfo,
                 readAgentInfo: () => inProcessServer.readAgentInfo(),
+                ...(inProcessServer.ready !== undefined && {
+                  ready: inProcessServer.ready,
+                }),
               }),
               serverUrl: handle.url,
             },

@@ -47,4 +47,33 @@ describe("runInteractiveDevelopmentUi", () => {
       }),
     );
   });
+
+  it("forwards server.ready as serverReady alongside createSession and readAgentInfo", async () => {
+    findEveProjectContext.mockResolvedValue(undefined);
+    const runDevelopmentTui = vi.fn(async () => {});
+    const createSession = vi.fn();
+    const readAgentInfo = vi.fn();
+    const ready = Promise.resolve();
+
+    await runInteractiveDevelopmentUi({
+      applicationRoot: "/workspace/app",
+      options: {},
+      runDevelopmentTui,
+      server: {
+        appRoot: "/workspace/app",
+        createSession,
+        readAgentInfo,
+        ready,
+        serverUrl: "http://127.0.0.1:2000",
+      },
+    });
+
+    expect(runDevelopmentTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        createSession,
+        readAgentInfo,
+        serverReady: ready,
+      }),
+    );
+  });
 });

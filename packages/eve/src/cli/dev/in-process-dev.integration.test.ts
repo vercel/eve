@@ -3,11 +3,16 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
-import { startInProcessDev } from "#cli/dev/in-process-dev.js";
-import { EveTUIRunner, type AgentTUIRenderer } from "#cli/dev/tui/runner.js";
+import { createInProcessDevelopmentServer, startInProcessDev } from "#cli/dev/in-process-dev.js";
+import {
+  EveTUIRunner,
+  type AgentTUIAgentHeader,
+  type AgentTUIRenderer,
+} from "#cli/dev/tui/runner.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
@@ -27,6 +32,12 @@ export default defineAgent({
 
 describe("in-process eve dev + SessionHandle TUI", () => {
   const createAppRoot = useTemporaryAppRoots();
+
+  afterAll(() => {
+    trace.disable();
+    propagation.disable();
+    context.disable();
+  });
 
   it("drives EveTUIRunner over an in-process SessionHandle and hot-reloads edits without Nitro", async () => {
     const app = await createAppRoot("eve-in-process-dev-", {
@@ -196,6 +207,124 @@ export default defineTool({
       expect(toolOutputs[0]).toContain("72");
     } finally {
       await dev.close();
+    }
+  });
+
+  it("mounts EveTUIRunner before background compilation finishes, queues an early prompt, and populates agentInfo", async () => {
+    const app = await createAppRoot("eve-in-process-async-boot-", {
+      files: {
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "Async boot integration instructions.\n",
+      },
+    });
+
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("Async boot reply"),
+        modelId: "in-process-async-scripted",
+        provider: "eve-test",
+      }),
+    );
+    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
+
+    const server = createInProcessDevelopmentServer(app.appRoot, { interactiveClient: true });
+    const handle = await server.start();
+    expect(handle.kind).toBe("started");
+    expect(server.ready).toBeDefined();
+
+    const headers: AgentTUIAgentHeader[] = [];
+    const phases: Array<string | undefined> = [];
+    const replyReceived = Promise.withResolvers<void>();
+    const renderedSnapshots: string[] = [];
+    let readCount = 0;
+    let exit = false;
+
+    const renderer: AgentTUIRenderer = {
+      exitRequested: () => exit,
+      readInput: async () => {
+        readCount += 1;
+        if (readCount === 1) {
+          return { text: "Beat the compiler", type: "submit" };
+        }
+        await replyReceived.promise;
+        exit = true;
+        return undefined;
+      },
+      renderAgentHeader: (header) => headers.push(header),
+      renderConversation: (view) => {
+        const serialized = JSON.stringify(view);
+        renderedSnapshots.push(serialized);
+        if (serialized.includes("Async boot reply")) replyReceived.resolve();
+      },
+      renderError: () => {},
+      setStartupPhase: (phase) => phases.push(phase),
+    };
+
+    try {
+      const runner = new EveTUIRunner({
+        createSession: () => server.createSession(),
+        name: "Async Agent",
+        readAgentInfo: () => server.readAgentInfo(),
+        renderer,
+        serverReady: server.ready,
+        serverUrl: handle.url,
+      });
+      await runner.run();
+
+      expect(phases[0]).toBe("compiling");
+      expect(phases.at(-1)).toBeUndefined();
+      expect(headers.some((header) => header.info !== undefined)).toBe(true);
+      expect(renderedSnapshots.join("\n")).toContain("Async boot reply");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("surfaces an initial compile failure cleanly in EveTUIRunner during interactive async boot", async () => {
+    const app = await createAppRoot("eve-in-process-async-compile-err-", {
+      files: {
+        "agent/agent.ts": "export default defineAgent({ broken syntax !!!\n",
+      },
+    });
+
+    const server = createInProcessDevelopmentServer(app.appRoot, { interactiveClient: true });
+    const handle = await server.start();
+    expect(handle.kind).toBe("started");
+    expect(server.ready).toBeDefined();
+
+    const errorSeen = Promise.withResolvers<void>();
+    const errors: Array<{ readonly title: string; readonly message: string }> = [];
+    let exit = false;
+
+    const renderer: AgentTUIRenderer = {
+      exitRequested: () => exit,
+      readInput: async () => {
+        await errorSeen.promise;
+        exit = true;
+        return undefined;
+      },
+      renderError: (title, message) => {
+        errors.push({ message, title });
+        errorSeen.resolve();
+      },
+    };
+
+    try {
+      const runner = new EveTUIRunner({
+        createSession: () => server.createSession(),
+        name: "Broken Agent",
+        readAgentInfo: () => server.readAgentInfo(),
+        renderer,
+        serverReady: server.ready,
+        serverUrl: handle.url,
+      });
+      await runner.run();
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.title).toBe("Startup failed");
+      expect(errors[0]?.message.length).toBeGreaterThan(0);
+    } finally {
+      await server.close();
     }
   });
 });

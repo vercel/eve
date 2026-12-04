@@ -37,6 +37,7 @@ export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
   readonly createSession?: () => Promise<SessionHandle>;
   readonly initialAgentInfo?: AgentInfoResult;
   readonly readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
+  readonly serverReady?: Promise<void>;
   readonly headers?: Readonly<Record<string, string>>;
   readonly initialInput?: string;
   readonly onboard?: boolean;
@@ -94,6 +95,8 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
     target,
     createSession,
     initialAgentInfo,
+    readAgentInfo,
+    serverReady,
     headers,
     initialInput,
     onboard,
@@ -141,7 +144,8 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
     options.createSession = createSession;
     if (initialAgentInfo !== undefined) options.initialAgentInfo = initialAgentInfo;
     if (serverUrl !== "") options.serverUrl = serverUrl;
-    if (input.readAgentInfo !== undefined) options.readAgentInfo = input.readAgentInfo;
+    if (readAgentInfo !== undefined) options.readAgentInfo = readAgentInfo;
+    if (serverReady !== undefined) options.serverReady = serverReady;
   } else {
     options.client = client;
     options.serverUrl = serverUrl;

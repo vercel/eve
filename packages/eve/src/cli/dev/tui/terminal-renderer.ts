@@ -314,7 +314,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #agentHeader?: AgentHeaderOptions;
   #initialPromptPlaceholder = "Send a message…";
   #subagentNames?: readonly string[];
-  #startupPhase?: "installing" | "starting" | "connecting" | "updating";
+  #startupPhase?: "installing" | "starting" | "compiling" | "connecting" | "updating";
   #startupEditor?: LineState;
   #startupConsumer?: (key: TerminalKey) => void;
   #startupStartedAt = 0;
@@ -514,10 +514,22 @@ export class TerminalRenderer implements AgentTUIRenderer {
       : [];
   }
 
-  setStartupPhase(phase: "installing" | "starting" | "connecting" | "updating" | undefined): void {
+  setStartupPhase(
+    phase: "installing" | "starting" | "compiling" | "connecting" | "updating" | undefined,
+  ): void {
     this.#startupPhase = phase;
-    if (phase === undefined) this.#stopTicker();
-    else this.#startTicker();
+    if (phase === undefined) {
+      this.#stopTicker();
+    } else {
+      if (this.#startupStartedAt === 0) this.#startupStartedAt = Date.now();
+      this.#startTicker();
+    }
+    this.#paint();
+  }
+
+  setQueuedMessages(messages: readonly string[]): void {
+    this.#startupQueue.take();
+    for (const message of messages) this.#startupQueue.enqueue(message);
     this.#paint();
   }
 
@@ -1408,15 +1420,17 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#paint();
   }
 
-  restoreDraft(text: string): void {
+  restoreDraft(text: string, options?: { readonly notice?: boolean }): void {
     const apply = this.#inputActive ? this.#applyDraft : undefined;
     if ((apply === undefined ? this.#draft.text : this.#inputText).length > 0) return;
     const line = lineOf(stripPromptControlCharacters(text));
     if (apply === undefined) this.#draft = line;
     else apply(line);
-    this.renderNotice(
-      "The turn was cancelled from outside this prompt, so its message is back in the input.",
-    );
+    if (options?.notice !== false) {
+      this.renderNotice(
+        "The turn was cancelled from outside this prompt, so its message is back in the input.",
+      );
+    }
   }
 
   renderSetupWarning(text: string): void {
@@ -3341,6 +3355,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       const labels = {
         installing: "Installing dependencies…",
         starting: "Starting agent…",
+        compiling: "Compiling agent…",
         connecting: "Reading saved connection…",
         updating: "Loading selected model…",
       };

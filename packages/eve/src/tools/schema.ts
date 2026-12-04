@@ -1,13 +1,7 @@
-import {
-  asSchema,
-  jsonSchema,
-  TypeValidationError,
-  type FlexibleSchema,
-  type JSONSchema7,
-  type Schema,
-} from "ai";
+import type { FlexibleSchema, JSONSchema7, Schema } from "ai";
 
 import { Validator, type OutputUnit } from "#compiled/@cfworker/json-schema/index.js";
+import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
 import type {
   StandardJSONSchemaV1,
   StandardSchemaV1,
@@ -212,6 +206,34 @@ async function validateWithProperty(
 
 export const UNSPECIFIED_INPUT_SCHEMA: ToolSchema = defineJsonSchema({});
 
+const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
+
+type AiAsSchema = typeof import("ai").asSchema;
+
+let cachedAsSchema: AiAsSchema | undefined;
+
+function loadLegacyZodAsSchema(): AiAsSchema {
+  if (cachedAsSchema !== undefined) return cachedAsSchema;
+  const nodeModule = (
+    process as { readonly getBuiltinModule?: (id: string) => unknown }
+  ).getBuiltinModule?.("node:module") as typeof import("node:module") | undefined;
+  if (nodeModule === undefined) {
+    throw new Error(
+      "Zod 3 input schemas require a Node.js runtime with the `ai` package available. Upgrade to Zod 4 or provide a plain JSON Schema object.",
+    );
+  }
+  let ai: { readonly asSchema: AiAsSchema };
+  try {
+    ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
+  } catch {
+    ai = nodeModule.createRequire(`${process.cwd()}/package.json`)("ai") as {
+      readonly asSchema: AiAsSchema;
+    };
+  }
+  cachedAsSchema = ai.asSchema;
+  return cachedAsSchema;
+}
+
 export function toModelSchema(schema: FlexibleSchema, direction: SchemaDirection): FlexibleSchema;
 export function toModelSchema(
   schema: FlexibleSchema | undefined,
@@ -225,14 +247,25 @@ export function toModelSchema(
     return schema;
   }
   const source = schema as StandardSchemaV1;
-  return jsonSchema(() => toModelJsonSchema(source, direction) as JSONSchema7, {
-    validate: async (value) => {
+  let resolvedJsonSchema: JSONSchema7 | undefined;
+  const lowered: Record<PropertyKey, unknown> = {
+    [AI_SDK_SCHEMA]: true,
+    _type: undefined,
+    get jsonSchema() {
+      resolvedJsonSchema ??= toModelJsonSchema(source, direction) as JSONSchema7;
+      return resolvedJsonSchema;
+    },
+    validate: async (value: unknown) => {
       const result = await source["~standard"].validate(value);
       return result.issues === undefined
-        ? { success: true, value: result.value }
-        : { success: false, error: new TypeValidationError({ value, cause: result.issues }) };
+        ? { success: true as const, value: result.value }
+        : {
+            success: false as const,
+            error: new TypeValidationError({ value, cause: result.issues }),
+          };
     },
-  }) satisfies Schema;
+  };
+  return lowered as Schema;
 }
 
 function toModelJsonSchema(source: StandardSchemaV1, direction: SchemaDirection): JsonObject {
@@ -287,7 +320,8 @@ function serializeSchema(
 
 function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): JsonObject {
   if (direction === "input" && isLegacyZodSchema(source)) {
-    const schema = asSchema(source as Parameters<typeof asSchema>[0]);
+    const asSchema = loadLegacyZodAsSchema();
+    const schema = asSchema(source as Parameters<AiAsSchema>[0]);
     const { $schema: _schemaVersion, ...canonical } = parseJsonObject(schema.jsonSchema);
     return canonical;
   }
