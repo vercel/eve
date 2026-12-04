@@ -396,6 +396,7 @@ test("manual dispatch passes compaction inputs to eve runs and rejects the combi
     [result.compaction, result.contextWindow, result.compactionThreshold],
     ["text-bottom", "64000", "0.75"],
   );
+  assert.equal(result.slug, "eve+opencode+pi+fx+text-bottom+w64000+t0.75");
   assert.deepEqual(COMPACTION_STRATEGIES, BENCH_COMPACTION_STRATEGIES);
   for (const [inputs, message] of [
     [

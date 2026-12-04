@@ -162,7 +162,16 @@ function request({ dataset, harnesses, families, compaction }, models, sha, pr) 
   const agentSource = harnesses.includes("eve");
   return {
     harness: harnesses.join(","),
-    slug: harnesses.join("+"),
+    slug: [
+      ...harnesses,
+      ...(compaction.compaction
+        ? [
+            compaction.compaction,
+            ...(compaction.contextWindow ? [`w${compaction.contextWindow}`] : []),
+            ...(compaction.compactionThreshold ? [`t${compaction.compactionThreshold}`] : []),
+          ]
+        : []),
+    ].join("+"),
     // Only eve checks out and builds agent-paths; peer-only runs still pass
     // agent-repository and agent-ref so eve-bench publishes and compares
     // against stored baselines.
