@@ -76,8 +76,11 @@ export type RemoteAgentSession = OpenedAgentSession & {
   readonly address: Extract<AgentSessionAddress, { readonly kind: "remote" }>;
 };
 
+export type AgentSessionSendInput = AgentSessionMessage &
+  OpenedAgentSession & { readonly callId?: string };
+
 export function localAgentSendCommand(
-  input: AgentSessionMessage & LocalAgentSession,
+  input: AgentSessionMessage & LocalAgentSession & { readonly callId?: string },
   deliveryId: string,
 ) {
   const { address, context } = input;
@@ -85,7 +88,7 @@ export function localAgentSendCommand(
     auth: input.auth.current,
     schedule: context.schedule,
     caller: {
-      callId: context.parent.callId,
+      callId: input.callId ?? context.parent.callId,
       ...(input.replyId !== undefined && { replyId: input.replyId }),
       replyTo: { kind: "hook", token: input.replyTo },
       subagentName: address.name,
