@@ -237,6 +237,7 @@ export async function resolveRuntimeModelSelection(input: {
         maxOutputTokens: entry?.maxOutputTokens,
         promptCache,
         providerOptions,
+        gatewayAgentTag: selection.modelOptions?.gatewayAgentTag,
         reasoning: selection.reasoning,
       },
     };
@@ -263,6 +264,7 @@ export async function resolveRuntimeModelSelection(input: {
         id: selectedModel.id,
         contextWindowTokens,
         credentialed: true,
+        gatewayAgentTag: selection.modelOptions?.gatewayAgentTag,
         promptCache,
         providerOptions,
         reasoning: selection.reasoning,
@@ -305,6 +307,7 @@ export async function resolveRuntimeModelSelection(input: {
       maxOutputTokens,
       promptCache,
       providerOptions,
+      gatewayAgentTag: selection.modelOptions?.gatewayAgentTag,
       reasoning: selection.reasoning,
     },
   };

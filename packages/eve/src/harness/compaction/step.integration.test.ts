@@ -363,6 +363,52 @@ describe("compaction summary call", () => {
     expect(gatewayOptions.gateway.caching).toBe("auto");
   });
 
+  it("tags a strategy's model-instance compaction call when the turn model opts in", async () => {
+    const gatewayCalls: Array<Record<string, unknown> | undefined> = [];
+    const summaryModel = new MockLanguageModelV3({
+      doStream: async ({ providerOptions }) => {
+        gatewayCalls.push(providerOptions as Record<string, unknown> | undefined);
+        return summaryStream();
+      },
+      modelId: "openai/gpt-5-mini",
+      provider: "gateway",
+    });
+    const strategy: CompactionStrategy = async (ctx) => {
+      const { text } = await ctx.call({
+        messages: [
+          ...ctx.history.slice(0, -1),
+          { content: "Summarize.", kind: "context.compaction", role: "user" },
+        ],
+        model: summaryModel as never,
+      });
+      return [...checkpointOf(text), ...ctx.history.slice(-1)];
+    };
+
+    await createTestKernel({
+      agent: {
+        compactionStrategy: strategy,
+        model: { gatewayAgentTag: true, id: "anthropic/claude-sonnet-5" },
+      },
+      compactOnly: true,
+      resolveModel: async () => summaryModel,
+      runtimeIdentity: { agentId: "support", agentName: "support", eveVersion: "0.0.0" },
+      tools: new Map(),
+    })(
+      {
+        compaction: {},
+        continuationToken: "http:compaction-agent-tag",
+        history: [
+          { content: "Please prepare the quarterly report.", kind: "user", role: "user" },
+          { content: "I started the report.", role: "assistant" },
+        ],
+        sessionId: "compaction-agent-tag",
+      },
+      {},
+    );
+
+    expect(gatewayCalls).toMatchObject([{ gateway: { tags: ["agent:support"] } }]);
+  });
+
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());

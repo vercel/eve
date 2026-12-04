@@ -36,6 +36,7 @@ import { compactionConfig } from "#harness/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import {
   buildGatewayAttributionHeaders,
+  gatewayAgentTag,
   resolveEffectiveRuntimeModel,
   withGatewayTraceContext,
 } from "#harness/model-call/model.js";
@@ -572,12 +573,17 @@ async function modelExecutor(
     };
   };
   const retryScope = { sessionId: session.sessionId, turnId: step.position().turnId };
+  const agentTag = gatewayAgentTag(
+    { gatewayAgentTag: reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag },
+    config.runtimeIdentity,
+  );
   let maxOutputTokensOverride =
     reference === undefined ? undefined : step.ctx.get(ModelMaxOutputTokensKey)?.[reference.id];
   const run = async (prompt: ModelRequest) => {
     const { promptCache, providerOptions, tools, ...rest } = prompt;
     const call = callFor(providerOptions);
     const callProviderOptions = resolveCallProviderOptions({
+      agentTag,
       auth: step.ctx.get(AuthKey) ?? null,
       profile,
       ...(promptCache !== "turn" && { promptCache: "none" as const }),

@@ -77,7 +77,11 @@ import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
 import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
-import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
+import {
+  buildGatewayAttributionHeaders,
+  gatewayAgentTag,
+  withGatewayTraceContext,
+} from "./model.js";
 import {
   isEmptyModelResponse,
   recoverModelCall,
@@ -472,6 +476,7 @@ export class ModelCaller {
     });
 
     const hooks = buildStepHooks({
+      agentTag: gatewayAgentTag(reference, step.config.runtimeIdentity),
       auth: step.ctx.get(AuthKey) ?? null,
       model: requestReference,
       profile: this.profile,
