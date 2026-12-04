@@ -24,14 +24,9 @@ export interface EmitDataOptions {
    * and `"turn"` for tools and in-turn hooks.
    */
   readonly scope?: "session" | "turn";
-  /**
-   * When `true`, emits a transient `data.progress` record delivered live to `onData` without
-   * folding into `SessionView` or `EveMessage.parts`.
-   */
-  readonly transient?: boolean;
 }
 
-/** The payload of `data.emitted` and `data.progress`: app-defined structured data. */
+/** The payload of `data.emitted`: app-defined structured data. */
 export interface DataEmittedData {
   readonly kind: string;
   readonly id?: string;
@@ -44,9 +39,6 @@ export type DataEmitted = Envelope<"data.emitted", DataEmittedData>;
 /** Any fact in the `data` family. */
 export type DataFact = DataEmitted;
 
-/** Ephemeral progress record streaming transient app-defined data. */
-export type DataProgress = Envelope<"data.progress", DataEmittedData>;
-
 const dataPayloadSchema = conforming<DataEmittedData>()(
   z.object({
     id: id.optional(),
@@ -57,10 +49,6 @@ const dataPayloadSchema = conforming<DataEmittedData>()(
 
 export const dataSchemas = {
   "data.emitted": envelopeOf("data.emitted", dataPayloadSchema),
-};
-
-export const dataProgressSchemas = {
-  "data.progress": envelopeOf("data.progress", dataPayloadSchema),
 };
 
 export function validateCustomDataPayload(

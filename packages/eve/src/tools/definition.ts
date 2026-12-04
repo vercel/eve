@@ -235,8 +235,7 @@ export type ToolContext = SessionContext & {
   readonly approval?: ApprovedCall;
   /**
    * Streams an app-defined custom data event onto the session stream, scoped to the active turn.
-   * Pass `{ id }` to reconcile durable updates in place, or `{ transient: true }` to stream live
-   * to `onData` without folding into `SessionView` or `EveMessage.parts`.
+   * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
    */
   emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 };

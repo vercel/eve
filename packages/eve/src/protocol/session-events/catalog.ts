@@ -166,7 +166,6 @@ export const PROGRESS_CATALOG: { readonly [TType in Progress["type"]]: ProgressD
   "call.input": { family: "call", idField: "callId" },
   "call.progress": { family: "call", idField: "callId" },
   "content.delta": { family: "content", idField: "partId" },
-  "data.progress": { family: "data", idField: "" },
 };
 
 /** The `type` of any fact the session stream records, such as `turn.started`. */

@@ -1740,17 +1740,13 @@ describe("SessionStore with a follow predicate", () => {
     expect(server.reads[0]?.signal?.aborted).toBe(true);
   });
 
-  it("delivers live durable and transient data to onData while skipping catch-up replay", async () => {
+  it("delivers live data.emitted events to onData while skipping catch-up replay", async () => {
     const server = agent();
     server.append([
       { type: "session.started", data: {} },
       {
         type: "data.emitted",
         data: { id: "current", kind: "session-title", value: { title: "Historical title" } },
-      },
-      {
-        type: "data.progress",
-        data: { kind: "status", value: { phase: "old-transient" } },
       },
     ]);
     const observed: unknown[] = [];
@@ -1765,10 +1761,6 @@ describe("SessionStore with a follow predicate", () => {
 
     server.append([
       {
-        type: "data.progress",
-        data: { kind: "status", value: { phase: "live-scanning" } },
-      },
-      {
         type: "data.emitted",
         data: { id: "current", kind: "session-title", value: { title: "Updated title" } },
       },
@@ -1780,11 +1772,9 @@ describe("SessionStore with a follow predicate", () => {
       }),
     );
     expect(observed).toEqual([
-      { kind: "status", transient: true, value: { phase: "live-scanning" } },
       {
         id: "current",
         kind: "session-title",
-        transient: false,
         value: { title: "Updated title" },
       },
     ]);

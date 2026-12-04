@@ -76,7 +76,6 @@ describe("custom data events integration", () => {
       description: "Investigate a topic",
       inputSchema: z.object({ topic: z.string() }),
       async execute({ topic }, ctx) {
-        ctx.emitData("investigation-status", { phase: "scanning", topic }, { transient: true });
         ctx.emitData("preamble", { text: `Checking ${topic}...` }, { id: "p1" });
         ctx.emitData("preamble", { text: `Verified ${topic}.` }, { id: "p1" });
         return { ok: true };
@@ -158,20 +157,15 @@ describe("custom data events integration", () => {
         expect(streamViolations).toEqual([]);
 
         expect(wildcardSeen).not.toContain("data.emitted");
-        expect(wildcardSeen).not.toContain("data.progress");
 
         const view = foldEvents(emptySessionView(), events);
         expect(latestData(view, "session-title")).toEqual({ title: "Updated server title" });
         expect(sessionData(view, "session-title")).toHaveLength(1);
-        expect(sessionData(view, "investigation-status")).toEqual([]);
 
         expect(callCount).toBe(2);
         const turnStarted = events.find((event) => event.type === "turn.started");
         expect(turnStarted).toBeDefined();
         const turnId = (turnStarted!.data as { readonly turnId: string }).turnId;
-        expect(
-          events.filter((e) => e.type === "data.emitted" || e.type === "data.progress"),
-        ).toEqual(expect.arrayContaining([expect.objectContaining({ type: "data.progress" })]));
         expect(turnData(view, turnId, "preamble")).toMatchObject([
           { id: "p1", kind: "preamble", turnId, value: { text: "Verified billing." } },
         ]);
@@ -189,17 +183,6 @@ describe("custom data events integration", () => {
             value: { text: "Verified billing." },
           },
         ]);
-
-        const progressEvents = events.filter((event) => event.type === "data.progress");
-        expect(progressEvents).toHaveLength(1);
-        expect(progressEvents[0]).toMatchObject({
-          type: "data.progress",
-          scope: { turnId },
-          data: {
-            kind: "investigation-status",
-            value: { phase: "scanning", topic: "billing" },
-          },
-        });
 
         await session.end();
         await expect(session.emitData("session-title", { title: "Late" })).rejects.toBeInstanceOf(

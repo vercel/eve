@@ -194,7 +194,6 @@ export type {
   DataEmittedData,
   DataEmitted,
   DataFact,
-  DataProgress,
 } from "#protocol/session-events/families/data.js";
 
 export type {

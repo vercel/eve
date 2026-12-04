@@ -46,23 +46,23 @@ describe("custom data events", () => {
     ).toThrow(SessionLineTooLargeError);
   });
 
-  it("emits schema-valid CommitLine and ProgressLine records that pass the stream checker", () => {
-    const durable = buildDataPublication({
+  it("emits schema-valid CommitLine records that pass the stream checker", () => {
+    const sessionScoped = buildDataPublication({
       kind: "session-title",
       value: { title: "Hello" },
       options: { id: "current" },
     });
-    const transient = buildDataPublication({
+    const turnScoped = buildDataPublication({
       kind: "investigation-status",
       value: { phase: "scanning" },
-      options: { transient: true },
+      options: { id: "status" },
       scope: { turnId: "turn_0" },
     });
 
     const lines = [
       ...linesOf([{ type: "session.started", data: {} }], AT),
-      ...linesOf(eventsOf(durable), AT),
-      ...linesOf(eventsOf(transient), AT),
+      ...linesOf(eventsOf(sessionScoped), AT),
+      ...linesOf(eventsOf(turnScoped), AT),
     ];
 
     const checker = createStreamChecker({ validate: schemaViolation });
@@ -71,7 +71,7 @@ describe("custom data events", () => {
     });
   });
 
-  it("reconciles id-keyed durable data latest-wins, ignores transient data, and projects turn-scoped data inline into messages", () => {
+  it("reconciles id-keyed durable data latest-wins and projects turn-scoped data inline into messages", () => {
     const turnScope = { turnId: "turn_0" };
     const runScope = { runId: "run_0", turnId: "turn_0" };
     const rawLines = [
@@ -108,17 +108,6 @@ describe("custom data events", () => {
             kind: "preamble",
             value: { text: "Looking into it..." },
             options: { id: "p1" },
-            scope: turnScope,
-          }),
-        ),
-        AT,
-      ),
-      ...linesOf(
-        eventsOf(
-          buildDataPublication({
-            kind: "investigation-status",
-            value: { phase: "searching" },
-            options: { transient: true },
             scope: turnScope,
           }),
         ),

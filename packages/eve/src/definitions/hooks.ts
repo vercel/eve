@@ -61,7 +61,7 @@ export function hookDefinition(hook: ResolvedHookDefinition): Definition {
       effects: () =>
         (ctx.commit?.written ?? []).flatMap(({ event: written, position, progress, view }) => {
           const { meta, ...event } = written;
-          if (event.type === "data.emitted" || event.type === "data.progress") return [];
+          if (event.type === "data.emitted") return [];
           return (progress ? [event.type] : [event.type, "*"]).flatMap((key): Effect[] => {
             const handler = hook.events[key];
             if (handler === undefined) return [];

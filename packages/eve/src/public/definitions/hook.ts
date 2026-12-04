@@ -145,9 +145,9 @@ export interface HookBaseContext extends SessionContext, Omit<SessionFrame, "ses
   end(reason?: string): void;
   /**
    * Appends an app-defined custom data event to the session stream after the handler finishes,
-   * inheriting the triggering event's scope. Pass `{ id }` to reconcile durable updates in place,
-   * or `{ transient: true }` to stream live to `onData` without folding into `SessionView`.
-   * Throws after the handler has settled.
+   * inheriting the triggering event's scope. Pass `{ id }` to reconcile updates in place, or
+   * `{ scope: "session" | "turn" }` to override the default scope. Throws after the handler has
+   * settled; no-op on `session.ended`.
    */
   emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 }

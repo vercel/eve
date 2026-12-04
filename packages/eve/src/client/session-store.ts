@@ -573,12 +573,11 @@ export class SessionStore {
     this.#events = [...this.#events, event];
     this.#callbacks.onEvent?.(event);
     if (lifetime !== this.#controller) return;
-    if (!historical && (event.type === "data.emitted" || event.type === "data.progress")) {
+    if (!historical && event.type === "data.emitted") {
       this.#callbacks.onData?.({
         ...(event.data.id !== undefined && { id: event.data.id }),
         kind: event.data.kind,
         ...(event.scope !== undefined && { scope: event.scope }),
-        transient: event.type === "data.progress",
         value: event.data.value,
       });
       if (lifetime !== this.#controller) return;

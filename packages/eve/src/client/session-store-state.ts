@@ -48,7 +48,6 @@ export type CustomDataEvent<TData extends AppDataMap = AppDataMap> = {
     readonly id?: string;
     readonly value: TData[TKind];
     readonly scope?: Scope;
-    readonly transient: boolean;
   };
 }[keyof TData & string];
 
@@ -57,7 +56,7 @@ export type CustomDataEvent<TData extends AppDataMap = AppDataMap> = {
  * do not alter execution; `prepareSend` may replace the outbound turn payload.
  */
 export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
-  /** Observes live app-defined custom data events (`data.emitted` and `data.progress`), never catch-up replay. */
+  /** Observes live app-defined custom data events (`data.emitted`), never catch-up replay. */
   readonly onData?: (data: CustomDataEvent<TData>) => void;
   /** Reports live failures and transport errors; recorded historical failures only update `error`. */
   readonly onError?: (error: Error) => void;

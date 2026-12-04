@@ -11,7 +11,6 @@ export interface EmitDataStepPayload {
   readonly value: JsonValue;
   readonly id?: string;
   readonly scope?: "session" | "turn";
-  readonly transient?: boolean;
 }
 
 export async function emitDataStep(
@@ -29,7 +28,6 @@ export async function emitDataStep(
       options: {
         ...(input.data.id !== undefined && { id: input.data.id }),
         ...(input.data.scope !== undefined && { scope: input.data.scope }),
-        ...(input.data.transient !== undefined && { transient: input.data.transient }),
       },
       ...(turnId !== undefined && { scope: { turnId } }),
     });

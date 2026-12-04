@@ -31,13 +31,6 @@ function normalizeScope(scope: Scope | undefined): Scope | undefined {
 export function buildDataPublication(input: CustomDataPublication): SessionPublication {
   const data = validateCustomDataPayload(input.kind, input.value, input.options);
   const scope = normalizeScope(input.scope);
-  if (input.options?.transient === true) {
-    return {
-      type: "data.progress",
-      ...(scope !== undefined && { scope }),
-      data,
-    };
-  }
   return commitOf([
     {
       type: "data.emitted",
