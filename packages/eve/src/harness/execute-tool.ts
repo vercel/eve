@@ -35,3 +35,7 @@ export interface HarnessToolDefinition {
   readonly workflowId?: string;
   readonly workflowProgram?: WorkflowProgramOptions;
 }
+
+export function isProgramTool(definition: HarnessToolDefinition | undefined): boolean {
+  return definition?.workflowProgram?.tools === true;
+}

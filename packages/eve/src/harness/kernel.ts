@@ -20,7 +20,6 @@ import {
   withoutTurnInput,
 } from "#harness/hitl/index.js";
 import { blocked, hasQueuedTurnInput, park } from "#harness/step/park.js";
-import { runProgramStep, stopProgram } from "#harness/program-step.js";
 import { runnableProgram } from "#harness/session-machine/programs.js";
 import {
   clear,
@@ -142,8 +141,8 @@ export function createKernel(config: KernelConfig): StepFn {
     for (;;) {
       const program = runnableProgram(step.view().turn, activeTurnIdOf(step.view().projection));
       if (program === undefined) break;
-      if (!steered) return runProgramStep(step, program);
-      await stopProgram(step, program);
+      if (!steered) return step.toolPort.runProgramStep(step, program);
+      await step.toolPort.stopProgram(step, program);
     }
     if (blocked(step.view(), step.session.state)) return park(step);
     if (hasQueuedTurnInput(step.view()) && !awaitsProviderToolResult(step.session.history)) {

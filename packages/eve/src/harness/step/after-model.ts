@@ -17,7 +17,7 @@ import { failTurnForEffect, type Step, stepReference } from "#harness/step/conte
 import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#harness/coordination.js";
+import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
@@ -27,10 +27,10 @@ import { hasQueuedTurnInput, park } from "#harness/step/park.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
-} from "#harness/tool-call-input-errors.js";
+} from "#execution/tool-port/tool-call-input-errors.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
 import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
-import { isProgramTool } from "#harness/program-calls.js";
+import { isProgramTool } from "#harness/execute-tool.js";
 import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";

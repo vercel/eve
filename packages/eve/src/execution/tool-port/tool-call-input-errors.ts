@@ -4,7 +4,7 @@ import {
   createPresentedRuntimeActionRequestFromToolCall,
   type RuntimeActionRequestProjection,
 } from "#harness/action-presentation.js";
-import { resolveToolCallInputObject } from "#harness/coordination.js";
+import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 
 export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {

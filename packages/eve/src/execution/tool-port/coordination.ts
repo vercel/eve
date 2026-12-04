@@ -16,7 +16,10 @@ import {
   findBlockingWorkflowToolRun,
   removeBlockingWorkflowToolRuns,
 } from "#harness/workflow-tool-runs.js";
-import { normalizeToolModelOutput, toolModelOutputContext } from "#harness/tool-model-output.js";
+import {
+  normalizeToolModelOutput,
+  toolModelOutputContext,
+} from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { commitCallEntry, commitTask, isTaskTool } from "#execution/tasks/model-step.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";

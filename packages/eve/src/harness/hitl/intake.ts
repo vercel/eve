@@ -6,13 +6,13 @@ import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { stepCatalog } from "#definitions/step.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#harness/coordination.js";
+import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import {
   collectProgramWorkflowCalls,
   isProgramTool,
   withOwnOutputs,
-} from "#harness/program-calls.js";
+} from "#execution/code-mode/program-calls.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { newProgram, savePrograms, type ProgramRun } from "#harness/session-machine/programs.js";
 import { completeSignIn, runnableCalls, settle } from "#harness/session-machine/transitions.js";
@@ -49,7 +49,7 @@ import {
 } from "./approvals.js";
 import { runApprovedCalls, signInReports } from "./approved-calls.js";
 import { getAuthorizationResults, SignInCompletedKey } from "#harness/authorization.js";
-import { approvalAsk, publishDenial, type CallResult } from "#harness/call-executor.js";
+import { approvalAsk, publishDenial, type CallResult } from "#harness/call-outcomes.js";
 import { checkResponders, weighResponders } from "./responders.js";
 import {
   compactInput,

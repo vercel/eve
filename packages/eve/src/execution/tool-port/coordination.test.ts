@@ -7,7 +7,7 @@ import {
   forgetFinishedRuns,
   resolveToolCallInputObject,
   runtimeResultCalls,
-} from "#harness/coordination.js";
+} from "#execution/tool-port/coordination.js";
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,

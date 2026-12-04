@@ -34,7 +34,7 @@ import {
   executeToolCall,
   publishDenial,
   type ToolSignIn,
-} from "#harness/call-executor.js";
+} from "#execution/tool-port/call-executor.js";
 import { toJsonValue } from "#harness/call-facts.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -46,7 +46,7 @@ import {
   programCallKind,
   splitProgramAgentInput,
   withoutModelOutput,
-} from "#harness/program-calls.js";
+} from "#execution/code-mode/program-calls.js";
 import { requestCall, settleCall, startCall } from "#harness/session-machine/calls.js";
 import {
   batchCall,
@@ -68,7 +68,7 @@ import {
 } from "#harness/session-machine/transitions.js";
 import type { Step } from "#harness/step/context.js";
 import { park } from "#harness/step/park.js";
-import { checkToolCallInput } from "#harness/tool-call-io.js";
+import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";

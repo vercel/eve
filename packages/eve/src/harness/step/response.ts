@@ -1,7 +1,7 @@
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
-} from "#harness/tool-call-input-errors.js";
+} from "#execution/tool-port/tool-call-input-errors.js";
 import type {
   ModelMessage,
   StepResult as AiStepResult,
@@ -13,9 +13,8 @@ import type {
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { isWorkflowTool } from "#execution/tasks/model-step.js";
 import { historyCallNames } from "#harness/execute-call.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { isProgramTool } from "#harness/program-calls.js";
-import type { InlineCallResults, ToolSignIn } from "#harness/call-executor.js";
+import { isProgramTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { InlineCallResults, ToolSignIn } from "#harness/call-outcomes.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { ApprovalAsk } from "#harness/session-machine/view.js";

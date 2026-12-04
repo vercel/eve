@@ -14,7 +14,7 @@ import {
   type WarnOnceContext,
 } from "#tools/model-output.js";
 import { formatValidationError } from "#runtime/validation.js";
-import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#execution/tool-port/tool-output-serialization.js";
 
 export type ToolModelOutputValue =
   | { readonly type: "json"; readonly value: JSONValue }

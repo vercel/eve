@@ -6,14 +6,14 @@ import {
   authorizationPendingModelText,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { resolveToolCallInputObject } from "#harness/coordination.js";
+import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   normalizeToolModelOutput,
   toolModelOutputContext,
   type ToolModelOutputContextOptions,
   type ToolModelOutputValue,
-} from "#harness/tool-model-output.js";
+} from "#execution/tool-port/tool-model-output.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { defaultToolModelOutput } from "#tools/model-output.js";
 import { isObject } from "#shared/guards.js";

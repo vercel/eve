@@ -102,7 +102,7 @@ import {
   executeInlineCalls,
   type InlineCallResults,
   NO_INLINE_CALLS,
-} from "#harness/call-executor.js";
+} from "#execution/tool-port/call-executor.js";
 import { extractGatewayCostUsd } from "./usage.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";

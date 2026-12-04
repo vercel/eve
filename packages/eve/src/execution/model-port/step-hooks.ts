@@ -14,7 +14,7 @@ import { toJsonValue } from "#harness/call-facts.js";
 import { settleCall } from "#harness/session-machine/calls.js";
 import { settleRun } from "#harness/session-machine/runs.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { isInvalidToolCall } from "#harness/tool-call-input-errors.js";
+import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import { normalizeAssistantStepFinishReason } from "#harness/finish-reason.js";

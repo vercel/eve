@@ -20,7 +20,7 @@ import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext } from "#context/serialize.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { assertUniqueCoordinationCallIds } from "#harness/coordination.js";
+import { assertUniqueCoordinationCallIds } from "#execution/tool-port/coordination.js";
 import {
   activeTurnId,
   runtimeWait,

@@ -36,9 +36,11 @@ import {
   NOOP_ATTACHMENT_PORT,
   NOOP_COMPACTION_PORT,
   NOOP_MODEL_PORT,
+  NOOP_TOOL_PORT,
   type AttachmentPort,
   type CompactionPort,
   type ModelPort,
+  type ToolPort,
 } from "#harness/ports.js";
 import type {
   HarnessEmitFn,
@@ -62,6 +64,7 @@ export interface Step {
   readonly attachments: AttachmentPort;
   readonly compaction: CompactionPort;
   readonly modelPort: ModelPort;
+  readonly toolPort: ToolPort;
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
   readonly runStep: StepFn;
@@ -100,6 +103,7 @@ export function createStep(input: {
     attachments: input.config.attachments ?? NOOP_ATTACHMENT_PORT,
     compaction: input.config.compaction ?? NOOP_COMPACTION_PORT,
     modelPort: input.config.modelPort ?? NOOP_MODEL_PORT,
+    toolPort: input.config.toolPort ?? NOOP_TOOL_PORT,
     config: input.config,
     ctx,
     runStep: input.runStep,

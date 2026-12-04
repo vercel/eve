@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { appendTaskContext, commitCallEntry } from "#execution/tasks/model-step.js";
 import { readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { emitStreamContent } from "#harness/emission.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";

@@ -5,7 +5,7 @@ import type { ApprovalStatus } from "#approval/definition.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { executeInlineCalls } from "#harness/call-executor.js";
+import { executeInlineCalls } from "#execution/tool-port/call-executor.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 
 it.each([

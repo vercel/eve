@@ -22,7 +22,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
 import { buildToolSetWithProviderTools } from "#execution/model-port/call/tools.js";
 import { decideApproval, buildToolSet, invokeTool, isRunnableTool } from "#harness/tools.js";
-import { toolCallModelOutput } from "#harness/tool-call-io.js";
+import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { ApprovalContext, ApprovalPolicy } from "#approval/definition.js";

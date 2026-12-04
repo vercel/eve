@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { toolOutput, toolOutputPart } from "#tools/model-output.js";
-import { normalizeToolJsonOutput, normalizeToolModelOutput } from "#harness/tool-model-output.js";
+import {
+  normalizeToolJsonOutput,
+  normalizeToolModelOutput,
+} from "#execution/tool-port/tool-model-output.js";
 
 function normalize(output: unknown): unknown {
   return normalizeToolModelOutput({ output, toolCallId: "call_1", toolName: "screenshot" });

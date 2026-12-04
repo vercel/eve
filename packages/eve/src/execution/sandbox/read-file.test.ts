@@ -9,7 +9,7 @@ import { decodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { readFile } from "#tools/provided/read-file.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 
 function sandboxContext(sandbox: ReturnType<typeof mockSandbox>): ContextContainer {
   const ctx = new ContextContainer();

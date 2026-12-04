@@ -23,8 +23,8 @@ import {
   isAuthorizationSignal,
   modelFacingAuthorizationOutput,
 } from "#harness/authorization.js";
-import { checkToolCallInput, toolCallModelOutput } from "#harness/tool-call-io.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
+import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
+import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

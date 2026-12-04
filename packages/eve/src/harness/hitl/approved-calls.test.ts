@@ -6,7 +6,7 @@ import {
   runApprovedCalls,
   signInReports,
 } from "#harness/hitl/approved-calls.js";
-import { approvalAsk } from "#harness/call-executor.js";
+import { approvalAsk } from "#harness/call-outcomes.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import type { AuthorizationChallenge, AuthorizationResult } from "#harness/authorization.js";

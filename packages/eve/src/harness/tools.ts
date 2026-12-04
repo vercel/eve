@@ -10,7 +10,7 @@ import { isAuthorizationSignal } from "#harness/authorization.js";
 import { type ApprovalMemory, evaluateApproval } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { toModelSchema } from "#tools/schema.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
+import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { JsonObject } from "#shared/json.js";

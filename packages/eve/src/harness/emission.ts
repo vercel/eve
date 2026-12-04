@@ -28,7 +28,7 @@ import {
   createInvalidToolCallInputError,
   isInvalidToolCall,
   resolveProviderToolCallRequest,
-} from "#harness/tool-call-input-errors.js";
+} from "#execution/tool-port/tool-call-input-errors.js";
 import type {
   RuntimeToolCallActionRequest,
   RuntimeToolResultActionResult,

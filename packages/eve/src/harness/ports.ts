@@ -2,6 +2,7 @@ import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet, UserCont
 
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
+import type { ProgramRun } from "#harness/session-machine/programs.js";
 import type { Step } from "#harness/step/context.js";
 import type { TurnInput } from "#harness/step/intake.js";
 import type { CompactionState, StepResult } from "#harness/types.js";
@@ -109,5 +110,19 @@ export const NOOP_MODEL_PORT: ModelPort = {
       messages: [...input.messages],
       insertionIndex: input.insertionIndex,
     };
+  },
+};
+
+export interface ToolPort {
+  runProgramStep(step: Step, program: ProgramRun): Promise<StepResult>;
+  stopProgram(step: Step, program: ProgramRun): Promise<void>;
+}
+
+export const NOOP_TOOL_PORT: ToolPort = {
+  async runProgramStep() {
+    throw new Error("ToolPort is not configured.");
+  },
+  async stopProgram() {
+    throw new Error("ToolPort is not configured.");
   },
 };
