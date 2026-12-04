@@ -948,6 +948,25 @@ it.each([
   },
 );
 
+it("keeps cleanup pending without calling Connect when the connection is removed", async () => {
+  const { id } = await watch();
+  const { binding, opened } = handlers.get(id)!;
+  const bundle = requireCompiledBundle(ctx);
+  loadBundle.mockResolvedValueOnce({
+    ...bundle,
+    resolvedAgent: { ...bundle.resolvedAgent, connections: [] },
+  });
+
+  await expect(
+    closeSubscriptionStep({
+      serializedContext: handlerContext(binding, bundle),
+      binding,
+      opened: opened!,
+    }),
+  ).resolves.toBe("pending");
+  expect(adapter.unsubscribe).not.toHaveBeenCalled();
+});
+
 it("records a gap before dispatch and keeps the subscription available for later events", async () => {
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
