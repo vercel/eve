@@ -99,6 +99,7 @@ export async function createSession(
         void settled.catch(() => {});
         return {
           ...delivery,
+          stream: (readOptions) => delivery.stream(readOptions),
           result: () => settled,
         };
       },

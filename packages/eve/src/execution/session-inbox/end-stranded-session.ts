@@ -89,21 +89,24 @@ async function publishTerminalEvent(
   if (view === undefined) return;
   const writer = getRun(sessionId).getWritable<Uint8Array>().getWriter();
   const publication = (async () => {
-    const facts = endSession(
-      { view },
-      {
-        cause: control === undefined ? { policy: strandedEndPolicy(trigger) } : undefined,
-        control:
-          control === undefined
-            ? undefined
-            : { deliveryId: control.deliveryId, principal: principalOf(control.auth) },
-        error: { code: "session_stranded", message: "This session is no longer available." },
-        outcome: "failed",
-      },
-    );
-    const lines = (await createLineCommitter()).commit(view, facts, view.position);
-    for (const { bytes } of lines) await writer.write(bytes);
-    await writer.close();
+    try {
+      const facts = endSession(
+        { view },
+        {
+          cause: control === undefined ? { policy: strandedEndPolicy(trigger) } : undefined,
+          control:
+            control === undefined
+              ? undefined
+              : { deliveryId: control.deliveryId, principal: principalOf(control.auth) },
+          error: { code: "session_stranded", message: "This session is no longer available." },
+          outcome: "failed",
+        },
+      );
+      const lines = (await createLineCommitter()).commit(view, facts, view.position);
+      for (const { bytes } of lines) await writer.write(bytes);
+    } finally {
+      await writer.close().catch(() => {});
+    }
     return true;
   })();
   publication.catch(() => {});

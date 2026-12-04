@@ -280,4 +280,75 @@ describe("Client.sessions", () => {
     ]);
     expect(requests.every((request) => request.signal === signal)).toBe(true);
   });
+
+  it("follows the stream on end() until terminal events arrive after acceptance", async () => {
+    const encoder = new TextEncoder();
+    const streamUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.pathname.endsWith("/end")) {
+        return Response.json(
+          { ok: true, sessionId: "wrun_A", deliveryId: "delivery_end" },
+          { status: 202 },
+        );
+      }
+      streamUrls.push(url.toString());
+      const follow = url.searchParams.get("follow") !== "false";
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`${JSON.stringify({ $eve: "position", next: 2 })}\n`));
+          if (!follow) {
+            controller.close();
+            return;
+          }
+          setTimeout(() => {
+            controller.enqueue(
+              encoder.encode(
+                encodeLine({
+                  at: "2026-12-03T00:00:00.000Z",
+                  facts: [
+                    {
+                      type: "delivery.admitted",
+                      data: { deliveryId: "delivery_end", source: { control: "reset" } },
+                    },
+                    {
+                      type: "delivery.settled",
+                      data: { deliveryId: "delivery_end", outcome: "applied" },
+                    },
+                    {
+                      type: "session.ended",
+                      data: { cause: { deliveryId: "delivery_end" }, outcome: "completed" },
+                    },
+                  ],
+                }),
+              ),
+            );
+            controller.close();
+          }, 10);
+        },
+      });
+      return new Response(body, {
+        headers: {
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "1",
+        },
+      });
+    });
+
+    const session = new Client({ baseUrl: "https://eve.test" }).sessions.attach("wrun_A", {
+      streamIndex: 2,
+    });
+    const delivery = await session.end();
+    const result = await delivery.result();
+
+    expect(result).toMatchObject({
+      deliveryId: "delivery_end",
+      outcome: "applied",
+      sessionEnded: true,
+      sessionId: "wrun_A",
+      status: "completed",
+    });
+    expect(streamUrls).toHaveLength(1);
+    expect(new URL(streamUrls[0]!).searchParams.get("follow")).toBeNull();
+  });
 });

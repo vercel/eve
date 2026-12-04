@@ -285,12 +285,7 @@ export class ClientSession implements SessionHandle {
     return new StreamDelivery({
       ...receipt,
       createStream: (read) =>
-        this.#createEventStream(
-          startIndex,
-          { signal: read?.signal },
-          receipt.deliveryId,
-          kind !== "end",
-        ),
+        this.#createEventStream(startIndex, { signal: read?.signal }, receipt.deliveryId, true),
     });
   }
 

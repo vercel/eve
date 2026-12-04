@@ -161,6 +161,16 @@ describe("sessions.attach().stream()", () => {
     expect(stream.cancelled).toContain(1);
   });
 
+  it("bounds a following read at the recorded tail when the run is already terminal", async () => {
+    const stream = mockSessionStream(storedLines(2), { open: true });
+    getRunMetadataMock.mockResolvedValue({ status: "cancelled" });
+
+    const events = await collect(sessions.attach("wrun_1").stream());
+
+    expect(events.map((event) => event.meta.position.line)).toEqual([0, 1]);
+    expect(stream.cancelled).toContain(0);
+  });
+
   it("resolves a tail-relative start against stored line positions", async () => {
     const stream = mockSessionStream(storedLines(5));
     const events = await collect(sessions.attach("wrun_1").stream({ startIndex: -2 }));

@@ -4,13 +4,15 @@ import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
 
+const assertFollowableSessionMock = vi.fn();
 const dispatchWorkflowSessionCommandMock = vi.fn();
 const prewarmWorkflowSessionMock = vi.fn();
 const readSessionEventHistoryMock = vi.fn();
+const readSessionEventStreamMock = vi.fn();
 const getWorldMock = vi.fn();
 
 vi.mock("#execution/workflow-runtime.js", () => ({
-  assertFollowableSession: vi.fn(),
+  assertFollowableSession: (...args: unknown[]) => assertFollowableSessionMock(...args),
   dispatchWorkflowSessionCommand: (...args: unknown[]) =>
     dispatchWorkflowSessionCommandMock(...args),
 }));
@@ -19,6 +21,7 @@ vi.mock("#execution/session-prewarm.js", () => ({
 }));
 vi.mock("#execution/session-event-stream.js", () => ({
   readSessionEventHistory: (...args: unknown[]) => readSessionEventHistoryMock(...args),
+  readSessionEventStream: (...args: unknown[]) => readSessionEventStreamMock(...args),
   streamSessionEvents: vi.fn(),
 }));
 vi.mock("#internal/workflow/runtime.js", () => ({
@@ -27,9 +30,11 @@ vi.mock("#internal/workflow/runtime.js", () => ({
 
 beforeEach(() => {
   vi.unstubAllEnvs();
+  assertFollowableSessionMock.mockReset().mockResolvedValue({ terminal: false });
   dispatchWorkflowSessionCommandMock.mockReset();
   prewarmWorkflowSessionMock.mockReset();
   readSessionEventHistoryMock.mockReset();
+  readSessionEventStreamMock.mockReset();
   getWorldMock.mockReset();
 });
 
@@ -38,7 +43,7 @@ afterEach(() => {
 });
 
 describe("eve/server sessions.end()", () => {
-  it("dispatches a reset command with auth and reason and returns a delivery over recorded history", async () => {
+  it("dispatches a reset command with auth and reason and follows the event stream", async () => {
     const auth = {
       attributes: {},
       authenticator: "app",
@@ -50,7 +55,7 @@ describe("eve/server sessions.end()", () => {
       capturedDeliveryId = input.command.deliveryId;
       return { previousSessionId: "wrun_session_1", status: "reset" };
     });
-    readSessionEventHistoryMock.mockImplementation(() => {
+    readSessionEventStreamMock.mockImplementation(() => {
       const events: SessionStreamEvent[] = [
         {
           data: { deliveryId: capturedDeliveryId },
@@ -93,11 +98,50 @@ describe("eve/server sessions.end()", () => {
     expect(result.status).toBe("completed");
     expect(result.sessionId).toBe("wrun_session_1");
     expect(result.deliveryId).toBe(capturedDeliveryId);
+    expect(readSessionEventStreamMock).toHaveBeenCalledWith("wrun_session_1", undefined, undefined);
+  });
+
+  it("reads bounded history in sessions.end() when the ended run is already terminal", async () => {
+    let capturedDeliveryId = "";
+    assertFollowableSessionMock.mockResolvedValue({ terminal: true });
+    dispatchWorkflowSessionCommandMock.mockImplementation(async (input) => {
+      capturedDeliveryId = input.command.deliveryId;
+      return { previousSessionId: "wrun_cancelled", status: "reset" };
+    });
+    readSessionEventHistoryMock.mockImplementation(
+      () =>
+        new ReadableStream<SessionStreamEvent>({
+          start(controller) {
+            controller.enqueue({
+              data: { deliveryId: capturedDeliveryId },
+              meta: { at: "2026-12-03T00:00:00.000Z", position: { index: 0, line: 1 } },
+              type: "delivery.admitted",
+            });
+            controller.enqueue({
+              data: { deliveryId: capturedDeliveryId, outcome: "applied" },
+              meta: { at: "2026-12-03T00:00:00.000Z", position: { index: 1, line: 1 } },
+              type: "delivery.settled",
+            });
+            controller.enqueue({
+              data: { cause: { deliveryId: capturedDeliveryId }, outcome: "completed" },
+              meta: { at: "2026-12-03T00:00:00.000Z", position: { index: 2, line: 1 } },
+              type: "session.ended",
+            });
+            controller.close();
+          },
+        }),
+    );
+
+    const delivery = await sessions.end("wrun_cancelled");
+    const result = await delivery.result();
+
+    expect(result.status).toBe("completed");
     expect(readSessionEventHistoryMock).toHaveBeenCalledWith(
-      "wrun_session_1",
+      "wrun_cancelled",
       undefined,
       undefined,
     );
+    expect(readSessionEventStreamMock).not.toHaveBeenCalled();
   });
 
   it("throws SessionNotActiveError when the session is not active", async () => {

@@ -786,6 +786,9 @@ describe("stranded sessions", () => {
             message: "Reset stranded session",
           }),
         );
+        await expect(delivery.result()).rejects.toThrow(
+          "The stream ended before the accepted delivery settled.",
+        );
       } finally {
         restoreWorld();
         await cancelIfActive(owner);

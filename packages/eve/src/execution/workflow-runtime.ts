@@ -272,8 +272,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
     ): Promise<ReadableStream<SessionStreamEvent>> {
       if (options?.follow === false)
         return readSessionEventHistory(sessionId, options.startIndex, options.signal);
-      await assertFollowableSession(sessionId);
-      return readSessionEventStream(sessionId, options?.startIndex, options?.signal);
+      const { terminal } = await assertFollowableSession(sessionId);
+      return terminal
+        ? readSessionEventHistory(sessionId, options?.startIndex, options?.signal)
+        : readSessionEventStream(sessionId, options?.startIndex, options?.signal);
     },
 
     async getLineStream(
@@ -283,11 +285,16 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
       if (options?.follow === false)
         return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
       const records = readSessionRecords(sessionId, options?.startIndex);
+      let terminal = false;
       try {
-        await assertFollowableSession(sessionId);
+        ({ terminal } = await assertFollowableSession(sessionId));
       } catch (error) {
         await records.cancel().catch(() => {});
         throw error;
+      }
+      if (terminal) {
+        await records.cancel().catch(() => {});
+        return readSessionRecordHistory(sessionId, options?.startIndex, options?.tailIndex);
       }
       return records;
     },
@@ -390,12 +397,15 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-export async function assertFollowableSession(sessionId: string): Promise<void> {
+export async function assertFollowableSession(
+  sessionId: string,
+): Promise<{ readonly terminal: boolean }> {
   try {
-    await Promise.all([
+    const [, history] = await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
       assertSessionHistoryReadable(sessionId),
     ]);
+    return history;
   } catch (error) {
     if (error instanceof StrandedSessionOwnerError) throw sessionStrandedError(error);
     throw error;

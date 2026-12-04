@@ -2,6 +2,7 @@ import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options
 import {
   activeTurn,
   delivery,
+  session as readSession,
   turn as readTurn,
   task,
   openInteractions,
@@ -9,6 +10,7 @@ import {
 } from "#protocol/session-projection/public-view.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
+import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { optionStyle } from "#channel/interaction-prompts.js";
 import { type ConversationState } from "#client/conversation-state.js";
 import {
@@ -918,16 +920,21 @@ export class EveTUIRunner {
   }
 
   async #resetSession(): Promise<void> {
-    try {
-      if (this.#store.snapshot.session !== undefined) await (await this.#store.end()).result();
-      this.#store.newSession();
-    } catch (error) {
-      this.#finishCommand({
-        kind: "result",
-        message: `Couldn't end the session: ${toErrorMessage(error)}`,
-      });
-      return;
+    const { session, view } = this.#store.snapshot;
+    if (session !== undefined && readSession(view).status !== "ended") {
+      try {
+        await (await this.#store.end()).result();
+      } catch (error) {
+        if (!SessionNotActiveError.is(error) || error.retryable) {
+          this.#finishCommand({
+            kind: "result",
+            message: `Couldn't end the session: ${toErrorMessage(error)}`,
+          });
+          return;
+        }
+      }
     }
+    this.#store.newSession();
     this.#clearRunnerState();
     this.#renderer.reset?.();
     this.#finishCommand({ kind: "dismiss" });
