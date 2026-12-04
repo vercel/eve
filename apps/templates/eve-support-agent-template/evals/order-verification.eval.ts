@@ -1,10 +1,13 @@
 import { defineEval } from "eve/evals";
 import { includes, satisfies } from "eve/evals/expect";
 
+import { resetDemoStore } from "#lib/demo-store.js";
+
 export default defineEval({
   description:
     "Verifies order ownership with email, remembers the verified customer across follow-ups, and refuses access to another customer's order.",
   async test(t) {
+    await resetDemoStore();
     const session = await t.session();
 
     const first = await session.send(

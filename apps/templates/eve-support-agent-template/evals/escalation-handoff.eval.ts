@@ -1,10 +1,13 @@
 import { defineEval } from "eve/evals";
 import { includes } from "eve/evals/expect";
 
+import { resetDemoStore } from "#lib/demo-store.js";
+
 export default defineEval({
   description:
     "Escalates a damaged final-sale item to a human specialist and returns the same ticket ID if escalated again.",
   async test(t) {
+    await resetDemoStore();
     const session = await t.session();
 
     const first = await session.send(

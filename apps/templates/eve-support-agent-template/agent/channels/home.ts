@@ -34,6 +34,13 @@ const ticketTakeoverSchema = z.object({
   enabled: z.boolean(),
 });
 
+const orderStatusUpdateSchema = z.object({
+  status: z.enum(["processing", "in_transit", "delivered"]),
+  note: z.string().min(1).max(500),
+  eta: z.string().max(120).optional(),
+  delayedBusinessDays: z.number().int().min(0).max(60).optional(),
+});
+
 interface TranscriptEntry {
   role: "customer" | "agent" | "specialist" | "system";
   text: string;
@@ -377,6 +384,44 @@ export default defineChannel({
           ticketId: ticket.ticketId,
           status: ticket.status,
           humanTakeover: Boolean(ticket.humanTakeover && ticket.status !== "resolved"),
+        },
+      });
+    }),
+    POST("/dashboard/orders/:orderId/status", async (request, { params }) => {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+      }
+      const parsed = orderStatusUpdateSchema.safeParse(body);
+      if (!parsed.success) {
+        return Response.json({ error: "Invalid order status update" }, { status: 400 });
+      }
+
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      const webhookSecret = process.env.ORDER_WEBHOOK_SECRET?.trim();
+      if (webhookSecret) headers["x-order-webhook-secret"] = webhookSecret;
+      const cookie = request.headers.get("cookie");
+      if (cookie) headers.cookie = cookie;
+      const bypass = request.headers.get("x-vercel-protection-bypass");
+      if (bypass) headers["x-vercel-protection-bypass"] = bypass;
+
+      const upstream = await fetch(new URL("/eve/v1/orders/events", request.url), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          orderId: normalizeOrderId(params.orderId),
+          ...parsed.data,
+        }),
+        signal: request.signal,
+      });
+      const text = await upstream.text();
+      return new Response(text, {
+        status: upstream.status,
+        headers: {
+          "content-type": upstream.headers.get("content-type") ?? "application/json",
+          "cache-control": "no-store",
         },
       });
     }),

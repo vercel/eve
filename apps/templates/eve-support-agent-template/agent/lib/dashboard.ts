@@ -782,11 +782,14 @@ export function renderDashboardHtml(): string {
       async function emitOrderEvent(orderId, presetKey) {
         const payload = STATUS_PRESETS[presetKey];
         if (!payload) return;
-        const res = await fetch("/eve/v1/orders/events", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ orderId, ...payload }),
-        });
+        const res = await fetch(
+          "/dashboard/orders/" + encodeURIComponent(orderId) + "/status",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+        );
         if (!res.ok) {
           await loadState();
           return;
