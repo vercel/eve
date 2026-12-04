@@ -1,4 +1,11 @@
-import { runInternalCommand, spawnBoundedCommand } from "#execution/sandbox/internal-shell.js";
+import { executeWriteFileOnSandbox } from "#execution/sandbox/write-file.js";
+import { bindSandboxAbortSignal } from "#execution/sandbox/abort-bound-session.js";
+import {
+  runInternalCommand,
+  spawnBoundedCommand,
+  writeCanonicalFiles,
+  writeCanonicalTextFile,
+} from "#execution/sandbox/internal-shell.js";
 import {
   sandboxConnectionDisposal,
   sandboxConnectionPooling,
@@ -638,6 +645,80 @@ describe("createVercelSandbox", () => {
       ],
       { signal: undefined },
     );
+  });
+
+  it("skips realpath when writing already-canonical paths via writeCanonicalTextFile and writeCanonicalFiles", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+
+    const controller = new AbortController();
+    const bound = bindSandboxAbortSignal(handle.sandbox, controller.signal);
+
+    await writeCanonicalTextFile(bound, {
+      content: "hello\n",
+      path: "/workspace/src/app.ts",
+    });
+
+    expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
+    expect(sessionSandbox.writeFiles).toHaveBeenLastCalledWith(
+      [{ content: Buffer.from("hello\n"), path: "/workspace/src/app.ts" }],
+      { signal: expect.any(AbortSignal) },
+    );
+
+    await writeCanonicalFiles(bound, {
+      files: [{ content: Buffer.from("fallback"), path: "/workspace/../etc/escape" }],
+    });
+
+    expect(sessionSandbox.runCommand).toHaveBeenCalledOnce();
+    expect(sessionSandbox.runCommand).toHaveBeenCalledWith({
+      args: ["-m", "-z", "--", "/etc/escape"],
+      cmd: "realpath",
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("folds write_file existence and realpath checks into one probe on Vercel sandboxes", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+
+    vi.mocked(sessionSandbox.runCommand).mockResolvedValueOnce({
+      ...createMockCommandResult(),
+      stdout: vi.fn().mockResolvedValue("1\0/workspace/repository/agent/instructions.md\0"),
+    });
+    const written = await executeWriteFileOnSandbox(handle.sandbox, {
+      content: "hello\n",
+      filePath: "/source/instructions.md",
+    });
+
+    expect(written).toEqual({ existed: true, path: "/source/instructions.md" });
+    expect(sessionSandbox.runCommand).toHaveBeenCalledOnce();
+    expect(sessionSandbox.writeFiles).toHaveBeenLastCalledWith(
+      [
+        {
+          content: Buffer.from("hello\n"),
+          path: "/workspace/repository/agent/instructions.md",
+        },
+      ],
+      { signal: undefined },
+    );
+
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+    vi.mocked(sessionSandbox.runCommand).mockResolvedValueOnce({
+      ...createMockCommandResult(),
+      stdout: vi.fn().mockResolvedValue("0\0"),
+    });
+    const fallback = await executeWriteFileOnSandbox(handle.sandbox, {
+      content: "new\n",
+      filePath: "new.txt",
+    });
+
+    expect(fallback).toEqual({ existed: false, path: "/workspace/new.txt" });
+    expect(sessionSandbox.runCommand).toHaveBeenCalledTimes(2);
+    expect(sessionSandbox.runCommand).toHaveBeenLastCalledWith({
+      args: ["-m", "-z", "--", "/workspace/new.txt"],
+      cmd: "realpath",
+      signal: undefined,
+    });
   });
 
   it("splits the realpath arguments of a large batch across calls and still uploads once", async () => {

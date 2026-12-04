@@ -1,9 +1,13 @@
+import { posix } from "node:path";
+
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,
   SandboxRunOptions,
   SandboxSpawnOptions,
+  SandboxWriteFilesOptions,
+  SandboxWriteTextFileOptions,
 } from "#shared/sandbox-session.js";
 
 export interface ConnectionCommandOptions {
@@ -21,12 +25,15 @@ export type ConnectionBoundedSpawner = (
   options: ConnectionCommandOptions,
 ) => Promise<SandboxProcess>;
 
+export type ConnectionCanonicalFileWriter = (options: SandboxWriteFilesOptions) => Promise<void>;
+
 export interface ConnectionFastPaths {
   readonly jobsRoot?: string;
   readonly runFast?: ConnectionCommandRunner;
   readonly runLogin?: ConnectionCommandRunner;
   readonly skillsRoot?: string;
   readonly spawnBounded?: ConnectionBoundedSpawner;
+  readonly writeCanonicalFiles?: ConnectionCanonicalFileWriter;
 }
 
 export interface InternalCommandOptions extends SandboxRunOptions {
@@ -40,11 +47,14 @@ export type SessionCommandRunner = (
 
 export type SessionBoundedSpawner = (options: SandboxSpawnOptions) => Promise<SandboxProcess>;
 
+export type SessionCanonicalFileWriter = (options: SandboxWriteFilesOptions) => Promise<void>;
+
 export interface SessionFastPaths {
   readonly jobsRoot?: string;
   readonly runFast?: SessionCommandRunner;
   readonly skillsRoot?: string;
   readonly spawnBounded?: SessionBoundedSpawner;
+  readonly writeCanonicalFiles?: SessionCanonicalFileWriter;
 }
 
 const connectionFastPaths = new WeakMap<SandboxConnection<object>, ConnectionFastPaths>();
@@ -91,7 +101,7 @@ export function forwardSessionFastPaths<Target extends object>(
     sessionFastPaths.set(target, paths);
     return target;
   }
-  const { jobsRoot, runFast, skillsRoot, spawnBounded } = paths;
+  const { jobsRoot, runFast, skillsRoot, spawnBounded, writeCanonicalFiles } = paths;
   sessionFastPaths.set(target, {
     ...(jobsRoot !== undefined && { jobsRoot }),
     ...(runFast !== undefined && {
@@ -100,6 +110,10 @@ export function forwardSessionFastPaths<Target extends object>(
     ...(skillsRoot !== undefined && { skillsRoot }),
     ...(spawnBounded !== undefined && {
       spawnBounded: (options) => spawnBounded({ ...options, signal: wrapSignal(options.signal) }),
+    }),
+    ...(writeCanonicalFiles !== undefined && {
+      writeCanonicalFiles: (options) =>
+        writeCanonicalFiles({ ...options, signal: wrapSignal(options.signal) }),
     }),
   });
   return target;
@@ -126,4 +140,39 @@ export async function spawnBoundedCommand(
     return await spawner(options);
   }
   return await sandbox.spawn(options);
+}
+
+export function isCanonicalSandboxPath(path: string): boolean {
+  if (path.length === 0 || !posix.isAbsolute(path) || path.includes("\0")) return false;
+  return posix.normalize(path) === path;
+}
+
+export async function writeCanonicalFiles(
+  sandbox: { readonly writeFiles: (options: SandboxWriteFilesOptions) => PromiseLike<void> },
+  options: SandboxWriteFilesOptions,
+): Promise<void> {
+  const writer = sessionFastPaths.get(sandbox)?.writeCanonicalFiles;
+  if (writer !== undefined && options.files.every((file) => isCanonicalSandboxPath(file.path))) {
+    await writer(options);
+    return;
+  }
+  await sandbox.writeFiles(options);
+}
+
+export async function writeCanonicalTextFile(
+  sandbox: {
+    readonly writeFiles?: (options: SandboxWriteFilesOptions) => PromiseLike<void>;
+    readonly writeTextFile: (options: SandboxWriteTextFileOptions) => PromiseLike<void>;
+  },
+  options: SandboxWriteTextFileOptions,
+): Promise<void> {
+  const writer = sessionFastPaths.get(sandbox)?.writeCanonicalFiles;
+  if (writer !== undefined && isCanonicalSandboxPath(options.path)) {
+    await writer({
+      files: [{ content: Buffer.from(options.content, "utf8"), path: options.path }],
+      signal: options.signal,
+    });
+    return;
+  }
+  await sandbox.writeTextFile(options);
 }
