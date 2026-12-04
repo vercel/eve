@@ -1,16 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
-import type { Delivery } from "#shared/delivery.js";
-import type { MessageContent } from "#shared/message-content.js";
-import type { SessionHandle, SessionStreamOptions } from "#shared/session.js";
+import type { SessionHandle } from "#shared/session.js";
 
 import type { CommandLifecycle } from "../../shutdown.js";
 import type { AgentTUIConversationView } from "./conversation-view.js";
 import { interruptedError } from "./errors.js";
 import { EveTUIRunner, type AgentTUIAgentHeader, type AgentTUIRenderer } from "./runner.js";
-import { reply } from "./test/fake-eve-server.js";
+import { createStubSessionHandle, replyEvents } from "./test/stub-session.js";
 
 function sampleAgentInfo(name = "weather-agent") {
   return createTestAgentInfoResult({
@@ -21,110 +18,18 @@ function sampleAgentInfo(name = "weather-agent") {
   });
 }
 
-function createFakeDelivery(
-  deliveryId: string,
-  batch: readonly SessionStreamEvent[] = [],
-  replyText?: string,
-): Delivery {
-  return {
-    deliveryId,
-    sessionId: "sess_async_1",
-    async result() {
-      return {
-        data: undefined,
-        deliveryId,
-        interactions: [],
-        outcome: "handled",
-        reply: replyText,
-        sessionEnded: false,
-        sessionId: "sess_async_1",
-        status: "completed",
-      };
-    },
-    async *stream() {
-      yield* batch;
-    },
-  };
-}
-
 function createFakeSessionHandle(replyText: string): {
   readonly handle: SessionHandle;
   readonly sentMessages: string[];
 } {
   const sentMessages: string[] = [];
-  const events: SessionStreamEvent[] = [];
-  const waiters: Array<() => void> = [];
-  const respond = reply(replyText);
-  const notify = () => {
-    for (const wake of waiters.splice(0)) wake();
-  };
-
-  let eventCount = 0;
-  const handle: SessionHandle = {
+  const handle = createStubSessionHandle({
     id: "sess_async_1",
-    async send(input: MessageContent) {
-      const text = typeof input === "string" ? input : "";
-      sentMessages.push(text);
-      const deliveryId = `del_${sentMessages.length}`;
-      const turnId = `turn_${sentMessages.length}`;
-      const at = new Date(Date.UTC(2026, 0, 1) + ++eventCount).toISOString();
-      const baseIndex = events.length;
-      const batch: SessionStreamEvent[] = respond({
-        body: { message: text },
-        deliveryId,
-        method: "POST",
-        path: "/eve/v1/session/sess_async_1",
-        sessionId: "sess_async_1",
-        turnId,
-      }).map((event, offset) => ({
-        ...event,
-        meta: {
-          at,
-          next: baseIndex + offset + 1,
-          position: { index: 0, line: baseIndex + offset },
-        },
-      }));
-      events.push(...batch);
-      notify();
-      return createFakeDelivery(deliveryId, batch, replyText);
+    onSend: ({ message }) => {
+      sentMessages.push(typeof message === "string" ? message : "");
     },
-    async respond() {
-      return createFakeDelivery("del_respond");
-    },
-    async *stream(options?: SessionStreamOptions) {
-      let index = options?.startIndex ?? 0;
-      while (index < events.length) {
-        yield events[index++]!;
-      }
-      if (options?.follow === false) return;
-      while (options?.signal?.aborted !== true) {
-        while (index < events.length) {
-          yield events[index++]!;
-        }
-        await new Promise<void>((resolve) => {
-          const onAbort = () => resolve();
-          options?.signal?.addEventListener("abort", onAbort, { once: true });
-          waiters.push(() => {
-            options?.signal?.removeEventListener("abort", onAbort);
-            resolve();
-          });
-        });
-      }
-    },
-    async cancel() {
-      return createFakeDelivery("del_cancel");
-    },
-    async clear() {
-      return createFakeDelivery("del_clear");
-    },
-    async compact() {
-      return createFakeDelivery("del_compact");
-    },
-    async end() {
-      return createFakeDelivery("del_end");
-    },
-  };
-
+    respond: replyEvents(replyText),
+  });
   return { handle, sentMessages };
 }
 
