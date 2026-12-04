@@ -35,17 +35,9 @@ export interface ConnectionEvent {
   readonly cursor: string | null;
 }
 
-/**
- * Opts a static root-agent MCP or OpenAPI connection into receiving webhooks at
- * `/eve/v1/hooks/<connectionName>` through eve's durable webhook ingress. Optionally declares
- * local `eve__subscribe` subscriptions (`catalog`, `onSubscribe?`, `onEvent`) so sessions can
- * subscribe to scoped occurrences emitted by `handle`.
- */
-export interface ConnectionWebhooks {
+interface ConnectionWebhooksBase {
   /** HTTP methods accepted by the receiver. Defaults to `["POST"]`. */
   readonly methods?: readonly WebhookMethod[];
-  /** Verifies the incoming HTTP request synchronously over raw bytes. */
-  readonly verify: WebhookVerifyFn;
   /** Processes each verified occurrence inside a durable workflow step. */
   readonly handle: WebhookHandleFn;
   /**
@@ -55,6 +47,35 @@ export interface ConnectionWebhooks {
    */
   readonly subscriptions?: ChannelSubscriptionsDefinition;
 }
+
+/**
+ * Opts a static root-agent MCP or OpenAPI connection into receiving webhooks at
+ * `/eve/v1/hooks/<connectionName>` through eve's durable webhook ingress.
+ *
+ * Supply either `verify` (for direct provider webhook verification) or `trigger: "connect"` with
+ * `parse` (for Vercel Connect-forwarded triggers verified with same-environment Vercel OIDC and
+ * emitted into `vercel-connect-manifest.json`).
+ */
+export type ConnectionWebhooks = ConnectionWebhooksBase &
+  (
+    | {
+        readonly trigger?: never;
+        readonly parse?: never;
+        /** Verifies the incoming HTTP request synchronously over raw bytes. */
+        readonly verify: WebhookVerifyFn;
+      }
+    | {
+        /**
+         * Verifies forwarded Vercel Connect triggers with same-environment Vercel OIDC before
+         * running `parse`, and emits `/eve/v1/hooks/<connectionName>` in the external-resources
+         * snapshot. Requires a static `connect(...)` `auth` provider on the connection.
+         */
+        readonly trigger: "connect";
+        readonly verify?: never;
+        /** Parses the verified Connect-forwarded provider request into one or more occurrences. */
+        readonly parse: WebhookVerifyFn;
+      }
+  );
 
 /** Opts a static Connect-backed MCP connection into managed webhook events. */
 export interface ConnectionEvents {

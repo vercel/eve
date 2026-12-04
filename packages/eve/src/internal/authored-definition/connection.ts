@@ -42,7 +42,14 @@ const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "spec",
   "toolCall",
 ] as const;
-const KNOWN_WEBHOOKS_KEYS = ["handle", "methods", "subscriptions", "verify"] as const;
+const KNOWN_WEBHOOKS_KEYS = [
+  "handle",
+  "methods",
+  "parse",
+  "subscriptions",
+  "trigger",
+  "verify",
+] as const;
 const KNOWN_SUBSCRIPTIONS_KEYS = ["catalog", "onEvent", "onSubscribe"] as const;
 const VALID_WEBHOOK_METHODS = new Set<WebhookMethod>(["POST", "GET"]);
 const KNOWN_AUTHORIZATION_KEYS = [
@@ -135,7 +142,7 @@ export function normalizeMcpClientConnectionDefinition(
   }
   if (experimental?.webhooks !== undefined) {
     result.experimental = {
-      webhooks: normalizeConnectionWebhooks(experimental.webhooks, message),
+      webhooks: normalizeConnectionWebhooks(experimental.webhooks, message, authorization),
     };
   }
 
@@ -297,7 +304,7 @@ export function normalizeOpenApiConnectionDefinition(
     expectOnlyKnownKeys(experimental, ["webhooks"], message);
     if (experimental.webhooks !== undefined) {
       result.experimental = {
-        webhooks: normalizeConnectionWebhooks(experimental.webhooks, message),
+        webhooks: normalizeConnectionWebhooks(experimental.webhooks, message, authorization),
       };
     }
   }
@@ -309,17 +316,54 @@ export function normalizeOpenApiConnectionDefinition(
   return result;
 }
 
-export function normalizeConnectionWebhooks(value: unknown, message: string): ConnectionWebhooks {
+export function normalizeConnectionWebhooks(
+  value: unknown,
+  message: string,
+  authorization?: ConnectionAuthDefinition,
+): ConnectionWebhooks {
   const webhooks = expectObjectRecord(
     value,
     `${message} experimental.webhooks must be a plain object.`,
   );
   expectOnlyKnownKeys(webhooks, KNOWN_WEBHOOKS_KEYS, `${message} experimental.webhooks`);
-  if (typeof webhooks.verify !== "function") {
-    throw new Error(`${message} experimental.webhooks requires a "verify" function.`);
-  }
   if (typeof webhooks.handle !== "function") {
     throw new Error(`${message} experimental.webhooks requires a "handle" function.`);
+  }
+  const isConnectTrigger = webhooks.trigger === "connect";
+  if (webhooks.trigger !== undefined && !isConnectTrigger) {
+    throw new Error(
+      `${message} experimental.webhooks.trigger only accepts "connect", got ${JSON.stringify(webhooks.trigger)}.`,
+    );
+  }
+  if (isConnectTrigger) {
+    if (webhooks.verify !== undefined) {
+      throw new Error(
+        `${message} experimental.webhooks cannot set both "trigger: \\"connect\\"" and "verify"; provide "parse" instead.`,
+      );
+    }
+    if (typeof webhooks.parse !== "function") {
+      throw new Error(
+        `${message} experimental.webhooks with trigger "connect" requires a "parse" function.`,
+      );
+    }
+    if (
+      authorization === undefined ||
+      typeof authorization === "function" ||
+      authorization.vercelConnect === undefined
+    ) {
+      throw new Error(
+        `${message} experimental.webhooks with trigger "connect" requires a static Connect auth provider.`,
+      );
+    }
+  } else {
+    if (webhooks.parse !== undefined) {
+      throw new Error(
+        `${message} experimental.webhooks.parse is only valid with trigger: "connect"; provide "verify" instead.`,
+      );
+    }
+    if (typeof webhooks.verify !== "function") {
+      throw new Error(`${message} experimental.webhooks requires a "verify" function.`);
+    }
   }
   let methods: readonly WebhookMethod[] | undefined;
   if (webhooks.methods !== undefined) {
@@ -371,13 +415,29 @@ export function normalizeConnectionWebhooks(value: unknown, message: string): Co
       onSubscribe: subs.onSubscribe as ChannelSubscriptionsDefinition["onSubscribe"],
     };
   }
+  if (isConnectTrigger) {
+    const normalized: {
+      trigger: "connect";
+      parse: Extract<ConnectionWebhooks, { trigger: "connect" }>["parse"];
+      handle: ConnectionWebhooks["handle"];
+      methods?: readonly WebhookMethod[];
+      subscriptions?: ChannelSubscriptionsDefinition;
+    } = {
+      trigger: "connect",
+      parse: webhooks.parse as Extract<ConnectionWebhooks, { trigger: "connect" }>["parse"],
+      handle: webhooks.handle as ConnectionWebhooks["handle"],
+    };
+    if (methods !== undefined) normalized.methods = methods;
+    if (subscriptions !== undefined) normalized.subscriptions = subscriptions;
+    return normalized;
+  }
   const normalized: {
-    methods?: readonly WebhookMethod[];
-    verify: ConnectionWebhooks["verify"];
+    verify: Extract<ConnectionWebhooks, { verify: unknown }>["verify"];
     handle: ConnectionWebhooks["handle"];
+    methods?: readonly WebhookMethod[];
     subscriptions?: ChannelSubscriptionsDefinition;
   } = {
-    verify: webhooks.verify as ConnectionWebhooks["verify"],
+    verify: webhooks.verify as Extract<ConnectionWebhooks, { verify: unknown }>["verify"],
     handle: webhooks.handle as ConnectionWebhooks["handle"],
   };
   if (methods !== undefined) normalized.methods = methods;

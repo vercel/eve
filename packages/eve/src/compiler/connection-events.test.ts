@@ -160,3 +160,71 @@ it("rejects mixed experimental.events + experimental.webhooks and dynamic webhoo
     }),
   ).toThrow("statically authored");
 });
+
+it("compiles trigger: 'connect' with static Connect auth and rejects missing Connect auth or mixed verify", () => {
+  const connectAuth = {
+    getToken: async () => ({ token: "tok" }),
+    vercelConnect: { connector: "jira/ops" },
+  };
+  const jira = defineOpenAPIConnection({
+    spec: { openapi: "3.0.0", info: { title: "Jira", version: "1" }, paths: {} },
+    baseUrl: "https://api.atlassian.com/ex/jira/123",
+    description: "Jira issues",
+    auth: connectAuth,
+    experimental: {
+      webhooks: {
+        trigger: "connect",
+        parse: () => ({ ok: false }),
+        handle: () => {},
+      },
+    },
+  });
+  const compiled = compileConnectionValue(
+    {
+      connectionName: "jira",
+      sourceId: "jira",
+      sourceKind: "module",
+      logicalPath: "connections/jira.ts",
+    },
+    jira,
+  );
+  expect(compiled.kind).toBe("connection");
+  if (compiled.kind === "connection") {
+    expect(compiled.definition.experimental_webhooks).toEqual({
+      methods: ["POST"],
+      trigger: "connect",
+    });
+  }
+
+  expect(() =>
+    normalizeOpenApiConnectionDefinition(
+      {
+        spec: { openapi: "3.0.0", info: { title: "Jira", version: "1" }, paths: {} },
+        description: "Jira issues",
+        experimental: {
+          webhooks: { trigger: "connect", parse: () => ({ ok: false }), handle: () => {} },
+        },
+      },
+      "jira",
+    ),
+  ).toThrow("requires a static Connect auth provider");
+
+  expect(() =>
+    normalizeOpenApiConnectionDefinition(
+      {
+        spec: { openapi: "3.0.0", info: { title: "Jira", version: "1" }, paths: {} },
+        description: "Jira issues",
+        auth: connectAuth,
+        experimental: {
+          webhooks: {
+            trigger: "connect",
+            verify: () => ({ ok: false }),
+            parse: () => ({ ok: false }),
+            handle: () => {},
+          },
+        },
+      },
+      "jira",
+    ),
+  ).toThrow("cannot set both");
+});
