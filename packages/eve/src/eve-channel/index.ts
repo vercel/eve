@@ -561,12 +561,15 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           dispatchAuth = messageResult.auth;
         }
 
-        const admission = await admitSenders(sessionId, [
-          sessionAuthFromResult(authResult),
-          dispatchAuth,
-          forwarded.accepted ? forwarded.initiatorAuth : undefined,
-        ]);
-        if (admission !== undefined) return admission;
+        // Only a message that passed `onMessage` makes its sender a reader; answers alone don't.
+        if (body.message !== undefined) {
+          const admission = await admitSenders(sessionId, [
+            sessionAuthFromResult(authResult),
+            dispatchAuth,
+            forwarded.accepted ? forwarded.initiatorAuth : undefined,
+          ]);
+          if (admission !== undefined) return admission;
+        }
 
         let result: Awaited<ReturnType<Session["send"]>>;
         try {

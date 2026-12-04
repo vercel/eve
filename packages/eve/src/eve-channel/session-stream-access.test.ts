@@ -212,6 +212,16 @@ describe("principals who join a session", () => {
     expect(joinedReaders()).toHaveLength(1);
   });
 
+  it("does not make a principal a reader when it only answers", async () => {
+    runRecordedFor({ auth: alice, audienceAuth: alice });
+    const answered = await request({ auth: () => bob }, "POST", EVE_SESSION_ROUTE_PATTERN, {
+      answers: [{ interactionId: "made-up", optionId: "approve" }],
+    });
+    expect(answered.response.ok).toBe(true);
+    expect(world.writes).toBe(0);
+    expect((await read(bob, STREAM)).response.status).toBe(404);
+  });
+
   it("does not record the deployment's own runtime principal when it sends", async () => {
     runRecordedFor({ auth: alice, audienceAuth: alice });
     await send(deployment);
@@ -349,6 +359,7 @@ async function request(
           sent.push(id);
           return { deliveryId: "delivery", sessionId: id, status: "accepted" };
         },
+        respond: async () => ({ deliveryId: "delivery", sessionId: id, status: "accepted" }),
       } as never;
     },
     to: () => {
