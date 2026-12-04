@@ -49,11 +49,14 @@ export interface CompactionContext {
   readonly fixedTokens: number;
   readonly session: { readonly id: string };
   /**
-   * The session's sandbox, started on first use, or `undefined` when the agent has no sandbox. A
-   * strategy can write what it drops to a file there and point the summary at it. Absent when eve
-   * has no session to open one for.
+   * The session's sandbox if it is already open, or `undefined` when the agent has no sandbox or
+   * it has not started. A strategy can write what it drops to a file there and point the summary
+   * at it. `{ start: true }` starts a sandbox that is not open yet, which can take seconds. Absent
+   * when eve has no session to open one for.
    */
-  readonly getSandbox?: () => Promise<SandboxSession | undefined>;
+  readonly getSandbox?: (options?: {
+    readonly start?: boolean;
+  }) => Promise<SandboxSession | undefined>;
   /**
    * The session model: the AI SDK's `provider` and `modelId` (`"openai.responses"` for OpenAI's
    * Responses API called directly, `"gateway"` for a model routed through AI Gateway), and its
@@ -93,30 +96,13 @@ export type Below<T> = () => Promise<T>;
  * a fallback. eve checks that every user message keeps a kind, every call keeps its result, and
  * the result fits within the model's context window.
  */
-export interface CompactionStrategy {
-  (
-    ctx: CompactionContext,
-    below: Below<readonly StoredHistoryMessage[] | undefined>,
-  ):
-    | Promise<readonly StoredHistoryMessage[] | undefined>
-    | readonly StoredHistoryMessage[]
-    | undefined;
-  /** What eve records as `strategy` on the `context.started` of each compaction this strategy runs. */
-  readonly strategyName?: string;
-}
-
-export function strategyLabel(strategy: CompactionStrategy | undefined): string | undefined {
-  if (strategy === undefined) return "default";
-  const label = strategy.strategyName ?? strategy.name;
-  return typeof label === "string" && label.length > 0 ? label : undefined;
-}
-
-export function withStrategyName<T extends (...args: never[]) => unknown>(
-  strategy: T,
-  strategyName: string,
-): T & { readonly strategyName: string } {
-  return Object.assign(strategy, { strategyName });
-}
+export type CompactionStrategy = (
+  ctx: CompactionContext,
+  below: Below<readonly StoredHistoryMessage[] | undefined>,
+) =>
+  | Promise<readonly StoredHistoryMessage[] | undefined>
+  | readonly StoredHistoryMessage[]
+  | undefined;
 
 export function compactionStrategy(value: unknown, field: string): CompactionStrategy {
   if (typeof value !== "function") {

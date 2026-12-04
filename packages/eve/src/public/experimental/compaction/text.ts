@@ -9,7 +9,6 @@ import {
   estimateRatioOf,
   summaryRatioOf,
   isRecompacting,
-  withStrategyName,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
@@ -65,11 +64,9 @@ export interface TextCompactionOptions {
  * },
  * ```
  */
-export function textCompaction(options: TextCompactionOptions = {}): ((
-  ctx: CompactionContext,
-) => Promise<readonly StoredHistoryMessage[] | undefined>) & {
-  readonly strategyName: string;
-} {
+export function textCompaction(
+  options: TextCompactionOptions = {},
+): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
   const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   assertThreshold(fraction);
   const placement = options.placement ?? "top";
@@ -130,7 +127,7 @@ export function textCompaction(options: TextCompactionOptions = {}): ((
     return messages as StoredHistoryMessage[];
   };
 
-  return withStrategyName(async (ctx: CompactionContext) => {
+  return async (ctx) => {
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction);
     const scope = { sessionId: ctx.session.id };
@@ -161,7 +158,7 @@ export function textCompaction(options: TextCompactionOptions = {}): ((
         `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
       );
     }
-  }, `text:${placement}`);
+  };
 }
 
 function stageOfPreviousResult(

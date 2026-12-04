@@ -78,11 +78,14 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
       return { exitCode: exists ? 0 : 1, stderr: "", stdout: "" };
     }
     const find =
-      /^find (\S+) -maxdepth 1 -type f -exec (?:stat -c '%Y %s %n' \{\} \+ 2>\/dev\/null|sh -c 'stat -c "%Y %s %n" (?:-- )?"\$@" 2>\/dev\/null \|\| stat -f "%m %z %N" (?:-- )?"\$@" 2>\/dev\/null' _ \{\} \+) \| head -c (\d+)$/.exec(
+      /^\(find ('(?:[^']|'\\'')*'|\S+) -maxdepth 1 -type f -printf .* \| head -c (\d+)$/.exec(
         options.command,
       );
     if (find !== null) {
-      const prefix = `${find[1]}/`;
+      const directory = find[1]!.startsWith("'")
+        ? find[1]!.slice(1, -1).replaceAll("'\\''", "'")
+        : find[1]!;
+      const prefix = `${directory}/`;
       const lines = [...fileBytes]
         .filter(([path]) => path.startsWith(prefix))
         .map(([path, bytes]) => `${modified.get(path) ?? 0} ${bytes.byteLength} ${path}`);
@@ -238,6 +241,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
     async open(): Promise<NetworkPolicySandboxSession> {
       return session;
     },
+    peek: () => session,
     prepare(work) {
       preparations = preparations.then(() => work?.(async () => session)).catch(() => undefined);
     },

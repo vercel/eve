@@ -2,7 +2,6 @@ import {
   type CompactionContext,
   DEFAULT_COMPACTION_THRESHOLD,
   nativeCompactionOf,
-  withStrategyName,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
@@ -16,9 +15,9 @@ export interface NativeCompactionOptions {
 
 /**
  * The model's own compaction, with no fallback: on a model that compacts its history itself
- * (OpenAI's Responses API), it runs that. On any other model it keeps the history as it is, so a
- * run never mixes native compaction with summaries. `defaultCompaction()` is this plus a text
- * summary when native compaction fails or can't run.
+ * (OpenAI's Responses API), it runs that. On any other model it throws on the first turn, so a
+ * run never silently goes without compaction or mixes native compaction with summaries.
+ * `defaultCompaction()` is this plus a text summary when native compaction fails or can't run.
  *
  * ```ts
  * experimental: {
@@ -26,15 +25,18 @@ export interface NativeCompactionOptions {
  * },
  * ```
  */
-export function nativeCompaction(options: NativeCompactionOptions = {}): ((
-  ctx: CompactionContext,
-) => Promise<readonly StoredHistoryMessage[] | undefined>) & {
-  readonly strategyName: string;
-} {
+export function nativeCompaction(
+  options: NativeCompactionOptions = {},
+): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
   const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   assertThreshold(fraction);
-  return withStrategyName(
-    async (ctx: CompactionContext) => await nativeCompactionOf(ctx)?.compact(ctx, fraction),
-    "native",
-  );
+  return async (ctx) => {
+    const native = nativeCompactionOf(ctx);
+    if (native === undefined) {
+      throw new Error(
+        `nativeCompaction() needs a model with its own compaction, an OpenAI Responses model, and ${ctx.model.provider}/${ctx.model.modelId} has none. Use defaultCompaction() or textCompaction() with this model.`,
+      );
+    }
+    return await native.compact(ctx, fraction);
+  };
 }

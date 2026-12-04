@@ -16,8 +16,6 @@ export interface ContextStartedData {
   readonly cause?: Cause;
   /** What started a threshold compaction. */
   readonly trigger?: { readonly inputTokens: number };
-  /** The compaction strategy that runs, by name: `"default"` for eve's built-in one. Absent on a clear. */
-  readonly strategy?: string;
 }
 
 /** How a context change ended, as recorded on `context.settled`. */
@@ -63,7 +61,6 @@ export const contextSchemas = {
         cause: cause.optional(),
         changeId: id,
         kind: z.string(),
-        strategy: z.string().min(1).optional(),
         trigger: z.object({ inputTokens: z.number().int().nonnegative() }).optional(),
         turnId: id.optional(),
       }),

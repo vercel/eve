@@ -177,7 +177,6 @@ export interface ChangeRow extends Introduced, Ended {
   readonly turnId?: string;
   readonly cause?: Cause;
   readonly trigger?: { readonly inputTokens: number };
-  readonly strategy?: string;
   readonly status: "running" | "settled";
   readonly outcome?: ContextOutcome;
   readonly selects?: null | { readonly turnId: string };

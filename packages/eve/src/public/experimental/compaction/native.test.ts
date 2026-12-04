@@ -41,15 +41,23 @@ describe("nativeCompaction()", () => {
     expect(compact).toHaveBeenCalledWith(expect.anything(), 0.8);
   });
 
-  it("keeps the history when the model has no native compaction, and never summarizes", async () => {
-    const ctx = context();
+  it.each([
+    ["below the threshold", { requested: false, tokens: 10 }],
+    ["on a requested compaction", { requested: true }],
+    ["on an overflow retry", { overflow: true }],
+  ])(
+    "throws on a model with no native compaction, %s, without summarizing",
+    async (_name, flags) => {
+      const ctx = { ...context(), ...flags };
 
-    expect(await nativeCompaction()(ctx)).toBeUndefined();
-    expect(ctx.call).not.toHaveBeenCalled();
-  });
+      await expect(nativeCompaction()(ctx)).rejects.toThrow(
+        /openai\.responses\/gpt-5 has none.*defaultCompaction\(\) or textCompaction\(\)/,
+      );
+      expect(ctx.call).not.toHaveBeenCalled();
+    },
+  );
 
-  it("is named native and rejects a threshold outside 0 to 1", () => {
-    expect(nativeCompaction().strategyName).toBe("native");
+  it("rejects a threshold outside 0 to 1 when it is built", () => {
     expect(() => nativeCompaction({ threshold: 2 })).toThrow();
   });
 });

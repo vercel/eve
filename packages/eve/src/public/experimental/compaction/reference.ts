@@ -1,12 +1,10 @@
 import type { ModelMessage } from "ai";
 
 import { createLogger } from "#internal/logging.js";
-import {
-  type CompactionContext,
-  deriveCompactionContext,
-  withStrategyName,
-} from "#shared/compaction-strategy.js";
+import { type CompactionContext, deriveCompactionContext } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
+import { MAX_SAVED_BYTES, sandboxFileStore } from "#tools/sandbox-file-store.js";
 
 import {
   clipMiddleUtf16Safe,
@@ -20,24 +18,30 @@ import { textCompaction, type TextCompactionOptions } from "./text.js";
 const log = createLogger("harness.compaction");
 
 const DEFAULT_DIRECTORY = "/tmp/.eve/compaction";
-const MAX_SAVED_BYTES = 10 * 1024 * 1024;
+const MAX_TOOL_OUTPUT_CHARS = 100_000;
 const REFERENCES_HEADING =
   "Saved transcripts of earlier messages, with their exact tool inputs, outputs and ids:";
 const REFERENCES_USAGE =
-  "When this summary lacks an exact value, find it in these files with read_file or bash (for example grep or sed) instead of loading a whole file.";
+  "When this summary lacks an exact value, inspect the relevant file instead of loading a whole file.";
 
 /** What `referenceCompaction()` can change: everything `textCompaction()` takes, and where it saves. */
 export interface ReferenceCompactionOptions extends TextCompactionOptions {
   /** The sandbox directory the transcripts go in. Defaults to `/tmp/.eve/compaction`. */
   readonly directory?: string;
+  /**
+   * Start the session's sandbox when a compaction needs to save and it is not open yet, which can
+   * take seconds. Defaults to `false`: a compaction that finds no open sandbox saves nothing.
+   */
+  readonly ensureSandbox?: boolean;
 }
 
 /**
  * `textCompaction()` that saves what it compacts. The messages the summary replaces go to a
  * transcript file in the session's sandbox, and the summary ends with the file's path, so the
  * model can look up an exact value the summary left out. Each compaction adds a file and the
- * summary keeps the paths of the earlier ones. Without a sandbox it is `textCompaction()`, and the
- * summary says nothing was saved.
+ * summary keeps the paths of the earlier ones that are still there. The files share the
+ * 100-file, 100 MB limit `offloadContent()` keeps its saved results to. When no sandbox is open
+ * the summary is `textCompaction()`'s and eve logs that nothing was saved.
  *
  * ```ts
  * experimental: {
@@ -45,28 +49,37 @@ export interface ReferenceCompactionOptions extends TextCompactionOptions {
  * },
  * ```
  */
-export function referenceCompaction(options: ReferenceCompactionOptions = {}): ((
-  ctx: CompactionContext,
-) => Promise<readonly StoredHistoryMessage[] | undefined>) & {
-  readonly strategyName: string;
-} {
-  const { directory: configured = DEFAULT_DIRECTORY, ...textOptions } = options;
+export function referenceCompaction(
+  options: ReferenceCompactionOptions = {},
+): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
+  const {
+    directory: configured = DEFAULT_DIRECTORY,
+    ensureSandbox = false,
+    ...textOptions
+  } = options;
   const directory = configured.replace(/\/+$/, "") || "/";
   const text = textCompaction(textOptions);
-
+  const store = sandboxFileStore({ directory, label: "compacted transcripts" });
   const prefix = directory.endsWith("/") ? directory : `${directory}/`;
+  const warnedSessions = new Set<string>();
 
-  return withStrategyName(async (ctx: CompactionContext) => {
+  return async (ctx: CompactionContext) => {
     const history = ctx.history as StoredHistoryMessage[];
+    const sandbox = await openSandbox(ctx, ensureSandbox);
     const earlier = earlierReferences(history, prefix);
-    const sequence = nextSequence(earlier.paths);
+    const present = sandbox === undefined ? undefined : await listPaths(store, sandbox, ctx);
+    const paths = earlier.lines.filter(
+      (line) => present === undefined || present.has(pathOf(line) ?? ""),
+    );
+    const sequence = nextSequence(
+      [...earlier.lines.map((line) => pathOf(line) ?? ""), ...(present ?? [])],
+      prefix,
+      ctx.session.id,
+    );
     const path = `${prefix}${safeName(ctx.session.id)}-${sequence}.md`;
     const reserved = ctx.estimate([
       {
-        content: [
-          referencesBlock([...earlier.paths, savedLine(path, MAX_COUNT_PLACEHOLDER)]),
-          UNSAVED_NOTES.reduce((longest, note) => (note.length > longest.length ? note : longest)),
-        ].join("\n\n"),
+        content: referencesBlock([...paths, savedLine(path, MAX_COUNT_PLACEHOLDER)]),
         role: "assistant",
       },
     ]);
@@ -89,26 +102,24 @@ export function referenceCompaction(options: ReferenceCompactionOptions = {}): (
           !keptSet.has(message) && index !== earlier.at && index !== earlier.at + 1,
       ),
     );
-    const saved = await save(ctx, { compacted, path, sequence });
-    const references = [...earlier.paths, ...(saved.line === undefined ? [] : [saved.line])];
+    const saved =
+      compacted.length > 0 &&
+      (await save(store, sandbox, ctx, warnedSessions, {
+        path,
+        text: boundedTranscript(compacted, `${ctx.session.id} part ${sequence}`),
+      }));
+    const references = [...paths, ...(saved ? [savedLine(path, compacted.length)] : [])];
     const content = [
       summary,
       ...(references.length === 0 ? [] : [referencesBlock(references)]),
-      ...(saved.note === undefined ? [] : [saved.note]),
     ].join("\n\n");
     return kept.map((message, index) =>
       index === at + 1 ? ({ content, role: "assistant" } as StoredHistoryMessage) : message,
     );
-  }, "reference");
+  };
 }
 
 const MAX_COUNT_PLACEHOLDER = 9_999_999;
-
-const NOT_SAVED = "The compacted messages were not saved to a file.";
-const NO_SANDBOX =
-  "The compacted messages were not saved to a file, because the agent has no sandbox.";
-const NOT_WRITTEN = "The compacted messages could not be saved to a file.";
-const UNSAVED_NOTES = [NOT_SAVED, NO_SANDBOX, NOT_WRITTEN] as const;
 
 function referencesBlock(lines: readonly string[]): string {
   return [REFERENCES_HEADING, ...lines, REFERENCES_USAGE].join("\n");
@@ -118,41 +129,68 @@ function savedLine(path: string, count: number): string {
   return `- ${path} (${count} ${count === 1 ? "message" : "messages"})`;
 }
 
-interface Saved {
-  readonly line?: string;
-  readonly note?: string;
+async function openSandbox(
+  ctx: CompactionContext,
+  start: boolean,
+): Promise<SandboxSession | undefined> {
+  try {
+    return await ctx.getSandbox?.({ start });
+  } catch (error) {
+    log.warn("The sandbox for the compacted messages could not be opened", {
+      error: error instanceof Error ? error.message : String(error),
+      sessionId: ctx.session.id,
+    });
+    return undefined;
+  }
+}
+
+async function listPaths(
+  store: ReturnType<typeof sandboxFileStore>,
+  sandbox: SandboxSession,
+  ctx: CompactionContext,
+): Promise<Set<string> | undefined> {
+  try {
+    return new Set((await store.list(sandbox)).map((file) => file.path));
+  } catch (error) {
+    log.warn("The saved transcripts could not be listed, so earlier paths are kept unchecked", {
+      error: error instanceof Error ? error.message : String(error),
+      sessionId: ctx.session.id,
+    });
+    return undefined;
+  }
 }
 
 async function save(
+  store: ReturnType<typeof sandboxFileStore>,
+  sandbox: SandboxSession | undefined,
   ctx: CompactionContext,
-  input: {
-    readonly compacted: readonly StoredHistoryMessage[];
-    readonly path: string;
-    readonly sequence: number;
-  },
-): Promise<Saved> {
-  const { path } = input;
-  if (input.compacted.length === 0) return {};
-  if (ctx.getSandbox === undefined) return { note: NOT_SAVED };
+  warnedSessions: Set<string>,
+  file: { readonly path: string; readonly text: string },
+): Promise<boolean> {
+  if (sandbox === undefined) {
+    if (!warnedSessions.has(ctx.session.id)) {
+      warnedSessions.add(ctx.session.id);
+      log.warn(
+        "The compacted messages were not saved: the agent has no open sandbox. Set `ensureSandbox: true` to start one.",
+        { path: file.path, sessionId: ctx.session.id },
+      );
+    }
+    return false;
+  }
   try {
-    const sandbox = await ctx.getSandbox();
-    if (sandbox === undefined) return { note: NO_SANDBOX };
-    await sandbox.writeTextFile({
-      content: boundedTranscript(input.compacted, `${ctx.session.id} part ${input.sequence}`),
-      path,
-    });
+    await store.save(sandbox, file);
+    return true;
   } catch (error) {
     log.warn(
       "The compacted messages could not be saved to the sandbox, so the summary stands alone",
       {
         error: error instanceof Error ? error.message : String(error),
-        path,
+        path: file.path,
         sessionId: ctx.session.id,
       },
     );
-    return { note: NOT_WRITTEN };
+    return false;
   }
-  return { line: savedLine(path, input.compacted.length) };
 }
 
 const SAVED_PATH_LINE = /^- (.+) \(\d+ messages?\)$/;
@@ -163,15 +201,15 @@ function earlierReferences(
 ): {
   readonly at: number;
   readonly history: StoredHistoryMessage[];
-  readonly paths: string[];
+  readonly lines: string[];
 } {
-  const none = { at: -2, history, paths: [] };
+  const none = { at: -2, history, lines: [] };
   const at = findCheckpoint(history as ModelMessage[]);
   const previous = extractPreviousCheckpoint(history as ModelMessage[]).previousCheckpoint;
   if (at === undefined || previous === undefined) return none;
   const heading = previous.indexOf(REFERENCES_HEADING);
-  if (heading === -1) return { at, history, paths: [] };
-  const paths = previous
+  if (heading === -1) return { at, history, lines: [] };
+  const lines = previous
     .slice(heading)
     .split("\n")
     .filter((line) => SAVED_PATH_LINE.exec(line)?.[1]?.startsWith(prefix) === true);
@@ -182,13 +220,18 @@ function earlierReferences(
         ? ({ content: previous.slice(0, heading).trimEnd(), role: "assistant" } as const)
         : message,
     ),
-    paths,
+    lines,
   };
 }
 
-function nextSequence(lines: readonly string[]): number {
-  const sequences = lines.flatMap((line) => {
-    const match = /-(\d+)\.md \(/.exec(line);
+function pathOf(line: string): string | undefined {
+  return SAVED_PATH_LINE.exec(line)?.[1];
+}
+
+function nextSequence(paths: readonly string[], prefix: string, sessionId: string): number {
+  const own = `${prefix}${safeName(sessionId)}-`;
+  const sequences = paths.flatMap((path) => {
+    const match = path.startsWith(own) ? /-(\d+)\.md$/.exec(path) : null;
     return match === null ? [] : [Number(match[1])];
   });
   return Math.max(0, ...sequences) + 1;
@@ -249,7 +292,8 @@ function renderPart(part: {
         part.isError === true || type === "error-text" || type === "error-json"
           ? "errored"
           : "returned";
-      return `Tool ${part.toolName} (${part.toolCallId}) ${status}\n${serializeToolResultOutput(stubContentOutputFileParts(part.output))}`;
+      const output = serializeToolResultOutput(stubContentOutputFileParts(part.output));
+      return `Tool ${part.toolName} (${part.toolCallId}) ${status}\n${clipMiddleUtf16Safe(output, MAX_TOOL_OUTPUT_CHARS)}`;
     }
     default:
       return undefined;

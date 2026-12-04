@@ -4,14 +4,13 @@ import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/state.js";
 import { evaluateValues } from "#definitions/step.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#harness/compaction/engine.js";
 import * as compaction from "#public/experimental/compaction/default-engine.js";
-import { textCompaction } from "#public/experimental/compaction/text.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -812,26 +811,6 @@ describe("compaction summary call", () => {
     expect(result.session.history).toHaveLength(3);
   });
 
-  it("reports the strategy's own name on context.started", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
-    const events: SessionEvent[] = [];
-
-    const result = await compactWith(
-      model,
-      async (facts) => void events.push(...facts),
-      textCompaction({ placement: "bottom" }),
-    );
-
-    expect(events.find((event) => event.type === "context.started")?.data.strategy).toBe(
-      "text:bottom",
-    );
-    expect(result.session.history.at(-2)).toMatchObject({
-      kind: "context.compaction",
-      role: "user",
-    });
-    expect(result.session.history.at(-1)).toMatchObject({ role: "assistant" });
-  });
-
   it("streams a manual summary and counts its usage outside any turn", async () => {
     const doGenerate = vi.fn(async () => {
       throw new Error("Stream must be set to true");
@@ -931,7 +910,6 @@ describe("compaction summary call", () => {
 
     const change = events.find((event) => event.type === "context.started");
     expect(change?.data.trigger?.inputTokens).toBeGreaterThanOrEqual(185_000);
-    expect(change?.data.strategy).toBe("default");
     expect(compactedBeforeCall).toBe(true);
     expect(turnCalls).toHaveBeenCalledOnce();
     expect(estimateTokens(result.session.history)).toBeLessThan(estimateTokens(history));
@@ -1429,6 +1407,32 @@ describe("an authored compaction strategy", () => {
     ]);
     expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120, outputTokens: 8 });
     expect(issues).toEqual([]);
+  });
+
+  it("hands a strategy the open sandbox without starting one unless it asks to", async () => {
+    const opened = { name: "open-sandbox" } as never;
+    const get = vi.fn(async () => opened);
+    const access = { get, peek: () => null } as never;
+    const seen: unknown[] = [];
+    const strategy: CompactionStrategy = async (ctx) => {
+      seen.push(await ctx.getSandbox?.());
+      expect(get).not.toHaveBeenCalled();
+      seen.push(await ctx.getSandbox?.({ start: true }));
+      return undefined;
+    };
+    const container = new ContextContainer();
+    container.setVirtualContext(SandboxKey, access);
+
+    await contextStorage.run(container, () =>
+      compactWith(
+        new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+        undefined,
+        strategy,
+      ),
+    );
+
+    expect(seen).toEqual([undefined, opened]);
+    expect(get).toHaveBeenCalledOnce();
   });
 
   it("runs eve's default when the author passes defaultCompaction()", async () => {

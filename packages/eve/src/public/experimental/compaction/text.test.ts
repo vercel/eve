@@ -216,15 +216,19 @@ describe("textCompaction()", () => {
 describe("textCompaction({ placement })", () => {
   const history = [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")];
 
-  it("puts the summary after the kept messages when placement is bottom", async () => {
-    const { ctx } = context("automatic");
+  it("keeps the live user turn after the summary when placement is bottom", async () => {
+    const { ctx, requests } = context("automatic");
 
     const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, history)))!];
 
-    expect(kept.slice(-3, -1)).toEqual(checkpointHead("SUMMARY"));
-    expect(kept.at(-1)).toMatchObject({ kind: "execution.continuation", role: "user" });
-    expect(kept.at(-4)).toEqual(user("Now."));
+    expect(kept.slice(-3)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
     expect(extractPreviousCheckpoint(kept as never).previousCheckpoint).toBe("SUMMARY");
+    expect(
+      kept.filter((message) => message.role === "user" && message.content === "Now."),
+    ).toHaveLength(1);
+    expect(JSON.stringify(requests[0]!.messages)).toContain("First.");
+    expect(kept).toContainEqual(user("Second."));
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");
   });
 
   it("builds on the previous summary when it sits at the bottom", async () => {
@@ -247,12 +251,8 @@ describe("textCompaction({ placement })", () => {
     expect(next.filter((message) => message.content === COMPACTION_CHECKPOINT_MARKER)).toHaveLength(
       1,
     );
-    expect(next.slice(-3, -1)).toEqual(checkpointHead("SUMMARY"));
-  });
-
-  it("names the strategy by its placement", () => {
-    expect(textCompaction().strategyName).toBe("text:top");
-    expect(textCompaction({ placement: "bottom" }).strategyName).toBe("text:bottom");
+    expect(next.slice(-3)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(JSON.stringify(second.requests[0]!.messages)).not.toContain("Now.");
   });
 
   it("rejects a placement other than top or bottom", () => {

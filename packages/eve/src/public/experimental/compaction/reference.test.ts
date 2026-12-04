@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { estimateTokens } from "#harness/token-estimate.js";
+import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import {
   type CompactionCallRequest,
   type CompactionContext,
@@ -56,12 +57,12 @@ function context(options: {
   return ctx;
 }
 
-function sandbox() {
-  const files = new Map<string, string>();
-  const writeTextFile = vi.fn(async ({ content, path }: { content: string; path: string }) => {
-    files.set(path, content);
-  });
-  return { files, getSandbox: async () => ({ writeTextFile }) as never, writeTextFile };
+function sandbox(input: Parameters<typeof mockSandbox>[0] = {}) {
+  const box = mockSandbox(input);
+  const getSandbox = vi.fn<NonNullable<CompactionContext["getSandbox"]>>(
+    async () => box.session as never,
+  );
+  return { box, files: box.files, getSandbox };
 }
 
 const history = [
@@ -215,7 +216,7 @@ describe("referenceCompaction()", () => {
     expect(new TextEncoder().encode(content).byteLength).toBeLessThanOrEqual(10 * 1024 * 1024);
   });
 
-  it("is text compaction that says nothing was saved when there is no sandbox", async () => {
+  it("returns the clean summary when there is no sandbox", async () => {
     const withoutAccessor = await referenceCompaction()(context({ history }));
     const withoutSandbox = await referenceCompaction()(
       context({ getSandbox: async () => undefined, history }),
@@ -223,14 +224,29 @@ describe("referenceCompaction()", () => {
 
     for (const kept of [withoutAccessor, withoutSandbox]) {
       const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-      expect(summary.content).toContain("not saved to a file");
-      expect(summary.content).not.toContain("/tmp/.eve/compaction");
+      expect(summary.content).toBe("SUMMARY");
     }
   });
 
-  it("says the save failed and keeps the summary when the sandbox write throws", async () => {
+  it("warns once per session that nothing was saved for want of an open sandbox", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const strategy = referenceCompaction();
+      for (let turn = 0; turn < 3; turn += 1) {
+        await strategy(context({ getSandbox: async () => undefined, history }));
+      }
+      const unsaved = warn.mock.calls.filter((call) => String(call[0]).includes("were not saved"));
+      expect(unsaved).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("returns the clean summary when the sandbox write throws", async () => {
+    const { box } = sandbox();
     const getSandbox = async () =>
       ({
+        ...box.session,
         writeTextFile: async () => {
           throw new Error("disk full");
         },
@@ -239,11 +255,109 @@ describe("referenceCompaction()", () => {
     const kept = await referenceCompaction()(context({ getSandbox, history }));
 
     const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-    expect(summary.content).toContain("SUMMARY");
-    expect(summary.content).toContain("could not be saved");
+    expect(summary.content).toBe("SUMMARY");
   });
 
-  it("is named reference", () => {
-    expect(referenceCompaction().strategyName).toBe("reference");
+  it("returns the clean summary when the sandbox cannot be opened", async () => {
+    const getSandbox = async () => {
+      throw new Error("no capacity");
+    };
+
+    const kept = await referenceCompaction({ ensureSandbox: true })(
+      context({ getSandbox, history }),
+    );
+
+    const summary = kept!.find((message) => message.role === "assistant") as { content: string };
+    expect(summary.content).toBe("SUMMARY");
+  });
+
+  it("starts a sandbox that is not open only when ensureSandbox is set", async () => {
+    const quiet = sandbox();
+    await referenceCompaction()(context({ getSandbox: quiet.getSandbox, history }));
+    expect(quiet.getSandbox).toHaveBeenCalledWith({ start: false });
+
+    const eager = sandbox();
+    await referenceCompaction({ ensureSandbox: true })(
+      context({ getSandbox: eager.getSandbox, history }),
+    );
+    expect(eager.getSandbox).toHaveBeenCalledWith({ start: true });
+  });
+
+  it("tells the model to inspect the file without naming a tool", async () => {
+    const { files, getSandbox } = sandbox();
+    const kept = await referenceCompaction()(context({ getSandbox, history }));
+
+    const summary = kept!.find((message) => message.role === "assistant") as { content: string };
+    expect(summary.content).toContain("inspect the relevant file");
+    expect(summary.content).not.toMatch(/read_file|bash|grep|sed/);
+    expect(files.size).toBe(1);
+  });
+
+  it("caps each tool output so one huge result keeps the other messages in the file", async () => {
+    const { files, getSandbox } = sandbox();
+    const huge = "x".repeat(2_000_000);
+    const long = [
+      user("Start."),
+      {
+        content: [{ input: {}, toolCallId: "c9", toolName: "dump", type: "tool-call" }],
+        role: "assistant",
+      } as StoredHistoryMessage,
+      {
+        content: [
+          {
+            output: { type: "text", value: `${huge}TAIL-MARK` },
+            toolCallId: "c9",
+            toolName: "dump",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      } as StoredHistoryMessage,
+      answer("The first answer survives."),
+      answer(filler),
+      user("Now."),
+    ];
+
+    await referenceCompaction()(context({ getSandbox, history: long }));
+
+    const [content] = [...files.values()];
+    expect(content).toContain("The first answer survives.");
+    expect(content).toContain("TAIL-MARK");
+    expect(content!.length).toBeLessThan(200_000);
+  });
+
+  it("drops an earlier path that is no longer in the sandbox and keeps numbering up", async () => {
+    const { box, files, getSandbox } = sandbox();
+    const strategy = referenceCompaction();
+    const first = await strategy(context({ getSandbox, history }));
+    await box.session.removePath({ force: true, path: "/tmp/.eve/compaction/session_1-1.md" });
+
+    const second = await strategy(
+      context({
+        getSandbox,
+        history: [...first!, answer(filler), user("Later.")],
+        recompacting: true,
+      }),
+    );
+
+    const summary = second!.find(
+      (message) => message.role === "assistant" && typeof message.content === "string",
+    ) as { content: string };
+    expect(summary.content).not.toContain("session_1-1.md");
+    expect(summary.content).toContain("session_1-2.md");
+    expect([...files.keys()]).toEqual(["/tmp/.eve/compaction/session_1-2.md"]);
+  });
+
+  it("removes the oldest saved transcripts when the directory is over 100 files", async () => {
+    const initialFiles = Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [`/tmp/.eve/compaction/other-${index}.md`, "old"]),
+    );
+    const { files, getSandbox } = sandbox({ initialFiles });
+
+    await referenceCompaction()(context({ getSandbox, history }));
+
+    expect(files.size).toBe(100);
+    expect(files.has("/tmp/.eve/compaction/session_1-1.md")).toBe(true);
+    expect(files.has("/tmp/.eve/compaction/other-0.md")).toBe(false);
   });
 });

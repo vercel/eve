@@ -16,7 +16,6 @@ import {
   type CompactionCallRequest,
   type CompactionCallResult,
   CompactionOverflowError,
-  strategyLabel,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { defaultCompaction } from "#public/experimental/compaction/default.js";
@@ -98,7 +97,7 @@ export async function compactHistory(step: Step): Promise<StepResult> {
     changeId: nextChangeId(projection),
     prompt: messages,
     runId: nextRunId(projection),
-    started: { cause: { deliveryId }, kind: "compaction", ...strategyOf(step) },
+    started: { cause: { deliveryId }, kind: "compaction" },
   });
   let outcome: "applied" | "failed" = "applied";
   try {
@@ -171,7 +170,7 @@ async function compactUnder(
     changeId: nextChangeId(projection),
     prompt,
     runId: nextRunId(projection),
-    started: { kind: "compaction", trigger: { inputTokens: tokens }, turnId, ...strategyOf(step) },
+    started: { kind: "compaction", trigger: { inputTokens: tokens }, turnId },
   });
   return await decideHistory(step, {
     change,
@@ -185,11 +184,6 @@ async function compactUnder(
     size: tokens,
     telemetryTurnId: activeTurnId(step.position()),
   });
-}
-
-function strategyOf(step: Step): { readonly strategy?: string } {
-  const strategy = strategyLabel(agentSettings(step).compactionStrategy);
-  return strategy === undefined ? {} : { strategy };
 }
 
 interface LazyChange {
@@ -312,7 +306,10 @@ async function decideHistory(
     call: run.call,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
-    getSandbox: async () => (await step.ctx?.get(SandboxKey)?.get()) ?? undefined,
+    getSandbox: async (options) => {
+      const access = step.ctx?.get(SandboxKey);
+      return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
+    },
     identity,
     overflow: run.overflow,
     requested: run.requested,
