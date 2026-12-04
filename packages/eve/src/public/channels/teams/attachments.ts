@@ -3,23 +3,18 @@ import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/m
 import type { FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { maxBytesOf, readLimitedBytes } from "#internal/attachments/limited-read.js";
-import { createLogger } from "#internal/logging.js";
 import {
   resolveTeamsAccessToken,
   type TeamsApiOptions,
   type TeamsAttachment,
 } from "#public/channels/teams/api.js";
 import {
-  evaluateFilePart,
-  formatUploadPolicyViolation,
   isUploadsDisabled,
   mergeUploadPolicy,
+  type UploadPolicy,
   type UploadPolicyInput,
 } from "#public/channels/upload-policy.js";
-import type { UploadPolicy } from "#public/channels/upload-policy.js";
 import { isObject } from "#shared/guards.js";
-
-const log = createLogger("teams.attachments");
 
 const BOT_CONNECTOR_HOSTS = new Set([
   "smba.trafficmanager.net",
@@ -28,8 +23,11 @@ const BOT_CONNECTOR_HOSTS = new Set([
   "smba.infra.dod.teams.microsoft.us",
 ]);
 const SHAREPOINT_HOST_SUFFIXES = [".sharepoint.com", ".sharepoint.us"];
+const GENERIC_MEDIA_TYPES = new Set(["application/octet-stream", "binary/octet-stream"]);
 const FILE_TYPE_MEDIA_TYPES: Readonly<Record<string, string>> = {
   csv: "text/csv",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   gif: "image/gif",
   jpeg: "image/jpeg",
   jpg: "image/jpeg",
@@ -37,8 +35,12 @@ const FILE_TYPE_MEDIA_TYPES: Readonly<Record<string, string>> = {
   md: "text/markdown",
   pdf: "application/pdf",
   png: "image/png",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   txt: "text/plain",
   webp: "image/webp",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 const MAX_FILE_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -81,13 +83,6 @@ export function collectTeamsFileParts(
   for (const attachment of attachments) {
     const part = toTeamsFilePart(attachment, parts.length, policy);
     if (part === null) continue;
-    const violation = evaluateFilePart(part, policy.uploadPolicy);
-    if (violation !== null) {
-      log.warn(`dropped Teams attachment — ${formatUploadPolicyViolation(violation)}`, {
-        name: attachment.name,
-      });
-      continue;
-    }
     parts.push(part);
   }
   return parts;
@@ -118,7 +113,7 @@ export function createTeamsFetchFile(
     }
     return {
       bytes: await readLimitedBytes(response, maxBytesOf(policy.uploadPolicy), "teams"),
-      mediaType: response.headers.get("content-type") ?? undefined,
+      mediaType: parseMediaType(response.headers.get("content-type")),
     };
   };
 }
@@ -215,7 +210,21 @@ function inferMediaType(attachment: TeamsAttachment): string {
       fileType === undefined ? undefined : FILE_TYPE_MEDIA_TYPES[fileType.toLowerCase()];
     return mediaType ?? "application/octet-stream";
   }
-  return attachment.contentType || "application/octet-stream";
+  return parseMediaType(attachment.contentType) ?? "application/octet-stream";
+}
+
+function parseMediaType(value: string | null | undefined): string | undefined {
+  const mediaType = value?.split(";", 1)[0]?.trim().toLowerCase();
+  if (
+    mediaType === undefined ||
+    mediaType === "" ||
+    mediaType === "*" ||
+    mediaType.endsWith("/*") ||
+    GENERIC_MEDIA_TYPES.has(mediaType)
+  ) {
+    return undefined;
+  }
+  return mediaType;
 }
 
 function isAllowedUrl(url: string, allowedHosts: readonly string[] | "*"): boolean {
