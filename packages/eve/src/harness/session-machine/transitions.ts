@@ -193,9 +193,19 @@ function withoutQueuedClientContext(turn: TurnState): TurnState {
 }
 
 export function complete(view: SessionView): Transition {
+  const { missingFinalOutputRetries: _retries, ...turn } = withoutQueuedClientContext(view.turn);
   return transition({
     events: turnSettled(view.projection, { outcome: "completed" }),
-    turn: withoutQueuedClientContext(view.turn),
+    turn,
+  });
+}
+
+export function recordMissingFinalOutputRetry(view: SessionView, turnId: string): Transition {
+  const prev = view.turn.missingFinalOutputRetries;
+  const count = prev?.turnId === turnId ? prev.count + 1 : 1;
+  return transition({
+    events: [],
+    turn: { ...view.turn, missingFinalOutputRetries: { count, turnId } },
   });
 }
 
