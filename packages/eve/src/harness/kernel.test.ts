@@ -1,19 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { createKernel } from "#harness/kernel.js";
 import {
+  createKernel,
   NOOP_ATTACHMENT_PORT,
   NOOP_COMPACTION_PORT,
   NOOP_MODEL_PORT,
   NOOP_POLICY_PORT,
   NOOP_TOOL_PORT,
-} from "#harness/ports.js";
-import { eventsOf } from "#harness/publication.js";
-import { foldPublication, saveProjection } from "#harness/session-machine/current.js";
+  type HarnessSession,
+  type KernelConfig,
+} from "#harness/index.js";
+import { saveProjection } from "#harness/session-machine/current.js";
 import { writeTurnState, type ProgramRun } from "#harness/session-machine/state.js";
-import type { HarnessSession, KernelConfig, StepResult } from "#harness/types.js";
-import type { SessionEvent } from "#protocol/session-event.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 
@@ -36,42 +35,19 @@ function baseConfig(overrides: Partial<KernelConfig> = {}): KernelConfig {
     resolveModel: async () => {
       throw new Error("resolveModel should not be called");
     },
+    stepContext: { hasDelegatedCaller: false, isScheduled: false },
     toolPort: NOOP_TOOL_PORT,
     tools: new Map(),
     ...overrides,
   };
 }
 
-async function runInContext(
-  step: ReturnType<typeof createKernel>,
-  session: HarnessSession,
-  input?: Parameters<ReturnType<typeof createKernel>>[1],
-): Promise<StepResult> {
-  return contextStorage.run(new ContextContainer(), () => step(session, input));
-}
-
 describe("createKernel", () => {
   it("throws when invoked outside a session context without stepContext", async () => {
-    const step = createKernel(baseConfig());
+    const step = createKernel(baseConfig({ stepContext: undefined }));
     await expect(step(baseSession())).rejects.toThrow(
       "A session step runs inside its session's context.",
     );
-  });
-
-  it("runs with zero AsyncLocalStorage when explicit stepContext is provided", async () => {
-    const compactHistory = vi.fn(async (step) => ({ next: null, session: step.session }));
-    const step = createKernel(
-      baseConfig({
-        compactOnly: true,
-        compaction: { ...NOOP_COMPACTION_PORT, compactHistory },
-        stepContext: { hasDelegatedCaller: false, isScheduled: false },
-      }),
-    );
-
-    const result = await step(baseSession());
-
-    expect(compactHistory).toHaveBeenCalledTimes(1);
-    expect(result.next).toBeNull();
   });
 
   it("routes compactOnly exclusively to compaction.compactHistory without invoking modelPort", async () => {
@@ -85,7 +61,7 @@ describe("createKernel", () => {
       }),
     );
 
-    const result = await runInContext(step, baseSession());
+    const result = await step(baseSession());
 
     expect(compactHistory).toHaveBeenCalledTimes(1);
     expect(runModelStep).not.toHaveBeenCalled();
@@ -95,62 +71,44 @@ describe("createKernel", () => {
   it("clears session history on clearOnly without invoking modelPort or compaction", async () => {
     const runModelStep = vi.fn();
     const compactHistory = vi.fn();
-    const published: SessionEvent[] = [];
-    const ctx = new ContextContainer();
     const step = createKernel(
       baseConfig({
         clearOnly: true,
         compaction: { ...NOOP_COMPACTION_PORT, compactHistory },
-        handleEvent: async (publication) => {
-          foldPublication(ctx, publication);
-          published.push(...eventsOf(publication));
-        },
         modelPort: { ...NOOP_MODEL_PORT, runModelStep },
       }),
     );
 
-    const session = baseSession({
-      history: [{ kind: "user", role: "user", content: "hello" }],
-    });
-    const result = await contextStorage.run(ctx, () => step(session));
+    const result = await step(
+      baseSession({ history: [{ kind: "user", role: "user", content: "hello" }] }),
+    );
 
     expect(result.next).toBeNull();
     expect(result.session.history).toEqual([]);
-    expect(published.some((event) => event.type === "context.settled")).toBe(true);
+    expect(Object.values(storedProjection(result.session.state).view.changes)).toContainEqual(
+      expect.objectContaining({ kind: "clear", status: "settled" }),
+    );
     expect(runModelStep).not.toHaveBeenCalled();
     expect(compactHistory).not.toHaveBeenCalled();
   });
 
   it("fails the turn with HOOK_FAILED when policy.takeTurnFailure reports an effect failure", async () => {
     const runModelStep = vi.fn();
-    const published: SessionEvent[] = [];
-    const ctx = new ContextContainer();
     const step = createKernel(
       baseConfig({
-        handleEvent: async (publication) => {
-          foldPublication(ctx, publication);
-          published.push(...eventsOf(publication));
-        },
         modelPort: { ...NOOP_MODEL_PORT, runModelStep },
-        policy: {
-          ...NOOP_POLICY_PORT,
-          takeTurnFailure: () => "guardrail tripped",
-        },
+        policy: { ...NOOP_POLICY_PORT, takeTurnFailure: () => "guardrail tripped" },
       }),
     );
 
-    const result = await contextStorage.run(ctx, () =>
-      step(baseSession(), { message: "start turn" }),
-    );
+    const result = await step(baseSession(), { message: "start turn" });
 
     expect(runModelStep).not.toHaveBeenCalled();
     expect(result.next).toBeNull();
     expect(result.settledTurn).toMatchObject({ isError: true, output: "guardrail tripped" });
-    expect(
-      published.some(
-        (event) => event.type === "turn.settled" && event.data.error?.code === "HOOK_FAILED",
-      ),
-    ).toBe(true);
+    expect(Object.values(storedProjection(result.session.state).view.turns)).toContainEqual(
+      expect.objectContaining({ error: expect.objectContaining({ code: "HOOK_FAILED" }) }),
+    );
   });
 
   it("resumes a runnable program when not steered, and stops it before modelPort when steered", async () => {
@@ -207,7 +165,7 @@ describe("createKernel", () => {
         toolPort: { ...NOOP_TOOL_PORT, runProgramStep, stopProgram },
       }),
     );
-    await contextStorage.run(new ContextContainer(), () => unsteered(sessionWithProgram));
+    await unsteered(sessionWithProgram);
     expect(runProgramStep).toHaveBeenCalledTimes(1);
     expect(stopProgram).not.toHaveBeenCalled();
     expect(runModelStep).not.toHaveBeenCalled();
@@ -219,9 +177,7 @@ describe("createKernel", () => {
         toolPort: { ...NOOP_TOOL_PORT, runProgramStep, stopProgram },
       }),
     );
-    await contextStorage.run(new ContextContainer(), () =>
-      steered(sessionWithProgram, { message: "actually do something else" }),
-    );
+    await steered(sessionWithProgram, { message: "actually do something else" });
     expect(stopProgram).toHaveBeenCalledTimes(1);
     expect(runProgramStep).not.toHaveBeenCalled();
     expect(runModelStep).toHaveBeenCalledTimes(1);

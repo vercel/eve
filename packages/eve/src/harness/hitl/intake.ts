@@ -1,5 +1,5 @@
 import { sameResponder } from "#approval/requester-only.js";
-import { AuthKey, DeferCallerSteeredClearKey, SessionKey, SteeredByKey } from "#context/keys.js";
+import { DeferCallerSteeredClearKey, SessionKey, SteeredByKey } from "#context/keys.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import { transition } from "#harness/session-machine/commit.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
@@ -202,7 +202,7 @@ export async function admitHumanInput(
     await step.apply(queueInput(step.view(), queued));
     return { kind: "stop", result: { next: step.runStep, session: step.session } };
   }
-  if (step.ctx.get(DeferCallerSteeredClearKey) === true) {
+  if (step.ctx?.get(DeferCallerSteeredClearKey) === true) {
     step.ctx.delete(DeferCallerSteeredClearKey);
     if (!consumedMessage && messaged) clearSteeredBy(step);
   }
@@ -405,7 +405,7 @@ async function runApproved(
   );
   if (calls.length === 0) return undefined;
   const signIns = signInReports({ publish: step.publish, view: () => step.view() });
-  step.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
+  step.ctx?.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
   const groups = await Promise.allSettled(
     local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
       if (approvals.length === 0) {
@@ -442,7 +442,7 @@ async function runApproved(
       return { ...result, tools, turnId };
     }),
   );
-  step.ctx.delete(SignInCompletedKey);
+  step.ctx?.delete(SignInCompletedKey);
   const fulfilled = groups.flatMap((group) => (group.status === "fulfilled" ? [group.value] : []));
   const allPromoted = fulfilled.flatMap((run) => run.promotedTasks);
   const rejectedGroup = groups.find((group) => group.status === "rejected");
@@ -602,6 +602,7 @@ function withoutUnadmittedIncoming(
 }
 
 function clearSteeredBy(step: Step): void {
+  if (step.ctx === undefined) return;
   step.ctx.delete(SteeredByKey);
   const current = step.ctx.get(SessionKey);
   if (current !== undefined && current.auth.steeredBy !== undefined) {
@@ -616,8 +617,8 @@ function clearSteeredBy(step: Step): void {
 }
 
 function callerApprovedSettled(step: Step, approved: readonly RunnableCall[]): boolean {
-  const caller = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
-  if (caller === null || caller.principalType === "anonymous") return false;
+  const caller = step.requester();
+  if (caller === null) return false;
   return approved.some(({ approval, step: parked }) => {
     if (approval.interactionId === undefined) return false;
     const responder = approval.responder ?? parked.requester ?? null;
