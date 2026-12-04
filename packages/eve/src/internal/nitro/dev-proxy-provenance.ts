@@ -2,7 +2,10 @@ import { createHmac } from "node:crypto";
 import { Server as HttpServer, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { Server as HttpsServer } from "node:https";
 
-import { timingSafeEqualStrings } from "#internal/nitro/dev-client-address.js";
+import {
+  type DevelopmentClientAddress,
+  timingSafeEqualStrings,
+} from "#internal/nitro/dev-client-address.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
 
@@ -11,8 +14,6 @@ export const DEVELOPMENT_PROXY_SECRET_ENV = "EVE_DEV_PROXY_PROVENANCE_SECRET";
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER = "x-eve-dev-proxy-client-address";
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER =
   "x-eve-dev-proxy-client-address-signature";
-
-export const UNKNOWN_PROXIED_CLIENT_ADDRESS = "unknown";
 
 const PROXY_MARKER_HEADERS = [
   "forwarded",
@@ -77,15 +78,13 @@ export function resolveDevelopmentClientAddress(
   headers: IncomingHttpHeaders,
   peer: string | undefined,
   proxySecret: string | undefined,
-): string | undefined {
+): DevelopmentClientAddress {
   const secret = proxySecret === "" ? undefined : proxySecret;
   const signed = secret === undefined ? undefined : readSignedProxyClientAddress(headers, [secret]);
   deleteProxyProvenance(headers);
   if (secret === undefined || peer === undefined || !isLoopbackHostname(peer)) return peer;
   if (signed !== undefined) return signed;
-  return PROXY_MARKER_HEADERS.some((name) => headers[name] !== undefined)
-    ? UNKNOWN_PROXIED_CLIENT_ADDRESS
-    : peer;
+  return PROXY_MARKER_HEADERS.some((name) => headers[name] !== undefined) ? null : peer;
 }
 
 interface ProxyProvenanceState {

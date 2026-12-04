@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   DEVELOPMENT_CLIENT_ADDRESS_HEADER,
   DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+  DEVELOPMENT_CLIENT_UNVERIFIED_HEADER,
+  readTrustedDevelopmentClient,
   readTrustedDevelopmentClientAddress,
   stampDevelopmentClientAddress,
   timingSafeEqualStrings,
@@ -60,6 +62,20 @@ describe("development client address metadata", () => {
       [DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER]: "not-a-signature",
     });
     expect(readTrustedDevelopmentClientAddress(forged, SECRET)).toBeUndefined();
+  });
+
+  it("carries an unverified client as a signed marker without an address", () => {
+    const headers = new Headers({ [DEVELOPMENT_CLIENT_ADDRESS_HEADER]: "203.0.113.7" });
+    stampDevelopmentClientAddress(headers, null, SECRET);
+    expect(headers.get(DEVELOPMENT_CLIENT_ADDRESS_HEADER)).toBeNull();
+    expect(readTrustedDevelopmentClient(headers, SECRET)).toBeNull();
+    expect(readTrustedDevelopmentClientAddress(headers, SECRET)).toBeUndefined();
+
+    const forged = new Headers({
+      [DEVELOPMENT_CLIENT_UNVERIFIED_HEADER]: "1",
+      [DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER]: "not-a-signature",
+    });
+    expect(readTrustedDevelopmentClient(forged, SECRET)).toBeUndefined();
   });
 
   it("rejects verification without a secret", () => {

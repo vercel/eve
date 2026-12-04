@@ -7,7 +7,6 @@ import {
   DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER as SIGNATURE,
   resolveDevelopmentClientAddress,
   stampProxyClientAddress,
-  UNKNOWN_PROXIED_CLIENT_ADDRESS,
 } from "#internal/nitro/dev-proxy-provenance.js";
 
 const SECRET = "proxy-secret";
@@ -40,18 +39,17 @@ describe("development proxy provenance", () => {
     ["x-forwarded-for", "127.0.0.1"],
     ["forwarded", "for=127.0.0.1"],
     ["via", "1.1 proxy"],
-  ])("treats an unsigned loopback hop carrying %s as an unknown client", (name, value) => {
-    expect(resolveDevelopmentClientAddress({ [name]: value }, "127.0.0.1", SECRET)).toBe(
-      UNKNOWN_PROXIED_CLIENT_ADDRESS,
-    );
-  });
+  ])(
+    "treats an unsigned loopback hop carrying %s as a client with no known address",
+    (name, value) => {
+      expect(resolveDevelopmentClientAddress({ [name]: value }, "127.0.0.1", SECRET)).toBeNull();
+    },
+  );
 
   it("rejects provenance signed with another secret", () => {
     const headers: IncomingHttpHeaders = { "x-forwarded-host": "localhost:3000" };
     stampProxyClientAddress(headers, "127.0.0.1", new Set(["other-secret"]));
-    expect(resolveDevelopmentClientAddress(headers, "127.0.0.1", SECRET)).toBe(
-      UNKNOWN_PROXIED_CLIENT_ADDRESS,
-    );
+    expect(resolveDevelopmentClientAddress(headers, "127.0.0.1", SECRET)).toBeNull();
   });
 
   it("accepts provenance signed for several eve dev servers", () => {
