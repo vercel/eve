@@ -33,6 +33,7 @@ import {
   encodeSandboxRef,
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
+  MANY_FILES_THRESHOLD,
   type SandboxRef,
 } from "#internal/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#public/definitions/sandbox.js";
@@ -159,15 +160,34 @@ export async function hydrateSandboxAttachments(
 
   const context = loadContext();
   const read = sandboxRefReader(context.get(SandboxKey), context.get(SessionIdKey));
+  const manyFiles = countSentFiles(messages) > MANY_FILES_THRESHOLD;
   return Promise.all(
     messages.map(async (message) => {
       if (!messageContainsSandboxRef(message)) {
         return message;
       }
-      const content = await hydrateMessageContent(message.content, read);
+      const content = await hydrateMessageContent(message.content, read, manyFiles);
       return { ...message, content } as ModelMessage;
     }),
   );
+}
+
+function countSentFiles(messages: readonly ModelMessage[]): number {
+  const sent = (location: unknown): number =>
+    !isSandboxRefUrl(location) || inlinesSandboxRefAsBytes(decodeSandboxRef(location)) ? 1 : 0;
+  let count = 0;
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part.type === "image") count += 1;
+      if (part.type === "file") count += sent(part.data);
+      if (part.type !== "tool-result") continue;
+      for (const entry of contentOutputParts(part.output)) {
+        if (entry.type === "file") count += sent(entry.data.type === "url" ? entry.data.url : null);
+      }
+    }
+  }
+  return count;
 }
 
 type SandboxRefReader = (ref: SandboxRef) => Promise<Uint8Array | null>;
@@ -330,7 +350,11 @@ function isSandboxRefFilePart(part: unknown): part is FilePart {
   );
 }
 
-async function hydrateMessageContent(content: unknown, read: SandboxRefReader): Promise<unknown> {
+async function hydrateMessageContent(
+  content: unknown,
+  read: SandboxRefReader,
+  manyFiles: boolean,
+): Promise<unknown> {
   if (!Array.isArray(content)) {
     return content;
   }
@@ -339,7 +363,7 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
       if (isSandboxRefFilePart(part)) {
         const ref = decodeSandboxRef(part.data as URL);
         const label = renderSandboxRefAsTextPart(ref);
-        if (!inlinesSandboxRefAsBytes(ref)) {
+        if (!inlinesSandboxRefAsBytes(ref, manyFiles)) {
           return [label];
         }
         const bytes = await read(ref);
@@ -349,7 +373,9 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
       }
       if ((part as { type?: unknown }).type === "tool-result") {
         const toolResult = part as ToolResultPart;
-        return [{ ...toolResult, output: await hydrateToolOutput(toolResult.output, read) }];
+        return [
+          { ...toolResult, output: await hydrateToolOutput(toolResult.output, read, manyFiles) },
+        ];
       }
       return [part];
     }),
@@ -360,6 +386,7 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
 async function hydrateToolOutput(
   output: ToolResultOutput,
   read: SandboxRefReader,
+  manyFiles: boolean,
 ): Promise<ToolResultOutput> {
   if (output.type !== "content" || !output.value.some(isToolOutputRefFile)) {
     return output;
@@ -369,7 +396,7 @@ async function hydrateToolOutput(
       if (!isToolOutputRefFile(part) || part.data.type !== "url") return [part];
       const ref = decodeSandboxRef(part.data.url);
       const label = renderSandboxRefAsTextPart(ref);
-      if (!inlinesSandboxRefAsBytes(ref)) return [label];
+      if (!inlinesSandboxRefAsBytes(ref, manyFiles)) return [label];
       const bytes = await read(ref);
       if (bytes === null) return [renderMissingSandboxRef(ref)];
       return [

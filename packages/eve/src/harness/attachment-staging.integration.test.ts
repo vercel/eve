@@ -852,6 +852,41 @@ describe("hydrateSandboxAttachments (integration)", () => {
     ]);
   });
 
+  it.each([
+    { others: 19, sendsWide: true },
+    { others: 20, sendsWide: false },
+  ])(
+    "sends a 4000-pixel image beside $others other images: $sendsWide",
+    async ({ others, sendsWide }) => {
+      const sandbox = mockSandbox({ id: `sbx_many_images_${others}` });
+      const runtime = await createTestRuntime();
+      const image = (data: Buffer, filename: string) =>
+        ({ data, filename, mediaType: "image/png", type: "file" }) as const;
+
+      const staged = (await runtime.runAsSession({ sandbox }, async () =>
+        stageAttachmentsToSandbox([
+          image(pngBytes(4000, 10), "wide.png"),
+          ...Array.from({ length: others }, (_, index) =>
+            image(pngBytes(8, 8, index + 1), `shot-${index}.png`),
+          ),
+        ] as UserContent),
+      )) as FilePart[];
+      const hydrated = await runtime.runAsSession({ sandbox }, async () =>
+        hydrateSandboxAttachments([{ content: staged, role: "user" }]),
+      );
+
+      const content = hydrated[0]?.content as Exclude<UserContent, string>;
+      expect(content[0]).toEqual({
+        text: `Attached file ${staged[0]!.filename} (image/png)`,
+        type: "text",
+      });
+      expect(content[1]?.type).toBe(sendsWide ? "file" : "text");
+      expect(content.filter((part) => part.type === "file")).toHaveLength(
+        sendsWide ? others + 1 : others,
+      );
+    },
+  );
+
   it("applies the same rule to files a tool returns", async () => {
     const sandbox = mockSandbox({ id: "sbx_tool_gate" });
     const runtime = await createTestRuntime();
