@@ -27,7 +27,9 @@ import {
   holdsSessionTask,
   holdsTask,
 } from "../extension/lib/tools.ts";
+import { writeSessionClaim } from "../extension/lib/claims.ts";
 import { withHints } from "../extension/lib/client.ts";
+import { sessionHeldTask } from "../extension/lib/channel.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
 import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
 
@@ -234,11 +236,18 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
   });
 
   assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+  assert.equal(sessionHeldTask(), null);
   const claimed = await runTool(claim, { id: String(first.id) }, { ...slack, callId: "cl1" });
   assert.equal(claimed.claimed, true);
   assert.equal(claimed.task.id, String(first.id));
   assert.ok(claimed.until);
   assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), true);
+  assert.deepEqual(sessionHeldTask(), {
+    board: "default",
+    channel: "eve/perf",
+    taskId: String(first.id),
+    until: claimed.until,
+  });
 
   const progress = await runTool(reply, { text: "Checked #1." }, { ...slack, callId: "rp1" });
   assert.equal(progress.re, String(first.id));
@@ -271,6 +280,7 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
     { result: "Merged in #1.", settled: "completed", task: String(first.id) },
   );
   assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+  assert.equal(sessionHeldTask(), null);
 
   const queued = await runTool(
     claim,
@@ -280,8 +290,10 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
   assert.equal(queued.claimed, true);
   assert.equal(queued.task.id, String(second.id));
 
+  assert.equal(sessionHeldTask()?.taskId, String(second.id));
   await runTool(release, {}, { ...slack, callId: "rel1" });
   assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+  assert.equal(sessionHeldTask(), null);
   assert.equal((await run(read, { id: String(second.id) }, "rd0")).message.task.state, "ready");
 
   await runTool(claim, { id: String(second.id) }, { ...slack, callId: "cl3" });
@@ -323,6 +335,20 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
   );
   assert.deepEqual(empty, { claimed: false, task: null });
   assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+});
+
+test("sessionHeldTask hides the claim token and reports no task once the claim expires", async () => {
+  await startBoard();
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const claim = { epoch: 1, taskId: "7", token: "secret-token", until };
+  writeSessionClaim({ board: "default", channel: "work/a", claim });
+  assert.deepEqual(sessionHeldTask(), { board: "default", channel: "work/a", taskId: "7", until });
+  writeSessionClaim({
+    board: "default",
+    channel: "work/a",
+    claim: { ...claim, until: new Date(Date.now() - 1_000).toISOString() },
+  });
+  assert.equal(sessionHeldTask(), null);
 });
 
 test("claim_task enforces input validation, scope, authorization, and schedule appAuth", async () => {
