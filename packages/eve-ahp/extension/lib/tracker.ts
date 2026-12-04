@@ -180,6 +180,10 @@ export class ChatTracker {
     return this.turnAuthorKeys.get(turnId);
   }
 
+  authorIssuerOfTurn(turnId: string): string | undefined {
+    return this.turnAuthorIssuers.get(turnId);
+  }
+
   setNextAuthor(principal: AhpPrincipal | undefined): void {
     this.expectedAuthor = principal;
   }
@@ -265,10 +269,14 @@ export class ChatTracker {
   private seedFromView(): void {
     for (const delivery of deliveries(this.view)) {
       const author = this.authorOfDelivery(delivery);
-      if (author !== undefined) {
-        this.deliveryAuthors.set(delivery.deliveryId, author);
-        if (delivery.turnId !== undefined) this.turnAuthors.set(delivery.turnId, author);
-      }
+      if (author === undefined) continue;
+      this.deliveryAuthors.set(delivery.deliveryId, author);
+      if (delivery.turnId === undefined) continue;
+      this.turnAuthors.set(delivery.turnId, author);
+      const principalKey = this.host.principalKeyFor(this.chat.session.namespace, author.id);
+      if (principalKey !== undefined) this.turnAuthorKeys.set(delivery.turnId, principalKey);
+      const issuer = this.host.principalIssuerFor(this.chat.session.namespace, author.id);
+      if (issuer !== undefined) this.turnAuthorIssuers.set(delivery.turnId, issuer);
     }
     for (const turn of turns(this.view)) {
       this.startedTurns.add(turn.turnId);

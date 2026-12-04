@@ -6,6 +6,8 @@ import type { ActionEnvelope, ChatState, SessionState } from "@microsoft/agent-h
 
 import { AhpHost } from "../extension/lib/host.ts";
 import { principalKeyOf } from "../extension/lib/multiplayer.ts";
+import ahp from "../extension/extension.ts";
+import { none } from "eve/channels/auth";
 import type { AuthResult } from "eve/channels/auth";
 import { ClientMirror } from "./mirror.ts";
 import { FakeRuntime, FakeSession, eventFrame } from "./fake.ts";
@@ -44,6 +46,11 @@ const carol = authOf("carol", { workspace: "other" });
 function makeHost(
   options: {
     shared?: boolean;
+    allowedPrincipals?: (input: {
+      readonly principal: { readonly id: string };
+      readonly interactionId: string;
+      readonly chat: string;
+    }) => readonly string[] | undefined;
     onAuthenticate?: (input: {
       readonly resource: string;
       readonly token: string;
@@ -62,6 +69,9 @@ function makeHost(
     }),
     principalProfile: (auth: AuthResult) => ({ handle: `@${auth.principalId}` }),
     ...(options.onAuthenticate !== undefined && { onAuthenticate: options.onAuthenticate }),
+    ...(options.allowedPrincipals !== undefined && {
+      allowedPrincipals: options.allowedPrincipals,
+    }),
   });
   return { host, runtime };
 }
@@ -1096,4 +1106,279 @@ test("read watermarks ignore chats that belong to another session", async () => 
   } finally {
     await socket.close();
   }
+});
+
+test("an unauthorized requester cannot trigger typed approval intake by sending a message", async () => {
+  const { host, runtime } = makeHost({ allowedPrincipals: () => ["admin"] });
+  const admin = await connect(host, runtime, authOf("admin", { workspace: "acme" }));
+  const requester = await connect(host, runtime, alice);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, requester);
+    const chatUri = `ahp-chat:/${chat}`;
+    await admin.client.subscribe(`ahp-session:/${session}`);
+    await admin.client.subscribe(chatUri);
+    await requester.client.subscribe(chatUri);
+    requester.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "trigger-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "approve", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () =>
+        actionFrames(requester.sink).find(
+          (envelope) => envelope.action.type === "chat/toolCallReady",
+        ),
+      "approval ready",
+    );
+    const fake = runtime.sessions.get(`ahp:acme:${session}:${chat}`)!;
+    const sendsBefore = fake.sent.length;
+
+    requester.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "bypass-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "approve", origin: { kind: "user" } } as never,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(fake.sent.length, sendsBefore);
+    assert.equal(fake.answers.length, 0);
+
+    admin.client.dispatch(
+      chatUri,
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "trigger-turn",
+        toolCallId: "call-1",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      1,
+    );
+    await waitFor(() => (fake.answers.length > 0 ? true : undefined), "admin confirmation");
+  } finally {
+    await admin.close();
+    await requester.close();
+  }
+});
+
+test("two users can authenticate concurrent sign-ins for the same connector", async () => {
+  const captured: { resource: string; token: string; principal?: string }[] = [];
+  const { host, runtime } = makeHost({
+    onAuthenticate: (input) => {
+      captured.push({
+        resource: input.resource,
+        token: input.token,
+        ...(input.principal !== undefined && { principal: input.principal.id }),
+      });
+    },
+  });
+  const aliceSocket = await connect(host, runtime, alice);
+  const bobSocket = await connect(host, runtime, bob);
+  try {
+    await createSharedChat(host, runtime, aliceSocket, "a-session", "a-chat");
+    await createSharedChat(host, runtime, bobSocket, "b-session", "b-chat");
+    await aliceSocket.client.subscribe("ahp-session:/a-session");
+    await bobSocket.client.subscribe("ahp-session:/b-session");
+    await aliceSocket.client.subscribe("ahp-chat:/a-chat");
+    await bobSocket.client.subscribe("ahp-chat:/b-chat");
+
+    aliceSocket.client.dispatch("ahp-chat:/a-chat", {
+      type: "chat/turnStarted",
+      turnId: "alice-oauth",
+      startedAt: new Date().toISOString(),
+      message: { text: "please authenticate", origin: { kind: "user" } } as never,
+    } as never);
+    bobSocket.client.dispatch("ahp-chat:/b-chat", {
+      type: "chat/turnStarted",
+      turnId: "bob-oauth",
+      startedAt: new Date().toISOString(),
+      message: { text: "please authenticate", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () => notifications(aliceSocket.sink, "auth/required").at(-1),
+      "alice auth/required",
+    );
+    await waitFor(() => notifications(bobSocket.sink, "auth/required").at(-1), "bob auth/required");
+
+    await aliceSocket.client.request("authenticate", {
+      channel: "ahp-root://",
+      resource: "https://api.github.com",
+      token: "alice-token",
+    } as never);
+    await bobSocket.client.request("authenticate", {
+      channel: "ahp-root://",
+      resource: "https://api.github.com",
+      token: "bob-token",
+    } as never);
+    assert.deepEqual(
+      captured.sort((left, right) => String(left.principal).localeCompare(String(right.principal))),
+      [
+        { resource: "https://api.github.com", token: "alice-token", principal: "alice" },
+        { resource: "https://api.github.com", token: "bob-token", principal: "bob" },
+      ],
+    );
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+test("a cold host hydrates a pending sign-in for its target principal only", async () => {
+  const runtime = new FakeRuntime();
+  const history = new FakeSession("s-cold-auth", "ahp:acme:cold-auth:cold-auth");
+  history.emit("delivery.admitted", {
+    deliveryId: "d-cold-auth",
+    principal: { id: "alice", type: "user" },
+    source: { channel: "web" },
+  });
+  history.emit("delivery.consumed", {
+    deliveryId: "d-cold-auth",
+    turnId: "cold-auth-turn",
+    parts: [{ kind: "text", text: "please authenticate" }],
+  });
+  history.emit("turn.started", { turnId: "cold-auth-turn", cause: { kind: "delivery" } });
+  history.emit("interaction.opened", {
+    interactionId: "cold-sign-in",
+    subject: { turnId: "cold-auth-turn" },
+    request: {
+      kind: "sign-in",
+      prompt: "Sign in to GitHub",
+      signIn: {
+        name: "github",
+        displayName: "GitHub",
+        grant: "https://api.github.com",
+        url: "https://github.com/login",
+      },
+    },
+  });
+  runtime.sessions.set(history.address, history);
+
+  const cold = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+    onAuthenticate: () => void 0,
+  });
+  const aliceSocket = await connect(cold, runtime, alice);
+  const bobSocket = await connect(cold, runtime, bob);
+  try {
+    await initialize(aliceSocket.client, "alice-cold");
+    await initialize(bobSocket.client, "bob-cold");
+    await aliceSocket.client.subscribe("ahp-session:/cold-auth");
+    await bobSocket.client.subscribe("ahp-session:/cold-auth");
+
+    await assert.rejects(
+      bobSocket.client.request("authenticate", {
+        channel: "ahp-root://",
+        resource: "https://api.github.com",
+        token: "bob-token",
+      } as never),
+      (error: unknown) => error instanceof RpcError && error.code === -32007,
+    );
+    await aliceSocket.client.request("authenticate", {
+      channel: "ahp-root://",
+      resource: "https://api.github.com",
+      token: "alice-token",
+    } as never);
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+test("a cold host keeps hydrated approvals scoped to their requester", async () => {
+  const runtime = new FakeRuntime();
+  const history = new FakeSession("s-cold-approval", "ahp:acme:cold-approval:cold-approval");
+  history.emit("delivery.admitted", {
+    deliveryId: "d-cold-approval",
+    principal: { id: "alice", type: "user" },
+    source: { channel: "web" },
+  });
+  history.emit("delivery.consumed", {
+    deliveryId: "d-cold-approval",
+    turnId: "cold-approval-turn",
+    parts: [{ kind: "text", text: "approve" }],
+  });
+  history.emit("turn.started", { turnId: "cold-approval-turn", cause: { kind: "delivery" } });
+  history.emit("model.requested", { runId: "r-cold", owner: { turnId: "cold-approval-turn" } });
+  history.emit("call.requested", {
+    callId: "call-cold",
+    owner: { runId: "r-cold" },
+    capability: { kind: "tool", name: "write_file", label: "Write file" },
+    input: { path: "a.txt" },
+  });
+  history.emit("interaction.opened", {
+    interactionId: "cold-approval",
+    subject: { callId: "call-cold" },
+    request: {
+      kind: "approval",
+      prompt: "Allow writing a.txt?",
+      title: "Write file",
+      options: [
+        { id: "approve", label: "Allow", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
+      ],
+    },
+  });
+  runtime.sessions.set(history.address, history);
+
+  const cold = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+  });
+  const aliceSocket = await connect(cold, runtime, alice);
+  const bobSocket = await connect(cold, runtime, bob);
+  try {
+    await initialize(aliceSocket.client, "alice-approval");
+    await initialize(bobSocket.client, "bob-approval");
+    await bobSocket.client.subscribe("ahp-chat:/cold-approval");
+    await aliceSocket.client.subscribe("ahp-chat:/cold-approval");
+
+    bobSocket.client.dispatch(
+      "ahp-chat:/cold-approval",
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "cold-approval-turn",
+        toolCallId: "call-cold",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      1,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(history.answers.length, 0);
+
+    aliceSocket.client.dispatch(
+      "ahp-chat:/cold-approval",
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "cold-approval-turn",
+        toolCallId: "call-cold",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      2,
+    );
+    await waitFor(() => (history.answers.length > 0 ? true : undefined), "hydrated approval");
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+test("the extension config type accepts an onAuthenticate handler with auth and principal", () => {
+  const mounted = ahp({
+    auth: none(),
+    onAuthenticate: ({ resource, token, auth, principal }) => {
+      void resource;
+      void token;
+      void auth;
+      void principal;
+    },
+  });
+  assert.ok(mounted);
 });

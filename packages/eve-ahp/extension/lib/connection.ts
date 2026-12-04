@@ -18,7 +18,7 @@ import type {
 } from "@microsoft/agent-host-protocol";
 
 import type { AuthResult } from "eve/channels/auth";
-import { interactions } from "eve/events";
+import { interactions, openInteractions } from "eve/events";
 import type { SessionView } from "eve/events";
 
 import { buildTurns, encodeCursor, TURN_PAGE_SIZE, turnPage } from "./projection.ts";
@@ -440,7 +440,9 @@ export class AhpConnection {
     if (pending === undefined) {
       throw new AhpRequestError(
         AhpErrorCodes.AuthRequired,
-        `No pending sign-in for ${params.resource}`,
+        this.host.signInTargetsExist(this.namespace, params.resource)
+          ? "This sign-in belongs to another principal"
+          : `No pending sign-in for ${params.resource}`,
         { resources: [{ resource: params.resource }] },
       );
     }
@@ -503,7 +505,11 @@ export class AhpConnection {
         readonly issuer?: string;
       }
     | undefined {
-    const target = this.host.signInTarget(this.namespace, resource);
+    const target = this.host.signInTarget(this.namespace, resource, {
+      principalKey: this.principalKey,
+      principalId: this.principal.id,
+      ...(this.auth?.issuer !== undefined && { issuer: this.auth.issuer }),
+    });
     if (target === undefined) return undefined;
     const name = this.signInNameFor(target.sessionId, target.interactionId);
     return {
@@ -631,7 +637,13 @@ export class AhpConnection {
     const allowed = chat.tracker.allowedFor(interaction) ?? [];
     if (this.host.allowedPrincipals === undefined) {
       const authorKey = chat.tracker.authorKeyOfTurn(interaction.turnId);
-      return authorKey === undefined || authorKey === this.principalKey;
+      if (authorKey !== undefined) return authorKey === this.principalKey;
+      if (allowed.length === 0) return this.host.sessionNamespace === undefined;
+      const authorIssuer = chat.tracker.authorIssuerOfTurn(interaction.turnId);
+      return (
+        allowed.includes(this.principal.id) &&
+        (authorIssuer === undefined || this.auth?.issuer === authorIssuer)
+      );
     }
     return (
       allowed.length === 0 ||
@@ -648,6 +660,12 @@ export class AhpConnection {
   ): Promise<void> {
     switch (action.type) {
       case ActionType.ChatTurnStarted: {
+        const blocked = openInteractions(chat.tracker.view).some(
+          (interaction) =>
+            interaction.request.kind !== "sign-in" &&
+            !this.allowedToAnswer(chat, interaction.interactionId),
+        );
+        if (blocked) return;
         chat.tracker.registerTurn(
           action.turnId,
           action.message.text,

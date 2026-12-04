@@ -136,7 +136,7 @@ export class AhpHost {
   private readonly userStates = new Map<string, AhpUserState>();
   private readonly presenceEntries = new Map<string, Map<string, AhpPresenceEntry>>();
   private readonly typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly signInTargets = new Map<string, SignInTarget>();
+  private readonly signInTargets = new Map<string, Map<string, SignInTarget>>();
   private connectionSeq = 0;
 
   private readonly runtimes = new Map<string, AhpRuntime>();
@@ -279,6 +279,21 @@ export class AhpHost {
         .map((connection) => connection.principalKey),
     );
     return keys.size === 1 ? [...keys][0] : undefined;
+  }
+
+  principalIssuerFor(namespace: string, principalId: string): string | undefined {
+    const issuers = new Set(
+      [...this.connections]
+        .filter(
+          (connection) =>
+            connection.namespace === namespace && connection.principal.id === principalId,
+        )
+        .flatMap((connection) => {
+          const issuer = connection.auth?.issuer;
+          return issuer === undefined ? [] : [issuer];
+        }),
+    );
+    return issuers.size === 1 ? [...issuers][0] : undefined;
   }
 
   sessionsOf(namespace: string): AhpSessionRecord[] {
@@ -498,25 +513,60 @@ export class AhpHost {
     readonly principalId?: string;
     readonly issuer?: string;
   }): void {
-    this.signInTargets.set(`${input.namespace}\u0000${input.resource}`, {
+    const key = `${input.namespace}\u0000${input.resource}`;
+    const targets = this.signInTargets.get(key) ?? new Map<string, SignInTarget>();
+    targets.set(`${input.sessionId}\u0000${input.interactionId}`, {
       sessionId: input.sessionId,
       interactionId: input.interactionId,
       ...(input.principalKey !== undefined && { principalKey: input.principalKey }),
       ...(input.principalId !== undefined && { principalId: input.principalId }),
       ...(input.issuer !== undefined && { issuer: input.issuer }),
     });
+    this.signInTargets.set(key, targets);
   }
 
-  signInTarget(namespace: string, resource: string): SignInTarget | undefined {
-    return this.signInTargets.get(`${namespace}\u0000${resource}`);
+  signInTargetsExist(namespace: string, resource: string): boolean {
+    return (this.signInTargets.get(`${namespace}\u0000${resource}`)?.size ?? 0) > 0;
+  }
+
+  signInTarget(
+    namespace: string,
+    resource: string,
+    caller: {
+      readonly principalKey: string;
+      readonly principalId: string;
+      readonly issuer?: string;
+    },
+  ): SignInTarget | undefined {
+    const targets = this.signInTargets.get(`${namespace}\u0000${resource}`);
+    if (targets === undefined) return undefined;
+    for (const target of targets.values()) {
+      if (target.principalKey !== undefined) {
+        if (target.principalKey === caller.principalKey) return target;
+        continue;
+      }
+      if (target.principalId !== undefined) {
+        if (target.principalId !== caller.principalId) continue;
+        if (target.issuer !== undefined && target.issuer !== caller.issuer) continue;
+        return target;
+      }
+      return target;
+    }
+    return undefined;
   }
 
   clearSignIn(namespace: string, resource: string, interactionId?: string): void {
     const key = `${namespace}\u0000${resource}`;
-    const current = this.signInTargets.get(key);
-    if (current === undefined) return;
-    if (interactionId !== undefined && current.interactionId !== interactionId) return;
-    this.signInTargets.delete(key);
+    const targets = this.signInTargets.get(key);
+    if (targets === undefined) return;
+    if (interactionId === undefined) {
+      this.signInTargets.delete(key);
+      return;
+    }
+    for (const [targetKey, target] of targets) {
+      if (target.interactionId === interactionId) targets.delete(targetKey);
+    }
+    if (targets.size === 0) this.signInTargets.delete(key);
   }
 
   authRequired(

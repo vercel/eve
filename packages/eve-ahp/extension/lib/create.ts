@@ -2,6 +2,8 @@ import { defineChannel, WS, type Channel } from "eve/channels";
 import { routeAuth, type AuthFn, type AuthResult } from "eve/channels/auth";
 import { ActionType } from "@microsoft/agent-host-protocol";
 
+import { openInteractions } from "eve/events";
+
 import { createReceiveRuntime, createRouteRuntime } from "./adapter.ts";
 import { AhpHost, AhpChatRecord, type AhpHostOptions } from "./host.ts";
 import {
@@ -159,6 +161,18 @@ export function createAhpChannelInternal(
           summary: chat.summary(),
         });
         current.summaryChanged(sessionRecord);
+      }
+      const principal = auth == null ? undefined : current.principalFor(auth);
+      const blocked = openInteractions(chat.tracker.view).some((interaction) => {
+        if (interaction.request.kind === "sign-in") return false;
+        const allowed = chat.tracker.allowedFor(interaction) ?? [];
+        if (allowed.length === 0) return current.sessionNamespace !== undefined;
+        return principal === undefined || !allowed.includes(principal.id);
+      });
+      if (blocked) {
+        throw new Error(
+          "Only a principal allowed to answer the pending interaction may send to this chat.",
+        );
       }
       return await from(address).send(textOf(message), {
         auth,

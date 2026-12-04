@@ -2,7 +2,7 @@ import { defineExtension } from "eve/extension";
 import type { AuthFn, AuthResult } from "eve/channels/auth";
 import { z } from "zod";
 
-import { normalizeRoute } from "./lib/create.ts";
+import { normalizeRoute, type AhpChannelConfig } from "./lib/create.ts";
 import type { AhpAllowedPrincipalsPolicy, AhpPrincipalProfile } from "./lib/multiplayer.ts";
 
 const authFn = z.custom<AuthFn<Request> | readonly AuthFn<Request>[]>(
@@ -12,9 +12,10 @@ const authFn = z.custom<AuthFn<Request> | readonly AuthFn<Request>[]>(
   "an eve route-auth policy such as none() or localDev()",
 );
 
-const onAuthenticate = z.custom<
-  (input: { readonly resource: string; readonly token: string }) => void | Promise<void>
->((value) => typeof value === "function", "expected a function");
+const onAuthenticate = z.custom<NonNullable<AhpChannelConfig["onAuthenticate"]>>(
+  (value) => typeof value === "function",
+  "expected a function",
+);
 
 const sessionNamespace = z.custom<(auth: AuthResult) => string>(
   (value) => typeof value === "function",
