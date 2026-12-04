@@ -1,7 +1,10 @@
 import type { ModelMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
-import { COMPACTION_PROMPT_ENVELOPE } from "./checkpoint-prompt.js";
+import {
+  COMPACTION_PROMPT_ENVELOPE,
+  COMPACTION_PROMPT_OVERHEAD_TOKENS,
+} from "./checkpoint-prompt.js";
 import {
   type CompactionBudget,
   compactMessages as compactWith,
@@ -17,6 +20,7 @@ import type { CompactionConfig as HarnessCompactionConfig } from "#harness/types
 
 type CompactionConfig = HarnessCompactionConfig & {
   readonly lastStage?: CompactionStage;
+  readonly nextStepRoom?: CompactionBudget["nextStepRoom"];
   readonly recentWindowSize: number;
   readonly target: number;
   readonly threshold: number;
@@ -30,6 +34,7 @@ const compactMessages = (
   const budget: CompactionBudget = {
     estimate: estimateTokens,
     lastStage: config.lastStage,
+    nextStepRoom: config.nextStepRoom,
     recentWindowSize: config.recentWindowSize,
     target: config.target,
     threshold: config.threshold,
@@ -1273,6 +1278,73 @@ describe("compactMessages: fixed kept-tail budget", () => {
 
     expect(estimateTokens(result)).toBeLessThanOrEqual(threshold);
     expect(estimateTokens(result)).toBeGreaterThan(threshold * 0.95);
+  });
+
+  describe("with room for the next tool step", () => {
+    const fixedTokens = 37_000;
+    const trigger = 39_600;
+    const historyThreshold = trigger - fixedTokens - COMPACTION_PROMPT_OVERHEAD_TOKENS;
+    const toolStep = (callId: string) => toolExchange({ callId, payloadChars: 1_400 });
+
+    it("clips a long summary so another tool step does not trigger compaction again", async () => {
+      const { messages: result } = await compactMessages(
+        [user("old notes ".repeat(2_000)), user("go on"), ...toolStep("call-1")],
+        {
+          nextStepRoom: "required",
+          recentWindowSize: 10,
+          target: 1,
+          threshold: historyThreshold,
+        },
+        summarizeWith("Checkpoint. " + "word ".repeat(4_000)),
+      );
+
+      expect(result[1]?.content).toContain("Checkpoint.");
+      expect(result[1]?.content).toContain("chars omitted");
+      expect(estimateTokens([...result, ...toolStep("call-2")])).toBeLessThanOrEqual(
+        historyThreshold,
+      );
+    });
+
+    it.each(["required", "optional"] as const)(
+      "compacts as before when one tool step is bigger than the history budget (%s)",
+      async (nextStepRoom) => {
+        const request = user("Read the export.");
+
+        const { messages: result, stage } = await compactMessages(
+          [request, ...toolResultExchange({ type: "text", value: "x".repeat(400_000) })],
+          { nextStepRoom, recentWindowSize: 10, target: 1, threshold: 90_000 },
+          summarizeWith("Alice read the export."),
+        );
+
+        expect(stage).toBe("summary-only");
+        expect(result).toEqual([...checkpointHead("Alice read the export."), request]);
+      },
+    );
+
+    it("does not resummarize a checkpoint that has no room to shrink", async () => {
+      const summarizer = summarizeWith("The same task is still in progress.");
+
+      await expect(
+        compactHistory(
+          [...checkpointHead(""), user("Continue the task.")],
+          { nextStepRoom: "required", recentWindowSize: 1, threshold: 1_000 },
+          summarizer,
+        ),
+      ).rejects.toThrow(/too few to compact/);
+      expect(summarizer).not.toHaveBeenCalled();
+    });
+
+    it("summarizes a checkpoint that cannot shrink when no wider retry follows", async () => {
+      const summarizer = summarizeWith("The same task is still in progress.");
+
+      await compactHistory(
+        [...checkpointHead(""), user("Continue the task.")],
+        { nextStepRoom: "optional", recentWindowSize: 1, threshold: 1_000 },
+        summarizer,
+      );
+
+      expect(summarizer).toHaveBeenCalledOnce();
+    });
   });
 
   it("drops the tail before it clips the summary", async () => {

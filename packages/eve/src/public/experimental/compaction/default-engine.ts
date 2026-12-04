@@ -22,6 +22,7 @@ export type CompactionStage = "summary-only" | "tail" | "text-tail";
 export interface CompactionBudget {
   readonly estimate: (messages: readonly ModelMessage[]) => number;
   readonly lastStage?: CompactionStage;
+  readonly nextStepRoom?: "optional" | "required";
   readonly recentWindowSize: number;
   readonly target: number;
   readonly threshold: number;
@@ -32,15 +33,15 @@ export type CompactionSummarizer = (prompt: {
   readonly system: string;
 }) => Promise<string>;
 
-function evaluateThreshold(
+function latestToolStepTokens(
   messages: readonly ModelMessage[],
-  config: CompactionBudget,
-): { readonly estimatedTokens: number; readonly type: "over-limit" | "within-limit" } {
-  const estimatedTokens = config.estimate(messages);
-  return {
-    estimatedTokens,
-    type: estimatedTokens <= config.threshold ? "within-limit" : "over-limit",
-  };
+  estimate: CompactionBudget["estimate"],
+): number {
+  let start = messages.length;
+  while (messages[start - 1]?.role === "tool") start -= 1;
+  if (start === messages.length) return 0;
+  if (messages[start - 1]?.role === "assistant") start -= 1;
+  return estimate(messages.slice(start));
 }
 
 function startStage(lastStage: CompactionStage | undefined): CompactionStage {
@@ -53,7 +54,9 @@ interface CompactionHeuristicInput {
   readonly conversation: readonly ModelMessage[];
   readonly forceSummary: boolean;
   readonly previousCheckpoint: string | undefined;
+  readonly progressLimit: number;
   readonly resume: boolean;
+  readonly stepTokens: number;
   readonly summarize: CompactionSummarizer;
   readonly transcriptBudgetTokens?: number;
 }
@@ -79,13 +82,20 @@ export async function compactMessages(
   transcriptBudgetTokens?: number,
 ): Promise<{ readonly messages: ModelMessage[]; readonly stage: CompactionStage }> {
   const { conversation, previousCheckpoint } = extractPreviousCheckpoint(messages);
+  const roomForNextStep = config.nextStepRoom !== undefined && !forceSummary;
+  const progressLimit =
+    roomForNextStep && previousCheckpoint !== undefined
+      ? config.estimate(messages) - 1
+      : Number.POSITIVE_INFINITY;
   for (const heuristic of COMPACTION_HEURISTICS) {
     const outcome = await heuristic({
       config,
       conversation,
       forceSummary,
       previousCheckpoint,
+      progressLimit,
       resume,
+      stepTokens: roomForNextStep ? latestToolStepTokens(conversation, config.estimate) : 0,
       summarize,
       transcriptBudgetTokens,
     });
@@ -101,7 +111,9 @@ async function fixedTailHeuristic({
   conversation,
   forceSummary,
   previousCheckpoint,
+  progressLimit,
   resume,
+  stepTokens,
   summarize,
   transcriptBudgetTokens,
 }: CompactionHeuristicInput): Promise<CompactionHeuristicOutcome> {
@@ -147,9 +159,16 @@ async function fixedTailHeuristic({
       ? floorCut
       : noFiles;
   const floor = withResumptionGuard(checkpointHead(""), floorRequest, Number.POSITIVE_INFINITY);
-  if (evaluateThreshold(floor, config).type === "over-limit") {
+  const floorTokens = config.estimate(floor);
+  const shrinks = floorTokens <= progressLimit;
+  if (floorTokens > config.threshold || (!shrinks && config.nextStepRoom === "required")) {
     throw overLimitError(config);
   }
+  const headroom =
+    floorTokens + stepTokens <= config.threshold
+      ? Math.min(stepTokens, Math.max(0, config.threshold - config.target))
+      : 0;
+  const limit = shrinks ? Math.min(config.threshold - headroom, progressLimit) : config.threshold;
 
   const { recent } = splitMessagesForCompaction(cappedConversation, keep);
 
@@ -168,17 +187,12 @@ async function fixedTailHeuristic({
     system: summaryPrompt.system,
   });
 
-  const fits = (candidate: readonly ModelMessage[]) =>
-    evaluateThreshold(candidate, config).type === "within-limit";
+  const fits = (candidate: readonly ModelMessage[]) => config.estimate(candidate) <= limit;
   const reachesTarget = (candidate: readonly ModelMessage[]) =>
     config.estimate(candidate) <= config.target;
 
   if (start === "tail") {
-    const verbatim = withResumptionGuard(
-      [...checkpointHead(summary), ...recent],
-      replay,
-      config.threshold,
-    );
+    const verbatim = withResumptionGuard([...checkpointHead(summary), ...recent], replay, limit);
     if (reachesTarget(verbatim)) {
       return { messages: verbatim, stage: "tail", type: "compacted" };
     }
@@ -186,17 +200,13 @@ async function fixedTailHeuristic({
 
   if (start !== "summary-only") {
     const textTail = keepNonToolResultMessages(recent);
-    const stripped = withResumptionGuard(
-      [...checkpointHead(summary), ...textTail],
-      replay,
-      config.threshold,
-    );
+    const stripped = withResumptionGuard([...checkpointHead(summary), ...textTail], replay, limit);
     if (reachesTarget(stripped)) {
       return { messages: stripped, stage: "text-tail", type: "compacted" };
     }
   }
 
-  const noTail = withResumptionGuard(checkpointHead(summary), replay, config.threshold);
+  const noTail = withResumptionGuard(checkpointHead(summary), replay, limit);
   if (fits(noTail)) {
     return { messages: noTail, stage: "summary-only", type: "compacted" };
   }
@@ -210,7 +220,7 @@ async function fixedTailHeuristic({
             : clipMiddleUtf16Safe(summary, chars),
         ),
         request,
-        config.threshold,
+        limit,
       );
     if (!fits(build(0))) {
       return undefined;
@@ -234,8 +244,7 @@ async function fixedTailHeuristic({
   }
 
   const requestBudget =
-    config.threshold -
-    config.estimate(withResumptionGuard(checkpointHead(""), undefined, config.threshold));
+    limit - config.estimate(withResumptionGuard(checkpointHead(""), undefined, limit));
   const request =
     noFiles === undefined
       ? undefined

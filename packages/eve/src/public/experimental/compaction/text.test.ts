@@ -47,7 +47,15 @@ const filler = "Alice reviewed the quarterly numbers. ".repeat(400);
 
 type Kind = "automatic" | "manual" | "overflow";
 
-function context(kind: Kind, recompacting = false, tokens = 100_000) {
+function context(
+  kind: Kind,
+  recompacting = false,
+  tokens = 100_000,
+  window: { readonly contextWindowTokens: number; readonly fixedTokens: number } = {
+    contextWindowTokens: 100_000,
+    fixedTokens: 0,
+  },
+) {
   const requests: CompactionCallRequest[] = [];
   const call = vi.fn(async (request: CompactionCallRequest) => {
     requests.push(request);
@@ -58,9 +66,13 @@ function context(kind: Kind, recompacting = false, tokens = 100_000) {
       abortSignal: new AbortController().signal,
       call,
       estimate: estimateTokens,
-      fixedTokens: 0,
+      fixedTokens: window.fixedTokens,
       history: [],
-      model: { contextWindowTokens: 100_000, modelId: "gpt-5", provider: "openai.responses" },
+      model: {
+        contextWindowTokens: window.contextWindowTokens,
+        modelId: "gpt-5",
+        provider: "openai.responses",
+      },
       overflow: kind === "overflow",
       requested: kind === "manual",
       session: { id: "session" },
@@ -201,6 +213,35 @@ describe("textCompaction()", () => {
       expect(requests).toHaveLength(1);
     },
   );
+
+  it("summarizes a tool result bigger than the history budget instead of failing the turn", async () => {
+    const request = user("Read the export.");
+    const history: StoredHistoryMessage[] = [
+      request,
+      {
+        content: [{ input: {}, toolCallId: "read", toolName: "read_file", type: "tool-call" }],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "x".repeat(400_000) },
+            toolCallId: "read",
+            toolName: "read_file",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    const { call, ctx } = context("automatic", false, 110_000 + estimateTokens(history), {
+      contextWindowTokens: 200_000,
+      fixedTokens: 110_000,
+    });
+
+    expect(await compact(history, ctx)).toEqual([...checkpointHead("SUMMARY"), request]);
+    expect(call).toHaveBeenCalledOnce();
+  });
 
   it("budgets the summary request's fixed prompt when it clears tool results", () => {
     expect(COMPACTION_PROMPT_OVERHEAD_TOKENS).toBe(
