@@ -38,7 +38,10 @@ import {
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
+import {
+  bindSessionInstrumentation,
+  type ExecutionInstrumentation,
+} from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#harness/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
 import * as agentTraceState from "#tracing/eve/agent-trace-context-store.js";
@@ -92,7 +95,7 @@ import {
   recoverInterruptedStep,
 } from "#execution/session/interrupted-step.js";
 import { stepDisagreement } from "#execution/session/step-decision-check.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger, formatError } from "#internal/logging.js";
 import { planAdmission, type DeliveryAdmission } from "#execution/session/delivery-facts.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
@@ -146,6 +149,32 @@ interface PendingStepAttributes {
   title?: Promise<void>;
   usage?: Record<string, EveAttributeValue>;
   usageWrite?: Promise<void>;
+}
+
+interface PendingInstrumentationFlush {
+  instrumentation?: ExecutionInstrumentation;
+  inFlight?: Promise<void>;
+}
+
+function startInstrumentationFlush(
+  pending: PendingInstrumentationFlush,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const instrumentation = pending.instrumentation;
+  if (instrumentation === undefined) return Promise.resolve();
+  if (pending.inFlight !== undefined && options?.force !== true) return pending.inFlight;
+  const invoke = (): Promise<void> => {
+    try {
+      return Promise.resolve(instrumentation.flush()).catch((error: unknown) => {
+        log.warn("instrumentation flush failed", { error: formatError(error) });
+      });
+    } catch (error) {
+      log.warn("instrumentation flush failed", { error: formatError(error) });
+      return Promise.resolve();
+    }
+  };
+  pending.inFlight = pending.inFlight === undefined ? invoke() : pending.inFlight.then(invoke);
+  return pending.inFlight;
 }
 
 function sameAttributes(
@@ -216,18 +245,20 @@ async function runSessionStep(
   host: SessionStepHost,
 ): Promise<DurableStepResult> {
   const pendingAttributes: PendingStepAttributes = {};
+  const pendingFlush: PendingInstrumentationFlush = {};
   let keepLive = false;
   try {
-    const result = await runSessionStepBody(input, pendingAttributes, host);
+    const result = await runSessionStepBody(input, pendingAttributes, pendingFlush, host);
     keepLive = result.action === "continue" || result.action === "paused";
     return result;
   } finally {
     if (!keepLive) forgetSessionLive(input.sessionState.sessionId);
     const usageWrite = writePendingUsage(pendingAttributes, host);
+    const instrumentationFlush = startInstrumentationFlush(pendingFlush);
     try {
       await pendingAttributes.title;
     } finally {
-      await usageWrite;
+      await Promise.all([usageWrite, instrumentationFlush]);
     }
   }
 }
@@ -235,6 +266,7 @@ async function runSessionStep(
 async function runSessionStepBody(
   input: Entered<TurnStepInput>,
   pendingAttributes: PendingStepAttributes,
+  pendingFlush: PendingInstrumentationFlush,
   host: SessionStepHost,
 ): Promise<DurableStepResult> {
   const rawDelivery = input.input?.delivery;
@@ -377,6 +409,7 @@ async function runSessionStepBody(
     rootSessionId: initialSession.rootSessionId ?? initialSession.sessionId,
     sessionId: initialSession.sessionId,
   });
+  pendingFlush.instrumentation = instrumentation;
   bindMemoryInstrumentation(ctx, instrumentation?.memory);
   if (
     !initialEmissionState.sessionStarted &&
@@ -449,27 +482,22 @@ async function runSessionStepBody(
         ? readPendingHistory(durableSession.state)
         : [];
       let accepted = 0;
-      try {
-        for (const payload of delivery.payloads) {
-          const deliveredPayload =
-            delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth };
-          const result = adapter.deliver
-            ? await adapter.deliver(deliveredPayload, adapterCtx)
-            : defaultDeliverResult(deliveredPayload);
-          if (result === undefined || result === null) {
-            delivered.push({ input: undefined, payload });
-            continue;
-          }
-          const history = [...(accepted === 0 ? pendingHistory : []), ...(payload.history ?? [])];
-          accepted += 1;
-          delivered.push({
-            input: history.length === 0 ? result : { ...result, history },
-            payload,
-          });
+      for (const payload of delivery.payloads) {
+        const deliveredPayload =
+          delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth };
+        const result = adapter.deliver
+          ? await adapter.deliver(deliveredPayload, adapterCtx)
+          : defaultDeliverResult(deliveredPayload);
+        if (result === undefined || result === null) {
+          delivered.push({ input: undefined, payload });
+          continue;
         }
-      } catch (error) {
-        await instrumentation?.flush();
-        throw error;
+        const history = [...(accepted === 0 ? pendingHistory : []), ...(payload.history ?? [])];
+        accepted += 1;
+        delivered.push({
+          input: history.length === 0 ? result : { ...result, history },
+          payload,
+        });
       }
       admission = planAdmission({
         channelKind: ctx.get(ChannelInstrumentationKey)?.kind ?? getAdapterKind(adapter),
@@ -606,12 +634,12 @@ async function runSessionStepBody(
       }
     };
 
-    const consumeCancelledInput = async (): Promise<void> => {
+    const consumeCancelledInput = async (): Promise<boolean> => {
       const projection = currentProjection(ctx);
       const waiting = (resolved?.deliveries ?? []).filter(
         ({ deliveryId }) => projection.view.deliveries[deliveryId]?.status === "admitted",
       );
-      if (waiting.length === 0) return;
+      if (waiting.length === 0) return false;
       const received = commitTransitions([
         receive(sessionView(projection, initialSession.state), { deliveries: waiting }),
       ]);
@@ -624,6 +652,7 @@ async function runSessionStepBody(
       });
       const publish = instrumentation?.createHandleEvent({ handleEvent: emit }) ?? emit;
       await contextStorage.run(ctx, () => publish(received));
+      return true;
     };
 
     if (
@@ -635,7 +664,7 @@ async function runSessionStepBody(
       interrupted?.sessionEnded === undefined
     ) {
       await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
-      await instrumentation?.flush();
+      void startInstrumentationFlush(pendingFlush);
       const aliased = saveSessionProjection(
         reconcileSessionContinuationToken(ctx, initialSession),
         ctx,
@@ -656,20 +685,15 @@ async function runSessionStepBody(
     let restoration: Promise<void> | undefined;
     const prepareDefinitions = (session: HarnessSession): Promise<void> => {
       return (restoration ??= (async () => {
-        try {
-          const revision = await agent.revision();
-          await contextStorage.run(ctx, () =>
-            restoreDefinitions(ctx, {
-              abortSignal,
-              conversation: session.history,
-              restoreLive: !startedBetweenTurns,
-              revision,
-            }),
-          );
-        } catch (error) {
-          await instrumentation?.flush();
-          throw error;
-        }
+        const revision = await agent.revision();
+        await contextStorage.run(ctx, () =>
+          restoreDefinitions(ctx, {
+            abortSignal,
+            conversation: session.history,
+            restoreLive: !startedBetweenTurns,
+            revision,
+          }),
+        );
       })());
     };
     if (interrupted !== undefined) {
@@ -709,12 +733,9 @@ async function runSessionStepBody(
         },
         session: initialSession,
         stepInput: resolved,
-      }).catch(async (error: unknown) => {
-        await instrumentation?.flush();
-        throw error;
       });
       if ("result" in recovered) {
-        await instrumentation?.flush();
+        void startInstrumentationFlush(pendingFlush);
         if (recovered.result.action === "done") await publisher.writer.close().catch(() => {});
         return recovered.result;
       }
@@ -726,10 +747,7 @@ async function runSessionStepBody(
     try {
       await publishAdmission(runtimeIdentity);
     } catch (error) {
-      if (!isTurnCancellation(error)) {
-        await instrumentation?.flush();
-        throw error;
-      }
+      if (!isTurnCancellation(error)) throw error;
     }
 
     const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
@@ -812,12 +830,23 @@ async function runSessionStepBody(
                 firstCall && completedAuths !== undefined
                   ? completedAuths.map(({ challenge }) => challenge)
                   : undefined;
-              const harnessResult = await runHarnessStep(
-                schemaSession,
-                stepInput,
-                completions,
-                lastCall,
-              );
+              let harnessResult: StepResult;
+              try {
+                harnessResult = await runHarnessStep(
+                  schemaSession,
+                  stepInput,
+                  completions,
+                  lastCall,
+                );
+              } catch (error) {
+                if (
+                  (!isTurnCancellation(error) && !abortSignal.aborted) ||
+                  completedModelCall !== undefined
+                ) {
+                  void startInstrumentationFlush(pendingFlush);
+                }
+                throw error;
+              }
               if (
                 !canContinueModelCallBatch({
                   lastCall,
@@ -827,6 +856,7 @@ async function runSessionStepBody(
                 })
               ) {
                 void writePendingUsage(pendingAttributes, host);
+                void startInstrumentationFlush(pendingFlush);
               }
               await publisher.finish({ announce: stoppedForPerson(harnessResult) });
               return harnessResult;
@@ -843,10 +873,11 @@ async function runSessionStepBody(
     } catch (error) {
       void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
-        await instrumentation?.flush();
+        void startInstrumentationFlush(pendingFlush);
         throw error;
       }
-      if (completedModelCall === undefined) await consumeCancelledInput();
+      const consumed = completedModelCall === undefined ? await consumeCancelledInput() : false;
+      void startInstrumentationFlush(pendingFlush, { force: consumed });
       await publisher.drain();
       return createCancelledModelCallBatchResult({
         beforeBatchContext: input.serializedContext,
@@ -861,6 +892,7 @@ async function runSessionStepBody(
     }
 
     void writePendingUsage(pendingAttributes, host);
+    void startInstrumentationFlush(pendingFlush);
     await publisher.drain();
     const aliased = saveSessionProjection(
       dropClosedRecords(
@@ -883,6 +915,7 @@ async function runSessionStepBody(
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
+    void startInstrumentationFlush(pendingFlush);
     await publisher.release();
   }
 }

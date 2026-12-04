@@ -80,12 +80,19 @@ export function installInstrumentationRuntime(input: {
   }
 
   const allProviders = [...serialBefore, ...input.providers, ...serialAfter];
+  const flushOperations: Array<() => void | PromiseLike<void>> = [];
+  const shutdownOperations: Array<() => void | PromiseLike<void>> = [];
+  for (const provider of allProviders) {
+    if (provider.flush !== undefined) flushOperations.push(() => provider.flush?.());
+    if (provider.shutdown !== undefined) shutdownOperations.push(() => provider.shutdown?.());
+  }
+  if (otelRuntime !== undefined) {
+    flushOperations.push(otelRuntime.forceFlush);
+    shutdownOperations.push(otelRuntime.shutdown);
+  }
   let shutdown: Promise<void> | undefined;
   return registerInstrumentationRuntime({
-    forceFlush: async () => {
-      await settleAll(allProviders.map((provider) => () => provider.flush?.()));
-      await settleAll(otelRuntime === undefined ? [] : [otelRuntime.forceFlush]);
-    },
+    forceFlush: () => settleAll(flushOperations),
     hooks: createInstrumentationHooks({
       parallel: input.providers,
       serialAfter,
@@ -103,10 +110,7 @@ export function installInstrumentationRuntime(input: {
     runInContext,
     samplesTrace: otelRuntime?.samplesTrace,
     shutdown: () => {
-      shutdown ??= (async () => {
-        await settleAll(allProviders.map((provider) => () => provider.shutdown?.()));
-        await settleAll(otelRuntime === undefined ? [] : [otelRuntime.shutdown]);
-      })();
+      shutdown ??= settleAll(shutdownOperations);
       return shutdown;
     },
   });
@@ -140,6 +144,7 @@ function sessionReleaseProvider(
 }
 
 async function settleAll(operations: readonly (() => void | PromiseLike<void>)[]): Promise<void> {
+  if (operations.length === 0) return;
   const results = await Promise.allSettled(operations.map(async (run) => run()));
   for (const result of results) {
     if (result.status === "rejected") {
