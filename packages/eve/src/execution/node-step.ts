@@ -50,6 +50,7 @@ interface CreateExecutionNodeStepInput {
   readonly compactOnly?: boolean;
   readonly controlDelivery?: KernelConfig["controlDelivery"];
   readonly createRuntime: CreateRuntime;
+  readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly signInCompletions?: KernelConfig["signInCompletions"];
   readonly typedAnswers?: KernelConfig["typedAnswers"];
@@ -73,6 +74,7 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
     clearOnly: input.clearOnly,
     compactOnly: input.compactOnly,
     controlDelivery: input.controlDelivery,
+    eagerToolExecution: input.eagerToolExecution,
     handleEvent: input.handleEvent,
     instrumentation: sessionInstrumentation,
     signInCompletions: input.signInCompletions,

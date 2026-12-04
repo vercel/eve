@@ -105,6 +105,9 @@ export async function compileAgentConfig(
     ...(exp !== undefined && {
       experimental: {
         ...(exp.compaction !== undefined && { compaction: true as const }),
+        ...(exp.eagerToolExecution !== undefined && {
+          eagerToolExecution: exp.eagerToolExecution,
+        }),
         ...(exp.workflow !== undefined && {
           workflow: {
             modelCallsPerStep: exp.workflow.modelCallsPerStep,

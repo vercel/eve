@@ -23,9 +23,15 @@ export async function withUsageSink<T>(publish: Publish, fn: () => Promise<T>): 
   return result;
 }
 
-export function withUsageCall<T>(callId: string, fn: () => T): T {
+export function withUsageCall<T>(callId: string, fn: () => T, publish?: Publish): T {
   const sink = contextScopeValue<UsageSink>(SINK);
-  return sink === undefined ? fn() : withContextScopeValue(SINK, { ...sink, callId }, fn);
+  return sink === undefined
+    ? fn()
+    : withContextScopeValue(
+        SINK,
+        { ...sink, callId, ...(publish !== undefined && { publish }) },
+        fn,
+      );
 }
 
 export function withUsageInEffect<T>(fn: () => T): T {

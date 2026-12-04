@@ -153,6 +153,7 @@ export interface KernelConfig {
   readonly clearOnly?: boolean;
   readonly compactOnly?: boolean;
   readonly controlDelivery?: ControlDelivery;
+  readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
