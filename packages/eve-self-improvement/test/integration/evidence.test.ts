@@ -6,8 +6,10 @@ import { readAgentRuns, minimizeRun, sourceCursor } from "../../extension/lib/ag
 import {
   configSchema,
   checkPath,
+  hmacSecret,
   namespace,
   owned,
+  rememberGeneratedSecret,
   permitted,
 } from "../../extension/lib/config.js";
 import { pseudonym, fingerprint } from "../../extension/lib/observe.js";
@@ -405,4 +407,21 @@ test("explicit failure feedback counts alongside corrections in rankFindings", (
   assert.equal(ranked[0].metric, "correction");
   assert.equal(ranked[0].count, 3);
   assert.equal(ranked[0].principals, 2);
+});
+test("a host key wins over the ledger's generated key, which is used when none is configured", () => {
+  const generated = "g".repeat(64);
+  const host = config();
+  rememberGeneratedSecret(host, generated);
+  assert.equal(hmacSecret(host), "fixture-hmac-secret-with-at-least-32-characters");
+  const bare = config({ privacy: {}, instance: "generated" });
+  const previous = process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+  delete process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+  try {
+    assert.throws(() => hmacSecret(bare), /pseudonymization key is unavailable/);
+    rememberGeneratedSecret(bare, generated);
+    assert.equal(hmacSecret(bare), generated);
+    assert.notEqual(pseudonym(bare, "basic:owner"), pseudonym(host, "basic:owner"));
+  } finally {
+    if (previous !== undefined) process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET = previous;
+  }
 });

@@ -1,7 +1,7 @@
 import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import { owned, type Config } from "./config.js";
-import { pseudonym } from "./observe.js";
+import { ensurePseudonymKey, pseudonym } from "./observe.js";
 import { store, type Storage } from "./store.js";
 import type { Experiment } from "./types.js";
 
@@ -30,6 +30,7 @@ export async function authorizeCoordinator(
   ctx: Pick<ToolContext, "session">,
   db: Storage = store(c),
 ) {
+  await ensurePseudonymKey(c);
   const active = await db.active();
   if (
     !ctx.session.parent ||
@@ -49,6 +50,7 @@ export async function authorizeAnalyst(
   ctx: Pick<ToolContext, "session">,
   db: Storage = store(c),
 ) {
+  await ensurePseudonymKey(c);
   const active = await db.active();
   if (
     !ctx.session.parent ||

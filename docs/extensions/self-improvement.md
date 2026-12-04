@@ -89,7 +89,7 @@ Configure these additional secrets in the host environment:
 
 | Variable                            | Access                                                                                                       |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `EVE_SELF_IMPROVEMENT_HMAC_SECRET`  | At least 32 random characters for pseudonymizing identifiers and argument fingerprints                       |
+| `EVE_SELF_IMPROVEMENT_HMAC_SECRET`  | Optional. At least 32 random characters for pseudonymizing identifiers; otherwise the store generates a key  |
 | `EVE_SELF_IMPROVEMENT_GITHUB_TOKEN` | Repository read, contents/PR write, reviews/checks read, and normal merge authority when shipping is enabled |
 | `EVE_SELF_IMPROVEMENT_VERCEL_TOKEN` | The configured team's Agent Runs, Sandbox, and deployment access                                             |
 
@@ -116,7 +116,7 @@ formatting. Types are available from `@eve/self-improvement/core`.
 ## Verify the first occurrence
 
 Deploy with [eve CLI](/docs/guides/deployment/vercel). As an authorized caller,
-ask the agent to call `self-improvement__doctor` with `sandbox: true`. Inspect
+ask the agent to call `self-improvement__doctor` with `checkout: true`. Inspect
 `self-improvement__status` for findings, PRs, exact heads, checks, and next actions.
 
 Observe the next real scheduled occurrence: its runtime identity, cycle tool

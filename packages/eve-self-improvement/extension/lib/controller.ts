@@ -4,6 +4,7 @@ import { z } from "zod";
 import extension from "../extension.js";
 import { digest, hmacSecret, namespace, permitted, type Config } from "./config.js";
 import { requesterKey } from "./delegation.js";
+import { ensurePseudonymKey } from "./observe.js";
 import { rankFindings, summarizeUsage } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { allPassed } from "./gates.js";
@@ -170,6 +171,7 @@ export async function prepare(
           ? ctx.session.id
           : undefined,
     analysisId = runId ? `analysis:run:${runId}` : `analysis:${date()}`;
+  await ensurePseudonymKey(c);
   hmacSecret(c);
   const requester =
     trigger === "request" && ctx.session.auth.current

@@ -60,11 +60,11 @@ Configure secrets on the host, never in prompts or committed files:
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `BLOB_STORE_ID` + project OIDC, or `BLOB_READ_WRITE_TOKEN` | Access to a private Blob store (default backend)                                     |
 | `PG*` settings or a Postgres URL                           | Only for the optional Postgres backend; permission to create `eve_evolution_records` |
-| `EVE_SELF_IMPROVEMENT_HMAC_SECRET`                         | At least 32 random characters for identifier/argument pseudonyms                     |
+| `EVE_SELF_IMPROVEMENT_HMAC_SECRET`                         | Optional key for identifier/argument pseudonyms; the store generates one otherwise   |
 | `EVE_SELF_IMPROVEMENT_GITHUB_TOKEN`                        | Repository read, contents/PR write, reviews/checks read and normal merge authority   |
 | `EVE_SELF_IMPROVEMENT_VERCEL_TOKEN`                        | Configured Vercel team's Agent Runs, Sandbox and deployment/rollback access          |
 
-For short-lived credentials, supply `credentials.github` / `credentials.vercel` callbacks instead. `databaseUrl` and `privacy.hmacSecret` also accept trusted resolvers. Prefer a repository-scoped installation identity. Git/Vercel SSO, organization restrictions, publisher onboarding and branch policies still apply.
+Without `EVE_SELF_IMPROVEMENT_HMAC_SECRET` or `privacy.hmacSecret`, the private store generates a random 32-byte pseudonymization key on first use and keeps it alongside the ledger (`secret.json` in Blob, a non-expiring `privacy:secret` record in Postgres). Supply your own key when store readers should not be able to test guesses against pseudonyms; deleting the stored key rotates pseudonyms. For short-lived credentials, supply `credentials.github` / `credentials.vercel` callbacks instead. `databaseUrl` and `privacy.hmacSecret` also accept trusted resolvers. Prefer a repository-scoped installation identity. Git/Vercel SSO, organization restrictions, publisher onboarding and branch policies still apply.
 
 For minimized OTel export, add or merge this policy into the host's existing instrumentation:
 
@@ -79,7 +79,7 @@ Instrumentation belongs to the host because eve extension roots cannot declare i
 
 Start with the default `propose` mode: configure the services above, deploy the host with eve CLI, then verify readiness. This mode can analyze evidence and create tested draft PRs. Automatic merging/deployment is an additional setup step described below. Switching back to proposal mode also pauses new merge and deployment requests from previously saved release stages; read-only reconciliation and production recovery remain available.
 
-As an authorized caller, ask the agent to call `self-improvement__doctor` with `sandbox: true`. After configuring the checks below, also use `production: true`. It tests identity/linkage, metadata access, storage/deletion and a real hosted checkout. `self-improvement__status` shows pending PRs, exact heads, gates and next actions. Without an `authorize` callback, it answers only in a private direct conversation initiated by the configured owner.
+As an authorized caller, ask the agent to check self-improvement setup with a repository checkout (`self-improvement__doctor` with `checkout: true`; `sandbox: true` is a deprecated alias). After configuring the checks below, also use `production: true`. It tests identity/linkage, metadata access, storage/deletion and a real hosted checkout. `self-improvement__status` shows pending PRs, exact heads, gates and next actions. Without an `authorize` callback, it answers only in a private direct conversation initiated by the configured owner.
 
 ### Choose who can run it
 
@@ -156,7 +156,7 @@ It verifies installation without the optional Postgres driver. The offline build
 skips Sandbox prewarming; its output is not deployable. Set
 `EVE_SELF_IMPROVEMENT_HOSTED_CONSUMER=1` with private Vercel Sandbox credentials to
 exercise template preparation. Actual checkout is tested by
-`doctor({sandbox:true})`. The independent verifier opens a fresh Sandbox SDK
+`doctor({checkout:true})`. The independent verifier opens a fresh Sandbox SDK
 instance, separate from the maintainer's eve session.
 
 To verify local runtime authorization and recovery, retain a consumer with `EVE_SELF_IMPROVEMENT_KEEP_CONSUMER=1 pnpm --filter @eve/self-improvement test:scenario`, then run `pnpm --filter @eve/self-improvement test:runtime <retained-consumer-directory>` with private Blob credentials. Set `EVE_SELF_IMPROVEMENT_TEST_DATABASE_URL` instead to exercise disposable Postgres. It uses real eve dispatch/tools/hooks with labeled model/provider fixtures, disables OTel export and deletes only its random synthetic namespace afterward.

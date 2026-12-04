@@ -192,11 +192,25 @@ export function namespace(c: Config): string {
     c.instance,
   ]).slice(0, 32);
 }
+const generatedSecrets = new Map<string, string>();
+/** The host-supplied pseudonymization key, if any: `privacy.hmacSecret` or the environment. */
+export function configuredHmacSecret(c: Config): string | undefined {
+  return c.privacy.hmacSecret?.() ?? process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+}
+/** Records the key the ledger generated for this instance, after `ensurePseudonymKey` loads it. */
+export function rememberGeneratedSecret(c: Config, secret: string): void {
+  generatedSecrets.set(namespace(c), secret);
+}
+/**
+ * The pseudonymization key: the host's `privacy.hmacSecret` or `EVE_SELF_IMPROVEMENT_HMAC_SECRET`
+ * when set, otherwise the random key the ledger generated on first use. Call `ensurePseudonymKey`
+ * first so a generated key is loaded.
+ */
 export function hmacSecret(c: Config): string {
-  const secret = c.privacy.hmacSecret?.() ?? process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+  const secret = configuredHmacSecret(c) ?? generatedSecrets.get(namespace(c));
   if (!secret || secret.length < 32)
     throw new Error(
-      "A private EVE_SELF_IMPROVEMENT_HMAC_SECRET of at least 32 characters is required",
+      "The pseudonymization key is unavailable: set EVE_SELF_IMPROVEMENT_HMAC_SECRET (32+ characters) or let the private store generate one",
     );
   return secret;
 }
