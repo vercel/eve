@@ -7,7 +7,6 @@ import { pathToFileURL } from "node:url";
 import {
   isPrebuiltDevelopmentExtensionMount,
   isPrebuiltDevelopmentExtensionSourcePath,
-  loadDevelopmentExtensionDeclaration,
   loadPrebuiltDevelopmentExtensionModule,
 } from "#compiler/development-extensions.js";
 import type {
@@ -23,7 +22,7 @@ import {
   resolveExtensionBindingMountId,
   type CompiledModuleMap,
 } from "#compiler/module-map.js";
-import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
+import { loadFrameworkProgrammaticModule } from "#internal/development-programmatic-source-loader.js";
 import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
@@ -176,15 +175,16 @@ async function hydrateCompiledNodeScope(
   const modules: CompiledModuleMap["nodes"][string]["modules"] = {};
   for (const { binding, sourceId } of collectRuntimeModuleBindingsForManifest(manifest)) {
     if (binding.backing.kind === "programmatic") {
-      modules[sourceId] =
-        (await loadDevelopmentExtensionDeclaration(binding.backing)) ??
-        (await loadFrameworkProgrammaticModule(binding.backing));
+      modules[sourceId] = await loadFrameworkProgrammaticModule(binding.backing);
       continue;
     }
-    const resolvedPath = resolveSourcePath(binding.backing.sourcePath);
+    const resolvedPath =
+      binding.owner.kind === "application"
+        ? resolveSourcePath(binding.backing.sourcePath)
+        : binding.backing.sourcePath;
     if (
       binding.owner.kind === "extension" &&
-      isPrebuiltDevelopmentExtensionSourcePath(resolvedPath)
+      isPrebuiltDevelopmentExtensionSourcePath(resolvedPath, binding.owner.namespace)
     ) {
       modules[sourceId] = memoizeModuleNamespaceFactories(
         await loadPrebuiltDevelopmentExtensionModule(resolvedPath, binding.owner.namespace),

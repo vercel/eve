@@ -1,6 +1,7 @@
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#public/sandbox/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
+import type { JustBashSandboxCreateOptions } from "#public/sandbox/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
   SandboxSessionGoneError,
@@ -101,7 +102,12 @@ export const DefaultSandbox: SandboxProvider<
     const provider = (name: SelectedProvider) => {
       let runtime = providers.get(name);
       if (runtime === undefined) {
-        runtime = createEnvironment(name, options).then((env) => getSandboxEnvironmentRuntime(env));
+        runtime = createEnvironment(name, options)
+          .then((env) => getSandboxEnvironmentRuntime(env))
+          .catch((error) => {
+            providers.delete(name);
+            throw error;
+          });
         providers.set(name, runtime);
       }
       return runtime;
@@ -216,14 +222,24 @@ async function createEnvironment(
   options: Omit<DefaultSandboxEnvironmentOptions, "prepare">,
 ) {
   switch (name) {
-    case "docker":
-      return (await import("#sandbox/providers/docker.js")).DockerSandbox.environment(
-        options.docker ?? {},
-      );
-    case "just-bash":
-      return (await import("#sandbox/providers/just-bash.js")).JustBashSandbox.environment(
-        options.justBash ?? {},
-      );
+    case "docker": {
+      const { createDockerSandboxProvider, DOCKER_PROVIDER_NAME } =
+        await import("#execution/sandbox/bindings/local.js");
+      return defineSandboxProvider({
+        name: DOCKER_PROVIDER_NAME,
+        environment: (dockerOptions: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">) =>
+          createDockerSandboxProvider(dockerOptions),
+      }).environment(options.docker ?? {});
+    }
+    case "just-bash": {
+      const { createJustBashSandboxProvider, JUST_BASH_PROVIDER_NAME } =
+        await import("#execution/sandbox/bindings/local.js");
+      return defineSandboxProvider({
+        name: JUST_BASH_PROVIDER_NAME,
+        environment: (justBashOptions: JustBashSandboxCreateOptions) =>
+          createJustBashSandboxProvider(justBashOptions),
+      }).environment(options.justBash ?? {});
+    }
     case "vercel":
       return (await import("#sandbox/providers/vercel.js")).VercelSandbox.environment(
         options.vercel ?? {},

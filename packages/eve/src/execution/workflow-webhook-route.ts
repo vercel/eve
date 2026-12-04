@@ -2,10 +2,11 @@ import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { resumeWebhook } from "#internal/workflow/runtime.js";
+import { WORKFLOW_WEBHOOK_ROUTE_PATTERN } from "#protocol/routes.js";
 import type { RouteContext } from "#public/definitions/channel.js";
 import { walkCauseChain } from "#shared/errors.js";
 
-export const WORKFLOW_WEBHOOK_ROUTE_PATTERN = "/.well-known/workflow/v1/webhook/:token";
+export { WORKFLOW_WEBHOOK_ROUTE_PATTERN };
 
 export async function handleWorkflowWebhookRequest(
   request: Request,

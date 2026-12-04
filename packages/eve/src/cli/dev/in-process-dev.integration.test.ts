@@ -6,11 +6,13 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { startInProcessDev } from "#cli/dev/in-process-dev.js";
+import { createInProcessDevelopmentServer, startInProcessDev } from "#cli/dev/in-process-dev.js";
 import { EveTUIRunner, type AgentTUIRenderer } from "#cli/dev/tui/runner.js";
+import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const MODEL_GLOBAL = "__eveInProcessDevModel";
 
@@ -197,5 +199,50 @@ export default defineTool({
     } finally {
       await dev.close();
     }
+  });
+
+  it("registers lazy runtime and subscription owners and serves early health checks before the first session", async () => {
+    const app = await createAppRoot("eve-in-process-dev-server-", {
+      files: {
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "Minimal dev instructions.\n",
+      },
+    });
+
+    const server = createInProcessDevelopmentServer(app.appRoot, { interactiveClient: true });
+    try {
+      const started = await server.start();
+      const health = await fetch(`${started.url}/eve/v1/health`);
+      expect(health.status).toBe(200);
+
+      const runtime = installedInProcessRuntime();
+      expect(runtime).toBeDefined();
+      const spreadRuntime = { ...runtime };
+      expect(typeof spreadRuntime.dispatchSession).toBe("function");
+      expect("getStreamTailInfo" in runtime!).toBe(false);
+
+      const subscriptions = installedSubscriptionOwners();
+      expect(subscriptions).toBeDefined();
+      const source = createDiskRuntimeCompiledArtifactsSource(app.appRoot);
+      const occurrence = {
+        data: {},
+        id: "delivery-1",
+      };
+      await expect(subscriptions!.find("missing")).resolves.toBeUndefined();
+      await expect(
+        subscriptions!.deliver(
+          "missing",
+          { kind: "connection", name: "linear" },
+          occurrence,
+          source,
+        ),
+      ).resolves.toBe(false);
+      await expect(subscriptions!.emit("slack", "key-1", occurrence, source)).resolves.toBe(false);
+      await expect(subscriptions!.retire("missing")).resolves.toBe(false);
+    } finally {
+      await server.close();
+    }
+    expect(installedInProcessRuntime()).toBeUndefined();
+    expect(installedSubscriptionOwners()).toBeUndefined();
   });
 });

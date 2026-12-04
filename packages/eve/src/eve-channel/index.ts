@@ -1,4 +1,5 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
+import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
 import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
@@ -32,6 +33,7 @@ import {
   EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
   EVE_SESSION_STUBS_ROUTE_PATTERN,
   EVE_SUBAGENT_STREAM_ROUTE_PATTERN,
+  WORKFLOW_WEBHOOK_ROUTE_PATTERN,
   createEveSessionStreamRoutePath,
   createEveSubagentStreamRoutePath,
 } from "#protocol/routes.js";
@@ -51,7 +53,16 @@ import { isLocalDevAuth } from "#channel/auth/definitions.js";
 import { defaultEveAudience } from "#eve-channel/audience.js";
 import { turnPolicyForRequest } from "#eve-channel/turn-policy-request.js";
 import { mergeUploadPolicy } from "#public/channels/upload-policy.js";
-import { defineChannel, DELETE, GET, HEAD, PATCH, POST, PUT } from "#public/definitions/channel.js";
+import {
+  defineChannel,
+  DELETE,
+  GET,
+  HEAD,
+  PATCH,
+  POST,
+  PUT,
+  type RouteContext,
+} from "#public/definitions/channel.js";
 import {
   checkUploadPolicy,
   createSessionStreamResponse,
@@ -131,42 +142,21 @@ function createdSessionBody(sessionId: string, body: ParsedCreateBody, deliveryI
   return created;
 }
 
-const WORKFLOW_WEBHOOK_ROUTE_PATTERN = "/.well-known/workflow/v1/webhook/:token";
+const lazyRoute =
+  (load: () => Promise<(req: Request, ctx: RouteContext) => Promise<Response>>) =>
+  async (req: Request, ctx: RouteContext) =>
+    await (
+      await load()
+    )(req, ctx);
 
-const lazyWorkflowWebhookHandler = async (
-  req: Request,
-  args: Parameters<
-    typeof import("#execution/workflow-webhook-route.js").handleWorkflowWebhookRequest
-  >[1],
-) => {
-  const { handleWorkflowWebhookRequest } = await import("#execution/workflow-webhook-route.js");
-  return await handleWorkflowWebhookRequest(req, args);
-};
+const lazyWorkflowWebhookHandler = lazyRoute(
+  async () => (await import("#execution/workflow-webhook-route.js")).handleWorkflowWebhookRequest,
+);
 
-const lazyConnectionCallbackHandler = async (
-  req: Request,
-  args: Parameters<
-    typeof import("#execution/connections/callback-route.js").handleConnectionCallbackRequest
-  >[1],
-) => {
-  const { handleConnectionCallbackRequest } =
-    await import("#execution/connections/callback-route.js");
-  return await handleConnectionCallbackRequest(req, args);
-};
-
-const lazySessionCallbackHandler = async (
-  req: Request,
-  args: Parameters<typeof import("#subagents/callback-route.js").handleSessionCallbackRequest>[1],
-) => {
-  const { handleSessionCallbackRequest } = await import("#subagents/callback-route.js");
-  return await handleSessionCallbackRequest(req, args);
-};
-
-const lazyExpiredLegacyAuthorizationHandler = async () => {
-  const { handleExpiredLegacyAuthorization } =
-    await import("#execution/legacy-session/authorization.js");
-  return handleExpiredLegacyAuthorization();
-};
+const lazyConnectionCallbackHandler = lazyRoute(
+  async () =>
+    (await import("#execution/connections/callback-route.js")).handleConnectionCallbackRequest,
+);
 
 /**
  * Defines the eve channel, the agent's default HTTP API under `/eve/v1` for creating sessions,
@@ -213,15 +203,20 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
 
       GET(
         `${EVE_ROUTE_PREFIX}/connections/:name/callback/:token`,
-        lazyExpiredLegacyAuthorizationHandler,
+        handleExpiredLegacyAuthorization,
       ),
       POST(
         `${EVE_ROUTE_PREFIX}/connections/:name/callback/:token`,
-        lazyExpiredLegacyAuthorizationHandler,
+        handleExpiredLegacyAuthorization,
       ),
       GET(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, lazyConnectionCallbackHandler),
       POST(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, lazyConnectionCallbackHandler),
-      POST(EVE_CALLBACK_ROUTE_PATTERN, lazySessionCallbackHandler),
+      POST(
+        EVE_CALLBACK_ROUTE_PATTERN,
+        lazyRoute(
+          async () => (await import("#subagents/callback-route.js")).handleSessionCallbackRequest,
+        ),
+      ),
       GET(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
       POST(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
       PUT(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),

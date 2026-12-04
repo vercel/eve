@@ -101,8 +101,12 @@ async function loadCompiledBindingNamespace(input: {
     }
     if (
       input.binding.owner.kind === "extension" &&
-      mount?.entry === undefined &&
-      isPrebuiltDevelopmentExtensionSourcePath(input.binding.backing.sourcePath)
+      mount !== undefined &&
+      mount.entry === undefined &&
+      isPrebuiltDevelopmentExtensionSourcePath(
+        input.binding.backing.sourcePath,
+        input.binding.owner.namespace,
+      )
     ) {
       return await loadPrebuiltDevelopmentExtensionModule(
         input.binding.backing.sourcePath,

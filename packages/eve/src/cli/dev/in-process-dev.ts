@@ -5,6 +5,7 @@ import type { Socket } from "node:net";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import type { Runtime } from "#channel/types.js";
 import {
   getDevelopmentEnvironmentFilePaths,
   loadDevelopmentEnvironmentFiles,
@@ -20,6 +21,7 @@ import type { EmbeddedSession } from "#embed/session.js";
 import { watchAgent, type WatchAgentReloadEvent, type WatchedAgent } from "#embed/watch-agent.js";
 import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
 import type { InProcessRuntime } from "#execution/in-process/runtime.js";
+import type { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
@@ -32,6 +34,7 @@ import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
 import { holdSessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import type { SessionHandle } from "#shared/session.js";
 import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 
@@ -102,14 +105,23 @@ export async function startInProcessDev(
 
   let watched: WatchedAgent;
   let instrumentationPromise: Promise<void> | undefined;
-  let instrumentationLoaded = false;
   const ensureInstrumentation = (): Promise<void> => {
     if (options.instrumentation !== true) return Promise.resolve();
-    instrumentationPromise ??= (async () => {
-      instrumentationLoaded = true;
-      await loadInProcessInstrumentation(options.appRoot, agentRoot, basename(options.appRoot));
-    })();
+    instrumentationPromise ??= loadInProcessInstrumentation(
+      options.appRoot,
+      agentRoot,
+      basename(options.appRoot),
+    ).catch((error) => {
+      instrumentationPromise = undefined;
+      throw error;
+    });
     return instrumentationPromise;
+  };
+  const shutdownInstrumentation = async (): Promise<void> => {
+    if (instrumentationPromise === undefined) return;
+    await instrumentationPromise.catch(() => undefined);
+    const { shutdownInstrumentationProviders } = await import("#instrumentation/providers.js");
+    await shutdownInstrumentationProviders().catch(() => undefined);
   };
   try {
     if (options.instrumentation === true && (await hasAuthoredInstrumentationFiles(agentRoot))) {
@@ -126,11 +138,7 @@ export async function startInProcessDev(
       onReload: options.onReload,
     });
   } catch (error) {
-    if (instrumentationLoaded) {
-      await instrumentationPromise?.catch(() => undefined);
-      const { shutdownInstrumentationProviders } = await import("#instrumentation/providers.js");
-      await shutdownInstrumentationProviders().catch(() => undefined);
-    }
+    await shutdownInstrumentation();
     restoreAll();
     throw error;
   }
@@ -187,11 +195,7 @@ export async function startInProcessDev(
       sessions.clear();
       await Promise.allSettled(open.map((session) => session.end()));
       await watched.close();
-      if (instrumentationLoaded) {
-        await instrumentationPromise?.catch(() => undefined);
-        const { shutdownInstrumentationProviders } = await import("#instrumentation/providers.js");
-        await shutdownInstrumentationProviders().catch(() => undefined);
-      }
+      await shutdownInstrumentation();
       restoreCapability();
       restoreAll();
     },
@@ -211,7 +215,10 @@ export function createInProcessDevelopmentServer(
   let releaseAgent: (() => void) | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
-  let subscriptions: { close(): void } | undefined;
+  let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
+  let bootSubscriptionsPromise:
+    | Promise<ReturnType<typeof createInProcessSubscriptionOwners>>
+    | undefined;
   let activePreboundServer: Server | undefined;
   let rejectServerReady: ((error: unknown) => void) | undefined;
   let restoreEnv: (() => void) | undefined;
@@ -245,6 +252,11 @@ export function createInProcessDevelopmentServer(
       const pendingRuntime = bootRuntimePromise;
       bootRuntimePromise = undefined;
       await pendingRuntime.catch(() => undefined);
+    }
+    if (bootSubscriptionsPromise !== undefined) {
+      const pendingSubscriptions = bootSubscriptionsPromise;
+      bootSubscriptionsPromise = undefined;
+      await pendingSubscriptions.catch(() => undefined);
     }
     if (wroteServerState) {
       await serverState.remove().catch(() => undefined);
@@ -336,7 +348,7 @@ export function createInProcessDevelopmentServer(
                 res.setHeader("content-type", "application/json");
               }
               if (!res.writableEnded) {
-                res.end(JSON.stringify({ error: "Development server is starting.", ok: false }));
+                res.end(JSON.stringify({ error: "Development server is unavailable.", ok: false }));
               }
             });
         });
@@ -402,15 +414,13 @@ export function createInProcessDevelopmentServer(
             : () => {};
 
         const ensureRuntime = (): Promise<InProcessRuntime> => {
+          if (closed) {
+            return Promise.reject(new Error("In-process development server is closed."));
+          }
           bootRuntimePromise ??= (async () => {
-            const [
-              { createInProcessRuntime },
-              { passThroughBoundary },
-              { createInProcessSubscriptionOwners },
-            ] = await Promise.all([
+            const [{ createInProcessRuntime }, { passThroughBoundary }] = await Promise.all([
               import("#execution/in-process/runtime.js"),
               import("#execution/in-process/step-boundary.js"),
-              import("#execution/in-process/subscriptions.js"),
               dev.ensureInstrumentation(),
             ]);
             if (closed) {
@@ -421,16 +431,36 @@ export function createInProcessDevelopmentServer(
               { callbackBaseUrl: boundUrl, stepBoundary: passThroughBoundary },
             );
             sharedRuntime = created;
-            const subs = createInProcessSubscriptionOwners();
-            subscriptions = subs;
-            unregisterSubscriptions = registerInProcessSubscriptions(subs.owners);
             return created;
-          })();
+          })().catch((error) => {
+            bootRuntimePromise = undefined;
+            throw error;
+          });
           return bootRuntimePromise;
         };
         ensureRuntimeFn = ensureRuntime;
 
-        const lazyRuntime: InProcessRuntime = {
+        const ensureSubscriptions = () => {
+          if (closed) {
+            return Promise.reject(new Error("In-process development server is closed."));
+          }
+          bootSubscriptionsPromise ??= import("#execution/in-process/subscriptions.js")
+            .then(({ createInProcessSubscriptionOwners }) => {
+              if (closed) {
+                throw new Error("In-process development server was closed during startup.");
+              }
+              const created = createInProcessSubscriptionOwners();
+              subscriptions = created;
+              return created;
+            })
+            .catch((error) => {
+              bootSubscriptionsPromise = undefined;
+              throw error;
+            });
+          return bootSubscriptionsPromise;
+        };
+
+        const lazyRuntime: Runtime = {
           createSession: async (input) => await (await ensureRuntime()).createSession(input),
           dispatchContinuation: async (input) =>
             await (await ensureRuntime()).dispatchContinuation(input),
@@ -447,23 +477,46 @@ export function createInProcessDevelopmentServer(
             await (
               await ensureRuntime()
             ).readChildBinding!(sessionId, childSessionId),
-          settled: async (sessionId) => await (await ensureRuntime()).settled(sessionId),
-          holds: (token) => sharedRuntime?.holds(token) ?? false,
-          stepsRunning: (sessionId) => sharedRuntime?.stepsRunning(sessionId) ?? 0,
-          idle: async () => await (sharedRuntime?.idle() ?? Promise.resolve()),
-          startEntry: async (entry) => await (await ensureRuntime()).startEntry(entry),
-          registerWorkflow: (workflowId, body) => {
-            if (sharedRuntime !== undefined) {
-              sharedRuntime.registerWorkflow(workflowId, body);
-              return;
-            }
-            void ensureRuntime().then((resolved) => resolved.registerWorkflow(workflowId, body));
-          },
-          dispose: async () => await (sharedRuntime?.dispose() ?? Promise.resolve()),
         };
         unregisterRuntime = registerInProcessRuntime(lazyRuntime);
 
+        const lazySubscriptions: SubscriptionOwners & {
+          retireSession(sessionId: string): Promise<void>;
+        } = {
+          deliver: async (bindingId, from, occurrence, source) =>
+            bootSubscriptionsPromise === undefined
+              ? false
+              : await (
+                  await bootSubscriptionsPromise
+                ).owners.deliver(bindingId, from, occurrence, source),
+          emit: async (channelName, key, occurrence, source) =>
+            bootSubscriptionsPromise === undefined
+              ? false
+              : await (
+                  await bootSubscriptionsPromise
+                ).owners.emit(channelName, key, occurrence, source),
+          find: async (bindingId) =>
+            bootSubscriptionsPromise === undefined
+              ? undefined
+              : await (await bootSubscriptionsPromise).owners.find(bindingId),
+          retire: async (bindingId) =>
+            bootSubscriptionsPromise === undefined
+              ? false
+              : await (await bootSubscriptionsPromise).owners.retire(bindingId),
+          retireSession: async (sessionId) => {
+            if (bootSubscriptionsPromise !== undefined) {
+              await (await bootSubscriptionsPromise).owners.retireSession(sessionId);
+            }
+          },
+          start: async (binding, bundle, signal) =>
+            await (await ensureSubscriptions()).owners.start(binding, bundle, signal),
+        };
+        unregisterSubscriptions = registerInProcessSubscriptions(lazySubscriptions);
+
         const ensureHttpServer = (): Promise<InProcessHttpServerHandle> => {
+          if (closed) {
+            return Promise.reject(new Error("In-process development server is closed."));
+          }
           bootHttpPromise ??= import("#cli/dev/in-process-http.js").then(
             async ({ startInProcessHttpServer }) => {
               if (closed) {
@@ -594,6 +647,7 @@ export function createInProcessDevelopmentServer(
         wroteServerState = true;
         return { appRoot, kind: "started", url: boundUrl };
       } catch (error) {
+        closed = true;
         await cleanup();
         throw error;
       }

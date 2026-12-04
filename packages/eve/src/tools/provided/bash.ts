@@ -5,10 +5,10 @@ import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-const BASH_YIELD_SECONDS = 120;
-const BASH_MAX_YIELD_SECONDS = 120;
+export const BASH_YIELD_SECONDS = 120;
+export const BASH_MAX_YIELD_SECONDS = 120;
 
-function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
+export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
   if (yieldSeconds === undefined || !Number.isFinite(yieldSeconds)) {
     return BASH_YIELD_SECONDS;
   }

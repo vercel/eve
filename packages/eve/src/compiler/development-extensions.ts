@@ -11,7 +11,6 @@ import {
 import {
   createAgentSourceRegistry,
   createProgrammaticModuleCandidates,
-  type AgentModuleBinding,
   type AgentModuleCandidate,
   type AgentSourceRegistry,
   type ProgrammaticAgentSource,
@@ -28,7 +27,6 @@ import {
 const SELF_MODIFICATION_CONFIG = { local: { enabled: true } };
 
 const DEVELOPMENT_EXTENSION_IDS = ["self"] as const;
-const DEV_EXTENSION_REGISTRY_PREFIX = "eve:development-extension:";
 
 export type DevelopmentExtensionId = (typeof DEVELOPMENT_EXTENSION_IDS)[number];
 
@@ -38,7 +36,6 @@ export interface DevelopmentExtensionSelection {
 
 let bundledExtensionById: ReadonlyMap<string, BundledExtensionMount> | undefined;
 let developmentSourceRegistry: AgentSourceRegistry | undefined;
-const mountedDeclarations = new Map<string, Promise<ProgrammaticModuleNamespace>>();
 
 function getBundledExtensionById(): ReadonlyMap<string, BundledExtensionMount> {
   if (bundledExtensionById === undefined) {
@@ -66,59 +63,34 @@ function isInsideDirectory(filePath: string, directoryPath: string): boolean {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-export function isPrebuiltDevelopmentExtensionSourcePath(sourcePath: string): boolean {
+export function isPrebuiltDevelopmentExtensionSourcePath(
+  sourcePath: string,
+  namespace: string,
+): boolean {
   if (!sourcePath.endsWith(".js") && !sourcePath.endsWith(".mjs")) return false;
-  for (const extension of getBundledExtensionById().values()) {
-    if (isInsideDirectory(sourcePath, extension.sourceRoot)) return true;
-  }
-  return false;
+  const extension = getBundledExtensionById().get(namespace);
+  return extension !== undefined && isInsideDirectory(sourcePath, extension.sourceRoot);
 }
 
 export function isPrebuiltDevelopmentExtensionMount(
   node: Pick<CompiledAgentNodeManifest, "bindings">,
   mount: CompiledExtensionMount,
 ): boolean {
-  const binding = node.bindings[mount.mountSourceId];
-  if (
-    binding === undefined ||
-    binding.backing.kind !== "programmatic" ||
-    !binding.backing.registryId.startsWith(DEV_EXTENSION_REGISTRY_PREFIX)
-  ) {
-    return false;
-  }
   const extension = getBundledExtensionById().get(mount.namespace);
-  return extension !== undefined && extension.entryPath.endsWith(".js");
-}
-
-export async function ensureDevelopmentExtensionMounted(
-  namespace: string,
-): Promise<ProgrammaticModuleNamespace | undefined> {
-  const extension = getBundledExtensionById().get(namespace);
-  if (extension === undefined) return undefined;
-  let loaded = mountedDeclarations.get(namespace);
-  if (loaded === undefined) {
-    loaded = (async () => {
-      const { default: define } = await import(extension.importSpecifier);
-      return { default: define(extension.config) };
-    })();
-    mountedDeclarations.set(namespace, loaded);
-  }
-  return await loaded;
-}
-
-export async function loadDevelopmentExtensionDeclaration(
-  backing: Extract<AgentModuleBinding["backing"], { readonly kind: "programmatic" }>,
-): Promise<ProgrammaticModuleNamespace | undefined> {
-  if (!backing.registryId.startsWith(DEV_EXTENSION_REGISTRY_PREFIX)) return undefined;
-  const namespace = backing.registryId.slice(DEV_EXTENSION_REGISTRY_PREFIX.length);
-  return await ensureDevelopmentExtensionMounted(namespace);
+  if (extension === undefined || !extension.entryPath.endsWith(".js")) return false;
+  const binding = node.bindings[mount.mountSourceId];
+  return (
+    binding !== undefined &&
+    binding.backing.kind === "programmatic" &&
+    binding.backing.registryId === extension.declaration.id
+  );
 }
 
 export async function loadPrebuiltDevelopmentExtensionModule(
   sourcePath: string,
   namespace: string,
 ): Promise<ProgrammaticModuleNamespace> {
-  await ensureDevelopmentExtensionMounted(namespace);
+  await getBundledExtensionById().get(namespace)?.declaration.modules[0]?.loadNamespace();
   return (await import(pathToFileURL(sourcePath).href)) as ProgrammaticModuleNamespace;
 }
 

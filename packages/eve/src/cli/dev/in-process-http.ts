@@ -15,6 +15,7 @@ import {
 
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
+import type { Runtime } from "#channel/types.js";
 import type { InProcessRuntime } from "#execution/in-process/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#internal/model-auth/development-broker-protocol.js";
@@ -22,7 +23,10 @@ import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-addres
 import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import {
+  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
+  WORKFLOW_WEBHOOK_ROUTE_PATTERN,
+} from "#protocol/routes.js";
 import { localDev, routeAuth } from "#public/channels/auth.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
@@ -37,14 +41,14 @@ export interface InProcessHttpServerOptions {
   readonly onResume?: () => Promise<void>;
   readonly port?: number;
   readonly readRevision?: () => Promise<string>;
-  readonly runtime?: InProcessRuntime;
+  readonly runtime?: Runtime;
   readonly server?: Server;
   readonly serverId?: string;
 }
 
 export interface InProcessHttpServerHandle {
   readonly port: number;
-  readonly runtime: InProcessRuntime;
+  readonly runtime: Runtime;
   readonly url: string;
   handleRequest(req: IncomingMessage, res: ServerResponse): void;
   handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void;
@@ -144,9 +148,9 @@ export async function startInProcessHttpServer(
     process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = randomUUID();
   }
 
-  const ownsRuntime = options.runtime === undefined;
   let release: (() => void) | undefined;
-  let runtime: InProcessRuntime | undefined = options.runtime;
+  let runtime: Runtime | undefined = options.runtime;
+  let ownedRuntime: InProcessRuntime | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
   let subscriptions: { close(): void } | undefined;
@@ -170,9 +174,7 @@ export async function startInProcessHttpServer(
         server!.close(() => resolveClose());
       });
     }
-    if (ownsRuntime) {
-      await runtime?.dispose().catch(() => {});
-    }
+    await ownedRuntime?.dispose().catch(() => {});
     release?.();
   };
 
@@ -221,11 +223,12 @@ export async function startInProcessHttpServer(
         import("#execution/in-process/step-boundary.js"),
         import("#execution/in-process/subscriptions.js"),
       ]);
-      runtime = createInProcessRuntime(
+      ownedRuntime = createInProcessRuntime(
         { agent: liveAgent },
         { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
       );
-      unregisterRuntime = registerInProcessRuntime(runtime);
+      runtime = ownedRuntime;
+      unregisterRuntime = registerInProcessRuntime(ownedRuntime);
       const subs = createInProcessSubscriptionOwners();
       subscriptions = subs;
       unregisterSubscriptions = registerInProcessSubscriptions(subs.owners);
@@ -297,7 +300,7 @@ export async function startInProcessHttpServer(
         return undefined;
       });
 
-      httpApp.all("/.well-known/workflow/v1/webhook/:token", async (event) => {
+      httpApp.all(WORKFLOW_WEBHOOK_ROUTE_PATTERN, async (event) => {
         const { token } = getRouterParams(event, { decode: true });
         if (typeof token === "string") {
           const { dispatchInProcessWebhook } =

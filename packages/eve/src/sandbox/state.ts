@@ -79,7 +79,7 @@ interface RecordedSandboxProvider {
 type RecordedSandboxProviderLookup = (
   state: SandboxPreparedArtifact | null,
   artifact: SandboxPreparedArtifact | undefined,
-) => Promise<RecordedSandboxProvider | undefined> | RecordedSandboxProvider | undefined;
+) => Promise<RecordedSandboxProvider | undefined>;
 
 type RecordedSandboxStopsIdleCheck = (state: SandboxPreparedArtifact | null) => boolean;
 
@@ -87,14 +87,14 @@ const recordedSandboxProviderLookups = new WeakMap<
   object,
   {
     readonly lookup: RecordedSandboxProviderLookup;
-    readonly stopsIdle?: RecordedSandboxStopsIdleCheck;
+    readonly stopsIdle: RecordedSandboxStopsIdleCheck;
   }
 >();
 
 export function withRecordedSandboxProvider<Implementation extends object>(
   implementation: Implementation,
   lookup: RecordedSandboxProviderLookup,
-  stopsIdle?: RecordedSandboxStopsIdleCheck,
+  stopsIdle: RecordedSandboxStopsIdleCheck,
 ): Implementation {
   recordedSandboxProviderLookups.set(implementation, { lookup, stopsIdle });
   return implementation;
@@ -116,11 +116,9 @@ export function recordedSandboxStopsIdle(
 ): boolean {
   if (recorded === null || recorded === undefined) return true;
   const entry = recordedSandboxProviderLookups.get(provider.implementation);
-  if (entry === undefined) return provider.implementation.onSessionIdle !== undefined;
-  if (entry.stopsIdle !== undefined) return entry.stopsIdle(recorded.state);
-  const resolved = entry.lookup(recorded.state, undefined);
-  if (resolved instanceof Promise) return true;
-  return resolved === undefined || resolved.implementation.onSessionIdle !== undefined;
+  return entry === undefined
+    ? provider.implementation.onSessionIdle !== undefined
+    : entry.stopsIdle(recorded.state);
 }
 
 export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;

@@ -7,56 +7,50 @@ import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { resolveApplicationRoot } from "#internal/application/paths.js";
 import { resolveEveProjectContext } from "#internal/project-context.js";
 
-function isTelemetryDisabled(): boolean {
-  const disabled = process.env.EVE_TELEMETRY_DISABLED?.trim().toLowerCase();
-  const doNotTrack = process.env.DO_NOT_TRACK?.trim().toLowerCase();
-  return (
-    disabled === "1" ||
-    disabled === "true" ||
-    disabled === "yes" ||
-    doNotTrack === "1" ||
-    doNotTrack === "true"
-  );
-}
+const NOOP_TELEMETRY: EveCliTelemetry = {
+  flush: async () => {},
+  notify: async () => {},
+  trackCommand: () => {},
+  trackDevContext: () => {},
+  trackOutcome: () => {},
+  trackSetupStep: () => {},
+  trackSetupTerminal: () => {},
+};
 
 function createDeferredTelemetry(version: string): EveCliTelemetry {
-  if (isTelemetryDisabled()) {
-    return {
-      flush: async () => {},
-      notify: async () => {},
-      trackCommand: () => {},
-      trackDevContext: () => {},
-      trackOutcome: () => {},
-      trackSetupStep: () => {},
-      trackSetupTerminal: () => {},
-    };
+  if (process.env.NODE_ENV === "test" || Boolean(process.env.EVE_TELEMETRY_DISABLED)) {
+    return NOOP_TELEMETRY;
   }
   const queued: Array<(target: EveCliTelemetry) => void> = [];
+  let resolved: EveCliTelemetry | undefined;
   let loaded: Promise<EveCliTelemetry> | undefined;
-  const ensure = () => {
+  const load = (): Promise<EveCliTelemetry> => {
     loaded ??= import("#cli/telemetry/index.js").then(({ createEveCliTelemetry }) => {
       const real = createEveCliTelemetry(version);
+      resolved = real;
       for (const fn of queued.splice(0)) fn(real);
       return real;
     });
     return loaded;
   };
-  const enqueue = (fn: (target: EveCliTelemetry) => void) => {
-    if (loaded === undefined) {
-      queued.push(fn);
-      void ensure();
-    } else {
-      void loaded.then(fn);
-    }
+  const record = (fn: (target: EveCliTelemetry) => void): void => {
+    if (resolved !== undefined) fn(resolved);
+    else queued.push(fn);
   };
   return {
-    flush: async () => await (await ensure()).flush(),
-    notify: async (logger) => await (await ensure()).notify(logger),
-    trackCommand: (command) => enqueue((t) => t.trackCommand(command)),
-    trackDevContext: (input) => enqueue((t) => t.trackDevContext(input)),
-    trackOutcome: (outcome) => enqueue((t) => t.trackOutcome(outcome)),
-    trackSetupStep: (event) => enqueue((t) => t.trackSetupStep(event)),
-    trackSetupTerminal: (event) => enqueue((t) => t.trackSetupTerminal(event)),
+    flush: async () => {
+      if (loaded === undefined && queued.length === 0) return;
+      await (await load()).flush();
+    },
+    notify: async (logger) => {
+      if (!process.stderr.isTTY) return;
+      await (await load()).notify(logger);
+    },
+    trackCommand: (command) => record((t) => t.trackCommand(command)),
+    trackDevContext: (input) => record((t) => t.trackDevContext(input)),
+    trackOutcome: (outcome) => record((t) => t.trackOutcome(outcome)),
+    trackSetupStep: (event) => record((t) => t.trackSetupStep(event)),
+    trackSetupTerminal: (event) => record((t) => t.trackSetupTerminal(event)),
   };
 }
 
