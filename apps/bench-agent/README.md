@@ -39,7 +39,7 @@ pnpm --filter @eve-internal/eve-bench bench -a eve --agent-dir apps/bench-agent 
   --scope <vercel-team> --execution vercel-sandbox
 ```
 
-To compare compaction strategies, add `--compaction default|text|text-bottom|reference`, optionally with `--context-window <tokens>` and `--compaction-threshold <fraction>`, and run with `--execution local`. `agent/agent.ts` reads `EVE_BENCH_COMPACTION_STRATEGY`, `EVE_BENCH_CONTEXT_WINDOW_TOKENS`, and `EVE_BENCH_COMPACTION_THRESHOLD` and sets `experimental.compaction` and `modelContextWindowTokens`; without `--compaction` the agent runs eve's default compaction unchanged.
+To compare compaction strategies, add `--compaction default|text|text-bottom|reference|native`, optionally with `--context-window <tokens>` and `--compaction-threshold <fraction>`, and run with `--execution local`. `agent/agent.ts` reads `EVE_BENCH_COMPACTION_STRATEGY`, `EVE_BENCH_CONTEXT_WINDOW_TOKENS`, and `EVE_BENCH_COMPACTION_THRESHOLD` and sets `experimental.compaction` and `modelContextWindowTokens`; without `--compaction` the agent runs eve's default compaction unchanged.
 
 Pass several harnesses to compare them in one run, for example `-a eve,opencode,pi`. Use `--task <name>` to run a single task. Local runs never publish to the result store.
 

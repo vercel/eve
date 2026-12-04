@@ -324,7 +324,7 @@ function compactionField(events) {
 
 /** Sends the next user message to the open session, waiting briefly while it is not yet ready for one. */
 async function postFollowUp(id, message) {
-  const deadline = Date.now() + FOLLOW_UP_READY_TIMEOUT_MS;
+  const deadline = Math.min(Date.now() + FOLLOW_UP_READY_TIMEOUT_MS, streamDeadline);
   let delayMs = 250;
   for (;;) {
     const response = await fetch(`${serverUrl}/eve/v1/session/${encodeURIComponent(id)}`, {

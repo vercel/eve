@@ -256,6 +256,11 @@ export const RunnerErrors = defineErrors({
     status: 400,
     message: "Saved job result is invalid or could not be read.",
   },
+  INVALID_COMPACTION_INPUT: {
+    status: 400,
+    message:
+      "Compaction must be an object, or a JSON string of one, with a known strategy and optional contextWindowTokens and threshold.",
+  },
   INVALID_COMPARISON_INPUT: {
     status: 400,
     message: `Comparison requires a JSON array of 2–${MAX_COMPARED_JOBS} valid job paths or job results.`,
@@ -544,6 +549,25 @@ const harnessesList = capability({
   ],
 });
 
+const compactionOptionSchema = z.object({
+  strategy: z.enum(COMPACTION_STRATEGIES),
+  contextWindowTokens: z.number().int().positive().optional(),
+  threshold: z.number().gt(0).max(1).optional(),
+});
+
+function resolveCompaction(value: string | z.input<typeof compactionOptionSchema> | undefined) {
+  if (value === undefined) return undefined;
+  let candidate: unknown = value;
+  try {
+    if (typeof value === "string") candidate = JSON.parse(value);
+  } catch {
+    throw RunnerErrors.INVALID_COMPACTION_INPUT();
+  }
+  const parsed = compactionOptionSchema.safeParse(candidate);
+  if (!parsed.success) throw RunnerErrors.INVALID_COMPACTION_INPUT();
+  return parsed.data;
+}
+
 function createJobCapabilities(jobBackend: JobBackend) {
   const jobsStart = capability({
     id: "jobs.start",
@@ -566,12 +590,11 @@ function createJobCapabilities(jobBackend: JobBackend) {
       nativeBuild: z.boolean().default(false),
       reasoning: z.enum(REASONING_LEVELS).default("high"),
       compaction: z
-        .object({
-          strategy: z.enum(COMPACTION_STRATEGIES),
-          contextWindowTokens: z.number().int().positive().optional(),
-          threshold: z.number().gt(0).max(1).optional(),
-        })
-        .optional(),
+        .union([compactionOptionSchema, z.string().max(4_096)])
+        .optional()
+        .describe(
+          "Compaction override as an object or a JSON string: strategy, contextWindowTokens, threshold.",
+        ),
       job: z.string().optional(),
     }),
     output: z.object({ job: z.string() }),
@@ -579,6 +602,7 @@ function createJobCapabilities(jobBackend: JobBackend) {
     handler: async ({ input }) => {
       const model = input.model ?? (input.harness === "oracle" ? "none" : undefined);
       if (!model) throw RunnerErrors.MISSING_MODEL();
+      const compaction = resolveCompaction(input.compaction);
       const taskDirs = input.taskDirs ?? (input.taskDir ? [input.taskDir] : undefined);
       const selection = await getTaskSelection({
         dataset: input.dataset ?? (input.cohort || taskDirs ? undefined : "terminal-bench-2.0"),
@@ -603,7 +627,7 @@ function createJobCapabilities(jobBackend: JobBackend) {
           concurrency: input.concurrency,
           nativeBuild: input.nativeBuild,
           reasoning: input.reasoning,
-          compaction: input.compaction,
+          compaction,
           selection,
         });
       } catch (error) {

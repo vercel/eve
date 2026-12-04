@@ -1,6 +1,7 @@
 import { defineAgent, type AgentReasoningDefinition } from "eve";
 import {
   defaultCompaction,
+  nativeCompaction,
   referenceCompaction,
   textCompaction,
 } from "eve/experimental/compaction";
@@ -28,6 +29,7 @@ const COMPACTION_STRATEGIES = {
   "text-bottom": (options: { threshold?: number }) =>
     textCompaction({ ...options, placement: "bottom" }),
   reference: referenceCompaction,
+  native: nativeCompaction,
 };
 
 function positiveNumber(name: string, max?: number): number | undefined {

@@ -189,7 +189,7 @@ test("run flags combine into one compaction option and reject bad values", () =>
   assert.equal(parse().options.compaction, undefined);
   assert.match(
     parse("--compaction", "bogus").problems.join("\n"),
-    /--compaction must be one of default, text, text-bottom, reference/u,
+    /--compaction must be one of default, text, text-bottom, reference, native/u,
   );
   assert.match(parse("--context-window", "1000").problems.join("\n"), /require --compaction/u);
   assert.match(parse("--compaction-threshold", "0.5").problems.join("\n"), /require --compaction/u);

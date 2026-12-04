@@ -257,17 +257,19 @@ test("overhead counts root model steps, the first step input, and calls by name"
 
 type TestEvent = { type: string; data?: Record<string, unknown>; at?: string };
 const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}Z`;
+const usage = (runId: string, input: number, cache: number): TestEvent => ({
+  type: "usage.recorded",
+  data: {
+    kind: "model",
+    owner: { runId },
+    usage: { inputTokens: input, outputTokens: 1, cacheReadTokens: cache, cacheWriteTokens: 0 },
+  },
+});
 const run = (runId: string, input: number, cache: number, owner: object = { turnId: "t0" }) => [
   { type: "model.requested", data: { runId, owner } },
+  { type: "model.started", data: { runId, attempt: 0, modelId: "m" } },
+  usage(runId, input, cache),
   { type: "model.settled", data: { runId, outcome: "completed" } },
-  {
-    type: "usage.recorded",
-    data: {
-      kind: "model",
-      owner: { runId },
-      usage: { inputTokens: input, outputTokens: 1, cacheReadTokens: cache, cacheWriteTokens: 0 },
-    },
-  },
 ];
 const compactionStart = (changeId: string, trigger: number, second?: number): TestEvent => ({
   type: "context.started",
@@ -369,20 +371,106 @@ test("context window overflows count in retries, failed model runs and failed co
   const message = "The request exceeds the model's Context Window.";
   const events = [
     sessionStart,
-    { type: "model.retried", data: { runId: "r0", attempt: 0, error: { code: "x", message } } },
+    {
+      type: "model.retried",
+      data: { runId: "r0", attempt: 0, error: { code: "x", message } },
+      at: at(1),
+    },
     {
       type: "model.retried",
       data: { runId: "r0", attempt: 1, error: { code: "x", message: "429" } },
+      at: at(2),
     },
     { type: "model.requested", data: { runId: "r0", owner: { turnId: "t0" } } },
     {
       type: "model.settled",
       data: { runId: "r0", outcome: "failed", error: { code: "x", message } },
+      at: at(3),
     },
     compactionStart("c0", 80_000),
-    compactionSettle("c0", "failed", undefined, message),
+    compactionSettle("c0", "failed", 4, message),
   ];
   strictEqual(v27Compaction(events)?.overflowErrors, 3);
+});
+
+test("one overflowing compaction counts once although it settles its summary, change and turn runs", () => {
+  const message = "The request exceeds the model's context window.";
+  const failure = { code: "COMPACTION_FAILED", message };
+  const events = [
+    sessionStart,
+    { type: "model.requested", data: { runId: "turn", owner: { turnId: "t0" } } },
+    compactionStart("c0", 80_000, 1),
+    { type: "model.requested", data: { runId: "sum", owner: { changeId: "c0" } } },
+    { type: "model.settled", data: { runId: "sum", outcome: "failed", error: failure }, at: at(2) },
+    {
+      type: "model.settled",
+      data: { runId: "turn", outcome: "failed", error: failure },
+      at: at(3),
+    },
+    compactionSettle("c0", "failed", 2, message),
+  ].map((e) => (e.type === "context.settled" ? { ...e, data: { ...e.data, error: failure } } : e));
+  const result = v27Compaction(events);
+  strictEqual(result?.overflowErrors, 1);
+  strictEqual(result?.failed, 1);
+});
+
+test("the step requested before a compaction counts as the first compacted step", () => {
+  const events = [
+    sessionStart,
+    { type: "model.requested", data: { runId: "r1", owner: { turnId: "t0" } } },
+    compactionStart("c0", 90_000, 1),
+    ...run("sum0", 9, 9, { changeId: "c0" }),
+    compactionSettle("c0", "completed", 2),
+    { type: "model.started", data: { runId: "r1", attempt: 0, modelId: "m" } },
+    usage("r1", 20_000, 0),
+    { type: "model.settled", data: { runId: "r1", outcome: "completed" } },
+    ...run("r2", 21_000, 20_000),
+  ];
+  deepStrictEqual(v27Compaction(events)?.postCompaction, {
+    steps: 2,
+    inputTokens: 41_000,
+    cachedTokens: 20_000,
+  });
+});
+
+test("a retried step counts its last usage once", () => {
+  const events = [
+    sessionStart,
+    compactionStart("c0", 90_000, 1),
+    compactionSettle("c0", "completed", 2),
+    { type: "model.requested", data: { runId: "r1", owner: { turnId: "t0" } } },
+    { type: "model.started", data: { runId: "r1", attempt: 0, modelId: "m" } },
+    usage("r1", 5, 0),
+    { type: "model.started", data: { runId: "r1", attempt: 1, modelId: "m" } },
+    usage("r1", 30, 10),
+    { type: "model.settled", data: { runId: "r1", outcome: "completed" } },
+  ];
+  deepStrictEqual(v27Compaction(events)?.postCompaction, {
+    steps: 1,
+    inputTokens: 30,
+    cachedTokens: 10,
+  });
+});
+
+test("a step retried across a second compaction counts once, in the later window", () => {
+  const events = [
+    sessionStart,
+    { type: "model.requested", data: { runId: "r1", owner: { turnId: "t0" } } },
+    compactionStart("c0", 90_000, 1),
+    compactionSettle("c0", "completed", 2),
+    { type: "model.started", data: { runId: "r1", attempt: 0, modelId: "m" } },
+    usage("r1", 5, 0),
+    compactionStart("c1", 90_000, 3),
+    compactionSettle("c1", "completed", 4),
+    { type: "model.started", data: { runId: "r1", attempt: 1, modelId: "m" } },
+    usage("r1", 30, 10),
+    { type: "model.settled", data: { runId: "r1", outcome: "completed" } },
+  ];
+  deepStrictEqual(v27Compaction(events)?.postCompaction, {
+    steps: 1,
+    inputTokens: 30,
+    cachedTokens: 10,
+  });
 });
 
 test("compaction latency is skipped when a commit time is missing or unparseable", () => {

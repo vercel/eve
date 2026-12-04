@@ -1,5 +1,5 @@
 import { compactCount, median, type ComparisonColumn } from "./dimension-tables.ts";
-import { isEfficiencySample } from "./measurement.ts";
+import { isEfficiencySample, isMeasured } from "./measurement.ts";
 import { escapeReportText, renderReportTable } from "./report.ts";
 import type { TrialResult } from "./result.ts";
 
@@ -27,6 +27,11 @@ export interface CompactionSummary {
 export function summarizeCompaction(trials: readonly TrialResult[]): CompactionSummary {
   const sample = trials.filter(isEfficiencySample);
   const reporting = sample.flatMap((trial) => (trial.compaction ? [trial.compaction] : []));
+  const failures = trials
+    .filter(isMeasured)
+    .flatMap((trial) => (trial.compaction ? [trial.compaction] : []));
+  const failureTotal = (read: (entry: (typeof failures)[number]) => number) =>
+    failures.length ? failures.reduce((total, entry) => total + read(entry), 0) : null;
   if (!reporting.length) {
     return {
       trials: sample.length,
@@ -35,8 +40,8 @@ export function summarizeCompaction(trials: readonly TrialResult[]): CompactionS
       triggerTokensMedian: null,
       latencyMsMedian: null,
       cacheReuse: null,
-      overflowErrors: null,
-      failed: null,
+      overflowErrors: failureTotal((entry) => entry.overflowErrors),
+      failed: failureTotal((entry) => entry.failed),
     };
   }
   const sum = (read: (entry: (typeof reporting)[number]) => number) =>
@@ -52,8 +57,8 @@ export function summarizeCompaction(trials: readonly TrialResult[]): CompactionS
       sum((entry) => entry.postCompaction.steps) > 0 && promptTokens > 0
         ? sum((entry) => entry.postCompaction.cachedTokens) / promptTokens
         : null,
-    overflowErrors: sum((entry) => entry.overflowErrors),
-    failed: sum((entry) => entry.failed),
+    overflowErrors: failureTotal((entry) => entry.overflowErrors),
+    failed: failureTotal((entry) => entry.failed),
   };
 }
 
@@ -70,7 +75,7 @@ const HEADERS = [
 ];
 
 const NOTES = [
-  "Over attempts that completed or timed out and report compaction, from each harness's root session; trigger input and latency are medians over every completed compaction, overflow errors and failed compactions are totals. — when no value was reported.",
+  "Over attempts that completed or timed out and report compaction, from each harness's root session; trigger input and latency are medians over every completed compaction, overflow errors and failed compactions are totals over every measured attempt, crashed ones included. — when no value was reported.",
   "Cache reuse is cache-read tokens over prompt tokens across the 5 model steps after each compaction.",
 ];
 
@@ -84,7 +89,13 @@ export function renderCompactionTable(
   format: "console" | "markdown" = "markdown",
 ): string | undefined {
   const summaries = columns.map((column) => summarizeCompaction(column.result.trials));
-  if (summaries.every((summary) => summary.reported === 0)) return undefined;
+  if (
+    summaries.every(
+      (summary) =>
+        summary.reported === 0 && summary.overflowErrors === null && summary.failed === null,
+    )
+  )
+    return undefined;
   const rows = columns.map((column, index) => {
     const summary = summaries[index]!;
     const perTrial = summary.compactionsPerTrial;

@@ -70,7 +70,7 @@ test("compaction summarizes means, medians over every compaction, and the cache 
       }),
     ),
     trial(3),
-    trial(4, metrics({ count: 9 }), "failed"),
+    trial(4, metrics({ count: 9, failed: 2, overflowErrors: 3 }), "failed"),
   ]);
   assert.deepEqual(summary, {
     trials: 3,
@@ -79,8 +79,8 @@ test("compaction summarizes means, medians over every compaction, and the cache 
     triggerTokensMedian: 120_000,
     latencyMsMedian: 6000,
     cacheReuse: 0.5,
-    overflowErrors: 1,
-    failed: 1,
+    overflowErrors: 4,
+    failed: 3,
   });
 });
 
@@ -123,10 +123,17 @@ test("the compaction table has a row per column with — for harnesses that repo
       "| `eve@4fcc198` | 2 | 110K | 5.3s | 75.0% | 1 | 1 |",
       "| `opencode@cfc05b6` | — | — | — | — | — | — |",
       "",
-      "_Over attempts that completed or timed out and report compaction, from each harness's root session; trigger input and latency are medians over every completed compaction, overflow errors and failed compactions are totals. — when no value was reported._",
+      "_Over attempts that completed or timed out and report compaction, from each harness's root session; trigger input and latency are medians over every completed compaction, overflow errors and failed compactions are totals over every measured attempt, crashed ones included. — when no value was reported._",
       "",
       "_Cache reuse is cache-read tokens over prompt tokens across the 5 model steps after each compaction._",
     ].join("\n"),
   );
   assert.equal(renderCompactionTable([column("pi", [trial(1)])]), undefined);
+});
+
+test("the compaction table still reports failures when every measured attempt failed", () => {
+  const table = renderCompactionTable([
+    column("eve@4fcc198", [trial(1, metrics({ failed: 1, overflowErrors: 2 }), "failed")]),
+  ]);
+  assert.match(String(table), /\| `eve@4fcc198` \| — \| — \| — \| — \| 2 \| 1 \|/u);
 });

@@ -352,6 +352,20 @@ test("runner stops sending follow-ups when a turn does not settle completed", as
   assert.equal(result.failure.type, "session.failed");
 });
 
+test("runner fails the trial when the session never becomes ready for a follow-up", async () => {
+  const lines = [commit({ type: "session.started", data: {} }), ...settledTurn("t0", "First")];
+  const { exitCode, result, posted } = await runRunner(lines, {
+    wireVersion: 27,
+    turns: JSON.stringify(["Never accepted."]),
+    notReadyPosts: 1_000_000,
+    env: { EVE_AGENT_TIMEOUT_MS: "1500" },
+  });
+  assert.notEqual(exitCode, 0);
+  assert.deepEqual(posted, []);
+  assert.ok(result.failure);
+  assert.match(result.failure.message, /follow-up message failed: 409/u);
+});
+
 test("runner fails the trial as benchmark.runner when turns.json is invalid", async () => {
   for (const turns of ['{"not":"an array"}', '["ok", ""]', "[1]", "not json"]) {
     const { exitCode, result, posted } = await runRunner(

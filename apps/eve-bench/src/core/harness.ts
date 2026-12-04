@@ -59,7 +59,13 @@ export const REASONING_LEVELS = ["low", "medium", "high"] as const;
 export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
 /** Conversation compaction strategies an eve agent under test can run, named as eve/experimental/compaction exports them. */
-export const COMPACTION_STRATEGIES = ["default", "text", "text-bottom", "reference"] as const;
+export const COMPACTION_STRATEGIES = [
+  "default",
+  "text",
+  "text-bottom",
+  "reference",
+  "native",
+] as const;
 export type CompactionStrategy = (typeof COMPACTION_STRATEGIES)[number];
 
 /** Compaction override for an eve agent; absent means the agent's authored compaction. */
