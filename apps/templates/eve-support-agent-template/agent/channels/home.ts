@@ -11,6 +11,7 @@ import {
   listTickets,
   setTicketHumanTakeover,
   setTicketResolved,
+  SPECIALIST_CHANNEL,
   type TicketReply,
 } from "../lib/helpdesk.js";
 import { findCustomerById, formatMoney, listAllOrders, normalizeOrderId } from "../lib/orders.js";
@@ -18,6 +19,7 @@ import { canCancelOrder, canReturnOrder } from "../lib/policy.js";
 import {
   extractTextFromParts,
   formatSpecialistRelayPrompt,
+  isOrderUpdateSource,
   parseOrderUpdatePrompt,
   parseSpecialistPrompt,
 } from "../lib/specialist.js";
@@ -56,28 +58,41 @@ async function readTranscriptEvents(
   }>,
 ): Promise<TranscriptEntry[]> {
   const messages: TranscriptEntry[] = [];
+  const sourceChannelByDeliveryId = new Map<string, string | undefined>();
   const specialistTurnIds = new Set<string>();
   const mechanicalOrderTurnText = new Map<string, string>();
 
   for await (const event of stream) {
-    if (event.type === "delivery.consumed") {
-      const data = event.data as { turnId?: string; parts?: unknown };
+    if (event.type === "delivery.admitted") {
+      const data = event.data as { deliveryId?: string; source?: { channel?: string } };
+      if (data.deliveryId) {
+        sourceChannelByDeliveryId.set(data.deliveryId, data.source?.channel);
+      }
+    } else if (event.type === "delivery.consumed") {
+      const data = event.data as { deliveryId?: string; turnId?: string; parts?: unknown };
       const turnId = data.turnId;
+      const sourceChannel = data.deliveryId
+        ? sourceChannelByDeliveryId.get(data.deliveryId)
+        : undefined;
       const text = extractTextFromParts(data.parts);
       if (!text) continue;
 
-      const specialistMessage = parseSpecialistPrompt(text);
-      if (specialistMessage !== null) {
-        if (turnId) specialistTurnIds.add(turnId);
-        messages.push({ role: "specialist", text: specialistMessage, at: event.meta.at });
-        continue;
+      if (sourceChannel === SPECIALIST_CHANNEL) {
+        const specialistMessage = parseSpecialistPrompt(text);
+        if (specialistMessage !== null) {
+          if (turnId) specialistTurnIds.add(turnId);
+          messages.push({ role: "specialist", text: specialistMessage, at: event.meta.at });
+          continue;
+        }
       }
 
-      const orderUpdate = parseOrderUpdatePrompt(text);
-      if (orderUpdate !== null) {
-        if (turnId) mechanicalOrderTurnText.set(turnId, orderUpdate.mechanicalMessage);
-        messages.push({ role: "system", text: orderUpdate.systemLine, at: event.meta.at });
-        continue;
+      if (isOrderUpdateSource(sourceChannel)) {
+        const orderUpdate = parseOrderUpdatePrompt(text);
+        if (orderUpdate !== null) {
+          if (turnId) mechanicalOrderTurnText.set(turnId, orderUpdate.mechanicalMessage);
+          messages.push({ role: "system", text: orderUpdate.systemLine, at: event.meta.at });
+          continue;
+        }
       }
 
       messages.push({ role: "customer", text, at: event.meta.at });

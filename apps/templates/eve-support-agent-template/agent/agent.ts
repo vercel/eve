@@ -1,26 +1,16 @@
 import { defineAgent, defineDynamic } from "eve";
-import { mockModel } from "eve/evals";
 import { deliveries } from "eve/events";
 
 import { isSessionUnderHumanTakeover, SPECIALIST_CHANNEL } from "./lib/helpdesk.js";
 import {
+  createLiteralReplyModel,
   extractTextFromParts,
+  isOrderUpdateSource,
   parseOrderUpdatePrompt,
   parseSpecialistPrompt,
 } from "./lib/specialist.js";
 
 const DEFAULT_MODEL = "anthropic/claude-sonnet-5";
-
-function mechanicalRelayModel(id: string, text: string) {
-  return {
-    model: mockModel({
-      modelId: id,
-      provider: "fieldmade",
-      respond: text,
-    }),
-    modelContextWindowTokens: 1_000_000,
-  };
-}
 
 export default defineAgent({
   defaultTools: false,
@@ -39,18 +29,18 @@ export default defineAgent({
     if (sourceChannel === SPECIALIST_CHANNEL) {
       const verbatim = parseSpecialistPrompt(text);
       if (verbatim !== null) {
-        return mechanicalRelayModel("human-specialist", verbatim);
+        return createLiteralReplyModel("human-specialist", verbatim);
       }
     }
 
-    if (sourceChannel === "channel-subscriptions" || sourceChannel === "channel:orders") {
+    if (isOrderUpdateSource(sourceChannel)) {
       const update = parseOrderUpdatePrompt(text);
       if (update !== null) {
         const takenOver = await ctx.memo(["takeover", turnId], () =>
           isSessionUnderHumanTakeover(ctx.session.id),
         );
         if (takenOver) {
-          return mechanicalRelayModel("order-update", update.mechanicalMessage);
+          return createLiteralReplyModel("order-update", update.mechanicalMessage);
         }
       }
     }

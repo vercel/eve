@@ -1,5 +1,12 @@
+import { isChannel } from "eve/channels";
+
+import ordersChannel from "../channels/orders.js";
+
 export const SPECIALIST_PREFIX = "[Support specialist reply for ticket ";
 export const ORDER_UPDATE_PREFIX = "[Order update ";
+
+// Channel subscription deliveries currently carry an internal channel kind (vercel/eve#7372).
+const SUBSCRIPTION_DELIVERY_CHANNEL = "channel-subscriptions";
 
 const STATUS_DISPLAY: Record<string, string> = {
   processing: "Processing",
@@ -7,6 +14,14 @@ const STATUS_DISPLAY: Record<string, string> = {
   delivered: "Delivered",
   cancelled: "Cancelled",
 };
+
+export function isOrderUpdateSource(sourceChannel: string | undefined): boolean {
+  if (!sourceChannel) return false;
+  return (
+    sourceChannel === SUBSCRIPTION_DELIVERY_CHANNEL ||
+    isChannel({ kind: sourceChannel }, ordersChannel)
+  );
+}
 
 export function formatSpecialistRelayPrompt(
   ticketId: string,
@@ -92,4 +107,50 @@ export function parseSpecialistPrompt(text: string): string | null {
 
 export function isSpecialistRelayMessage(text: string): boolean {
   return text.startsWith(SPECIALIST_PREFIX);
+}
+
+// Deterministic literal-text model adapter used until eve exposes a direct-reply primitive (vercel/eve#7371).
+export function createLiteralReplyModel(modelId: string, text: string) {
+  const usage = {
+    inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 0, text: 0, reasoning: 0 },
+  };
+  const finishReason = { unified: "stop" as const, raw: undefined };
+
+  return {
+    model: {
+      specificationVersion: "v4" as const,
+      provider: "fieldmade",
+      modelId,
+      supportedUrls: {},
+      async doGenerate() {
+        return {
+          content: [{ type: "text" as const, text }],
+          finishReason,
+          usage,
+          warnings: [],
+        };
+      },
+      async doStream() {
+        const chunks = [
+          { type: "stream-start" as const, warnings: [] },
+          { type: "text-start" as const, id: "literal-0" },
+          ...(text.length > 0
+            ? [{ type: "text-delta" as const, id: "literal-0", delta: text }]
+            : []),
+          { type: "text-end" as const, id: "literal-0" },
+          { type: "finish" as const, finishReason, usage },
+        ];
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            },
+          }),
+        };
+      },
+    },
+    modelContextWindowTokens: 1_000_000,
+  };
 }
