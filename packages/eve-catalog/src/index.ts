@@ -690,6 +690,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "fly",
+    name: "Fly.io",
+    kind: "connection",
+    tagline: "Manage Sprites, apps, Machines, and Managed Postgres through Fly.io's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fly.io: manage Sprites, apps, Machines, volumes, app secrets, and Managed Postgres.",
+      mcp: { url: "https://mcp.fly.io" },
+    },
+  },
+  {
     slug: "hugging-face",
     name: "Hugging Face",
     kind: "connection",
