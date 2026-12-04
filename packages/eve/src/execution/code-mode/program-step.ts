@@ -66,8 +66,7 @@ import {
   settle,
   suspendStep,
 } from "#harness/session-machine/transitions.js";
-import type { Step } from "#harness/step/context.js";
-import { park } from "#harness/step/park.js";
+import { park, type Step } from "#harness/step/context.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";

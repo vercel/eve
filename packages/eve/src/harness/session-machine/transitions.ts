@@ -44,6 +44,7 @@ import type {
 } from "#protocol/session-events/families/delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
+import { resolveRelaySubjectCallId } from "#kernel/relay.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Cause, Principal, Usage, UserPart } from "#protocol/session-events/envelope.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -481,19 +482,15 @@ export function relay(
         };
   const events: SessionEvent[] = [];
   const upsert: Record<string, Relay> = {};
-  const served = tables.calls[payload.callId];
-  const running = (taskId: string | undefined) =>
-    taskId !== undefined && tables.tasks[taskId]?.status === "running";
-  const serving =
-    (served !== undefined && (served.status !== "settled" || running(served.taskId))) ||
-    Object.values(tables.tasks).some(
-      (task) => task.status === "running" && task.startedBy.callId === payload.callId,
-    );
+  const subjectCallId = resolveRelaySubjectCallId(tables, {
+    callId: payload.callId,
+    childSessionId: payload.childSessionId,
+  });
   for (const event of payload.events) {
     const interactionId = event.data.interactionId;
     const mirror = tables.interactions[interactionId];
     const answersRoute = input.relays?.get(interactionId) ?? route;
-    if (event.type === "interaction.opened" && !serving) continue;
+    if (event.type === "interaction.opened" && subjectCallId === undefined) continue;
     if (
       event.type !== "interaction.opened" &&
       relayedMirror(tables, payload, interactionId) === undefined
@@ -501,14 +498,14 @@ export function relay(
       continue;
     switch (event.type) {
       case "interaction.opened": {
-        if (mirror !== undefined) break;
+        if (mirror !== undefined || subjectCallId === undefined) break;
         events.push({
           data: waitingSignIn(
             tables,
             {
               ...event.data,
               origin: event.data.origin ?? { interactionId, sessionId: payload.childSessionId },
-              subject: { callId: payload.callId },
+              subject: { callId: subjectCallId },
             },
             input.callsBack,
           ),
@@ -553,11 +550,13 @@ export function relayedMirror(
   interactionId: string,
 ): InteractionRow | undefined {
   const mirror = tables.interactions[interactionId];
-  return mirror?.origin !== undefined &&
-    "callId" in mirror.subject &&
-    mirror.subject.callId === payload.callId
-    ? mirror
-    : undefined;
+  if (mirror?.origin === undefined || !("callId" in mirror.subject)) return undefined;
+  if (mirror.subject.callId === payload.callId) return mirror;
+  const resolved = resolveRelaySubjectCallId(tables, {
+    callId: payload.callId,
+    childSessionId: payload.childSessionId,
+  });
+  return resolved !== undefined && mirror.subject.callId === resolved ? mirror : undefined;
 }
 
 function mirrorSettled(

@@ -9,8 +9,7 @@ import type { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-a
 import { committedMessages, saveTransition } from "#harness/session-machine/commit.js";
 import { fail } from "#harness/session-machine/transitions.js";
 import { readTurnState } from "#harness/session-machine/state.js";
-import type { Step } from "#harness/step/context.js";
-import { park } from "#harness/step/park.js";
+import { park, type Step } from "#harness/step/context.js";
 import type {
   HarnessSessionBase,
   HarnessToolLookup,

@@ -27,13 +27,6 @@ export interface RunKernelResult {
   readonly terminal: TerminalEffect;
 }
 
-export function composeHandlers(
-  base: WorkEffectHandlers,
-  overrides: Partial<WorkEffectHandlers>,
-): WorkEffectHandlers {
-  return { ...base, ...overrides };
-}
-
 export async function runKernel(
   initialState: KernelState,
   handlers: WorkEffectHandlers,

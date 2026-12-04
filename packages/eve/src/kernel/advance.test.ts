@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   advance,
-  composeHandlers,
   EMPTY_SNAPSHOT,
   initialKernelState,
   runKernel,
@@ -302,17 +301,18 @@ describe("kernel state machine (advance)", () => {
     expect(effects.at(-1)).toEqual({ kind: "yield_queued" });
   });
 
-  it("supports swapping compaction, code-mode, or model execution via composeHandlers without touching the kernel", async () => {
+  it("runs the effect loop and reports every transition to the observer", async () => {
     const unexpected = vi.fn(async (): Promise<KernelEvent> => {
       throw new Error("unexpected effect");
     });
-    const base: WorkEffectHandlers = {
+    const compact = vi.fn(async () => ({ type: "history_compacted" as const }));
+    const handlers: WorkEffectHandlers = {
       admit_human_input: unexpected,
       apply_human_decisions: unexpected,
       call_model: unexpected,
       check_hook_failure: unexpected,
       clear_context: unexpected,
-      compact_history: unexpected,
+      compact_history: compact,
       join_deliveries: unexpected,
       open_turn: unexpected,
       prepare_turn_input: unexpected,
@@ -322,20 +322,15 @@ describe("kernel state machine (advance)", () => {
       stop_program: unexpected,
       take_queued_client_context: unexpected,
     };
-    const customCompact = vi.fn(async () => ({ type: "history_compacted" as const }));
     const trace: string[] = [];
 
-    const result = await runKernel(
-      initialKernelState("compact_only"),
-      composeHandlers(base, { compact_history: customCompact }),
-      {
-        onTransition(_prev, event, _next, effect) {
-          trace.push(`${event.type}->${effect.kind}`);
-        },
+    const result = await runKernel(initialKernelState("compact_only"), handlers, {
+      onTransition(_prev, event, _next, effect) {
+        trace.push(`${event.type}->${effect.kind}`);
       },
-    );
+    });
 
-    expect(customCompact).toHaveBeenCalledTimes(1);
+    expect(compact).toHaveBeenCalledTimes(1);
     expect(result.terminal).toEqual({ kind: "done" });
     expect(trace).toEqual(["step_entered->compact_history", "history_compacted->done"]);
   });

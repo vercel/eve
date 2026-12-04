@@ -25,8 +25,13 @@ import {
 import { recordAppliedSession, type StepProjection } from "#harness/session-machine/current.js";
 import { fail, receive } from "#harness/session-machine/transitions.js";
 import { withClientContext, type Prompt } from "#harness/step/prompt.js";
+import { decidePark, resumesOnPerson } from "#kernel/park.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { runnableProgram } from "#harness/session-machine/programs.js";
 import {
   activeTurnId,
+  ownOpenRequestIds,
+  runtimeWait,
   type SessionView,
   turnPosition,
   type TurnPosition,
@@ -63,6 +68,39 @@ export interface Step {
   view(): SessionView;
   position(): TurnPosition;
   apply(change: Transition | Commit, messages?: readonly ModelMessage[]): Promise<void>;
+}
+
+export function hasQueuedTurnInput(view: SessionView): boolean {
+  const queued = view.turn.queued;
+  return (
+    queued !== undefined &&
+    (queued.message !== undefined ||
+      (queued.context?.length ?? 0) > 0 ||
+      queued.outputSchema !== undefined ||
+      (queued.runtimeActionResults?.length ?? 0) > 0)
+  );
+}
+
+export function blocked(view: SessionView, state: Step["session"]["state"]): boolean {
+  return (
+    resumesOnPerson(ownOpenRequestIds(view), view.signIns.length > 0) ||
+    runtimeWait(state) !== undefined
+  );
+}
+
+export function park(step: Step): StepResult {
+  const view = step.view();
+  const outcome = decidePark({
+    hasQueuedTurnInput: hasQueuedTurnInput(view),
+    hasRunnableProgram: runnableProgram(view.turn, activeTurnIdOf(view.projection)) !== undefined,
+    hasSignIns: view.signIns.length > 0,
+    ownOpenRequestIds: ownOpenRequestIds(view),
+    tables: view.projection.view,
+  });
+  if (outcome === "continue") return { next: step.runStep, session: step.session };
+  if (outcome === "hold_request")
+    return { held: { kind: "request" }, next: null, session: step.session };
+  return { next: null, session: step.session };
 }
 
 export function stepReference(step: Pick<Step, "model">): RuntimeModelReference {

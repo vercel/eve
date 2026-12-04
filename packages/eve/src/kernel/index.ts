@@ -1,6 +1,13 @@
 export { advance, EMPTY_SNAPSHOT, initialKernelState, isTerminalEffect } from "#kernel/advance.js";
 export {
-  composeHandlers,
+  decidePark,
+  holdsMessages,
+  resumesOnPerson,
+  type ParkDecisionInput,
+  type ParkOutcome,
+} from "#kernel/park.js";
+export { resolveRelaySubjectCallId, type RelayTarget } from "#kernel/relay.js";
+export {
   runKernel,
   type KernelRunObserver,
   type RunKernelResult,

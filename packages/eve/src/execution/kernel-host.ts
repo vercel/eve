@@ -37,9 +37,16 @@ import {
   turnPosition,
 } from "#harness/session-machine/view.js";
 import { settleTurn } from "#harness/step/after-model.js";
-import { createStep, failTurnForEffect, openTurn, type Step } from "#harness/step/context.js";
+import {
+  blocked,
+  createStep,
+  failTurnForEffect,
+  hasQueuedTurnInput,
+  openTurn,
+  park,
+  type Step,
+} from "#harness/step/context.js";
 import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#harness/step/intake.js";
-import { blocked, hasQueuedTurnInput, park } from "#harness/step/park.js";
 import type {
   HarnessSession,
   HarnessStepInput,
@@ -50,7 +57,6 @@ import type {
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { readClientContext } from "#internal/client-context.js";
 import {
-  composeHandlers,
   initialKernelState,
   runKernel,
   type KernelRunObserver,
@@ -63,12 +69,7 @@ import { withUsageSink } from "#harness/usage-sink.js";
 const environment = process.env.NODE_ENV ?? "unknown";
 const eveVersion = resolveInstalledPackageInfo().version;
 
-export interface ExecutionKernelOptions {
-  readonly handlerOverrides?: Partial<WorkEffectHandlers>;
-  readonly observer?: KernelRunObserver;
-}
-
-export function createKernel(config: KernelConfig, options?: ExecutionKernelOptions): StepFn {
+export function createKernel(config: KernelConfig, observer?: KernelRunObserver): StepFn {
   config.instrumentation?.installAiSdkWarningLogger();
 
   async function runStep(
@@ -130,7 +131,7 @@ export function createKernel(config: KernelConfig, options?: ExecutionKernelOpti
       session: initialSession,
     });
 
-    return await withUsageSink(publish, () => driveKernel(step, input, generation, options));
+    return await withUsageSink(publish, () => driveKernel(step, input, generation, observer));
   }
 
   return runStep;
@@ -140,7 +141,7 @@ async function driveKernel(
   step: Step,
   input: HarnessStepInput | undefined,
   generation: GenerationSteering,
-  options?: ExecutionKernelOptions,
+  observer?: KernelRunObserver,
 ): Promise<StepResult> {
   const mode =
     step.config.clearOnly === true
@@ -331,12 +332,7 @@ async function driveKernel(
     },
   };
 
-  const handlers =
-    options?.handlerOverrides === undefined
-      ? baseHandlers
-      : composeHandlers(baseHandlers, options.handlerOverrides);
-
-  const { terminal } = await runKernel(initialKernelState(mode), handlers, options?.observer);
+  const { terminal } = await runKernel(initialKernelState(mode), baseHandlers, observer);
 
   switch (terminal.kind) {
     case "done":

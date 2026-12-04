@@ -14,7 +14,13 @@ import {
 import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
-import { failTurnForEffect, type Step, stepReference } from "#harness/step/context.js";
+import {
+  failTurnForEffect,
+  hasQueuedTurnInput,
+  park,
+  type Step,
+  stepReference,
+} from "#harness/step/context.js";
 import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
@@ -24,7 +30,6 @@ import {
   isToolResultError,
 } from "#harness/action-result-helpers.js";
 import { askStepApprovals, stopForSignIn } from "#harness/hitl/index.js";
-import { hasQueuedTurnInput, park } from "#harness/step/park.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
