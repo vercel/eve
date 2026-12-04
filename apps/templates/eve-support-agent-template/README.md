@@ -62,7 +62,7 @@ curl -X POST http://localhost:3000/eve/v1/orders/events \
 
 The update lands in your active conversation, the agent notifies you on whichever channel you used, and `request_return` becomes available for `FM-1042` on the next turn.
 
-Set `ORDER_WEBHOOK_SECRET` in production to require an `x-order-webhook-secret` (or `Authorization: Bearer`) header on `POST /eve/v1/orders/events`.
+Set `ORDER_WEBHOOK_SECRET` in production — `POST /eve/v1/orders/events` fails closed when `ORDER_WEBHOOK_SECRET` is unset outside `eve dev`, and requires a matching `x-order-webhook-secret` (or `Authorization: Bearer`) header.
 
 ## Add a channel
 

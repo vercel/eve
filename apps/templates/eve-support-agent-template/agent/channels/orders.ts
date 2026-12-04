@@ -15,16 +15,32 @@ const orderEventPayloadSchema = z.object({
   eventId: z.string().min(1).max(128).optional(),
 });
 
-function hasValidWebhookSecret(request: Request): boolean {
-  const expected = process.env.ORDER_WEBHOOK_SECRET;
-  if (!expected) return true;
+function isLocalDev(): boolean {
+  return process.env.NODE_ENV !== "production" && !process.env.VERCEL;
+}
+
+function checkWebhookAuth(
+  request: Request,
+): { ok: true } | { ok: false; status: number; error: string } {
+  const expected = process.env.ORDER_WEBHOOK_SECRET?.trim();
+  if (!expected) {
+    if (isLocalDev()) return { ok: true };
+    return {
+      ok: false,
+      status: 503,
+      error: "ORDER_WEBHOOK_SECRET must be set to accept order webhooks in production.",
+    };
+  }
   const provided =
     request.headers.get("x-order-webhook-secret") ??
     request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     "";
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+  if (a.length === b.length && timingSafeEqual(a, b)) {
+    return { ok: true };
+  }
+  return { ok: false, status: 401, error: "Unauthorized" };
 }
 
 export default defineChannel({
@@ -61,8 +77,9 @@ export default defineChannel({
   },
   routes: [
     POST("/eve/v1/orders/events", async (request, { experimental }) => {
-      if (!hasValidWebhookSecret(request)) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const auth = checkWebhookAuth(request);
+      if (!auth.ok) {
+        return Response.json({ error: auth.error }, { status: auth.status });
       }
 
       let body: unknown;

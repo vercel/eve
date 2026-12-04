@@ -1,10 +1,13 @@
 import { defineEval } from "eve/evals";
 import { includes } from "eve/evals/expect";
 
+import { resetDemoStore } from "#lib/demo-store.js";
+
 export default defineEval({
   description:
     "Allows cancelling an unshipped processing order and blocks cancellation once an order is already in transit.",
   async test(t) {
+    await resetDemoStore();
     const shippedSession = await t.session();
     const shipped = await shippedSession.send("Please cancel order FM-1042 for maya@example.com.");
     shipped.succeeded();

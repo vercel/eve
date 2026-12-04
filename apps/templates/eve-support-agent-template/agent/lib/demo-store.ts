@@ -25,7 +25,16 @@ export interface DemoStoreSnapshot {
 }
 
 const BLOB_PATHNAME = "fieldmade/support-store.json";
-const LOCAL_STORE_PATH = join(process.cwd(), ".eve", "support-store.json");
+
+function useBlobStorage(): boolean {
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN) && !process.env.SUPPORT_STORE_PATH;
+}
+
+function getLocalStorePath(): string {
+  if (process.env.SUPPORT_STORE_PATH) return process.env.SUPPORT_STORE_PATH;
+  const stateDir = process.env.EVE_DEV_STATE_DIR ?? join(process.cwd(), ".eve");
+  return join(stateDir, "support-store.json");
+}
 
 function emptySnapshot(): DemoStoreSnapshot {
   return {
@@ -54,11 +63,11 @@ function normalizeSnapshot(raw: unknown): DemoStoreSnapshot {
 }
 
 export function getDemoStorageMode(): "vercel-blob" | "local-json" {
-  return process.env.BLOB_READ_WRITE_TOKEN ? "vercel-blob" : "local-json";
+  return useBlobStorage() ? "vercel-blob" : "local-json";
 }
 
 export async function loadDemoStore(): Promise<DemoStoreSnapshot> {
-  if (process.env.BLOB_READ_WRITE_TOKEN) {
+  if (useBlobStorage()) {
     try {
       const result = await getBlob(BLOB_PATHNAME, { access: "private", useCache: false });
       if (result?.statusCode === 200) {
@@ -72,7 +81,7 @@ export async function loadDemoStore(): Promise<DemoStoreSnapshot> {
   }
 
   try {
-    const text = await readFile(LOCAL_STORE_PATH, "utf8");
+    const text = await readFile(getLocalStorePath(), "utf8");
     const parsed = normalizeSnapshot(JSON.parse(text));
     memoryFallback = parsed;
     return parsed;
@@ -83,7 +92,7 @@ export async function loadDemoStore(): Promise<DemoStoreSnapshot> {
 
 export async function saveDemoStore(snapshot: DemoStoreSnapshot): Promise<void> {
   const payload = JSON.stringify(snapshot, null, 2);
-  if (process.env.BLOB_READ_WRITE_TOKEN) {
+  if (useBlobStorage()) {
     await putBlob(BLOB_PATHNAME, payload, {
       access: "private",
       addRandomSuffix: false,
@@ -95,8 +104,9 @@ export async function saveDemoStore(snapshot: DemoStoreSnapshot): Promise<void> 
 
   memoryFallback = structuredClone(snapshot);
   try {
-    await mkdir(dirname(LOCAL_STORE_PATH), { recursive: true });
-    await writeFile(LOCAL_STORE_PATH, payload, "utf8");
+    const storePath = getLocalStorePath();
+    await mkdir(dirname(storePath), { recursive: true });
+    await writeFile(storePath, payload, "utf8");
   } catch {
     // Keep memoryFallback when running on a read-only filesystem without Blob configured.
   }
