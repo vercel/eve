@@ -23,7 +23,6 @@ import type { JsonObject } from "#shared/json.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import { hydrateSandboxAttachments } from "#harness/attachment-staging.js";
 import { type CompactionConfig, type StepResult } from "#harness/types.js";
 import {
   type HarnessModelMessage,
@@ -265,7 +264,7 @@ async function decideHistory(
     let called: Awaited<ReturnType<typeof run>>;
     try {
       called = await run({
-        messages: await hydrateSandboxAttachments(request.messages as HarnessModelMessage[]),
+        messages: await step.attachments.hydrateForModel(request.messages),
         promptCache: request.promptCache,
         providerOptions: request.providerOptions,
         system,

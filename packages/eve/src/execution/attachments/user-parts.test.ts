@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { userPartsOf } from "#harness/user-parts.js";
+import { userPartsOf } from "#execution/attachments/user-parts.js";
 
 describe("the parts a delivery records", () => {
   it("links only http(s) files, and records an inline file's size instead of its bytes", () => {

@@ -6,7 +6,7 @@ import {
   withAttachmentStagingScope,
 } from "#execution/cancelled-model-call-batch.js";
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
-import { hasUserFileParts, stageHistoryAttachments } from "#harness/attachment-staging.js";
+import { hasUserFileParts, stageHistoryAttachments } from "#execution/attachments/staging.js";
 import type { OrphanedLine } from "#execution/publish-session-events.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";

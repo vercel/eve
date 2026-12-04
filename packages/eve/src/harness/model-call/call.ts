@@ -20,10 +20,6 @@ import {
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { visibleSkillNotice } from "#execution/skills/instructions.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
-import {
-  hydrateSandboxAttachments,
-  moveToolResultFilesToUserMessages,
-} from "#harness/attachment-staging.js";
 import { emitStreamContent } from "#harness/emission.js";
 import { historyCallNames, toEntryStep, toEntryStream } from "#harness/execute-call.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -446,10 +442,9 @@ export class ModelCaller {
         (estimateTokens(this.request.history) - estimateTokens(this.prompt.messages)),
     );
     generation.begin();
-    this.modelMessages = await hydrateSandboxAttachments(this.request.nonSystemMessages);
-    if (this.profile.filesOutsideToolResults) {
-      this.modelMessages = moveToolResultFilesToUserMessages(this.modelMessages);
-    }
+    this.modelMessages = await step.attachments.hydrateForModel(this.request.nonSystemMessages, {
+      filesOutsideToolResults: this.profile.filesOutsideToolResults,
+    });
     const { instructions, messages: callMessages } = this.framing(options, this.modelMessages);
     const runtimeContext =
       step.instrumentation?.resolveRuntimeContext({

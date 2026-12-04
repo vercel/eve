@@ -1,6 +1,7 @@
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";
+import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
 import { createKernel } from "#harness/kernel.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn, StepResult } from "#harness/types.js";
@@ -18,7 +19,11 @@ export interface TestKernelConfig extends KernelConfig {
 }
 
 export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn {
-  const step = createKernel(config);
+  const kernelConfig: KernelConfig = {
+    attachments: createExecutionAttachmentPort(),
+    ...config,
+  };
+  const step = createKernel(kernelConfig);
   const run: StepFn = async (session, input) => {
     const ctx = contextStorage.getStore();
     if (ctx !== undefined) {
@@ -32,7 +37,7 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
     own.set(SessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
-      ...config,
+      ...kernelConfig,
       handleEvent: async (publication, messages) => {
         foldPublication(own, publication);
         await config.handleEvent?.(publication, messages);

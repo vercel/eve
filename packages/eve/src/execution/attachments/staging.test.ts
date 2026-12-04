@@ -27,7 +27,7 @@ import {
   moveToolResultFilesToUserMessages,
   stageAttachmentsToSandbox,
   stageToolResultMedia,
-} from "#harness/attachment-staging.js";
+} from "#execution/attachments/staging.js";
 
 const UTF8 = new TextEncoder();
 const ATTACHMENTS_PATH_PATTERN = /^\/workspace\/\.eve\/attachments\/[0-9a-f]{16}\//;

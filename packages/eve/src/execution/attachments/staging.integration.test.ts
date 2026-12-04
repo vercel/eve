@@ -14,7 +14,7 @@ import {
   stageAttachmentsToSandbox,
   stageHistoryAttachments,
   stageToolResultMedia,
-} from "#harness/attachment-staging.js";
+} from "#execution/attachments/staging.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { executeReadFileOnSandbox } from "#execution/sandbox/read-file.js";
-import { stageToolResultMedia } from "#harness/attachment-staging.js";
+import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import { decodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";

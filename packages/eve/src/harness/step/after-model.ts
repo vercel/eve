@@ -1,5 +1,4 @@
 import { changeHistory } from "#harness/session-machine/history.js";
-import { stageToolResultMedia } from "#harness/attachment-staging.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 
 import type { StepResult } from "#harness/types.js";
@@ -93,7 +92,9 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     profile: input.profile,
     providerExecutedOutcomeIds,
   });
-  const responseMessages = await stageToolResultMedia(normalizedProviderHistory.messages);
+  const responseMessages = await step.attachments.stageToolMedia(
+    normalizedProviderHistory.messages,
+  );
 
   step.session = {
     ...step.session,
