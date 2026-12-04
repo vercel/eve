@@ -1,18 +1,21 @@
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import { type ToolSet, tool } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import { resolveWebSearchBackend, resolveWebSearchProviderTool } from "#harness/provider-tools.js";
+import {
+  resolveWebSearchBackend,
+  resolveWebSearchProviderTool,
+} from "#execution/model-port/provider-tools.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
 import { type ApprovalMemory, evaluateApproval } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { toModelSchema } from "#tools/schema.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
+import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import { createLogger } from "#internal/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";

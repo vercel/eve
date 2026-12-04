@@ -522,7 +522,10 @@ test("provider-unavailable messages are eve's own wording", () => {
   const rules = ["gateway.ts", "system.ts"]
     .map((name) =>
       readFileSync(
-        new URL(`../../packages/eve/src/harness/semantic-errors/rules/${name}`, import.meta.url),
+        new URL(
+          `../../packages/eve/src/execution/model-port/semantic-errors/rules/${name}`,
+          import.meta.url,
+        ),
         "utf8",
       ),
     )

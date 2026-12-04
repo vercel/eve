@@ -1,7 +1,7 @@
 import type { ChannelAdapter, ChannelAdapterContext } from "#channel/adapter.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import { ContinuationTokenKey, SessionIdKey, SessionInboxKey } from "#context/keys.js";
-import { relayedInteractionEvents } from "#harness/interaction-relay.js";
+import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { SUBAGENT_ADAPTER_KIND, isSubagentAdapterState } from "#subagents/adapter-state.js";
 import { createErrorId, createLogger } from "#internal/logging.js";

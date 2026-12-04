@@ -17,7 +17,7 @@ import type { Principal } from "#protocol/session-events/envelope.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { SessionInstrumentation } from "#instrumentation/runtime.js";
+import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
@@ -145,6 +145,8 @@ export type HandleEventFn = (
   messages?: readonly import("ai").ModelMessage[],
 ) => Promise<void>;
 
+export type StepInstrumentation = InstrumentationStepScope<HarnessSession>;
+
 export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
@@ -153,6 +155,7 @@ export interface KernelConfig {
   readonly clearOnly?: boolean;
   readonly compactOnly?: boolean;
   readonly controlDelivery?: ControlDelivery;
+  readonly deferCallerSteeredClear?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;

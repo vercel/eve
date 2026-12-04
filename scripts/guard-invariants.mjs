@@ -378,6 +378,8 @@ function isTsLike(relPath) {
  *   rule63: Violation[];
  *   rule64: Violation[];
  *   rule66: Violation[];
+ *   rule70: Violation[];
+ *   rule71: Violation[];
  *   symlinks: string[];
  * }} state
  */
@@ -469,6 +471,8 @@ async function scanRepo(state) {
     checkRule63(posix, lines, state.rule63);
     checkRule64(posix, lines, state.rule64);
     checkRule66(posix, lines, state.rule66);
+    checkRule70(posix, lines, state.rule70);
+    checkRule71(posix, lines, state.rule71);
   }
 }
 
@@ -662,13 +666,13 @@ function checkRule45(posix, lines, state) {
 const TASKS_DIR = "packages/eve/src/execution/tasks/";
 const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = `${TASKS_DIR}render.ts`;
-const RUNNING_WORK_FILE = "packages/eve/src/harness/running-work.ts";
+const RUNNING_WORK_FILE = "packages/eve/src/execution/running-work.ts";
 const CHECKPOINT_MIGRATIONS_FILE = "packages/eve/src/execution/session/checkpoint-migrations.ts";
 const RUNNING_WORK_KEY = '"eve.work"';
 const RUNNING_WORK_ACCESS_RE = /\b(?:readRunningWork|writeRunningWork)\(/;
 const RUNNING_WORK_OWNER_FILES = new Set([
   RUNNING_WORK_FILE,
-  "packages/eve/src/harness/workflow-tool-runs.ts",
+  "packages/eve/src/execution/tools/workflow/runs.ts",
 ]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
@@ -690,7 +694,7 @@ function checkRule46(posix, lines, violations) {
         file: posix,
         line: idx + 1,
         message:
-          "names the session's record of running work outside harness/running-work.ts. Read and write it through its owners' helpers.",
+          "names the session's record of running work outside execution/running-work.ts. Read and write it through its owners' helpers.",
       });
     }
     if (
@@ -703,7 +707,7 @@ function checkRule46(posix, lines, violations) {
         file: posix,
         line: idx + 1,
         message:
-          "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and harness/workflow-tool-runs.ts for the runs a turn waits on.",
+          "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/tools/workflow/runs.ts for the runs a turn waits on.",
       });
     }
     if (posix === TASK_RENDER_FILE || /^\s*(?:\/?\*|\/\/)/.test(line)) return;
@@ -1229,6 +1233,50 @@ function checkRule63(posix, lines, violations) {
       file: posix,
       line: index + 1,
       message: `imports ${specifier}, which the kernel doesn't offer definitions. Use a module rule 63 lists, or add one there deliberately.`,
+    });
+  }
+}
+
+// ---------- Rule 70: packages/eve/src/kernel/ allowlist-only imports ----------
+
+const KERNEL_ALLOWED_PREFIX_RE = /^(?:#kernel\/|#protocol\/|\.\/)/;
+const KERNEL_ALLOWED_SHARED = new Set(["#shared/dev-checks.js", "#shared/json.js"]);
+const KERNEL_IMPORT_STATEMENT_RE =
+  /(?:\b(?:import|export)\b[^"';]*?\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']([^"']+)["']/gs;
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule70(posix, lines, violations) {
+  if (!posix.startsWith("packages/eve/src/kernel/") || posix.endsWith(".test.ts")) return;
+  const source = lines.join("\n");
+  for (const match of source.matchAll(KERNEL_IMPORT_STATEMENT_RE)) {
+    const specifier = match[1];
+    if (!specifier) continue;
+    if (KERNEL_ALLOWED_PREFIX_RE.test(specifier) || KERNEL_ALLOWED_SHARED.has(specifier)) continue;
+    const line = source.slice(0, match.index ?? 0).split("\n").length;
+    violations.push({
+      rule: 70,
+      file: posix,
+      line,
+      message: `imports ${specifier} inside \`packages/eve/src/kernel/\`. The kernel is allowlist-sealed to \`#kernel/*\`, \`#protocol/*\`, pure \`#shared/\` helpers (${[...KERNEL_ALLOWED_SHARED].join(", ")}), and local \`./\` imports; implement I/O and product features as effect handlers in \`execution/\`.`,
+    });
+  }
+}
+
+// ---------- Rule 71: packages/eve/src/kernel/ stays synchronous ----------
+
+const ASYNC_OR_PROMISE_RE = /\b(?:async\s+|Promise\b)/;
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule71(posix, lines, violations) {
+  if (!posix.startsWith("packages/eve/src/kernel/") || posix.endsWith(".test.ts")) return;
+  for (const [index, line] of lines.entries()) {
+    if (!ASYNC_OR_PROMISE_RE.test(line)) continue;
+    violations.push({
+      rule: 71,
+      file: posix,
+      line: index + 1,
+      message:
+        "`packages/eve/src/kernel/` must remain pure and synchronous (no `async` or `Promise`). Return a `KernelEffect` and execute I/O in `execution/kernel-host.ts`.",
     });
   }
 }
@@ -2421,6 +2469,8 @@ async function main() {
     rule63: /** @type {Violation[]} */ ([]),
     rule64: /** @type {Violation[]} */ ([]),
     rule66: /** @type {Violation[]} */ ([]),
+    rule70: /** @type {Violation[]} */ ([]),
+    rule71: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2556,6 +2606,8 @@ async function main() {
   violations.push(...state.rule64);
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
+  violations.push(...state.rule70);
+  violations.push(...state.rule71);
 
   for (const issue of await checkPublicExports()) {
     violations.push({ rule: 55, ...issue });
