@@ -7,7 +7,11 @@ import {
   descendantStreamResponse,
   descendantUnavailableResponse,
 } from "#eve-channel/descendant-stream.js";
-import { canReadSession } from "#execution/session-readers.js";
+import {
+  admitSessionReaders,
+  canReadSession,
+  MAX_JOINED_SESSION_READERS,
+} from "#execution/session-readers.js";
 import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
@@ -143,6 +147,29 @@ async function readableBy(
       { status: 503 },
     );
   }
+}
+
+async function admitSenders(
+  sessionId: string,
+  auths: readonly (SessionAuthContext | null | undefined)[],
+): Promise<Response | undefined> {
+  try {
+    if (await admitSessionReaders(sessionId, auths)) return undefined;
+  } catch (error) {
+    const errorId = logError(log, "session-reader admission failed", error, { sessionId });
+    return Response.json(
+      { error: "Failed to send the session message.", errorId, ok: false },
+      { status: 503 },
+    );
+  }
+  return Response.json(
+    {
+      code: "session_readers_full",
+      error: `This session already has ${MAX_JOINED_SESSION_READERS} principals beyond the ones that created it; only the creators and principals that already sent to it can send more messages.`,
+      ok: false,
+    },
+    { status: 409 },
+  );
 }
 
 function sessionNotFoundResponse(): Response {
@@ -533,6 +560,13 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           hookTurnPolicy = messageResult.turnPolicy;
           dispatchAuth = messageResult.auth;
         }
+
+        const admission = await admitSenders(sessionId, [
+          sessionAuthFromResult(authResult),
+          dispatchAuth,
+          forwarded.accepted ? forwarded.initiatorAuth : undefined,
+        ]);
+        if (admission !== undefined) return admission;
 
         let result: Awaited<ReturnType<Session["send"]>>;
         try {
