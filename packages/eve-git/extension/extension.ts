@@ -1,6 +1,7 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
+import { ISOLATION_USER } from "./lib/github-shell-schema.ts";
 import type {
   GitHubAppAuthorizeRequest,
   GitHubAttribution,
@@ -38,7 +39,7 @@ const githubBase = {
    * Runs brokered commands as this dedicated sandbox user so other sandbox
    * processes cannot read their credential placeholder.
    */
-  isolation: z.object({ user: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/u) }).optional(),
+  isolation: z.object({ user: z.string().regex(ISOLATION_USER) }).optional(),
 };
 
 /**

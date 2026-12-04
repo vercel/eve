@@ -13,7 +13,7 @@ import {
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSandboxLeaseLock } from "./sandbox-lease-lock.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
-import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
+import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET, ISOLATION_USER } from "./github-shell-schema.ts";
 import { shellQuote } from "./shell.ts";
 import { GITHUB_TOOLING_PATHS } from "./tooling.ts";
 
@@ -163,7 +163,6 @@ const HARDENED_GIT_CONFIG: readonly [string, string][] = [
   ["http.proxy", ""],
   ["http.sslVerify", "true"],
 ];
-const ISOLATION_USER = /^[a-z_][a-z0-9_-]{0,31}$/u;
 const leaseQueues = new Map<string, Promise<void>>();
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
