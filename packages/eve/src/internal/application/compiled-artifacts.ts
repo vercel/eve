@@ -93,11 +93,17 @@ export async function writeCompiledArtifactsFiles(input: {
     instrumentation: prepared.instrumentation,
     outDir: input.outDir,
   });
+  let platformModulePath: string | undefined;
+  if (prepared.platformModuleCode !== undefined) {
+    platformModulePath = join(input.outDir, "compiled-artifacts-platform.mjs");
+    await writeFile(platformModulePath, prepared.platformModuleCode);
+  }
   await writeFile(
     instrumentationPluginPath,
     createInstrumentationPluginSource({
       agentName: input.compileResult.manifest.config.name,
       layout: instrumentationLayout,
+      ...(platformModulePath !== undefined && { platformModulePath }),
     }),
   );
   generatedArtifacts.instrumentationPluginPath = instrumentationPluginPath;
@@ -382,8 +388,20 @@ export function createDevelopmentWorkflowWorldPluginSource(input: {
 function createInstrumentationPluginSource(input: {
   agentName: string;
   layout: InstrumentationLayout;
+  platformModulePath?: string;
 }): string {
   const agentName = JSON.stringify(input.agentName);
+  const platformLines =
+    input.platformModulePath === undefined
+      ? []
+      : [
+          `import platformDeclaration from ${stringifyEsmImportSpecifier(input.platformModulePath)};`,
+          `import { processPlatform, selectProcessPlatform } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/platform/process.ts"))};`,
+          "",
+          "selectProcessPlatform(platformDeclaration);",
+          "await processPlatform();",
+          "",
+        ];
 
   const registerProviderPath = resolvePackageSourceFilePath("src/instrumentation/providers.ts");
   const slots = Object.entries(input.layout.modulePathsBySlot);
@@ -395,6 +413,7 @@ function createInstrumentationPluginSource(input: {
         `import * as provider${index} from ${stringifyEsmImportSpecifier(modulePath)}; // ${slot}`,
     ),
     `import { finalizeInstrumentationProviders, registerInstrumentationProvider, seedInstrumentationProviders, shutdownInstrumentationProviders } from ${stringifyEsmImportSpecifier(registerProviderPath)};`,
+    ...platformLines,
     "",
     "seedInstrumentationProviders();",
     "",
