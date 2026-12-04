@@ -1,5 +1,6 @@
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
+import type { ToolContext } from "eve/tools";
 
 /** The observed state of one independent verification check. */
 export type Verdict = "passed" | "failed" | "unavailable" | "pending";
@@ -160,6 +161,8 @@ export interface Experiment {
   createdAt: number;
   updatedAt: number;
   rootSession: string;
+  /** Pseudonym of the person whose request started the current cycle; absent for the app schedule. */
+  requester?: string;
   runId?: string;
   coordinatorSession?: string;
   writerSession?: string;
@@ -221,6 +224,8 @@ export interface Report {
     "id" | "status" | "reason" | "hypothesis" | "candidate" | "release"
   >;
   usage?: { runs: number; pricedRuns: number; reportedCostUsd: number | null };
+  /** The evidence window this report analyzed, when the cycle read new evidence. */
+  window?: Window;
 }
 
 /** An independent analyst or maintainer model and its actual context and reasoning settings. */
@@ -231,14 +236,38 @@ export type RoleModel =
       modelContextWindowTokens?: number;
       reasoning?: AgentReasoningDefinition;
     };
+/** A privileged extension operation a person asks for. */
+export type AccessOperation = "cycle" | "status" | "doctor";
+/** The verified caller and conversation a host `authorize` callback decides on. */
+export interface AccessRequest {
+  operation: AccessOperation;
+  /** Verified session identities: the current caller and, when present, who started the session. */
+  auth: ToolContext["session"]["auth"];
+  /** The conversation the request arrived in, when the channel reports one. */
+  conversation: ToolContext["conversation"] | undefined;
+  /** The schedule that started this session, when one did. */
+  schedule: ToolContext["session"]["schedule"] | null;
+}
 /** Host-owned identities, services, models, policy, proofs, reporting, and trusted release configuration. */
 export interface SelfImprovementOptions {
   instance: string;
   project: { teamId: string; projectId: string; productionUrl: string };
   repository: { owner: string; name: string; branch?: string; directory?: string };
 
-  /** Trusted authenticator identity; never infer ownership from a message. */
-  owner: { authenticator: string; principalId: string };
+  /**
+   * One trusted principal allowed to start cycles and read the ledger in a private direct
+   * conversation or their own schedule. Ignored when `authorize` is set. Never infer ownership
+   * from a message.
+   */
+  owner?: { authenticator: string; principalId: string };
+  /**
+   * Host policy for who may start a cycle (`self-improvement__cycle`), read the ledger
+   * (`status`), or inspect setup (`doctor`), in any conversation the host allows. Replaces the
+   * `owner` check. Decide from the verified `auth`, never from message text. The built-in app
+   * schedule is always allowed, and the work itself always runs with the configured service
+   * credentials, never the caller's.
+   */
+  authorize?: (request: AccessRequest) => boolean | Promise<boolean>;
   models: { analyst: RoleModel; maintainer: RoleModel };
 
   /** Standard five-field cron expression for the built-in schedule; defaults to "0 10 * * *". */

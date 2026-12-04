@@ -12,9 +12,9 @@ export async function authorizedActive(
 ): Promise<Active & { experiment: NonNullable<Active["experiment"]> }> {
   const active = await store(c).active();
   if (
-    !authorizedPrincipal(c, ctx.session.auth.current) ||
     !ctx.session.parent ||
     !active?.experiment ||
+    !authorizedPrincipal(c, ctx.session.auth.current, active.experiment) ||
     active.lease.until <= Date.now() ||
     active.experiment.rootSession !== ctx.session.parent.rootSessionId ||
     active.experiment.coordinatorSession !== ctx.session.parent.sessionId ||

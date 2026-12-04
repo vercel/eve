@@ -53,10 +53,30 @@ The extension reads Agent Runs metadata and stores pseudonymized outcomes;
 it does not fetch conversation transcripts or raw tool arguments. Set `cron`
 to any five-field expression (daily, hourly, etc.) and optional IANA `timezone`
 (defaults to UTC). Pass optional `signals(window)` to merge host findings
-(such as thumbs-down feedback or online eval drops) into ranking. The
-authenticated configured owner can also invoke `self-improvement__cycle`
-ad-hoc in a private direct conversation or from a personal schedule on any
-cadence.
+(such as thumbs-down feedback or online eval drops) into ranking.
+
+## Choose who can run it
+
+The built-in schedule runs as the app. By default, the configured `owner` can
+also invoke `self-improvement__cycle` ad-hoc in a private direct conversation
+or from a personal schedule. To let other people run it, replace `owner` with
+an `authorize` callback. It receives the operation (`cycle`, `status`, or
+`doctor`), the verified session `auth`, the conversation, and the schedule that
+started the session, if any:
+
+```ts title="agent/extensions/self-improvement.ts"
+export default selfImprovement({
+  // ...
+  authorize: ({ auth }) => auth.current?.principalType === "user",
+});
+```
+
+Decide from the verified identity, never from message text. An authorized
+cycle can run in a shared thread and reports back there. The caller picks the
+evidence window with `hours` (default 24, at most 168 hours or the observation
+retention). The work always uses the configured service credentials, not the
+caller's. Delegated sessions continue only for the person who started the
+cycle.
 
 ## Connect services
 
@@ -95,7 +115,7 @@ formatting. Types are available from `@eve/self-improvement/core`.
 
 ## Verify the first occurrence
 
-Deploy with [eve CLI](/docs/guides/deployment/vercel). As the configured owner,
+Deploy with [eve CLI](/docs/guides/deployment/vercel). As an authorized caller,
 ask the agent to call `self-improvement__doctor` with `sandbox: true`. Inspect
 `self-improvement__status` for findings, PRs, exact heads, checks, and next actions.
 

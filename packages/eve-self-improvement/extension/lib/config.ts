@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { SelfImprovementOptions } from "./types.js";
+import type { AccessOperation, AccessRequest, SelfImprovementOptions } from "./types.js";
 import type { AgentStaticModelDefinition } from "eve";
 
 const segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/);
@@ -60,7 +60,10 @@ export const configSchema = z
         .default(".")
         .refine((v) => v === "." || safePath(v), "Expected a relative application directory"),
     }),
-    owner: z.object({ authenticator: z.string().min(1), principalId: z.string().min(1) }),
+    owner: z
+      .object({ authenticator: z.string().min(1), principalId: z.string().min(1) })
+      .optional(),
+    authorize: callback<NonNullable<SelfImprovementOptions["authorize"]>>().optional(),
     models: z.object({ analyst: model, maintainer: model }),
     cron: z
       .string()
@@ -211,28 +214,48 @@ export async function credential(c: Config, kind: "github" | "vercel"): Promise<
 }
 export function owned(
   c: Config,
-  auth: { authenticator?: string; principalId?: string } | null,
+  auth: { authenticator?: string; principalId?: string } | null | undefined,
 ): boolean {
-  return auth?.authenticator === c.owner.authenticator && auth.principalId === c.owner.principalId;
+  return (
+    c.owner !== undefined &&
+    auth?.authenticator === c.owner.authenticator &&
+    auth.principalId === c.owner.principalId
+  );
 }
-export function isOwnerPrivateSession(
+type AccessContext = {
+  session: {
+    auth: AccessRequest["auth"];
+    schedule?: AccessRequest["schedule"];
+  };
+  conversation?: AccessRequest["conversation"];
+};
+/**
+ * Whether a person may start a cycle, read the ledger, or inspect setup. A host `authorize`
+ * callback decides when configured; otherwise only the configured owner may, and only in a
+ * private direct conversation or their own schedule (`doctor` needs just the owner). Without
+ * either, only the built-in app schedule can start a cycle. Message text never authorizes.
+ */
+export async function permitted(
   c: Config,
-  ctx: {
-    session: {
-      auth: {
-        current: { authenticator?: string; principalId?: string } | null;
-        initiator?: { authenticator?: string; principalId?: string } | null;
-      };
-      schedule?: { definition?: string } | null;
+  ctx: AccessContext,
+  operation: AccessOperation,
+): Promise<boolean> {
+  if (!ctx.session.auth.current) return false;
+  if (c.authorize) {
+    const request: AccessRequest = {
+      operation,
+      auth: ctx.session.auth,
+      conversation: ctx.conversation,
+      schedule: ctx.session.schedule ?? null,
     };
-    conversation?: { space?: { type?: string; visibility?: string } };
-  },
-): boolean {
+    return (await c.authorize(request)) === true;
+  }
   if (!owned(c, ctx.session.auth.current)) return false;
+  if (operation === "doctor") return true;
   if (ctx.session.auth.initiator && !owned(c, ctx.session.auth.initiator)) return false;
   const space = ctx.conversation?.space;
   if (space?.type === "direct" && space.visibility === "private") return true;
-  return Boolean(ctx.session.schedule) && space?.type !== "shared";
+  return operation === "cycle" && Boolean(ctx.session.schedule) && space?.type !== "shared";
 }
 export function checkPath(c: Config, path: string): void {
   if (

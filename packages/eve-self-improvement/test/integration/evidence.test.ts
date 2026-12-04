@@ -3,9 +3,15 @@ import assert from "node:assert/strict";
 import { rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
 import { compareMetrics } from "../../extension/lib/gates.js";
 import { readAgentRuns, minimizeRun, sourceCursor } from "../../extension/lib/agent-runs.js";
-import { configSchema, checkPath, namespace, owned } from "../../extension/lib/config.js";
+import {
+  configSchema,
+  checkPath,
+  namespace,
+  owned,
+  permitted,
+} from "../../extension/lib/config.js";
 import { pseudonym, fingerprint } from "../../extension/lib/observe.js";
-import { authorizeCycle } from "../../extension/lib/controller.js";
+import { authorizeCycle, windowSeconds } from "../../extension/lib/controller.js";
 import { config, cohort, observation, evidence, requestFixture } from "./fixtures.js";
 
 test("quality gains can justify higher spend; savings alone cannot qualify", () => {
@@ -227,7 +233,7 @@ test("missing/repeated continuations, fake source confidence and provider errors
   assert.equal(sourceCursor({ otel: 10001, workflow: 0 }), undefined);
   assert.equal(sourceCursor({ otel: 0, workflow: 0, otelCursor: "unbound" }), undefined);
 });
-test("the configured app schedule and authenticated owner private sessions authorize a root cycle", () => {
+test("the configured app schedule and authenticated owner private sessions authorize a root cycle", async () => {
   const ctx: any = {
     toolName: "self-improvement__cycle",
     session: {
@@ -236,8 +242,11 @@ test("the configured app schedule and authenticated owner private sessions autho
       schedule: { definition: "self-improvement__daily" },
     },
   };
-  assert.deepEqual(authorizeCycle(ctx), { prefix: "self-improvement__", trigger: "schedule" });
-  assert.throws(() =>
+  assert.deepEqual(await authorizeCycle(ctx), {
+    prefix: "self-improvement__",
+    trigger: "schedule",
+  });
+  await assert.rejects(
     authorizeCycle({
       ...ctx,
       session: {
@@ -253,15 +262,38 @@ test("the configured app schedule and authenticated owner private sessions autho
       },
     }),
   );
-  assert.throws(() =>
+  await assert.rejects(
     authorizeCycle({
       ...ctx,
       session: { ...ctx.session, schedule: { definition: "personal_task" } },
     }),
   );
-  assert.throws(() =>
+  await assert.rejects(
     authorizeCycle({ ...ctx, session: { ...ctx.session, parent: { rootSessionId: "other" } } }),
   );
+});
+test("without an owner or authorize callback only the app schedule can start a cycle, and windows stay within retention", async () => {
+  const c = config({ owner: undefined });
+  const person = { authenticator: "basic", principalId: "owner", principalType: "user" };
+  assert.equal(owned(c, person), false);
+  assert.equal(
+    await permitted(
+      c,
+      {
+        session: { auth: { current: person, initiator: person } as never },
+        conversation: { space: { type: "direct", visibility: "private" } } as never,
+      },
+      "cycle",
+    ),
+    false,
+  );
+  assert.equal(windowSeconds(config()), 24 * 3600);
+  assert.equal(windowSeconds(config(), 168), 168 * 3600);
+  assert.throws(
+    () => windowSeconds(config({ privacy: { retentionDays: 2 } }), 49),
+    /between 1 and 48 hours/,
+  );
+  assert.throws(() => windowSeconds(config(), 1.5), /whole-hour window/);
 });
 test("owner and instance boundaries are explicit; risky paths and incomplete shipping configuration fail", () => {
   const c = config();

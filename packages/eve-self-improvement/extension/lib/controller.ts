@@ -2,7 +2,8 @@ import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 import extension from "../extension.js";
-import { digest, hmacSecret, isOwnerPrivateSession, namespace, type Config } from "./config.js";
+import { digest, hmacSecret, namespace, permitted, type Config } from "./config.js";
+import { requesterKey } from "./delegation.js";
 import { rankFindings, summarizeUsage } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { allPassed } from "./gates.js";
@@ -59,24 +60,35 @@ export function isSubDailyCron(cron: string): boolean {
   const [minute = "", hour = ""] = cron.trim().split(/\s+/);
   return !/^\d+$/.test(minute) || !/^\d+$/.test(hour);
 }
-export function authorizeCycle(ctx: Pick<ToolContext, "session" | "toolName" | "conversation">): {
+const cycleDenied =
+  "Self-improvement requires its configured app schedule or a caller the host authorizes; message claims do not authorize it";
+/** Default and largest evidence windows a requested cycle may analyze, in hours. */
+export const DEFAULT_WINDOW_HOURS = 24;
+export const MAX_WINDOW_HOURS = 168;
+export async function authorizeCycle(
+  ctx: Pick<ToolContext, "session" | "toolName" | "conversation">,
+): Promise<{
   prefix: string;
-  trigger: "schedule" | "owner";
-} {
+  trigger: "schedule" | "request";
+}> {
   const prefix = ctx.toolName.slice(0, -"cycle".length);
-  if (!ctx.toolName.endsWith("__cycle") || ctx.session.parent)
-    throw new Error(
-      "Self-improvement requires its configured app schedule or an authenticated private session with its configured owner; message claims do not authorize it",
-    );
+  if (!ctx.toolName.endsWith("__cycle") || ctx.session.parent) throw new Error(cycleDenied);
   if (
     isScheduleAuth(ctx.session.auth.current) &&
     ctx.session.schedule?.definition === `${prefix}daily`
   )
     return { prefix, trigger: "schedule" };
-  if (isOwnerPrivateSession(extension.config, ctx)) return { prefix, trigger: "owner" };
-  throw new Error(
-    "Self-improvement requires its configured app schedule or an authenticated private session with its configured owner; message claims do not authorize it",
-  );
+  if (await permitted(extension.config, ctx, "cycle")) return { prefix, trigger: "request" };
+  throw new Error(cycleDenied);
+}
+/** The requested evidence window in hours, bounded by the observation retention. */
+export function windowSeconds(c: Config, hours: number = DEFAULT_WINDOW_HOURS): number {
+  const limit = Math.min(MAX_WINDOW_HOURS, c.privacy.retentionDays * 24);
+  if (!Number.isInteger(hours) || hours < 1 || hours > limit)
+    throw new Error(
+      `Choose a whole-hour window between 1 and ${limit} hours; observations are retained for ${c.privacy.retentionDays} days`,
+    );
+  return hours * 3600;
 }
 export async function bindings(c: Config): Promise<Check> {
   const git = new GitHub(c),
@@ -143,13 +155,24 @@ async function save(c: Config, active: Active): Promise<void> {
 }
 export async function prepare(
   ctx: Pick<ToolContext, "session" | "toolName" | "callId" | "conversation">,
+  options: { hours?: number } = {},
 ): Promise<Action> {
-  const { prefix, trigger } = authorizeCycle(ctx),
+  const { prefix, trigger } = await authorizeCycle(ctx),
     c = extension.config,
     db = store(c),
-    runId = trigger === "owner" || isSubDailyCron(c.cron) ? ctx.session.id : undefined,
+    span = trigger === "request" ? windowSeconds(c, options.hours) : 86400,
+    runId =
+      trigger === "request"
+        ? `${ctx.session.id}-${digest([ctx.callId, span]).slice(0, 12)}`
+        : isSubDailyCron(c.cron)
+          ? ctx.session.id
+          : undefined,
     analysisId = runId ? `analysis:run:${runId}` : `analysis:${date()}`;
   hmacSecret(c);
+  const requester =
+    trigger === "request" && ctx.session.auth.current
+      ? requesterKey(c, ctx.session.auth.current)
+      : undefined;
   const active = await db.acquire(`${ctx.session.id}:${ctx.callId}`);
   if (!active) return { action: "done", report: reportFor(null, "already-running", [], [], runId) };
   let stage = "purge";
@@ -209,6 +232,8 @@ export async function prepare(
     }
     if (active.experiment) {
       active.experiment.rootSession = ctx.session.id;
+      if (requester) active.experiment.requester = requester;
+      else delete active.experiment.requester;
       active.experiment.runId = runId;
       active.experiment.coordinatorSession = undefined;
       active.experiment.writerSession = undefined;
@@ -237,9 +262,9 @@ export async function prepare(
     }
     stage = "agent-runs";
     const end = Math.floor(Date.now() / 1000) - 120;
-    const evidence = await readAgentRuns(c, { from: end - 86400, to: end });
+    const evidence = await readAgentRuns(c, { from: end - span, to: end });
     stage = "observations";
-    const observations = await db.observations((end - 86400) * 1000, end * 1000);
+    const observations = await db.observations((end - span) * 1000, end * 1000);
     evidence.observations = observations.values;
     evidence.observationsComplete = observations.complete && observations.values.length > 0;
     if (!observations.complete) {
@@ -252,10 +277,10 @@ export async function prepare(
     let baseline: Evidence | undefined;
     if (evidence.complete && evidence.observationsComplete) {
       try {
-        const prior = await db.observations((end - 2 * 86400) * 1000, (end - 86400) * 1000);
+        const prior = await db.observations((end - 2 * span) * 1000, (end - span) * 1000);
         if (prior.complete && prior.values.length > 0) {
           baseline = {
-            window: { from: end - 2 * 86400, to: end - 86400 },
+            window: { from: end - 2 * span, to: end - span },
             complete: true,
             reasons: [],
             runs: [],
@@ -325,6 +350,7 @@ export async function prepare(
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
       report.usage = summarizeUsage(evidence);
+      report.window = evidence.window;
       await db.put(analysisId, report);
       await db.release(active.lease);
       return { action: "done", report };
@@ -335,6 +361,7 @@ export async function prepare(
       updatedAt: Date.now(),
       rootSession: ctx.session.id,
       status: "analyzing",
+      ...(requester ? { requester } : {}),
       base,
       finding: selected,
       attempts: 0,
@@ -342,7 +369,9 @@ export async function prepare(
     };
     if (runId) active.experiment.runId = runId;
     await save(c, active);
-    await db.put(analysisId, reportFor(active.experiment, "analyzing", [], undefined, runId));
+    const analyzing = reportFor(active.experiment, "analyzing", [], undefined, runId);
+    analyzing.window = evidence.window;
+    await db.put(analysisId, analyzing);
 
     return {
       action: "analyze",
