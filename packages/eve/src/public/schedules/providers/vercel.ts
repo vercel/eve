@@ -85,7 +85,11 @@ export function vercelScheduleProvider(
       const record = fromVercelSchedule(response);
       if (options.payload !== true) return record;
       const dispatched = response.payload as { readonly payload?: unknown } | undefined;
-      return { ...record, payload: dispatched?.payload };
+      if (dispatched?.payload === undefined)
+        throw new Error(
+          `The Vercel Schedules API returned no payload for schedule "${name}". Reading a payload needs GET /v1/schedules/:name?include=payload.`,
+        );
+      return { ...record, payload: dispatched.payload };
     },
     async update(context, name, patch) {
       const expression = patch.expression;

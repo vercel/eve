@@ -28,7 +28,7 @@ import { byPrincipal } from "#public/schedules/scope.js";
 import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
 import {
   createScheduleCollectionPayload,
-  parseSchedulePayload,
+  readSchedulePayload,
   validateSchedulePayload,
   type ScheduleCollectionPayload,
 } from "#runtime/schedules/payload.js";
@@ -241,23 +241,17 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const { provider } = await resolveNamespace("get", normalized);
     const withPayload = options.payload === true;
     const stored = await definition.provider.get(provider, normalized, { payload: withPayload });
-    if (stored === null || !withPayload) return stored && projectScheduleRecord(stored);
+    if (stored === null) return null;
+    if (!withPayload) return projectScheduleRecord(stored);
     if (stored.payload === undefined)
       throw new Error(
         `Schedule provider "${definition.provider.kind}" returned no payload for schedule "${normalized}".`,
       );
-    const { envelope } = parseSchedulePayload<TPrepared>(stored.payload, {
+    const { envelope, payload } = await readSchedulePayload<TPrepared>(definition, stored.payload, {
       application: callContext.application,
       collection: callContext.collection,
     });
-    return {
-      ...projectScheduleRecord(stored),
-      creator: envelope.principal,
-      payload:
-        definition.preparePayload === undefined
-          ? await validateSchedulePayload<TPrepared>(definition.inputSchema, envelope.payload)
-          : envelope.payload,
-    };
+    return { ...projectScheduleRecord(stored), creator: envelope.principal, payload };
   }
 
   return {

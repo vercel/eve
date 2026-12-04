@@ -212,7 +212,7 @@ describe("vercelScheduleProvider", () => {
 
     await provider.create(context, {
       expression: { type: "single", at: "2026-10-01T12:00:00", timezone: "UTC" },
-      payload: storedPayload,
+      payload: "Review PRs",
       name: "review-prs",
     });
     await expect(
@@ -247,6 +247,18 @@ describe("vercelScheduleProvider", () => {
     expect(stored).toMatchObject({ name: "review-prs-daily" });
     expect(stored).not.toHaveProperty("payload");
     expect(String(fetchImpl.mock.calls[1]![0])).not.toContain("include=");
+  });
+
+  it("says the Schedules API returned no payload when it ignores include=payload", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+    const provider = vercelScheduleProvider({
+      fetch: vi.fn<typeof fetch>(async () => Response.json(schedule())),
+    });
+    await expect(provider.get(context, "review-prs-daily", { payload: true })).rejects.toThrow(
+      'The Vercel Schedules API returned no payload for schedule "review-prs-daily".',
+    );
   });
 
   it("returns null for a schedule the Schedules API doesn't have", async () => {
