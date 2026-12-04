@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -152,6 +152,28 @@ test("refuses workspaces with directories other users can change", { skip }, asy
   assert.equal(result.exitCode, ISOLATION_REFUSED_EXIT_CODE);
   assert.match(result.stderr, /shared can be changed by users other than/u);
   assert.match(result.stderr, /chmod go-w /u);
+});
+
+test("refuses when a directory in the workspace cannot be listed", { skip }, async (t) => {
+  const hidden = join(workspace, "hidden");
+  await mkdir(join(hidden, "inner"), { recursive: true });
+  await git(join(hidden, "inner"), "init", "--quiet");
+  await git(join(hidden, "inner"), "config", "filter.x.smudge", "cat");
+  await chmod(hidden, 0o111);
+  try {
+    try {
+      readdirSync(hidden);
+      t.skip("this process can list execute-only directories");
+      return;
+    } catch {}
+
+    const result = await runIsolated(["git", "status", "--short"], join(hidden, "inner"));
+
+    assert.equal(result.exitCode, ISOLATION_REFUSED_EXIT_CODE);
+    assert.match(result.stderr, /cannot list every directory in/u);
+  } finally {
+    await chmod(hidden, 0o755);
+  }
 });
 
 test("commits in the workspace with the per-invocation home", { skip }, async () => {
