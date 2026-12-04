@@ -1,5 +1,6 @@
 import { createVercelTimeout } from "#execution/sandbox/bindings/vercel-timeout.js";
 import { buildDockerBaseSetupScript } from "#execution/sandbox/bindings/docker-base-setup.js";
+import { isVercelSessionStoppedError } from "#execution/sandbox/bindings/vercel-errors.js";
 import type { VercelSandboxCreateParams } from "#execution/sandbox/bindings/vercel-create-sdk.js";
 import type {
   VercelCreateOptions,
@@ -8,7 +9,13 @@ import type {
 import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 
+const activeBaseRuntimeSetups = new WeakSet<VercelSandbox>();
+
 export async function ensureVercelSandboxBaseRuntime(sandbox: VercelSandbox): Promise<void> {
+  if (activeBaseRuntimeSetups.has(sandbox)) {
+    return;
+  }
+  activeBaseRuntimeSetups.add(sandbox);
   const timeout = createVercelTimeout(sandbox);
   try {
     await timeout.run(() =>
@@ -18,6 +25,7 @@ export async function ensureVercelSandboxBaseRuntime(sandbox: VercelSandbox): Pr
       }),
     );
   } finally {
+    activeBaseRuntimeSetups.delete(sandbox);
     await timeout.close();
   }
 }
@@ -46,7 +54,15 @@ export function createVercelNetworkPolicySetter(
       await sandbox.updateNetworkPolicy(networkPolicy);
       return;
     }
-    await sandbox.update({ networkPolicy });
+    try {
+      await sandbox.update({ networkPolicy });
+    } catch (error) {
+      if (!isVercelSessionStoppedError(error)) {
+        throw error;
+      }
+      await sandbox.updateNetworkPolicy(networkPolicy);
+      await sandbox.update({ networkPolicy });
+    }
   };
 }
 

@@ -1486,7 +1486,7 @@ describe("createVercelSandbox", () => {
       expect(SandboxSessionGoneError.is(error)).toBe(false);
     });
 
-    it("caches running prepared sandboxes in-process across consecutive resumes and evicts on TTL, near-expiry, stop, lifecycle hooks, and errors", async () => {
+    it("caches running prepared sandboxes in-process across consecutive resumes and evicts on TTL, near-expiry, stop, lifecycle hooks, readFile misses/errors, and errors", async () => {
       vi.useFakeTimers();
       try {
         vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
@@ -1501,82 +1501,264 @@ describe("createVercelSandbox", () => {
         );
         const get = vi.fn(async () => currentSandbox);
         const create = vi.fn(async () => currentSandbox);
-        const provider = createVercelImplementation({
-          createSandbox: async ({ createOptions, sandboxModule }) =>
-            await sandboxModule.Sandbox.create(createOptions),
+        const provider = createTestVercelSandbox({
           loadSandboxModule: async () => ({ Sandbox: { create, get } }) as never,
         });
-        const sessionCtx = {
-          kind: "session" as const,
-          resolveProjectPath: (p: string) => p,
-          session: {
-            auth: { current: null, initiator: null },
-            id: "session_warm",
-            turn: { id: "turn_0", sequence: 0 },
-          },
-          storagePath: "/tmp",
-        };
+        const base = { appRoot: "/tmp/test-app-root", prepared, sandboxName: "session_warm" };
 
-        const started = await provider.start(sessionCtx, undefined, prepared);
+        const started = await provider.start(base);
         expect(create).toHaveBeenCalledTimes(1);
         expect(get).toHaveBeenCalledTimes(0);
 
-        const resumed1 = await provider.resume(sessionCtx, prepared, started.state);
-        expect(resumed1.extensions?.name).toBe("session-warm");
+        const resume = () => provider.openSession({ ...base, existing: started.state });
+
+        const resumed1 = await resume();
+        expect(resumed1.sandbox.name).toBe("session-warm");
         expect(get).toHaveBeenCalledTimes(0);
 
         vi.advanceTimersByTime(60_000);
-        await provider.resume(sessionCtx, prepared, started.state);
+        await resume();
         expect(get).toHaveBeenCalledTimes(1);
 
-        await provider.resume(sessionCtx, prepared, started.state);
+        await resume();
         expect(get).toHaveBeenCalledTimes(1);
 
         currentSandbox.expiresAt = new Date(Date.now() + 30_000);
-        await provider.resume(sessionCtx, prepared, started.state);
+        await resume();
         expect(get).toHaveBeenCalledTimes(2);
 
         currentSandbox.expiresAt = new Date(Date.now() + 30 * 60_000);
-        await provider.resume(sessionCtx, prepared, started.state);
+        await resume();
         expect(get).toHaveBeenCalledTimes(2);
 
         const abort = new AbortController();
-        abort.abort(new Error("caller-aborted"));
-        const abortedConn = await provider.resume(sessionCtx, prepared, started.state);
+        currentSandbox.fs.rm.mockImplementationOnce(async () => {
+          abort.abort(new Error("caller-aborted"));
+          throw new Error("aborted in flight");
+        });
+        const aborted = await resume();
         await expect(
-          abortedConn.removePath({ path: "/tmp/x", signal: abort.signal }),
-        ).rejects.toThrow(/caller-aborted/u);
-        await provider.resume(sessionCtx, prepared, started.state);
+          aborted.connection.removePath({ path: "/tmp/x", signal: abort.signal }),
+        ).rejects.toThrow("aborted in flight");
+        expect(currentSandbox.fs.rm).toHaveBeenCalledTimes(1);
+        await resume();
         expect(get).toHaveBeenCalledTimes(2);
 
         currentSandbox.fs.rm.mockRejectedValueOnce(new Error("sandbox gone"));
-        const failingConn = await provider.resume(sessionCtx, prepared, started.state);
-        await expect(failingConn.removePath({ path: "/tmp/x" })).rejects.toThrow("sandbox gone");
-        await provider.resume(sessionCtx, prepared, started.state);
+        const failing = await resume();
+        await expect(failing.connection.removePath({ path: "/tmp/x" })).rejects.toThrow(
+          "sandbox gone",
+        );
+        await resume();
         expect(get).toHaveBeenCalledTimes(3);
 
-        const toStop = await provider.resume(sessionCtx, prepared, started.state);
-        await toStop.stop?.();
-        await provider.resume(sessionCtx, prepared, started.state);
+        const missingRead = await resume();
+        await expect(missingRead.sandbox.readFile({ path: "/tmp/missing" })).resolves.toBeNull();
+        await resume();
         expect(get).toHaveBeenCalledTimes(4);
 
-        await provider.onSessionIdle?.(sessionCtx, started.state, {
-          signal: new AbortController().signal,
-        });
+        currentSandbox.readFile.mockResolvedValueOnce(
+          new ReadableStream({
+            pull() {
+              throw new Error("stream broken");
+            },
+          }),
+        );
+        const brokenRead = await resume();
+        const brokenStream = await brokenRead.sandbox.readFile({ path: "/tmp/broken" });
+        await expect(consumeWebStream(brokenStream!)).rejects.toThrow("stream broken");
+        await resume();
         expect(get).toHaveBeenCalledTimes(5);
-        await provider.resume(sessionCtx, prepared, started.state);
+
+        const toStop = await resume();
+        await toStop.connection.stop?.();
+        await resume();
         expect(get).toHaveBeenCalledTimes(6);
 
-        await provider.onSessionEnd?.(sessionCtx, started.state, {
-          reason: "completed",
-          signal: new AbortController().signal,
+        await provider.idleSession({
+          appRoot: base.appRoot,
+          sandboxName: base.sandboxName,
+          state: started.state,
         });
         expect(get).toHaveBeenCalledTimes(7);
-        await provider.resume(sessionCtx, prepared, started.state);
+        await resume();
         expect(get).toHaveBeenCalledTimes(8);
+
+        await provider.endSession({
+          appRoot: base.appRoot,
+          sandboxName: base.sandboxName,
+          state: started.state,
+        });
+        expect(get).toHaveBeenCalledTimes(9);
+        await resume();
+        expect(get).toHaveBeenCalledTimes(10);
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("repairs base runtime on SDK auto-resume without duplicating setup during cold resume", async () => {
+      const prepared = { snapshotId: "prepared-snapshot" };
+      let createOnResume: ((sandbox: unknown) => Promise<void>) | undefined;
+      let getOnResume: ((sandbox: unknown) => Promise<void>) | undefined;
+      const warmSandbox = createMockSandbox({
+        name: "session-auto-resume",
+        sourceSnapshotId: "prepared-snapshot",
+        status: "running",
+      });
+      const stoppedSandbox = createMockSandbox({
+        name: "session-cold",
+        sourceSnapshotId: "prepared-snapshot",
+        status: "stopped",
+      });
+      stoppedSandbox.runCommand.mockImplementationOnce(async () => {
+        await getOnResume?.(stoppedSandbox);
+        return createMockCommandResult();
+      });
+
+      const create = vi.fn(async (options: { onResume?: (sandbox: unknown) => Promise<void> }) => {
+        createOnResume = options.onResume;
+        return warmSandbox;
+      });
+      const get = vi.fn(async (options: { onResume?: (sandbox: unknown) => Promise<void> }) => {
+        getOnResume = options.onResume;
+        return stoppedSandbox;
+      });
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () => ({ Sandbox: { create, get } }) as never,
+      });
+
+      await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session_auto_resume",
+      });
+      expect(createOnResume).toBeTypeOf("function");
+      expect(warmSandbox.runCommand).not.toHaveBeenCalled();
+
+      await createOnResume?.(warmSandbox);
+      expect(warmSandbox.runCommand).toHaveBeenCalledTimes(1);
+
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: { sandboxName: "session-cold", version: 3 },
+        prepared,
+        sandboxName: "session_cold",
+      });
+      expect(getOnResume).toBeTypeOf("function");
+      expect(stoppedSandbox.runCommand).toHaveBeenCalledTimes(1);
+    });
+
+    it("resumes and retries persistent setNetworkPolicy when a cached sandbox was stopped elsewhere", async () => {
+      const stoppedError = Object.assign(new Error("Sandbox stopped"), {
+        response: { status: 410 },
+      });
+      const sandbox = createMockSandbox({
+        name: "session-net",
+        sourceSnapshotId: "prepared-snapshot",
+        status: "running",
+      });
+      sandbox.update.mockRejectedValueOnce(stoppedError).mockResolvedValueOnce(undefined);
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () =>
+          ({
+            Sandbox: { create: vi.fn(async () => sandbox), get: vi.fn(async () => sandbox) },
+          }) as never,
+      });
+
+      const started = await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: "session_net",
+      });
+      const resumed = await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: started.state,
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: "session_net",
+      });
+
+      await resumed.sandbox.setNetworkPolicy("deny-all");
+      expect(sandbox.updateNetworkPolicy).toHaveBeenCalledExactlyOnceWith("deny-all");
+      expect(sandbox.update).toHaveBeenCalledTimes(2);
+    });
+
+    it("enforces the 64-entry LRU bound and evicts cached entries replaced by non-cacheable sandboxes", async () => {
+      const prepared = { snapshotId: "prepared-snapshot" };
+      const sandboxes = new Map<string, ReturnType<typeof createMockSandbox>>();
+      const get = vi.fn(async (options: { name: string }) => sandboxes.get(options.name) ?? null);
+      const create = vi.fn(async (options: { name: string }) => {
+        const sandbox = createMockSandbox({
+          name: options.name,
+          sourceSnapshotId: "prepared-snapshot",
+          status: "running",
+        });
+        sandboxes.set(options.name, sandbox);
+        return sandbox;
+      });
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () => ({ Sandbox: { create, get } }) as never,
+      });
+
+      const states: Array<{ readonly sandboxName: string; readonly version: 3 }> = [];
+      for (let i = 0; i < 64; i += 1) {
+        const started = await provider.start({
+          appRoot: "/tmp/test-app-root",
+          prepared,
+          sandboxName: `session_lru_${i}`,
+        });
+        states.push(started.state);
+      }
+
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: states[0]!,
+        prepared,
+        sandboxName: "session_lru_0",
+      });
+      expect(get).toHaveBeenCalledTimes(0);
+
+      await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session_lru_64",
+      });
+
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: states[0]!,
+        prepared,
+        sandboxName: "session_lru_0",
+      });
+      expect(get).toHaveBeenCalledTimes(0);
+
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: states[1]!,
+        prepared,
+        sandboxName: "session_lru_1",
+      });
+      expect(get).toHaveBeenCalledTimes(1);
+
+      create.mockResolvedValueOnce(
+        createMockSandbox({
+          name: states[0]!.sandboxName,
+          sourceSnapshotId: "other-snapshot",
+          status: "running",
+        }),
+      );
+      await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session_lru_0",
+      });
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: states[0]!,
+        prepared,
+        sandboxName: "session_lru_0",
+      });
+      expect(get).toHaveBeenCalledTimes(2);
     });
 
     it("does not cache sandboxes that require base-runtime setup on resume", async () => {
