@@ -286,7 +286,7 @@ export function registerDevelopmentCommand(input: {
       throw new InvalidArgumentError("--input requires the interactive UI.");
     }
     const buildProgress =
-      mode === "tui" && options.onboarded !== true
+      mode === "tui" && options.onboarded !== true && runtime.runDevelopmentTui !== undefined
         ? startCliLiveRow(logger, { elapsed: true })
         : undefined;
     const onBootProgress = createDevBootProgressReporter(buildProgress);
