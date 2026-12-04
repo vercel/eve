@@ -41,8 +41,12 @@ import {
 } from "#harness/model-call/model.js";
 import { type CredentialedModel, credentialedModel } from "#harness/model-call/credential.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#harness/compaction/engine.js";
 import { takeBlockingFailure } from "#definitions/kernel.js";
+import type { ModelChoice } from "#definitions/model.js";
+import { chooseCompactionModel, hasDynamicCompactionModel } from "#definitions/step.js";
+import type { ContextContainer } from "#context/container.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
@@ -82,6 +86,7 @@ import { resolveCallProviderOptions } from "#harness/provider-safety.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 
 const log = createLogger("harness.tool-loop");
+const DYNAMIC_COMPACTION_MODEL = "compaction.model";
 export async function compactHistory(step: Step): Promise<StepResult> {
   const { config } = step;
   const delivery = controlDeliveryFor(step.view(), config.controlDelivery);
@@ -247,6 +252,13 @@ async function decideHistory(
   );
   const callFailures: unknown[] = [];
   const settings = agentSettings(step);
+  const dynamicModel = once(() => hasDynamicCompactionModel(step.ctx as ContextContainer));
+  const dynamicChoice = once(() =>
+    chooseCompactionModel(step.ctx as ContextContainer, {
+      abortSignal: step.config.abortSignal,
+      conversation: input.messages,
+    }),
+  );
   const executors = new Map<
     PublicAgentStaticModelDefinition | undefined,
     ReturnType<typeof modelExecutor>
@@ -256,7 +268,12 @@ async function decideHistory(
     await openChange();
     const executor =
       executors.get(request.model) ??
-      modelExecutor(step, { ...input, turnModel }, request.model, settings.compactionModel);
+      modelExecutor(
+        step,
+        { ...input, dynamicChoice, turnModel },
+        request.model,
+        settings.compactionModel,
+      );
     executors.set(request.model, executor);
     const { modelId, run } = await executor;
     await openRun(modelId);
@@ -291,16 +308,28 @@ async function decideHistory(
   };
   const openChange = () => change.open();
   const strategy = settings.compactionStrategy;
-  const builtIn = defaultCompaction({
-    ...(settings.compactionModel !== undefined && { model: settings.compactionModel.id }),
-    threshold: settings.thresholdPercent,
+  const builtInModel = once(async () =>
+    settings.compactionModel !== undefined
+      ? settings.compactionModel.id
+      : (await dynamicModel())
+        ? DYNAMIC_COMPACTION_MODEL
+        : undefined,
+  );
+  const builtIn = once(async () => {
+    const model = await builtInModel();
+    return defaultCompaction({
+      ...(model !== undefined && { model }),
+      threshold: settings.thresholdPercent,
+    });
   });
   const fixedTokens = fixedPartTokens(input);
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
-  const builtInIdentity = async () =>
-    settings.compactionModel === undefined
-      ? turnIdentity()
-      : { modelId: settings.compactionModel.id, provider: "compaction.model" };
+  const builtInIdentity = async () => {
+    const model = await builtInModel();
+    return model === undefined
+      ? await turnIdentity()
+      : { modelId: model, provider: "compaction.model" };
+  };
   const runAt = (run: DecideRun, identity: StrategyRun["identity"]): StrategyRun => ({
     abortSignal: step.config.abortSignal ?? new AbortController().signal,
     call: run.call,
@@ -327,7 +356,7 @@ async function decideHistory(
     tokens: number,
   ): Promise<readonly StoredHistoryMessage[] | undefined> => {
     const below = once(async () =>
-      builtIn(await compactionContext(runAt(run, builtInIdentity), { history, tokens })),
+      (await builtIn())(await compactionContext(runAt(run, builtInIdentity), { history, tokens })),
     );
     return strategy === undefined
       ? await below()
@@ -506,9 +535,9 @@ function fixedPartTokens(input: {
 async function compactionModel(
   step: Step,
   reference: RuntimeModelReference,
+  live: RuntimeModel | undefined,
 ): Promise<CredentialedModel> {
-  const resolved = await step.config.resolveModel(reference);
-  return await credentialedModel(resolved);
+  return await credentialedModel(live ?? (await step.config.resolveModel(reference)));
 }
 
 interface ModelRequest {
@@ -523,6 +552,7 @@ async function modelExecutor(
   step: Step,
   input: {
     readonly change: { readonly runId: string };
+    readonly dynamicChoice: () => Promise<ModelChoice | undefined>;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly telemetryTurnId?: string;
   },
@@ -534,8 +564,11 @@ async function modelExecutor(
 }> {
   const { config, session } = step;
   const turnReference = stepReference(step);
-  const reference: RuntimeModelReference | undefined =
-    typeof which === "string"
+  const dynamic = which === DYNAMIC_COMPACTION_MODEL;
+  const chosen = dynamic ? await input.dynamicChoice() : undefined;
+  const reference: RuntimeModelReference | undefined = dynamic
+    ? (chosen?.reference ?? turnReference)
+    : typeof which === "string"
       ? defaultReference?.id === which
         ? defaultReference
         : { id: which }
@@ -547,7 +580,7 @@ async function modelExecutor(
       ? { model: which as LanguageModel, renew: undefined }
       : reference === turnReference
         ? await input.turnModel()
-        : await compactionModel(step, reference!);
+        : await compactionModel(step, reference!, chosen?.model);
   const profile = resolveModelProfile(model);
   const callFor = (providerOptions: ModelRequest["providerOptions"]) => {
     const attempt = step.instrumentation?.prepareAttempt({

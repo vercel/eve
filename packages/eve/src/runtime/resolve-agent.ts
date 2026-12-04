@@ -22,7 +22,12 @@ import type {
   ResolvedSkillDefinition,
   ResolvedInstructionsDefinition,
 } from "#runtime/types.js";
-import type { AgentToolExposure, SessionUsageLimit } from "#shared/agent-definition.js";
+import type {
+  AgentToolExposure,
+  PublicAgentDynamicCompactionModelDefinition,
+  SessionUsageLimit,
+} from "#shared/agent-definition.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 
 interface ResolveAgentInput {
@@ -113,6 +118,7 @@ export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAg
 interface AgentConfigFunctions {
   readonly approval?: ApprovalPolicy;
   readonly compact?: CompactionStrategy;
+  readonly compactionModel?: PublicAgentDynamicCompactionModelDefinition;
   readonly sessionUsage?: SessionUsageLimit | false;
 }
 
@@ -123,6 +129,7 @@ async function loadAgentConfigFunctions(
 ): Promise<AgentConfigFunctions> {
   const sessionUsage = manifest.config.limits?.sessionUsage;
   const approval = manifest.config.approval === true;
+  const dynamicCompaction = manifest.config.compaction?.dynamicModel === true;
   const source = manifest.config.source;
   if (approval && source === undefined) {
     throw new Error(
@@ -135,7 +142,10 @@ async function loadAgentConfigFunctions(
       'The compiled agent marks an "experimental.compaction" strategy but has no agent config module.',
     );
   }
-  if ((sessionUsage !== true && !approval && !compact) || source === undefined) {
+  if (
+    (sessionUsage !== true && !approval && !compact && !dynamicCompaction) ||
+    source === undefined
+  ) {
     return sessionUsage === false ? { sessionUsage: false } : {};
   }
   const definition = await loadResolvedModuleExport({
@@ -159,10 +169,19 @@ async function loadAgentConfigFunctions(
       `The compiled agent marks an "experimental.compaction" strategy, but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
     );
   }
+  const compactionModel = authored.compaction?.model;
+  if (dynamicCompaction && !isDynamicSentinel(compactionModel)) {
+    throw new Error(
+      `The compiled agent marks a dynamic "compaction.model", but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
+    );
+  }
   return {
     ...(approval && { approval: authored.approval }),
     ...(compaction !== undefined &&
       compact && { compact: compactionStrategy(compaction, "experimental.compaction") }),
+    ...(dynamicCompaction && {
+      compactionModel: compactionModel as PublicAgentDynamicCompactionModelDefinition,
+    }),
     sessionUsage: sessionUsage === false ? false : authored.limits?.sessionUsage,
   };
 }
@@ -207,7 +226,7 @@ function requireCompiledSourceOwner(
 
 function createResolvedAgentConfig(
   manifest: CompiledAgentNodeManifest,
-  { approval, compact, sessionUsage }: AgentConfigFunctions,
+  { approval, compact, compactionModel, sessionUsage }: AgentConfigFunctions,
 ): NonNullable<ResolvedAgent["config"]> {
   const config: {
     approval?: ApprovalPolicy;
@@ -235,10 +254,7 @@ function createResolvedAgentConfig(
   }
 
   if (manifest.config.compaction !== undefined) {
-    const compaction: {
-      model?: NonNullable<NonNullable<ResolvedAgent["config"]>["compaction"]>["model"];
-      thresholdPercent?: number;
-    } = {};
+    const compaction: NonNullable<NonNullable<ResolvedAgent["config"]>["compaction"]> = {};
 
     if (manifest.config.compaction.model !== undefined) {
       compaction.model =
@@ -264,6 +280,10 @@ function createResolvedAgentConfig(
 
     if (manifest.config.compaction.thresholdPercent !== undefined) {
       compaction.thresholdPercent = manifest.config.compaction.thresholdPercent;
+    }
+
+    if (compactionModel !== undefined) {
+      compaction.dynamicModel = compactionModel;
     }
 
     config.compaction = compaction;

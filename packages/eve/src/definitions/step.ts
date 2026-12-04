@@ -8,7 +8,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { sessionDefinitions } from "./agent.js";
-import { draftOf } from "./combine.js";
+import { decideModel, draftOf } from "./combine.js";
 import {
   type CallInput,
   type CallRecord,
@@ -18,7 +18,7 @@ import {
 } from "./definition.js";
 import { contributionsOf } from "./kernel.js";
 import { announce, placeAnchored } from "./messages.js";
-import { chooseModel, type ModelChoice } from "./model.js";
+import { chooseModel, COMPACTION_MODEL_ID, type ModelChoice } from "./model.js";
 
 export interface StepSource {
   readonly config: { readonly abortSignal?: AbortSignal; readonly tools: HarnessToolMap };
@@ -112,6 +112,29 @@ export async function stepModel(step: StepSource): Promise<ModelChoice | undefin
     }),
     container,
   );
+}
+
+async function compactionModelDefinitions(ctx: ContextContainer) {
+  return (await sessionDefinitions(ctx)).filter(({ id }) => id === COMPACTION_MODEL_ID);
+}
+
+export async function hasDynamicCompactionModel(ctx: ContextContainer): Promise<boolean> {
+  return (await compactionModelDefinitions(ctx)).length > 0;
+}
+
+export async function chooseCompactionModel(
+  ctx: ContextContainer,
+  run: ValueRun,
+): Promise<ModelChoice | undefined> {
+  const definitions = await compactionModelDefinitions(ctx);
+  if (definitions.length === 0) return undefined;
+  const contributions = contributionsOf(
+    definitions,
+    ctx,
+    { history: run.conversation, signal: run.abortSignal },
+    "evaluate",
+  );
+  return await decideModel(contributions, "compactionModel");
 }
 
 export async function evaluateValues(ctx: ContextContainer, run: ValueRun): Promise<void> {
