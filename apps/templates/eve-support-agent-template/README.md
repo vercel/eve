@@ -2,7 +2,7 @@
 
 A channel-agnostic customer support agent built with [eve](https://eve.dev). It runs out of the box locally with `eve dev` and plugs into any messaging channel — iMessage/SMS, email, Telegram, or web chat — with a single `eve add channel/<name>` command.
 
-![Three Fieldmade support threads in iMessage: the agent texts a delivery update it subscribed to, cancels and returns orders that qualify under store policy, and hands a damaged-item ticket to a human specialist whose reply goes out verbatim](.github/imessage.png)
+![Fieldmade support threads in iMessage: a proactive delivery update, a policy-gated cancel and return, and a human specialist taking over a damaged-item ticket](.github/imessage.png)
 
 ## What this template demonstrates
 
