@@ -1084,9 +1084,10 @@ export interface SlackChannelConfig {
      * replies post whole and eve logs a warning.
      *
      * The completed reply still runs through `renderers`. Delivering it with
-     * the default renderer or `postCompletedSlackReply` finalizes the streamed
-     * message, and rewrites it with `chat.update` when a renderer changed the
-     * text or added blocks. A renderer that posts with `channel.thread.post`
+     * the default renderer or `postCompletedSlackReply` from that reply's
+     * `content.completed` handler finalizes the streamed message, and
+     * rewrites it with `chat.update` when a renderer changed the text or
+     * added blocks. A renderer that posts with `channel.thread.post`
      * instead leaves its own message, and eve removes the streamed one.
      *
      * Streaming needs a thread (or a code channel) and, outside a DM, the
