@@ -1,5 +1,18 @@
 # @eve/board
 
+## 0.5.0
+
+Released 2026-12-04 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.4.0...%40eve%2Fboard%400.5.0)
+
+### Features
+
+- `@eve/board` now separates task-claim and check-in schedule authorization (`authorizeClaim`) from watch administration (`authorize`), supports updating watches in place via `watch({ id, ... })`, gates board `schedule` under `authorizeClaim` and its default policy, and records `schedule_id` and `self_schedule` attributes on board wake auth.
+  `authorize` no longer runs for `claim_task` at all (`"claim_task"` is removed from `BoardAuthorizeAction` and `taskId` from `BoardAuthorizeRequest`). Any mount relying on `authorize` to restrict `claim_task` must also configure `authorizeClaim`; otherwise `claim_task` (and board `schedule`) fall back to the default policy. ([#7291](https://github.com/vercel/eve/pull/7291))
+
+### Dependencies
+
+- Updated eve to 1.9.0.
+
 ## 0.4.0
 
 Released 2026-12-03 · [Compare with 0.3.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.3.0...%40eve%2Fboard%400.4.0)
