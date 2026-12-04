@@ -2875,6 +2875,44 @@ The allowlist limits the connection to Context7's two read-only documentation to
     keywords: ["mcp", "treasury", "cash", "payments", "accounting", "oauth", "connect"],
     authModes: ["user"],
   },
+  exa: {
+    logo: "exa",
+    docsHref: "https://docs.exa.ai/reference/exa-mcp",
+    keywords: ["mcp", "web search", "search", "web fetch", "crawl", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "exa/exa", service: "exa", name: "exa" } },
+    quickStart: `Create \`agent/connections/exa.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/exa.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+  description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+  auth: connect("exa"),
+
+  // For a single-account Exa API key, replace the auth line above with:
+  // headers: () => ({ "x-api-key": process.env.EXA_API_KEY! }),
+
+  tools: { allow: ["web_search_exa", "web_fetch_exa"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Exa's two read-only search and fetch tools (\`web_search_exa\` and \`web_fetch_exa\`), keeping usage-based tools such as \`agent_run\` out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create exa --name exa --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Exa account. For a single-account setup without Vercel Connect, replace \`auth: connect("exa")\` with \`headers: () => ({ "x-api-key": process.env.EXA_API_KEY! })\` using an API key from the [Exa dashboard](https://dashboard.exa.ai/api-keys).
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have built-in Exa-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents; on a Gateway agent, adding both exposes two search tools. Add \`approval: always()\` if you want user confirmation before billed Exa queries. See the [Exa MCP docs](https://docs.exa.ai/reference/exa-mcp) and [Connections docs](/docs/connections).`,
+  },
   firecrawl: {
     logo: "firecrawl",
     docsHref: "https://docs.firecrawl.dev/mcp-server",

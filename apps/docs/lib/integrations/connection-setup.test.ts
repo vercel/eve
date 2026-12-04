@@ -219,6 +219,22 @@ describe("Upstash connection setup", () => {
   });
 });
 
+describe("Exa connection setup", () => {
+  it("pins the MCP Connect method and limits tools to search and fetch", () => {
+    const integration = getIntegration("exa")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/exa.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/exa");
+    expect(markdown).toContain("vercel connect create exa --name exa --connection-method mcp");
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain('tools: { allow: ["web_search_exa", "web_fetch_exa"] }');
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;

@@ -668,6 +668,17 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "exa",
+    name: "Exa",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Exa's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+      mcp: { url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa" },
+    },
+  },
+  {
     slug: "firecrawl",
     name: "Firecrawl",
     kind: "connection",
