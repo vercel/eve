@@ -56,7 +56,9 @@ export async function importJustBashModule(appRoot: string): Promise<JustBashMod
 
 export async function createBashSandbox(input: {
   readonly experimental?: JustBashSandboxCreateOptions["experimental"];
+  readonly javascript?: boolean;
   readonly justBash: JustBashModule;
+  readonly python?: boolean;
   resolveProjectPath(path: string): string;
   readonly rootPath: string;
   readonly storagePath: string;
@@ -122,9 +124,11 @@ export async function createBashSandbox(input: {
     ],
     env: metadata === null ? undefined : { ...metadata.env },
     fs: filesystem,
+    javascript: input.javascript,
     network: {
       dangerouslyAllowFullInternetAccess: true,
     },
+    python: input.python,
   });
 
   return {
