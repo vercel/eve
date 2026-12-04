@@ -40,7 +40,7 @@ import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { askStepApprovals, humanInputContext, stopForSignIn } from "#harness/hitl/index.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { frameworkToolNames } from "#harness/model-call/tools.js";
+import { frameworkToolNames } from "#harness/step/response.js";
 import {
   collectProgramWorkflowCalls,
   programCallKind,

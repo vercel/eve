@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { compactionContext, type StrategyRun } from "#execution/compaction/strategy.js";
 import { isRecompacting } from "#shared/compaction-strategy.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 

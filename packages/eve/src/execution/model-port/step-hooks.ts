@@ -16,41 +16,22 @@ import { settleRun } from "#harness/session-machine/runs.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { isInvalidToolCall } from "#harness/tool-call-input-errors.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
-import type { ToolSignIn } from "#harness/call-executor.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import { normalizeAssistantStepFinishReason } from "#harness/finish-reason.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   applyConversationCacheControl,
   mergeGatewayAutoCaching,
   omitGatewayAutoCaching,
-} from "#harness/prompt-cache.js";
-import { resolveCallProviderOptions } from "#harness/provider-safety.js";
+} from "#execution/model-port/prompt-cache.js";
+import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { type HarnessEmitFn, type HarnessSession } from "#harness/types.js";
+import type { HarnessStepResult } from "#harness/step/response.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import type { ApprovalAsk } from "#harness/session-machine/view.js";
 
-export type HarnessStepResult = Pick<
-  StepResult<ToolSet>,
-  | "content"
-  | "finishReason"
-  | "providerMetadata"
-  | "response"
-  | "text"
-  | "toolCalls"
-  | "toolResults"
-  | "usage"
-> & {
-  readonly callId?: string;
-  readonly invalidInputToolCallIds?: ReadonlySet<string>;
-  readonly approvalRequests?: readonly ApprovalAsk[];
-  readonly policyApprovals?: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
-  readonly promotedTasks?: readonly PromotedTaskCall[];
-  readonly signIns?: readonly ToolSignIn[];
-};
+export type { HarnessStepResult };
 
 interface StepHooksInput {
   readonly auth?: import("#channel/types.js").SessionAuthContext | null;

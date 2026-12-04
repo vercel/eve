@@ -4,7 +4,7 @@ import {
   describeModelCallError,
   extractModelCallErrorDetails,
   refusesOnlyTheCaller,
-} from "#harness/model-call/errors.js";
+} from "#execution/model-port/call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";

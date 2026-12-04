@@ -9,6 +9,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ExecutionInstrumentation } from "#instrumentation/runtime.js";
 import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
 import { createExecutionCompactionPort } from "#execution/compaction/index.js";
+import { createExecutionModelPort } from "#execution/model-port/index.js";
 import { createKernel } from "#harness/kernel.js";
 import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
@@ -34,7 +35,7 @@ import {
 import {
   resolveWebSearchActivityLabel,
   WEB_SEARCH_TOOL_NAME,
-} from "#harness/provider-tool-schemas.js";
+} from "#execution/model-port/provider-tool-schemas.js";
 import type { KernelConfig } from "#harness/types.js";
 
 const log = createLogger("execution.node-step");
@@ -71,6 +72,7 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
   const step = createKernel({
     attachments: createExecutionAttachmentPort(),
     compaction: createExecutionCompactionPort(),
+    modelPort: createExecutionModelPort(),
     steeringSignal: input.steeringSignal,
     abortSignal: input.abortSignal,
     capabilities: input.capabilities,

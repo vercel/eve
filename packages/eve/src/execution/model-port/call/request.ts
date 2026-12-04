@@ -6,8 +6,8 @@ import {
   createFrameworkUserMessage,
   type HarnessModelMessage,
 } from "#harness/messages.js";
-import type { ModelProfile } from "#harness/model-profile.js";
-import { applySystemCacheBreakpoint } from "#harness/prompt-cache.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import { applySystemCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
 
 export interface RequestMessages {
   readonly history: readonly HarnessModelMessage[];

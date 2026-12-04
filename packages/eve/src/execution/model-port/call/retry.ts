@@ -1,8 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 import { createLogger } from "#internal/logging.js";
-import { classifyModelCallError } from "#harness/model-call/errors.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { classifyModelCallError } from "#execution/model-port/call/errors.js";
+import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";

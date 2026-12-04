@@ -1,6 +1,6 @@
 import { jsonSchema, type JSONSchema7, type ToolSet } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
   WEB_SEARCH_EXA_OUTPUT_SCHEMA,
@@ -8,7 +8,7 @@ import {
   WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,
   WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,
   WEB_SEARCH_TOOL_NAME,
-} from "#harness/provider-tool-schemas.js";
+} from "#execution/model-port/provider-tool-schemas.js";
 import type { JsonObject } from "#shared/json.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
 

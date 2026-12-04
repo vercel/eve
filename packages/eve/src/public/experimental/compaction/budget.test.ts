@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionContext } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";

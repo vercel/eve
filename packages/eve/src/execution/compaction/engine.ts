@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import { withoutPromptMeasurement } from "#harness/session-machine/history.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { CompactionState, PromptMeasurement } from "#harness/types.js";
 
 export { withoutPromptMeasurement };

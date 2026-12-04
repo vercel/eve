@@ -1,7 +1,7 @@
 import type { ModelMessage, ToolSet } from "ai";
 
 import { serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 
 export async function estimateRequestEnvelope(input: {
   readonly history: readonly ModelMessage[];

@@ -11,9 +11,8 @@ import {
   turnAnchorOf,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { hasUnansweredToolCall } from "#harness/model-call/response.js";
+import { hasUnansweredToolCall } from "#harness/step/response.js";
 import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
-import { repairToolHistory } from "#harness/tool-history-repair.js";
 import {
   getTurnClientContextState,
   setTurnClientContextState,
@@ -45,7 +44,7 @@ async function settleHistory(
   readonly session: Step["session"];
   readonly turn: TurnInput;
 }> {
-  const repaired = repairToolHistory({
+  const repaired = step.modelPort.repairToolHistory({
     endsRequest: turn.messages.length === 0,
     messages: step.session.history,
     insertionIndex: turn.storedClientContext?.insertionIndex,

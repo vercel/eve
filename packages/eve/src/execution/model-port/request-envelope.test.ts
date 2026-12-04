@@ -2,7 +2,7 @@ import { jsonSchema, type ModelMessage, type ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 
 import { z } from "#compiled/zod/index.js";
-import { estimateRequestEnvelope } from "#harness/request-envelope.js";
+import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 
 const history: ModelMessage[] = [{ role: "user", content: "Continue." }];
 const estimate = (tools: ToolSet, instructions = "System policy.") =>

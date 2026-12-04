@@ -1,6 +1,6 @@
 import type { LanguageModel, ProviderMetadata } from "ai";
 
-import type { HarnessStepResult } from "#harness/step-hooks.js";
+import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import { turnUsage } from "#harness/session-usage.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";

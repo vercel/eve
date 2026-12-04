@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   mergeProviderSafetyIdentifier,
   resolveCallProviderOptions,
-} from "#harness/provider-safety.js";
+} from "#execution/model-port/provider-safety.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 
 const auth: SessionAuthContext = {

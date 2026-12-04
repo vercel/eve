@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolCallPart } from "ai";
 
-import { extractToolResultCallIds } from "#harness/model-call/response.js";
+import { extractToolResultCallIds } from "#harness/step/response.js";
 import { awaitedProviderToolCallIds } from "#shared/provider-tool-history.js";
 import { withResult } from "#harness/session-machine/suspended-steps.js";
 

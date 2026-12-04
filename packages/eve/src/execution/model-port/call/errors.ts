@@ -2,7 +2,10 @@ import { isObject } from "#shared/guards.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { toError, toErrorMessage, walkCauseChain } from "#shared/errors.js";
-import { summarizeKnownError, type SemanticErrorSummary } from "#harness/semantic-errors/index.js";
+import {
+  summarizeKnownError,
+  type SemanticErrorSummary,
+} from "#execution/model-port/semantic-errors/index.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import {
   isScopedAuthorizationRequiredError,

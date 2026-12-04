@@ -1,11 +1,9 @@
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import { type ToolSet, tool } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import { resolveWebSearchBackend, resolveWebSearchProviderTool } from "#harness/provider-tools.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
@@ -13,15 +11,12 @@ import { type ApprovalMemory, evaluateApproval } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { toModelSchema } from "#tools/schema.js";
 import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
-import { createLogger } from "#internal/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { JsonObject } from "#shared/json.js";
 import { executeWithToolStub } from "#tool-stubs/execute.js";
 import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { snapshotValue } from "#shared/value-delta.js";
-
-const log = createLogger("harness.tools");
 
 export function buildToolSet(input: {
   readonly describe: (definition: HarnessToolDefinition) => string;
@@ -116,40 +111,6 @@ async function normalizeToolExecuteOutput(
     toolCallId: options.toolCallId,
     toolName,
   });
-}
-
-export async function buildToolSetWithProviderTools(input: {
-  readonly describe: (definition: HarnessToolDefinition) => string;
-  readonly disabledProviderTools?: ReadonlySet<string>;
-  readonly profile: ModelProfile;
-  readonly tools: HarnessToolMap;
-}): Promise<ToolSet> {
-  const disabled = input.disabledProviderTools;
-  const tools: ToolSet = { ...buildToolSet(input) };
-
-  for (const definition of input.tools.values()) {
-    const handling = definition.behavior?.handling;
-    if (
-      handling?.kind === "provider-tool" &&
-      definition.execute === undefined &&
-      !disabled?.has(definition.name)
-    ) {
-      const backend = resolveWebSearchBackend(input.profile, handling);
-      if (backend === null) {
-        log.debug("model has no web search backend; leaving the tool out", {
-          gateway: input.profile.gateway,
-          modelProvider: input.profile.provider,
-          searchProvider: handling.provider,
-          tool: definition.name,
-        });
-        delete tools[definition.name];
-      } else {
-        tools[definition.name] = await resolveWebSearchProviderTool(backend);
-      }
-    }
-  }
-
-  return tools;
 }
 
 interface ApprovalCall {

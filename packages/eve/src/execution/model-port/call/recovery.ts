@@ -4,10 +4,10 @@ import {
   extractMaxOutputTokensRejection,
   extractUnsupportedProviderToolTypes,
   isNoOutputGeneratedError,
-} from "#harness/model-call/errors.js";
-import type { HarnessStepResult } from "#harness/step-hooks.js";
+} from "#execution/model-port/call/errors.js";
+import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { resolveAssistantStepText } from "#harness/messages.js";
-import { resolveFrameworkToolFromUpstreamType } from "#harness/provider-tools.js";
+import { resolveFrameworkToolFromUpstreamType } from "#execution/model-port/provider-tools.js";
 
 import type { ModelCallOptions } from "./call.js";
 

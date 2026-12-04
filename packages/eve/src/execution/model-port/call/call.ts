@@ -31,19 +31,20 @@ import {
   ContentFilteredModelResponseError,
   EmptyModelResponseError,
   ModelStreamStalledError,
+  normalizeModelStreamError,
   rejectsCredential,
   isContextOverflowError,
-} from "#harness/model-call/errors.js";
+} from "#execution/model-port/call/errors.js";
 import {
   modelIdentity,
   type ModelProfile,
   prepareNativeCompactionRequest,
   resolveModelProfile,
   unreadableCompactionWarning,
-} from "#harness/model-profile.js";
+} from "#execution/model-port/model-profile.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
-import { estimateRequestEnvelope } from "#harness/request-envelope.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
+import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { retryRun } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
@@ -60,8 +61,8 @@ import {
   type HarnessStepResult,
   readGatewayGenerationId,
   runUsageOf,
-} from "#harness/step-hooks.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+} from "#execution/model-port/step-hooks.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
@@ -88,7 +89,11 @@ import {
   stepSystem,
 } from "#definitions/step.js";
 import { modelInstructions, type RequestMessages, withTrailingUserNote } from "./request.js";
-import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
+import {
+  answerSkippedToolCalls,
+  extractToolResultCallIds,
+  withCallResults,
+} from "#harness/step/response.js";
 import { ALLOW_RETRY, runModelCallWithRetries, STOP_RETRY } from "./retry.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
 import { modelCallErrorInfo } from "./failure.js";
@@ -566,6 +571,7 @@ export class ModelCaller {
         sessionCall: (callId) => step.view().projection.view.calls[callId],
         tools: catalog,
         interruptSignal: generation.signal,
+        normalizeStreamError: normalizeModelStreamError,
       },
     );
     throwIfTurnAborted(step.config.abortSignal);

@@ -8,7 +8,7 @@ import {
   validateHarnessModelMessages,
 } from "#harness/messages.js";
 import { answersFollowCalls } from "#harness/session-machine/history.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 
 export function checkHistory(
   before: readonly HarnessModelMessage[],

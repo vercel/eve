@@ -7,7 +7,7 @@ import {
   withoutPromptMeasurement,
   withPromptMeasurement,
 } from "#execution/compaction/engine.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { CompactionConfig } from "#harness/types.js";
 import { encodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";

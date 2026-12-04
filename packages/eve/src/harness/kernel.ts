@@ -2,7 +2,6 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
-import { runModelStep } from "#harness/model-call/run.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import {
@@ -164,7 +163,7 @@ export function createKernel(config: KernelConfig): StepFn {
       }
       return settleTurn(step, { stepOutput: null });
     }
-    return runModelStep(step, {
+    return step.modelPort.runModelStep(step, {
       generation,
       turn: await takeQueuedClientContext(step, turn),
     });

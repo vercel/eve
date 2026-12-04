@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import type { ModelProfile } from "#harness/model-profile.js";
-import { omitPromptCaching } from "#harness/prompt-cache.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import { omitPromptCaching } from "#execution/model-port/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";

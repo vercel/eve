@@ -1,6 +1,6 @@
 import { stepCatalog } from "#definitions/step.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#harness/coordination.js";
-import { endsTurnTools } from "#harness/model-call/tools.js";
+import { endsTurnTools } from "#harness/step/response.js";
 import { callsEndTurn } from "#harness/step/after-model.js";
 import {
   anchorToTurn,

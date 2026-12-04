@@ -19,7 +19,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { AttachmentPort, CompactionPort } from "#harness/ports.js";
+import type { AttachmentPort, CompactionPort, ModelPort } from "#harness/ports.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
@@ -149,6 +149,7 @@ export type HandleEventFn = (
 export interface KernelConfig {
   readonly attachments?: AttachmentPort;
   readonly compaction?: CompactionPort;
+  readonly modelPort?: ModelPort;
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
   readonly capabilities?: SessionCapabilities;

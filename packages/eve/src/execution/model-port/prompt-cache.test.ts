@@ -1,4 +1,4 @@
-import type { ModelMessage, ToolSet } from "ai";
+import { jsonSchema, type ModelMessage, type ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,9 +8,10 @@ import {
   mergeGatewayAutoCaching,
   omitGatewayAutoCaching,
   omitPromptCaching,
-} from "#harness/prompt-cache.js";
+} from "#execution/model-port/prompt-cache.js";
 
 const fiveMinutes = { ttl: "5m" } as const;
+const emptySchema = jsonSchema({ type: "object" });
 const marker = {
   anthropic: { cacheControl: { type: "ephemeral" } },
   bedrock: { cachePoint: { type: "default" } },
@@ -24,7 +25,7 @@ describe("Anthropic cache breakpoints with a 1-hour TTL", () => {
       bedrock: { cachePoint: { type: "default", ttl: "1h" } },
     };
     const tools = applyLastToolCacheBreakpoint(
-      { only: { description: "one" } } as unknown as ToolSet,
+      { only: { description: "one", inputSchema: emptySchema } },
       oneHour,
     ) as Record<string, { providerOptions?: unknown }>;
     const system = applySystemCacheBreakpoint([{ role: "system", content: "rules" }], oneHour);
@@ -211,32 +212,34 @@ describe("applyLastToolCacheBreakpoint", () => {
   });
 
   it("attaches the marker only to the last tool", () => {
-    const tools = {
-      alpha: { description: "first" },
-      beta: { description: "second" },
-      gamma: { description: "third" },
-    } as unknown as ToolSet;
+    const tools: ToolSet = {
+      alpha: { description: "first", inputSchema: emptySchema },
+      beta: { description: "second", inputSchema: emptySchema },
+      gamma: { description: "third", inputSchema: emptySchema },
+    };
 
     const result = applyLastToolCacheBreakpoint(tools, fiveMinutes) as Record<
       string,
       { description: string; providerOptions?: unknown }
     >;
 
-    expect(result.alpha).toEqual({ description: "first" });
-    expect(result.beta).toEqual({ description: "second" });
+    expect(result.alpha).toEqual({ description: "first", inputSchema: emptySchema });
+    expect(result.beta).toEqual({ description: "second", inputSchema: emptySchema });
     expect(result.gamma).toEqual({
       description: "third",
+      inputSchema: emptySchema,
       providerOptions: { ...marker },
     });
   });
 
   it("merges existing providerOptions on the last tool", () => {
-    const tools = {
+    const tools: ToolSet = {
       only: {
         description: "one",
+        inputSchema: emptySchema,
         providerOptions: { anthropic: { other: 1 }, openai: { something: 2 } },
       },
-    } as unknown as ToolSet;
+    };
 
     const result = applyLastToolCacheBreakpoint(tools, fiveMinutes) as Record<
       string,
@@ -250,11 +253,11 @@ describe("applyLastToolCacheBreakpoint", () => {
   });
 
   it("does not mutate the input tool set or its tools", () => {
-    const tools = {
-      one: { description: "first" },
-      two: { description: "second" },
-    } as unknown as ToolSet;
-    const snapshot = JSON.parse(JSON.stringify(tools));
+    const tools: ToolSet = {
+      one: { description: "first", inputSchema: emptySchema },
+      two: { description: "second", inputSchema: emptySchema },
+    };
+    const snapshot = { one: { ...tools.one }, two: { ...tools.two } };
     applyLastToolCacheBreakpoint(tools, fiveMinutes);
     expect(tools).toEqual(snapshot);
   });
@@ -402,9 +405,15 @@ describe("applyLastToolCacheBreakpoint", () => {
   it("skips trailing provider tools when placing the last-tool cache breakpoint", () => {
     const tools = applyLastToolCacheBreakpoint(
       {
-        read_file: { description: "read" },
-        web_search: { type: "provider", id: "anthropic.web_search" },
-      } as unknown as ToolSet,
+        read_file: { description: "read", inputSchema: emptySchema },
+        web_search: {
+          type: "provider",
+          id: "anthropic.web_search",
+          args: {},
+          inputSchema: jsonSchema<never>({ type: "object" }),
+          isProviderExecuted: true,
+        },
+      } satisfies ToolSet,
       fiveMinutes,
     ) as Record<string, { providerOptions?: unknown }>;
 

@@ -39,7 +39,6 @@ import {
 } from "#harness/action-presentation.js";
 import { projectToolLabel } from "#harness/action-presentation.js";
 import { createProviderStreamActionBatch } from "#harness/stream-actions.js";
-import { normalizeModelStreamError } from "#harness/model-call/errors.js";
 import { createOrderedStreamEmitter } from "#harness/ordered-stream-emitter.js";
 import { interruptStreamOnFailure } from "#harness/interruptible-stream.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
@@ -58,6 +57,7 @@ interface StreamActionEmissionOptions {
   readonly sessionCall: (callId: string) => CallRow | undefined;
   readonly tools: HarnessToolLookup;
   readonly interruptSignal?: AbortSignal;
+  readonly normalizeStreamError?: (error: unknown) => Error;
 }
 
 export async function emitStreamContent(
@@ -421,7 +421,9 @@ async function consumeStreamContent(
           await providerActionBatch.flush();
           break;
         case "error":
-          streamError = normalizeModelStreamError(part.error);
+          streamError =
+            options?.normalizeStreamError?.(part.error) ??
+            (part.error instanceof Error ? part.error : new Error(String(part.error)));
           break;
         case "abort":
           throw new DOMException(part.reason ?? "The model stream was aborted.", "AbortError");

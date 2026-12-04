@@ -1,8 +1,8 @@
 import type { SystemModelMessage, ToolSet } from "ai";
 
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { nativeCompactionFor } from "#harness/model-profile.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { nativeCompactionFor } from "#execution/model-port/model-profile.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type {
   CompactionCallRequest,
   CompactionCallResult,

@@ -5,7 +5,7 @@ import type { ModelChoice } from "#definitions/model.js";
 import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
 import { evaluateStepModel, stepModel, type ValueRun } from "#definitions/step.js";
 import type { Step } from "#harness/step/context.js";
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
 export function buildGatewayAttributionHeaders(

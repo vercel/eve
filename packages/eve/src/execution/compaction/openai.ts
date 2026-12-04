@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 
-import type { NativeCompactionProfile } from "#harness/model-profile.js";
+import type { NativeCompactionProfile } from "#execution/model-port/model-profile.js";
 import { belowThreshold, thresholdTokens } from "#public/experimental/compaction/budget.js";
 import {
   type CompactionContext,

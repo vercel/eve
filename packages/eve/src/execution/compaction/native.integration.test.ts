@@ -4,7 +4,7 @@ import { createGateway } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { estimateRequestEnvelope } from "#harness/request-envelope.js";
+import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 import type { HarnessSession } from "#harness/types.js";
 import { defaultCompaction } from "#public/experimental/compaction/default.js";
 import { textCompaction } from "#public/experimental/compaction/text.js";
@@ -22,8 +22,9 @@ import {
   turn,
 } from "#internal/testing/openai-responses.js";
 
-vi.mock("#harness/request-envelope.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("#harness/request-envelope.js")>();
+vi.mock("#execution/model-port/request-envelope.js", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("#execution/model-port/request-envelope.js")>();
   return { ...original, estimateRequestEnvelope: vi.fn(original.estimateRequestEnvelope) };
 });
 

@@ -12,9 +12,9 @@ import {
   ModelStreamStalledError,
   normalizeModelStreamError,
   extractUpstreamRejectionMessage,
-} from "#harness/model-call/errors.js";
-import { modelCallErrorInfo } from "#harness/model-call/failure.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+} from "#execution/model-port/call/errors.js";
+import { modelCallErrorInfo } from "#execution/model-port/call/failure.js";
+import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 
 const cyberPolicyBody = {

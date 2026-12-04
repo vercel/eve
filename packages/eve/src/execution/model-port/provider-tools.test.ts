@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MockLanguageModelV3 } from "ai/test";
 
-import { resolveModelProfile } from "#harness/model-profile.js";
+import { resolveModelProfile } from "#execution/model-port/model-profile.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
 import {
   WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
@@ -10,13 +10,13 @@ import {
   WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,
   WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,
   WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,
-} from "#harness/provider-tool-schemas.js";
+} from "#execution/model-port/provider-tool-schemas.js";
 import {
   resolveFrameworkToolFromUpstreamType,
   resolveWebSearchBackend,
   resolveWebSearchOutputSchema,
   resolveWebSearchProviderTool,
-} from "#harness/provider-tools.js";
+} from "#execution/model-port/provider-tools.js";
 
 const {
   anthropicWebSearch_20250305,

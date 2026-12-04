@@ -1,7 +1,7 @@
 import { APICallError } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { isContextOverflowError } from "#harness/model-call/errors.js";
+import { isContextOverflowError } from "#execution/model-port/call/errors.js";
 
 function apiCallError(statusCode: number, body: object): APICallError {
   const responseBody = JSON.stringify(body);

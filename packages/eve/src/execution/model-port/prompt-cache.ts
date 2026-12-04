@@ -1,6 +1,6 @@
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
 
 const ANTHROPIC_CACHE_MARKERS = Object.freeze({

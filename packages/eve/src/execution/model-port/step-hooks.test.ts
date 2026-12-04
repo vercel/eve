@@ -3,8 +3,8 @@ import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
-import { resolveModelProfile } from "#harness/model-profile.js";
-import { buildStepHooks } from "#harness/step-hooks.js";
+import { resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { buildStepHooks } from "#execution/model-port/step-hooks.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function createSession(): HarnessSession {

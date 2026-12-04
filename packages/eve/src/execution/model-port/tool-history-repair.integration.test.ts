@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { createUserMessage } from "#harness/messages.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { repairToolHistory } from "#harness/tool-history-repair.js";
+import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
 import { setTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessSession } from "#harness/types.js";

@@ -2,16 +2,80 @@ import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#harness/tool-call-input-errors.js";
-import type { ModelMessage, ToolSet, TypedToolCall, TypedToolResult } from "ai";
+import type {
+  ModelMessage,
+  StepResult as AiStepResult,
+  ToolSet,
+  TypedToolCall,
+  TypedToolResult,
+} from "ai";
 
+import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { isWorkflowTool } from "#execution/tasks/model-step.js";
 import { historyCallNames } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { isProgramTool } from "#harness/program-calls.js";
-import type { InlineCallResults } from "#harness/call-executor.js";
-import type { HarnessStepResult } from "#harness/step-hooks.js";
+import type { InlineCallResults, ToolSignIn } from "#harness/call-executor.js";
+import type { Clearance } from "#harness/clearance.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
+import type { ApprovalAsk } from "#harness/session-machine/view.js";
 import { isRunnableTool } from "#harness/tools.js";
 import type { HarnessToolLookup } from "#harness/types.js";
+import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import type { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
+import type { PromotedTaskCall } from "#tools/task-handoff.js";
+
+export type HarnessStepResult = Pick<
+  AiStepResult<ToolSet>,
+  | "content"
+  | "finishReason"
+  | "providerMetadata"
+  | "response"
+  | "text"
+  | "toolCalls"
+  | "toolResults"
+  | "usage"
+> & {
+  readonly callId?: string;
+  readonly invalidInputToolCallIds?: ReadonlySet<string>;
+  readonly approvalRequests?: readonly ApprovalAsk[];
+  readonly policyApprovals?: Readonly<Record<string, Clearance>>;
+  readonly promotedTasks?: readonly PromotedTaskCall[];
+  readonly signIns?: readonly ToolSignIn[];
+};
+
+export type EndsTurnTools = ReadonlyMap<string, NonNullable<HarnessToolDefinition["endsTurn"]>>;
+
+export interface ModelResponse {
+  readonly catalog: StepCatalog;
+  readonly durableModelPromptMessageCount?: number;
+  readonly endsTurnTools: EndsTurnTools;
+  readonly profile: Parameters<typeof normalizeProviderToolHistory>[0]["profile"];
+  readonly promptMessages: readonly HarnessModelMessage[];
+  readonly requestEnvelopeTokens?: number;
+  readonly result: HarnessStepResult;
+}
+
+export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnTools {
+  if (!applies) return new Map();
+  return new Map(
+    [...catalog.entries].flatMap(([name, definition]) =>
+      definition.endsTurn === undefined || definition.endsTurn === false
+        ? []
+        : [[name, definition.endsTurn] as const],
+    ),
+  );
+}
+
+export function frameworkToolNames(catalog: StepCatalog): ReadonlySet<string> {
+  return new Set(
+    [
+      ...catalog.advertised.values(),
+      ...catalog.entries.values(),
+      catalog.get(SKILL_ENTRY_NAME),
+    ].flatMap((definition) => (definition?.frameworkTool === true ? [definition.name] : [])),
+  );
+}
 
 type StepResponseMessage = HarnessStepResult["response"]["messages"][number];
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];

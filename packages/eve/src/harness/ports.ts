@@ -1,7 +1,9 @@
 import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet, UserContent } from "ai";
 
+import type { GenerationSteering } from "#harness/generation-steering.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { Step } from "#harness/step/context.js";
+import type { TurnInput } from "#harness/step/intake.js";
 import type { CompactionState, StepResult } from "#harness/types.js";
 
 export interface HydrateAttachmentsOptions {
@@ -75,5 +77,37 @@ export const NOOP_COMPACTION_PORT: CompactionPort = {
   },
   recordPromptMeasurement(config) {
     return config;
+  },
+};
+
+export interface RepairToolHistoryInput {
+  readonly messages: readonly ModelMessage[];
+  readonly insertionIndex?: number;
+  readonly endsRequest?: boolean;
+}
+
+export interface ModelPort {
+  runModelStep(
+    step: Step,
+    input: {
+      readonly turn: TurnInput;
+      readonly generation: GenerationSteering;
+    },
+  ): Promise<StepResult>;
+  repairToolHistory(input: RepairToolHistoryInput): {
+    messages: ModelMessage[];
+    insertionIndex: number | undefined;
+  };
+}
+
+export const NOOP_MODEL_PORT: ModelPort = {
+  async runModelStep() {
+    throw new Error("ModelPort is not configured.");
+  },
+  repairToolHistory(input) {
+    return {
+      messages: [...input.messages],
+      insertionIndex: input.insertionIndex,
+    };
   },
 };

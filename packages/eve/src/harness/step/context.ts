@@ -35,8 +35,10 @@ import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellati
 import {
   NOOP_ATTACHMENT_PORT,
   NOOP_COMPACTION_PORT,
+  NOOP_MODEL_PORT,
   type AttachmentPort,
   type CompactionPort,
+  type ModelPort,
 } from "#harness/ports.js";
 import type {
   HarnessEmitFn,
@@ -59,6 +61,7 @@ export interface Step {
   frameworkToolNames: ReadonlySet<string>;
   readonly attachments: AttachmentPort;
   readonly compaction: CompactionPort;
+  readonly modelPort: ModelPort;
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
   readonly runStep: StepFn;
@@ -96,6 +99,7 @@ export function createStep(input: {
     frameworkToolNames: new Set(),
     attachments: input.config.attachments ?? NOOP_ATTACHMENT_PORT,
     compaction: input.config.compaction ?? NOOP_COMPACTION_PORT,
+    modelPort: input.config.modelPort ?? NOOP_MODEL_PORT,
     config: input.config,
     ctx,
     runStep: input.runStep,

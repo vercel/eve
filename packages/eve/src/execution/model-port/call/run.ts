@@ -4,11 +4,9 @@ import { handleStepResult } from "#harness/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
 import { DefinitionFailedError } from "#definitions/kernel.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { stepCatalog } from "#definitions/step.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
-import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
-import type { ModelProfile } from "#harness/model-profile.js";
+import { validateHarnessModelMessages } from "#harness/messages.js";
 import { enforceBudget, humanInputContext } from "#harness/hitl/index.js";
 import { failModelCredential, pauseForModelSignIn } from "./credential-failure.js";
 import { isScopedAuthorizationRequiredError } from "#runtime/connections/scoped-authorization.js";
@@ -34,7 +32,8 @@ import {
   type Prompt,
   withClientContext,
 } from "#harness/step/prompt.js";
-import type { HarnessStepResult } from "#harness/step-hooks.js";
+import type { HarnessStepResult, ModelResponse } from "#harness/step/response.js";
+export type { ModelResponse };
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
@@ -42,20 +41,10 @@ import { stepReference } from "#harness/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
-import { type EndsTurnTools, endsTurnTools } from "./tools.js";
+import { endsTurnTools } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
 import { modelUsageRecorder } from "./usage.js";
-
-export interface ModelResponse {
-  readonly catalog: StepCatalog;
-  readonly durableModelPromptMessageCount?: number;
-  readonly endsTurnTools: EndsTurnTools;
-  readonly profile: ModelProfile;
-  readonly promptMessages: readonly HarnessModelMessage[];
-  readonly requestEnvelopeTokens?: number;
-  readonly result: HarnessStepResult;
-}
 
 export async function runModelStep(
   step: Step,

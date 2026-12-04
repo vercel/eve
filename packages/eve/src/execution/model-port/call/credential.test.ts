@@ -1,7 +1,7 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { credentialedModel } from "#harness/model-call/credential.js";
+import { credentialedModel } from "#execution/model-port/call/credential.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineModel } from "#models/definition.js";
 import type { TokenResult } from "#shared/connection-types.js";

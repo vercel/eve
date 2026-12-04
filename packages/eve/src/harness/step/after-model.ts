@@ -5,13 +5,13 @@ import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { createFrameworkUserMessage, resolveAssistantStepText } from "#harness/messages.js";
-import type { HarnessStepResult } from "#harness/step-hooks.js";
 import {
   appendMissingToolResultMessages,
   extractToolResultCallIds,
-} from "#harness/model-call/response.js";
-import type { ModelResponse } from "#harness/model-call/run.js";
-import type { EndsTurnTools } from "#harness/model-call/tools.js";
+  type EndsTurnTools,
+  type HarnessStepResult,
+  type ModelResponse,
+} from "#harness/step/response.js";
 import type { JsonValue } from "#shared/json.js";
 import { failTurnForEffect, type Step, stepReference } from "#harness/step/context.js";
 import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";

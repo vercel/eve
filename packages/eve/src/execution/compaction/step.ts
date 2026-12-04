@@ -1,6 +1,6 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { AuthKey, ModelMaxOutputTokensKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
@@ -37,8 +37,11 @@ import {
   buildGatewayAttributionHeaders,
   resolveEffectiveRuntimeModel,
   withGatewayTraceContext,
-} from "#harness/model-call/model.js";
-import { type CredentialedModel, credentialedModel } from "#harness/model-call/credential.js";
+} from "#execution/model-port/call/model.js";
+import {
+  type CredentialedModel,
+  credentialedModel,
+} from "#execution/model-port/call/credential.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
 import { takeBlockingFailure } from "#definitions/kernel.js";
@@ -49,23 +52,23 @@ import {
   isContextOverflowError,
   normalizeModelStreamError,
   rejectsCredential,
-} from "#harness/model-call/errors.js";
+} from "#execution/model-port/call/errors.js";
 import {
   nextMaxOutputTokensOverride,
   resolveMaxOutputTokens,
-} from "#harness/model-call/recovery.js";
-import { runModelCallWithRetries } from "#harness/model-call/retry.js";
+} from "#execution/model-port/call/recovery.js";
+import { runModelCallWithRetries } from "#execution/model-port/call/retry.js";
 import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
   type TokenUsageDelta,
-} from "#harness/model-call/usage.js";
+} from "#execution/model-port/call/usage.js";
 import {
   modelIdentity,
   resolveModelProfile,
   prepareNativeCompactionRequest,
-} from "#harness/model-profile.js";
+} from "#execution/model-port/model-profile.js";
 import { markUsageReported, NO_USAGE } from "#harness/session-usage.js";
 import { addTokenUsage } from "#shared/token-usage-math.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
@@ -77,7 +80,7 @@ import {
   startSummaryRun,
 } from "#harness/session-machine/context-changes.js";
 import { admitControl, settleDelivery } from "#harness/session-machine/deliveries.js";
-import { resolveCallProviderOptions } from "#harness/provider-safety.js";
+import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 
 const log = createLogger("harness.tool-loop");
