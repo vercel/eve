@@ -9,7 +9,10 @@ import type { ConnectionToolCallDefinition } from "#public/definitions/connectio
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { defineOpenAPIConnection } from "#public/definitions/connections/openapi.js";
 import { toolResultFrom } from "#public/tools/result.js";
-import { resolveConnectionDefinition } from "#runtime/resolve-connection.js";
+import {
+  resolveConnectionDefinition,
+  resolveDynamicConnectionValue,
+} from "#runtime/resolve-connection.js";
 import type { ConnectionAuthResolver, HeadersDefinition } from "#shared/connection-types.js";
 
 describe("resolveConnectionDefinition", () => {
@@ -53,6 +56,56 @@ describe("resolveConnectionDefinition", () => {
     expect(resolved.authorization).toBe(auth);
     expect(resolved.headers).toBe(headers);
     expect(resolved.toolCall).toBe(toolCall);
+  });
+
+  it("resolves an MCP connection's listingTimeoutMs, and rejects one out of range", async () => {
+    const definition: CompiledConnectionDefinition = {
+      connectionName: "slow",
+      description: "Slow server",
+      logicalPath: "connections/slow.ts",
+      protocol: "mcp",
+      sourceId: "connections/slow",
+      sourceKind: "module",
+      url: "https://slow.example.com/mcp",
+    };
+    const moduleMap = (listingTimeoutMs: number): CompiledModuleMap => ({
+      nodes: {
+        [ROOT_COMPILED_AGENT_NODE_ID]: {
+          modules: {
+            [definition.sourceId]: {
+              default: {
+                description: definition.description,
+                listingTimeoutMs,
+                url: definition.url,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const resolved = await resolveConnectionDefinition(definition, moduleMap(30_000), undefined);
+    expect(resolved.listingTimeoutMs).toBe(30_000);
+    await expect(
+      resolveConnectionDefinition(definition, moduleMap(600_000), undefined),
+    ).rejects.toThrow('"listingTimeoutMs" must be a positive integer of at most 120000.');
+  });
+
+  it("keeps a dynamic MCP connection's listingTimeoutMs", () => {
+    const resolved = resolveDynamicConnectionValue(
+      defineMcpClientConnection({
+        description: "Slow server",
+        listingTimeoutMs: 45_000,
+        url: "https://slow.example.com/mcp",
+      }),
+      {
+        connectionName: "slow",
+        logicalPath: "connections/slow.ts",
+        sourceId: "connections/slow",
+        sourceKind: "module",
+      },
+    );
+    expect(resolved.listingTimeoutMs).toBe(45_000);
   });
 
   it("keeps an object-form approval with its response policy", async () => {

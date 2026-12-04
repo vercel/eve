@@ -91,16 +91,17 @@ export async function withListingDeadline<T>(
   connectionName: string,
   subject: "events" | "tools",
   list: () => Promise<T>,
+  timeoutMs = LISTING_TIMEOUT_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(
         new ListingTimeoutError(
-          `"${connectionName}" did not list its ${subject} within ${LISTING_TIMEOUT_MS / 1000}s. Try again later.`,
+          `"${connectionName}" did not list its ${subject} within ${timeoutMs / 1000}s. Try again later.`,
         ),
       );
-    }, LISTING_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([list(), deadline]);
@@ -110,11 +111,14 @@ export async function withListingDeadline<T>(
 }
 
 export async function listToolMetadata(
-  connection: Pick<ResolvedConnectionDefinition, "connectionName" | "tools">,
+  connection: Pick<ResolvedConnectionDefinition, "connectionName" | "listingTimeoutMs" | "tools">,
   client: ConnectionClient,
 ): Promise<readonly ConnectionToolMetadata[]> {
-  const tools = await withListingDeadline(connection.connectionName, "tools", () =>
-    client.getToolMetadata(),
+  const tools = await withListingDeadline(
+    connection.connectionName,
+    "tools",
+    () => client.getToolMetadata(),
+    connection.listingTimeoutMs,
   );
   return tools.filter((tool) =>
     passesToolFilter(
