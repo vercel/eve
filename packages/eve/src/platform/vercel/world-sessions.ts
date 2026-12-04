@@ -1,5 +1,4 @@
 import { worldSessions } from "#execution/actors/world-sessions.js";
-import { getWorld } from "#internal/workflow/runtime.js";
 import type { Sessions } from "#platform/entities.js";
 
 const REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
@@ -16,7 +15,7 @@ function keepAlive(task: Promise<unknown>): void {
 }
 
 export function vercelWorldSessions(): Sessions {
-  return worldSessions(async () => await getWorld(), {
+  return worldSessions(async () => (await import("#internal/workflow/runtime.js")).getWorld(), {
     deploymentId: process.env.VERCEL_DEPLOYMENT_ID ?? "eve-world-sessions",
     keepAlive,
   });
