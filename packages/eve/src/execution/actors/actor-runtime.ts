@@ -22,7 +22,7 @@ import {
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import { dispatchCoordinationOn } from "#execution/coordination-dispatch-step.js";
 import { createHookConflictError } from "#execution/hook-ownership.js";
-import { hasSessionLineStore, registerSessionLineStore } from "#execution/hosts.js";
+import { hasSessionLineStore, registerHost, registerSessionLineStore } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import { activeCommandResult, identifyCommand } from "#execution/session-commands.js";
 import {
@@ -32,7 +32,11 @@ import {
   readSessionRecords,
   readSessionStreamTailIndex,
 } from "#execution/session-event-stream.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import {
+  isSessionCommandHookToken,
+  logicalSessionInboxToken,
+  sessionCommandHookToken,
+} from "#execution/session-inbox/address.js";
 import {
   createSessionInbox,
   type InboxHook,
@@ -60,6 +64,12 @@ import type {
 } from "#execution/session/timeout-control.js";
 import { turnStepOn } from "#execution/session/turn-step.js";
 import { applyRunMessagesOn } from "#execution/tools/workflow/apply-run-messages.js";
+import { agentSessionsOver } from "#execution/agent-sessions/sessions-over.js";
+import { createMemoryInboxRegistry } from "#execution/in-process/inbox-transport.js";
+import { createInProcessRuns, type InProcessRuns } from "#execution/in-process/runs.js";
+import { structuredCloneBoundary } from "#execution/in-process/step-boundary.js";
+import { createInProcessTimers } from "#execution/in-process/timers.js";
+import { createInProcessToolStubs } from "#execution/in-process/tool-stubs.js";
 import { createUlid } from "#shared/ulid.js";
 
 const DEFAULT_LEASE_MS = 60_000;
@@ -93,6 +103,8 @@ interface HostState {
   readonly active: Map<string, Promise<void>>;
   readonly again: Set<string>;
   readonly timers: Map<string, ReturnType<typeof setTimeout>>;
+  readonly runs: InProcessRuns;
+  readonly stopLate: ReturnType<typeof agentSessionsOver>["stopLate"];
   scanner?: ReturnType<typeof setInterval>;
 }
 
@@ -103,14 +115,58 @@ const states = new WeakMap<ActorSessionHost, HostState>();
 function stateOf(host: ActorSessionHost): HostState {
   let state = states.get(host);
   if (state === undefined) {
+    const inboxes = createMemoryInboxRegistry(structuredCloneBoundary);
+    const dispatchSession: Runtime["dispatchSession"] = async ({ command, sessionId }) =>
+      await deliverCommand(host, sessionId, command);
+    const runs = createInProcessRuns({
+      dispatchSession,
+      inboxes,
+      runtimeFor: (config) => createActorRuntime(config, host),
+      stepBoundary: structuredCloneBoundary,
+      timers: createInProcessTimers(),
+      toolStubs: createInProcessToolStubs(),
+    });
+    const { stopLate } = agentSessionsOver({
+      deliveryId: (kind, sessionId) => `agent-session:late:${createUlid()}:${sessionId}:${kind}`,
+      local: {
+        start: async () => {
+          throw new Error("A session's children are opened by its runs.");
+        },
+        command: async (session, command) =>
+          await dispatchSession({ command, sessionId: session.address.sessionId }),
+        async commandLate(sessionId, command) {
+          await dispatchSession({ command, sessionId });
+        },
+      },
+      remote: undefined,
+    });
     state = {
       lineStore: createStoreLineStore(host.actors),
       registeredLineStores: new Set(),
       active: new Map(),
       again: new Set(),
       timers: new Map(),
+      runs,
+      stopLate,
     };
     states.set(host, state);
+    registerHost({
+      async deliver(token, payload) {
+        const logical = logicalSessionInboxToken(token) ?? token;
+        if (isSessionCommandHookToken(logical)) {
+          const sessionId = logical.slice("eve:session:".length, -":inbox".length);
+          const actorId = sessionActorId(sessionId);
+          if ((await host.actors.readState(actorId)) !== undefined || state!.active.has(actorId)) {
+            await host.actors.deliver(actorId, { kind: "message", payload });
+            requestWake(host, actorId);
+            return "delivered";
+          }
+        }
+        return (await inboxes.deliver(logical, payload))?.kind;
+      },
+      runEnded: (runId) => runs.runEnded(runId),
+      cancelRun: (runId, reason) => runs.cancelRun(runId, reason),
+    });
     startScanner(host, state);
   }
   return state;
@@ -557,22 +613,20 @@ function createActorTimeoutControls(host: ActorSessionHost, actorId: string, now
 }
 
 function actorTurnHost(host: ActorSessionHost) {
-  const runTurnStep = turnStepOn({
-    createRuntime: (config) => createActorRuntime(config, host),
-    setAttributes: async () => {},
-  });
+  const { runs, stopLate } = stateOf(host);
   return {
-    runTurnStep,
-    dispatchRuns: dispatchCoordinationOn(async () => {
-      throw new Error(
-        "This session host doesn't run workflow tool runs yet. Run the agent on the default Vercel platform, or remove the workflow tool.",
-      );
+    runTurnStep: turnStepOn({
+      createRuntime: (config) => createActorRuntime(config, host),
+      setAttributes: async () => {},
     }),
+    dispatchRuns: dispatchCoordinationOn(runs.startRun),
     applyRunMessages: applyRunMessagesOn({
       recordRemoteBinding: async () => {
-        throw new Error("This session host doesn't bind remote agents yet.");
+        throw new Error(
+          "Remote agents need a deployment callback URL, which this host has none of.",
+        );
       },
-      stopLate: async () => {},
+      stopLate,
     }),
   };
 }
