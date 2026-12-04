@@ -10,12 +10,13 @@ import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.j
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { resetTestRealm } from "#internal/testing/reset-test-realm.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { defineTool } from "#tools/definition.js";
+
+const INSTRUMENTATION_RUNTIME_KEY = Symbol.for("eve.instrumentation-runtime");
 
 const routes = [POST("/messages", async () => new Response(null, { status: 204 }))];
 
@@ -50,10 +51,18 @@ function createTurnStepInput(sessionId: string, message: string, channelKind = "
       },
     },
     serializedContext: stampSessionIdentity(
-      buildSerializedContext({
-        channelKind,
-        continuationToken,
-      }),
+      {
+        "eve.auth": null,
+        "eve.bundle": { source: createBundledRuntimeCompiledArtifactsSource() },
+        "eve.stateLayout": 1,
+        "eve.channel": { kind: channelKind, state: {} },
+        "eve.channelDelivery": {
+          channelKind,
+          channelName: "chat",
+          deliveryId: "delivery-initial",
+        },
+        "eve.continuationToken": continuationToken,
+      },
       sessionId,
     ),
     sessionState: initial.state,
@@ -120,9 +129,21 @@ function trackSettlement<T>(promise: Promise<T>) {
   };
 }
 
+function awaitWhileUnsettled<T>(
+  work: Promise<unknown>,
+  step: { readonly promise: Promise<T> },
+): Promise<unknown> {
+  return Promise.race([
+    work,
+    step.promise.then(() => {
+      throw new Error("Step resolved before expected concurrent work started.");
+    }),
+  ]);
+}
+
 describe("turnStepOn instrumentation flush", () => {
   afterEach(() => {
-    resetTestRealm();
+    delete (globalThis as Record<symbol, unknown>)[INSTRUMENTATION_RUNTIME_KEY];
   });
 
   it("flushes once at batch end, overlaps post-step work, and waits before returning", async () => {
@@ -196,7 +217,10 @@ describe("turnStepOn instrumentation flush", () => {
       const step = trackSettlement(runStep(createTurnStepInput("sess-flush-multi", "Look it up.")));
 
       try {
-        await Promise.all([flush.started, usageStarted.promise, drainStarted.promise]);
+        await awaitWhileUnsettled(
+          Promise.all([flush.started, usageStarted.promise, drainStarted.promise]),
+          step,
+        );
 
         expect(flushesBeforeSecondCall).toBe(0);
         expect(flush.calls).toBe(1);
@@ -288,7 +312,7 @@ describe("turnStepOn instrumentation flush", () => {
       );
 
       try {
-        await Promise.all([flush.started, usageStarted.promise]);
+        await awaitWhileUnsettled(Promise.all([flush.started, usageStarted.promise]), step);
         expect(flush.calls).toBe(1);
 
         usageGate.resolve();
@@ -339,7 +363,7 @@ describe("turnStepOn instrumentation flush", () => {
       const step = trackSettlement(runStep(createTurnStepInput("sess-flush-error", "Fail.")));
 
       try {
-        await flush.started;
+        await awaitWhileUnsettled(flush.started, step);
         expect(flush.calls).toBe(1);
         await drainPendingTurns();
         expect(step.settled).toBe(false);
@@ -410,12 +434,12 @@ describe("turnStepOn instrumentation flush", () => {
       );
 
       try {
-        await drainStarted.promise;
+        await awaitWhileUnsettled(drainStarted.promise, step);
         await drainPendingTurns();
         expect(flush.calls).toBe(0);
 
         drainGate.resolve();
-        await flush.started;
+        await awaitWhileUnsettled(flush.started, step);
         expect(drainFinishedWhenFlushed).toBe(true);
         expect(flush.calls).toBe(1);
         await drainPendingTurns();
