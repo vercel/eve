@@ -468,6 +468,9 @@ async function withGitHubCredentialLease<T>(
   }
 }
 
+const ISOLATION_REFUSE =
+  'eve_refuse() { printf "eve: refusing to run this GitHub command as %s: %s\\n" "$user" "$1" >&2; return 1; }';
+
 const ISOLATION_SCRIPT = [
   "set -u",
   "unset CDPATH",
@@ -482,7 +485,24 @@ const ISOLATION_SCRIPT = [
   'eve_restore() { chown -hR --from="$uid" -- "$owner" "$ws"; rm -rf -- "${cleanup[@]}"; }',
   'eve_signal() { if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null; wait "$pid"; fi; eve_restore; exit 143; }',
   "trap eve_signal TERM INT HUP",
-  'eve_refuse() { printf "eve: refusing to run this GitHub command as %s: %s\\n" "$user" "$1" >&2; return 1; }',
+  ISOLATION_REFUSE,
+  "eve_handoff() {",
+  "  local path=$ws entry",
+  '  while [ "$path" != / ]; do',
+  '    path=$(dirname -- "$path")',
+  '    [ -n "$(find "$path" -maxdepth 0 \\( -user 0 -o -user "$uid" \\) \\( ! -perm /0022 -o -perm -1000 \\) -print)" ] || { eve_refuse "$path can be changed by users other than root and $user"; return; }',
+  "  done",
+  '  entry=$(find "$ws" -type d \\( -perm /0022 -o ! \\( -user 0 -o -user "$uid" \\) \\) -print -quit) || { eve_refuse "cannot inspect $ws"; return; }',
+  '  [ -z "$entry" ] || { eve_refuse "$entry can be changed by users other than $user. Remove group and world write access with: chmod go-w $entry"; return; }',
+  "}",
+  'chown -hR --from="${owner%%:*}" -- "$uid:$gid" "$ws" || { eve_restore; exit 1; }',
+  `status=${ISOLATION_REFUSED_EXIT_CODE}`,
+].join("\n");
+
+const ISOLATION_VALIDATE = [
+  "set -u",
+  "unset CDPATH",
+  ISOLATION_REFUSE,
   "eve_allowed() {",
   '  case "$1" in',
   "    core.repositoryformatversion | core.filemode | core.bare | core.logallrefupdates | core.ignorecase | core.precomposeunicode | core.symlinks | core.autocrlf | core.eol | core.safecrlf | core.sparsecheckout | core.sparsecheckoutcone | core.untrackedcache | core.fsmonitor | core.hookspath) ;;",
@@ -493,7 +513,7 @@ const ISOLATION_SCRIPT = [
   "    *) return 1 ;;",
   "  esac",
   "}",
-  'eve_fresh() { local tmp; tmp=$(mktemp -- "$1.eve-XXXXXX") && cat -- "$1" >"$tmp" && chown -- "$uid:$gid" "$tmp" && chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$1"; }',
+  'eve_fresh() { local tmp; tmp=$(mktemp -- "$1.eve-XXXXXX") && cat -- "$1" >"$tmp" && chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$1"; }',
   'eve_target() { local target=; IFS= read -r target <"$1" || [ -n "$target" ] || return 1; target=${target#"$2"}; [ -n "$target" ] && (cd -- "$(dirname -- "$1")" && cd -- "$target" && pwd -P); }',
   'eve_gitpath() { case "$1/" in "$ws"/.git/* | "$ws"/*/.git/*) return 0 ;; esac; return 1; }',
   "eve_validate() {",
@@ -507,7 +527,7 @@ const ISOLATION_SCRIPT = [
   '      target=$(eve_target "$entry" "gitdir: ") && eve_gitpath "$target" || { eve_refuse "$entry points outside the git directories in $ws"; return; }',
   "      continue",
   "    fi",
-  '    [ -z "$(cd -- "$entry" && find . \\( -type d -perm -0002 -o -type l ! -path "./hooks/*" \\) -print -quit)" ] || { eve_refuse "$entry contains a world-writable directory or a symbolic link"; return; }',
+  '    [ -z "$(cd -- "$entry" && find . -type l ! -path "./hooks/*" -print -quit)" ] || { eve_refuse "$entry contains a symbolic link"; return; }',
   '    while IFS= read -r -d "" file; do',
   '      file="$entry/${file#./}"',
   '      eve_fresh "$file" || return',
@@ -522,8 +542,8 @@ const ISOLATION_SCRIPT = [
   '    done < <(cd -- "$entry" && find . \\( -name config -o -name config.worktree -o -name commondir \\) ! -path "./refs/*" ! -path "./logs/*" -type f -print0)',
   '  done < <(find "$ws" -name .git -prune -print0)',
   "}",
-  'chown -hR --from="${owner%%:*}" -- "$uid:$gid" "$ws" || { eve_restore; exit 1; }',
-  `status=${ISOLATION_REFUSED_EXIT_CODE}`,
+  `eve_validate || exit ${ISOLATION_REFUSED_EXIT_CODE}`,
+  "unset ws dir user",
 ].join("\n");
 
 export function isolatedCommand(options: {
@@ -539,18 +559,22 @@ export function isolatedCommand(options: {
   }
   const user = shellQuote(options.user);
   const home = shellQuote(options.home);
-  const inner = `cd ${shellQuote(options.workingDirectory)} && exec ${options.invocation}`;
+  const inner = [
+    ISOLATION_VALIDATE,
+    `cd ${shellQuote(options.workingDirectory)} && exec ${options.invocation}`,
+  ].join("\n");
   const environment = [
     `HOME=${home}`,
     ...["CONFIG", "CACHE", "DATA", "STATE"].map((kind) => `XDG_${kind}_HOME=${home}`),
     `PATH=${TRUSTED_PATH}`,
+    'ws="$ws" dir="$dir" user="$user"',
   ].join(" ");
   const drop = `setpriv --reuid="$uid" --regid="$gid" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- env ${environment} bash --noprofile --norc -c ${shellQuote(inner)}`;
   return [
     `ws=${shellQuote(options.workspace)} dir=${shellQuote(options.workingDirectory)} user=${user}`,
     `cleanup=(${options.cleanup.map(shellQuote).join(" ")})`,
     ISOLATION_SCRIPT,
-    `if eve_validate; then ${drop} & pid=$!; wait "$pid"; status=$?; fi`,
+    `if eve_handoff; then ${drop} & pid=$!; wait "$pid"; status=$?; fi`,
     "eve_restore",
     'exit "$status"',
   ].join("\n");

@@ -142,6 +142,18 @@ test("refuses gitfiles that point outside the workspace's git directories", { sk
   assert.match(result.stderr, /linked\/\.git points outside the git directories/u);
 });
 
+test("refuses workspaces with directories other users can change", { skip }, async () => {
+  const shared = join(workspace, "shared");
+  await mkdir(shared);
+  await chmod(shared, 0o777);
+
+  const result = await runIsolated(["git", "status", "--short"]);
+
+  assert.equal(result.exitCode, ISOLATION_REFUSED_EXIT_CODE);
+  assert.match(result.stderr, /shared can be changed by users other than/u);
+  assert.match(result.stderr, /chmod go-w /u);
+});
+
 test("commits in the workspace with the per-invocation home", { skip }, async () => {
   const commit = await runIsolated(["git", "commit", "--allow-empty", "--quiet", "-m", "second"]);
   assert.deepEqual([commit.exitCode, commit.stderr], [0, ""]);
