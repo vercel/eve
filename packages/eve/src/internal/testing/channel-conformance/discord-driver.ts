@@ -20,12 +20,14 @@ const EPHEMERAL_FLAG = 64;
 
 interface DiscordComponent {
   readonly custom_id?: string;
+  readonly disabled?: boolean;
   readonly label?: string;
   readonly options?: readonly { readonly label: string; readonly value: string }[];
   readonly type?: number;
 }
 
 interface PressHandle {
+  readonly components?: readonly unknown[];
   readonly customId: string;
   readonly messageId: string;
   readonly content?: string;
@@ -114,6 +116,11 @@ export function discordDriver(
       return { body, method, response: { id: threadId, type: 11 } };
     }
     if (path.includes("/thread-members/")) return { body, method, response: {} };
+    if (request.method === "DELETE") {
+      const original = /^\/api\/v\d+\/webhooks\/[^/]+\/([^/]+)\/messages\/@original$/u.exec(path);
+      const id = original === null ? "" : (originals.get(original[1]!) ?? "");
+      return { body, method, response: { id } };
+    }
     const id = writtenMessageId(request.method, path);
     if (request.method === "POST" && /\/channels\/[^/]+\/messages$/u.test(path)) {
       lastBotMessage = id;
@@ -277,6 +284,10 @@ export function discordDriver(
       return choicesOf(call);
     },
     shownMessage(call) {
+      if (call.method.startsWith("DELETE ")) {
+        const id = (call.response as { readonly id?: string }).id ?? "";
+        return id ? { id, options: [], removed: true, text: "" } : undefined;
+      }
       if (!isMessageWrite(call)) return undefined;
       const token = /\/webhooks\/[^/]+\/([^/]+)\/messages\/@original$/u.exec(call.method)?.[1];
       return {
@@ -311,7 +322,7 @@ export function discordDriver(
     press(option, person: Person) {
       const handle = option.handle as PressHandle;
       const id = nextInteraction();
-      if (handle.customId.startsWith("eve_auth:")) {
+      if (handle.customId.startsWith("eve_auth:") || handle.customId.startsWith("eve_input:")) {
         ephemeralTokens.add(`tok-${id}`);
       } else {
         originals.set(`tok-${id}`, handle.messageId);
@@ -326,7 +337,11 @@ export function discordDriver(
               : { component_type: 3, custom_id: handle.customId, values: [handle.value] },
           id,
           ...where(PEOPLE[person]),
-          message: { content: handle.content, id: handle.messageId },
+          message: {
+            ...(handle.components !== undefined && { components: handle.components }),
+            content: handle.content,
+            id: handle.messageId,
+          },
           token: `tok-${id}`,
           type: 3,
           version: 1,
@@ -348,7 +363,7 @@ function choicesOf(call: PlatformCall): RenderedOption[] {
   const messageId = (call.response as { readonly id: string }).id;
   return (body.components ?? []).flatMap((row) =>
     (row.components ?? []).flatMap((component) =>
-      visibleChoices(component, messageId, body.content),
+      visibleChoices(component, messageId, body.content, body.components),
     ),
   );
 }
@@ -357,17 +372,27 @@ function visibleChoices(
   component: DiscordComponent,
   messageId: string,
   content: string | undefined,
+  components: readonly unknown[] | undefined,
 ): RenderedOption[] {
-  if (component.custom_id === undefined) return [];
+  if (component.custom_id === undefined || component.disabled === true) return [];
   const customId = component.custom_id;
   if (component.type === 2 && component.label !== undefined) {
     return [
-      { handle: { content, customId, messageId } satisfies PressHandle, label: component.label },
+      {
+        handle: { components, content, customId, messageId } satisfies PressHandle,
+        label: component.label,
+      },
     ];
   }
   if (component.type === 3) {
     return (component.options ?? []).map((option) => ({
-      handle: { content, customId, messageId, value: option.value } satisfies PressHandle,
+      handle: {
+        components,
+        content,
+        customId,
+        messageId,
+        value: option.value,
+      } satisfies PressHandle,
       label: option.label,
     }));
   }

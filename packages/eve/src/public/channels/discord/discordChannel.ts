@@ -16,6 +16,7 @@ import { createLogger, logError } from "#internal/logging.js";
 import {
   callDiscordApi,
   createDiscordFollowupMessage,
+  deleteDiscordOriginalResponse,
   discordContinuationToken,
   editDiscordOriginalResponse,
   resolveDiscordBotToken,
@@ -28,9 +29,12 @@ import {
   type DiscordPostedMessage,
 } from "#public/channels/discord/api.js";
 import {
+  answerInteractionKey,
   defaultDiscordAuth,
   defaultEvents,
   defaultOnCommand,
+  deleteDiscordWebhookOriginal,
+  editDiscordPromptMessage,
   editDiscordResolvedPrompt,
 } from "#public/channels/discord/defaults.js";
 import {
@@ -38,6 +42,8 @@ import {
   deriveModalAnswers,
   buildFreeformModalResponse,
   isDiscordFreeformComponent,
+  pendingInteractionLabel,
+  renderPendingInteractionComponents,
 } from "#public/channels/discord/hitl.js";
 import {
   answerDiscordAuthorizationReveal,
@@ -60,6 +66,8 @@ import {
   discordDeferredJson,
   discordJson,
   discordJsonBody,
+  isEphemeralInteractionMessage,
+  readMessageComponents,
   readMessageContent,
 } from "#public/channels/discord/responses.js";
 import {
@@ -128,6 +136,10 @@ export interface DiscordChannelState {
   hasMessageAnchor?: boolean;
   /** @internal Posted prompts with components, keyed by requestId, until eve resolves them. */
   hitlPrompts?: Record<string, DiscordHitlPrompt>;
+  ephemeral?: boolean;
+  settledHitlPrompts?: Record<string, DiscordSettledHitlPrompt>;
+  answerInteractions?: Record<string, DiscordAnswerInteractionRef>;
+  incomingAnswer?: DiscordIncomingAnswer;
   /** @internal The sign-ins the default flow posted for, by connection name. */
   pendingSignIns?: Record<string, string>;
   /** @internal The Discord user who sent a delivery's message, command, or answer. */
@@ -141,6 +153,31 @@ export interface DiscordHitlPrompt {
   readonly content: string;
   readonly messageId: string;
   readonly options: readonly Pick<InteractionOption, "id" | "label">[];
+  readonly ephemeral?: boolean;
+  readonly sourceApplicationId?: string;
+  readonly sourceInteractionToken?: string;
+  readonly sourceIsOriginalResponse?: boolean;
+}
+
+export interface DiscordSettledHitlPrompt {
+  readonly content: string;
+  readonly ephemeral?: boolean;
+  readonly label: string;
+  readonly messageId: string;
+}
+
+export interface DiscordAnswerInteractionRef {
+  readonly applicationId: string;
+  readonly ephemeralPrompt: boolean;
+  readonly token: string;
+}
+
+export interface DiscordIncomingAnswer {
+  readonly applicationId: string;
+  readonly ephemeralPrompt: boolean;
+  readonly interactionIds: readonly string[];
+  readonly pendingPromptEdited: boolean;
+  readonly token: string;
 }
 
 /** Discord channel credentials. */
@@ -202,6 +239,10 @@ export interface DiscordChannelEvents {
   readonly "session.ended"?: DiscordEventHandler<"session.ended">;
   readonly "delivery.settled"?: DiscordEventHandler<"delivery.settled">;
 }
+
+export type DiscordChannelInternalEvents = DiscordChannelEvents & {
+  readonly "response.settled"?: DiscordEventHandler<"response.settled">;
+};
 
 /** Configuration for {@link discordChannel}. */
 export interface DiscordChannelConfig {
@@ -295,7 +336,7 @@ export function discordChannel(config: DiscordChannelConfig = {}): DiscordChanne
   const onCommand = config.onCommand ?? defaultOnCommand;
   const onAnswers =
     config.onAnswers ?? (config.onCommand === undefined ? acceptAsPresser : dropUnmappedAnswer);
-  const mergedEvents: DiscordChannelEvents = { ...defaultEvents, ...config.events };
+  const mergedEvents: DiscordChannelInternalEvents = { ...defaultEvents, ...config.events };
 
   return defineChannel<
     DiscordChannelState,
@@ -314,15 +355,16 @@ export function discordChannel(config: DiscordChannelConfig = {}): DiscordChanne
       return rebuildDiscordContext(state, session, config);
     },
 
-    deliver(
+    async deliver(
       payload,
       channel: DiscordChannelContext & { readonly session: ChannelContext["session"] },
     ) {
-      recordDiscordUser(
-        channel.state,
-        payload.auth !== undefined ? payload.auth : channel.session.auth.current,
-        payload,
-      );
+      const caller = payload.auth !== undefined ? payload.auth : channel.session.auth.current;
+      recordDiscordUser(channel.state, caller, payload);
+      const incoming = payload.state?.incomingAnswer;
+      if (incoming === undefined) return;
+      recordIncomingAnswer(channel.state, caller, incoming);
+      await healSettledPrompts(channel, incoming);
     },
 
     routes: [
@@ -570,8 +612,13 @@ async function postOne(input: {
       if (!input.state.initialResponseSent) {
         return await input.editOriginal(input.body);
       }
-      return await input.followup(input.body);
+      const followupBody =
+        input.state.ephemeral === true && input.body.flags === undefined
+          ? { ...input.body, flags: DISCORD_EPHEMERAL_MESSAGE_FLAG }
+          : input.body;
+      return await input.followup(followupBody);
     } catch (error) {
+      if (input.state.ephemeral === true) throw error;
       log.warn("Discord interaction-token delivery failed, falling back to channel message", {
         error,
       });
@@ -610,6 +657,7 @@ async function handleInteraction(input: {
       interaction: input.interaction,
       onAnswers: input.onAnswers,
       from: input.from,
+      resolveSession: input.resolveSession,
       waitUntil: input.waitUntil,
     });
   }
@@ -618,6 +666,7 @@ async function handleInteraction(input: {
     interaction: input.interaction,
     onAnswers: input.onAnswers,
     from: input.from,
+    resolveSession: input.resolveSession,
     waitUntil: input.waitUntil,
   });
 }
@@ -649,12 +698,14 @@ async function handleCommandInteraction(input: {
     return discordJson({ content: "Command ignored.", ephemeral: true });
   }
 
+  const commandState: DiscordChannelState =
+    result.ephemeral === true ? { ...state, ephemeral: true } : state;
   input.waitUntil(
     dispatchCommand({
       interaction: input.interaction,
       result,
       from: input.from,
-      state,
+      state: commandState,
     }),
   );
   return discordDeferredJson(result.ephemeral === true);
@@ -714,11 +765,18 @@ async function answerRevealedAuthorization(input: {
   }
 }
 
+const DROPPED_ANSWER_NOTICE = "Response ignored.";
+const ANSWER_HANDLER_ERROR_NOTICE = "Could not process your response.";
+const ANSWER_UNCERTAIN_NOTICE =
+  "Could not confirm whether your response was received. Check the conversation before trying again.";
+const SETTLED_CHECK_WINDOW = 500;
+
 function handleComponentInteraction(input: {
   readonly config: DiscordChannelConfig;
   readonly interaction: DiscordComponentInteraction;
   readonly onAnswers: NonNullable<DiscordChannelConfig["onAnswers"]>;
   readonly from: ChannelFrom<DiscordChannelState>;
+  readonly resolveSession: ChannelResolveSession;
   readonly waitUntil: (task: Promise<unknown>) => void;
 }): Response {
   if (isDiscordFreeformComponent(input.interaction.customId)) {
@@ -741,8 +799,10 @@ function handleComponentInteraction(input: {
         answers,
         interaction: input.interaction,
         from: input.from,
+        resolveSession: input.resolveSession,
       }),
     );
+    return discordDeferredJson(true);
   }
   return discordJsonBody({ type: DISCORD_INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE });
 }
@@ -752,6 +812,7 @@ function handleModalSubmitInteraction(input: {
   readonly interaction: DiscordModalSubmitInteraction;
   readonly onAnswers: NonNullable<DiscordChannelConfig["onAnswers"]>;
   readonly from: ChannelFrom<DiscordChannelState>;
+  readonly resolveSession: ChannelResolveSession;
   readonly waitUntil: (task: Promise<unknown>) => void;
 }): Response {
   const answers = deriveModalAnswers(input.interaction);
@@ -764,8 +825,10 @@ function handleModalSubmitInteraction(input: {
         answers,
         interaction: input.interaction,
         from: input.from,
+        resolveSession: input.resolveSession,
       }),
     );
+    return discordDeferredJson(true);
   }
   return discordJson({ content: "Answer received.", ephemeral: true });
 }
@@ -819,13 +882,43 @@ async function dispatchAnswers(input: {
   readonly answers: readonly ValidatedAnswer[];
   readonly interaction: DiscordAnswerInteraction;
   readonly from: ChannelFrom<DiscordChannelState>;
+  readonly resolveSession: ChannelResolveSession;
 }): Promise<void> {
   const state = stateFromInteraction(input.interaction, {
     conversationId: input.conversationId,
     hasMessageAnchor: input.conversationId !== input.interaction.id,
-    initialResponseSent: true,
+    initialResponseSent: false,
   });
   const discord = buildDiscordHandle({ config: input.config, state });
+  const credentials = mergeCredentials(input.config.credentials, state);
+  let originalDeleted = false;
+
+  const replyPrivately = async (content: string): Promise<void> => {
+    try {
+      if (originalDeleted) {
+        await discord.followup({ content, flags: DISCORD_EPHEMERAL_MESSAGE_FLAG });
+      } else {
+        await discord.editOriginalResponse({ content });
+      }
+    } catch (error) {
+      log.error("Discord private answer reply failed", { error });
+    }
+  };
+
+  const dismissPrivateResponse = async (): Promise<void> => {
+    try {
+      await deleteDiscordOriginalResponse({
+        apiBaseUrl: input.config.api?.apiBaseUrl,
+        credentials,
+        fetch: input.config.api?.fetch,
+        interactionToken: input.interaction.token,
+      });
+      originalDeleted = true;
+    } catch (error) {
+      log.warn("Discord private answer loading dismissal failed", { error });
+    }
+  };
+
   let result: DiscordAnswerResult;
   try {
     result = await input.onAnswers(
@@ -837,44 +930,198 @@ async function dispatchAnswers(input: {
     );
   } catch (error) {
     log.error("input response handler failed", { error });
+    if (!state.initialResponseSent) await replyPrivately(ANSWER_HANDLER_ERROR_NOTICE);
     return;
   }
-  if (result === null) return;
+  if (result === null || result === undefined) {
+    if (!state.initialResponseSent) await replyPrivately(DROPPED_ANSWER_NOTICE);
+    return;
+  }
+
   const { auth } = result;
-  const source = input.from(
-    discordContinuationToken({
-      channelId: input.interaction.channelId,
-      conversationId: input.conversationId,
-    }),
+  const continuationToken = discordContinuationToken({
+    channelId: input.interaction.channelId,
+    conversationId: input.conversationId,
+  });
+  const ephemeralPrompt = isEphemeralInteractionMessage(input.interaction.raw);
+  const messageId = input.interaction.messageId;
+  const content = readMessageContent(input.interaction.raw);
+  const existingComponents = readMessageComponents(input.interaction.raw);
+  const canEditPublicPrompt =
+    !ephemeralPrompt &&
+    messageId !== undefined &&
+    (content !== undefined || existingComponents.length > 0);
+  const alreadySettled = await areAnswersSettled(
+    input.resolveSession,
+    continuationToken,
+    input.answers,
   );
+  const pendingLabel = pendingInteractionLabel(input.answers);
+  let pendingPromptEdited = false;
+
+  if (canEditPublicPrompt && !alreadySettled) {
+    const components = renderPendingInteractionComponents({
+      answers: input.answers,
+      customId: input.interaction.customId,
+      existingComponents,
+    });
+    try {
+      await editDiscordPromptMessage(discord, messageId, {
+        components,
+        ...(content !== undefined && { content }),
+      });
+      pendingPromptEdited = true;
+    } catch (error) {
+      log.error("Discord pending prompt edit failed", { error });
+      await replyPrivately(ANSWER_UNCERTAIN_NOTICE);
+      return;
+    }
+    if (!state.initialResponseSent) await dismissPrivateResponse();
+  } else if (ephemeralPrompt && !alreadySettled) {
+    try {
+      await discord.editOriginalResponse({ content: pendingLabel });
+    } catch (error) {
+      log.error("Discord ephemeral pending response edit failed", { error });
+      return;
+    }
+  }
+
+  const source = input.from(continuationToken);
   const response = await respondOrRetireInactivePrompt(
     () =>
       source.respond(input.answers, {
         auth,
-        state: { triggeringUserId: input.interaction.user.id },
+        state: {
+          incomingAnswer: {
+            applicationId: input.interaction.applicationId,
+            ephemeralPrompt,
+            interactionIds: input.answers.map((answer) => answer.interactionId),
+            pendingPromptEdited,
+            token: input.interaction.token,
+          },
+          triggeringUserId: input.interaction.user.id,
+        },
       }),
     {
       retirePrompt: async (label) => {
-        const messageId = input.interaction.messageId;
-        const content = readMessageContent(input.interaction.raw);
-        if (messageId === undefined || content === undefined) return;
-        await editDiscordResolvedPrompt(discord, { content, messageId }, label);
+        if (ephemeralPrompt || messageId === undefined) return;
+        if (content !== undefined) {
+          await editDiscordResolvedPrompt(discord, { content, messageId }, label);
+          return;
+        }
+        if (pendingPromptEdited) {
+          await editDiscordPromptMessage(discord, messageId, { components: [] });
+        }
       },
     },
     log,
   );
-  if (response.outcome !== "inactive") return;
-  await Promise.all([response.retirement, sendInactiveNotice(discord)]);
+
+  if (response.outcome === "inactive") {
+    await Promise.all([response.retirement, replyPrivately(INACTIVE_REQUEST_NOTICE)]);
+    return;
+  }
+  if (response.outcome === "failed") {
+    await replyPrivately(ANSWER_UNCERTAIN_NOTICE);
+    return;
+  }
+  if (ephemeralPrompt && !alreadySettled) return;
+  if (!originalDeleted && !state.initialResponseSent) {
+    if (messageId === undefined) {
+      await replyPrivately("Answer received.");
+    } else {
+      await dismissPrivateResponse();
+    }
+  }
 }
 
-async function sendInactiveNotice(discord: DiscordHandle): Promise<void> {
+async function areAnswersSettled(
+  resolveSession: ChannelResolveSession,
+  continuationToken: string,
+  answers: readonly ValidatedAnswer[],
+): Promise<boolean> {
+  if (answers.length === 0) return false;
+  let session;
   try {
-    await discord.followup({
-      content: INACTIVE_REQUEST_NOTICE,
-      flags: DISCORD_EPHEMERAL_MESSAGE_FLAG,
-    });
+    session = await resolveSession(continuationToken);
   } catch (error) {
-    log.error("inactive prompt notice failed", { error });
+    log.warn("Discord session lookup before pending edit failed", { error });
+    return false;
+  }
+  if (session === undefined) return false;
+  const ids = new Set(answers.map((answer) => answer.interactionId));
+  const settled = new Set<string>();
+  try {
+    for await (const event of session.stream({
+      follow: false,
+      startIndex: -SETTLED_CHECK_WINDOW,
+    })) {
+      if (event.type === "interaction.settled" && ids.has(event.data.interactionId)) {
+        settled.add(event.data.interactionId);
+        if (settled.size === ids.size) return true;
+      }
+    }
+  } catch (error) {
+    log.warn("Discord session stream read before pending edit failed", { error });
+    return false;
+  }
+  return false;
+}
+
+function recordIncomingAnswer(
+  state: DiscordChannelState,
+  caller: SessionAuthContext | null,
+  incoming: DiscordIncomingAnswer,
+): void {
+  const next = { ...state.answerInteractions };
+  let updated = false;
+  for (const interactionId of incoming.interactionIds) {
+    if (state.hitlPrompts?.[interactionId] === undefined) continue;
+    next[answerInteractionKey(interactionId, caller?.principalId)] = {
+      applicationId: incoming.applicationId,
+      ephemeralPrompt: incoming.ephemeralPrompt,
+      token: incoming.token,
+    };
+    updated = true;
+  }
+  if (updated) state.answerInteractions = next;
+  if (state.ephemeral === true) {
+    state.applicationId = incoming.applicationId;
+    state.initialResponseSent = true;
+    state.interactionToken = incoming.token;
+  }
+}
+
+async function healSettledPrompts(
+  channel: DiscordChannelContext,
+  incoming: DiscordIncomingAnswer,
+): Promise<void> {
+  let cleanedEphemeral = false;
+  for (const interactionId of incoming.interactionIds) {
+    const settled = channel.state.settledHitlPrompts?.[interactionId];
+    if (settled === undefined) continue;
+    if (settled.ephemeral === true) {
+      if (!incoming.ephemeralPrompt || cleanedEphemeral) continue;
+      cleanedEphemeral = true;
+      try {
+        await deleteDiscordWebhookOriginal(channel.discord, {
+          applicationId: incoming.applicationId,
+          token: incoming.token,
+        });
+      } catch (error) {
+        log.warn("Discord settled ephemeral response cleanup failed", {
+          error,
+          requestId: interactionId,
+        });
+      }
+      continue;
+    }
+    if (!incoming.pendingPromptEdited) continue;
+    try {
+      await editDiscordResolvedPrompt(channel.discord, settled, settled.label);
+    } catch (error) {
+      log.warn("Discord settled prompt re-apply failed", { error, requestId: interactionId });
+    }
   }
 }
 

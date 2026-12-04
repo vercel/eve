@@ -95,7 +95,10 @@ export async function callDiscordApi(input: {
     headers,
     method: input.method ?? "POST",
   };
-  if (input.body !== undefined) {
+  if (
+    input.body !== undefined &&
+    (input.method !== "DELETE" || Object.keys(input.body).length > 0)
+  ) {
     init.body = JSON.stringify(parseJsonObject(input.body));
   }
 
@@ -165,6 +168,25 @@ export async function editDiscordOriginalResponse(
     throw new Error(`Discord edit original response failed with HTTP ${response.status}.`);
   }
   return toPostedMessage(response.body);
+}
+
+export async function deleteDiscordOriginalResponse(
+  input: DiscordApiOptions & {
+    readonly interactionToken: string;
+  },
+): Promise<void> {
+  const applicationId = await resolveDiscordApplicationId(input.credentials?.applicationId);
+  const response = await callDiscordApi({
+    apiBaseUrl: input.apiBaseUrl,
+    fetch: input.fetch,
+    method: "DELETE",
+    path: `/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(
+      input.interactionToken,
+    )}/messages/@original`,
+  });
+  if (!response.ok) {
+    throw new Error(`Discord delete original response failed with HTTP ${response.status}.`);
+  }
 }
 
 export async function createDiscordFollowupMessage(
