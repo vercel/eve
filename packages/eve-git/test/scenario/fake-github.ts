@@ -58,15 +58,31 @@ globalThis.fetch = async (url, init = {}) => {
     return Response.json({ object: { sha: body.sha } }, { status: 201 });
   }
 
+  if (pathname.includes("/git/refs/") && (method === "PATCH" || method === "DELETE")) {
+    const ref = "refs/" + pathname.split("/git/refs/")[1].split("/").map(decodeURIComponent).join("/");
+    const current = exists(ref);
+    if (!current) return Response.json({ message: "Reference does not exist" }, { status: 422 });
+    if (method === "DELETE") {
+      git(["update-ref", "-d", ref]);
+      return new Response(null, { status: 204 });
+    }
+    if (!body.force && git(["merge-base", current, body.sha]) !== current) {
+      return Response.json({ message: "Update is not a fast forward" }, { status: 422 });
+    }
+    git(["update-ref", ref, body.sha, current]);
+    return Response.json({ object: { sha: body.sha } });
+  }
+
   if (pathname.endsWith("/merges") && method === "POST") {
-    const baseRef = "refs/heads/" + body.base;
-    if (process.env.FAKE_PUSH_BEFORE_MERGE && exists(baseRef)) {
+    const pushed = process.env.FAKE_PUSH_BEFORE_MERGE && "refs/heads/" + process.env.FAKE_PUSH_BEFORE_MERGE;
+    if (pushed) {
       const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "push-index") };
-      git(["read-tree", baseRef], { env });
+      git(["read-tree", pushed], { env });
       const blob = git(["hash-object", "-w", "--stdin"], { input: "bob\n" });
       git(["update-index", "--add", "--cacheinfo", "100644," + blob + ",bob.txt"], { env });
-      git(["update-ref", baseRef, git(["commit-tree", git(["write-tree"], { env }), "-p", baseRef, "-m", "bob"])]);
+      git(["update-ref", pushed, git(["commit-tree", git(["write-tree"], { env }), "-p", pushed, "-m", "bob"])]);
     }
+    const baseRef = "refs/heads/" + body.base;
     const baseSha = exists(baseRef);
     const headSha = exists(body.head);
     if (!baseSha || !headSha) return Response.json({ message: "Head does not exist" }, { status: 404 });
@@ -99,7 +115,8 @@ globalThis.fetch = async (url, init = {}) => {
     }
     for (const { path: file, contents } of input.fileChanges.additions) {
       const blob = git(["hash-object", "-w", "--stdin"], { input: Buffer.from(contents, "base64") });
-      const mode = git(["--literal-pathspecs", "ls-files", "--stage", "--", file], { env }).split(" ")[0] || "100644";
+      const staged = git(["--literal-pathspecs", "ls-files", "--stage", "--", file], { env }).split(" ")[0];
+      const mode = (!process.env.FAKE_DROP_MODE && staged) || "100644";
       git(["update-index", "--add", "--cacheinfo", mode + "," + blob + "," + file], { env });
     }
     const message = input.message.body ? input.message.headline + "\n\n" + input.message.body : input.message.headline;

@@ -56,12 +56,12 @@ async function main() {
     head = baseHead;
   }
 
-  const oid = await createCommitOnBranch(head, commitMessage(options.message, options.body), changes);
-  syncStagedCheckout(oid, git("write-tree").toString().trim(), false);
+  const oid = await createCommitOnBranch(options.branch, head, commitMessage(options.message, options.body), changes);
+  syncStagedCheckout(oid, git("write-tree").toString().trim());
   process.stdout.write(oid + "\n");
 }
 
-async function createCommitOnBranch(expectedHeadOid, message, changes) {
+async function createCommitOnBranch(branchName, expectedHeadOid, message, changes) {
   const query = "mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }";
   const response = await fetch(api + "/graphql", {
     method: "POST",
@@ -70,7 +70,7 @@ async function createCommitOnBranch(expectedHeadOid, message, changes) {
       query,
       variables: {
         input: {
-          branch: { repositoryNameWithOwner: options.repo, branchName: options.branch },
+          branch: { repositoryNameWithOwner: options.repo, branchName },
           expectedHeadOid,
           message,
           fileChanges: changes,
@@ -93,7 +93,7 @@ async function publishServerMerge(inRepo) {
   if (head === null) throw new Error("branch not found: " + options.branch);
   const localHead = inRepo ? tryRevParse("HEAD") : null;
   const headline = options.message || "Merge " + options.merge + " into " + options.branch;
-  const oid = await mergeBranchOnGitHub(options.merge, options.body ? headline + "\n\n" + options.body : options.message);
+  const oid = await mergeBranchOnGitHub(options.branch, options.merge, options.body ? headline + "\n\n" + options.body : options.message);
   if (oid === null) {
     process.stdout.write(head + "\n");
     return;
@@ -134,12 +134,14 @@ async function publishLocalMerge(mergeHead) {
   let mergeParent = head;
   if (tryMergeTree(head, mergeHead) === null) {
     const mergeBase = findMergeBase(head, mergeHead);
-    const theirs = diffNameOnly(mergeBase, mergeHead);
-    const overlap = diffNameOnly(mergeBase, head).filter((path) =>
-      theirs.some((other) => other === path || other.startsWith(path + "/") || path.startsWith(other + "/")),
+    const theirFiles = new Set(diffNameOnly(mergeBase, mergeHead));
+    const theirDirs = new Set([...theirFiles].flatMap(ancestors));
+    const overlap = diffNameOnly(mergeBase, head).filter(
+      (path) => theirFiles.has(path) || theirDirs.has(path) || ancestors(path).some((dir) => theirFiles.has(dir)),
     );
     if (overlap.length > 0) {
-      restore = rawDiffEntriesBetween(head, mergeBase, overlap);
+      const restored = new Set(overlap);
+      restore = parseRawDiff(git("diff", "--no-renames", "--raw", "--no-abbrev", "-z", head, mergeBase)).filter((entry) => restored.has(entry.path));
       mergeParent = localCommit(treeWith(head, restore), head);
     }
   }
@@ -150,53 +152,65 @@ async function publishLocalMerge(mergeHead) {
   }
   stagedChanges(expectedTree);
 
-  let prepOid = null;
-  let oid;
+  const temp = "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + Date.now().toString(36);
+  let created = false;
+  let oid = null;
   try {
+    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", { ref: "refs/heads/" + temp, sha: head });
+    created = true;
+    let tip = head;
     if (restore.length > 0) {
       const trailers = (options.body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
-      prepOid = await createCommitOnBranch(head, commitMessage("Prepare merge of " + label + " into " + options.branch, trailers), prep);
+      tip = await createCommitOnBranch(temp, head, commitMessage("Prepare merge of " + label + " into " + options.branch, trailers), prep);
     }
-    const mergeOid = await mergeBranchOnGitHub(mergeHead, options.body ? headline + "\n\n" + options.body : headline);
-    if (mergeOid === null) throw new Error("GitHub reported " + options.branch + " already contains " + label);
-    git("fetch", "origin", options.branch);
-    const fetched = git("rev-parse", "FETCH_HEAD", "FETCH_HEAD^1", "FETCH_HEAD^{tree}").toString().trim().split("\n");
-    if (fetched[0] !== mergeOid || fetched[1] !== (prepOid || head) || fetched[2] !== expectedTree) {
-      throw new Error("GitHub's merge " + mergeOid + " is not the expected merge of " + (prepOid || head));
-    }
+    const mergeOid = await mergeBranchOnGitHub(temp, mergeHead, options.body ? headline + "\n\n" + options.body : headline);
+    if (mergeOid === null) throw new Error("GitHub reported " + tip + " already contains " + label);
+    expectFetched(temp, mergeOid, tip, expectedTree);
     const resolve = stagedChanges("FETCH_HEAD");
-    const resolved = resolve.additions.length > 0 || resolve.deletions.length > 0;
-    oid = resolved ? await createCommitOnBranch(mergeOid, commitMessage(prepOid ? headline + " (resolve conflicts)" : headline, options.body), resolve) : mergeOid;
+    if (resolve.additions.length > 0 || resolve.deletions.length > 0) {
+      const resolution = await createCommitOnBranch(temp, mergeOid, commitMessage(restore.length > 0 ? headline + " (resolve conflicts)" : headline, options.body), resolve);
+      expectFetched(temp, resolution, mergeOid, stagedTree);
+      oid = resolution;
+    } else oid = mergeOid;
+    await request("PATCH", "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(options.branch), { sha: oid, force: false });
   } catch (error) {
-    throw new Error(afterPartialMerge(error, head, prepOid, mergeHead, headline));
+    const now = await branchHead(options.branch).catch(() => null);
+    if (oid === null || now !== oid) {
+      const state = now === head ? options.branch + " was not changed" : options.branch + " now points at " + (now || "an unknown commit");
+      throw new Error((error instanceof Error ? error.message : String(error)) + "; " + state + ", and the staged resolution is preserved");
+    }
+  } finally {
+    if (created) {
+      const deleted = await fetch(api + "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(temp), { method: "DELETE", headers }).catch(() => null);
+      if (!deleted || !deleted.ok) process.stderr.write("gh-signed-commit: could not delete temporary branch " + temp + "; delete it by hand\n");
+    }
   }
-  syncStagedCheckout(oid, stagedTree, true);
+  for (const name of ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]) {
+    fs.rmSync(git("rev-parse", "--git-path", name).toString().trim(), { force: true });
+  }
+  git("reset", "--soft", oid);
   process.stdout.write(oid + "\n");
 }
 
-function afterPartialMerge(error, head, prepOid, mergeHead, headline) {
-  const reason = error instanceof Error ? error.message : String(error);
-  let tip;
-  try {
-    git("fetch", "origin", options.branch);
-    tip = git("rev-parse", "FETCH_HEAD").toString().trim();
-  } catch {
-    return reason + ". Could not read " + options.branch + " afterwards; inspect it before continuing.";
+function expectFetched(branch, oid, parent, tree) {
+  git("fetch", "origin", branch);
+  const [tip, first, fetchedTree] = git("rev-parse", "FETCH_HEAD", "FETCH_HEAD^1", "FETCH_HEAD^{tree}").toString().trim().split("\n");
+  if (tip !== oid || first !== parent || fetchedTree !== tree) {
+    throw new Error("GitHub commit " + oid + " does not have the expected parent and tree");
   }
-  const sync = "Run git fetch origin " + options.branch + " and git update-ref HEAD FETCH_HEAD";
-  if (tip === head) return reason;
-  if (tip === prepOid) {
-    return reason + ". " + options.branch + " now ends at prep commit " + prepOid + ", which restores the overlapping paths to the merge base. " + sync + ", then rerun this command to finish the merge.";
-  }
-  const parents = tryRevParse(tip + "^1") + " " + tryRevParse(tip + "^2");
-  if (parents === (prepOid || head) + " " + mergeHead) {
-    return reason + ". " + options.branch + " now ends at merge " + tip + " without your resolution. " + sync + " and git merge --quit, then rerun gh-signed-commit --repo " + options.repo + " --branch " + options.branch + " -m " + JSON.stringify(headline) + " to publish the staged resolution.";
-  }
-  return reason + ". " + options.branch + " now ends at " + tip + ", which includes commits this command did not write. Fetch it and redo the resolution on top of it; do not publish the staged resolution as is.";
 }
 
-async function mergeBranchOnGitHub(head, commitMessage) {
-  const body = { base: options.branch, head };
+function ancestors(path) {
+  const parts = path.split("/");
+  return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
+function refPath(branch) {
+  return ["heads", ...branch.split("/")].map(encodeURIComponent).join("/");
+}
+
+async function mergeBranchOnGitHub(base, head, commitMessage) {
+  const body = { base, head };
   if (commitMessage) body.commit_message = commitMessage;
   const response = await fetch(api + "/repos/" + owner + "/" + repo + "/merges", {
     method: "POST",
@@ -220,15 +234,10 @@ function commitMessage(headline, body) {
   return body ? { headline, body } : { headline };
 }
 
-function syncStagedCheckout(oid, expectedTree, clearMerge) {
+function syncStagedCheckout(oid, expectedTree) {
   git("fetch", "origin", options.branch);
   if (git("rev-parse", "FETCH_HEAD^{tree}").toString().trim() !== expectedTree) {
     throw new Error("GitHub created commit " + oid + " on " + options.branch + ", but its tree differs from the staged tree, so the checkout was left unchanged. The local HEAD may not match the remote branch, or GitHub did not keep a file mode. Inspect git diff --cached FETCH_HEAD before you continue.");
-  }
-  if (clearMerge) {
-    for (const name of ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]) {
-      fs.rmSync(git("rev-parse", "--git-path", name).toString().trim(), { force: true });
-    }
   }
   git("reset", "--soft", "FETCH_HEAD");
 }
@@ -269,10 +278,6 @@ function changesFromRawEntries(entries, readContents) {
     else throw new Error("unsupported staged status " + entry.status + " for " + entry.path);
   }
   return { additions, deletions };
-}
-
-function rawDiffEntriesBetween(fromRef, toRef, paths) {
-  return parseRawDiff(git("--literal-pathspecs", "diff", "--no-renames", "--raw", "--no-abbrev", "-z", fromRef, toRef, "--", ...paths));
 }
 
 function parseRawDiff(output) {

@@ -14,7 +14,11 @@ const execFileAsync = promisify(execFile);
 interface LoggedRequest {
   readonly method: string;
   readonly pathname: string;
-  readonly body?: { variables?: { input: { fileChanges: { additions: { path: string }[] } } } };
+  readonly body?: {
+    variables?: {
+      input: { branch: { branchName: string }; fileChanges: { additions: { path: string }[] } };
+    };
+  };
 }
 
 let dir: string;
@@ -37,6 +41,8 @@ beforeEach(async () => {
   await git(dir, "init", "--quiet", "--bare", "--initial-branch=main", remote);
   await git(dir, "clone", "--quiet", `file://${remote}`, work);
   await writeFile(join(work, "shared.txt"), "base\n");
+  await writeFile(join(work, "tool.sh"), "#!/bin/sh\n");
+  await chmod(join(work, "tool.sh"), 0o755);
   await git(work, "add", "-A");
   await git(work, "commit", "--quiet", "-m", "base");
   await git(work, "push", "--quiet", "origin", "main");
@@ -176,6 +182,17 @@ test("publishes a resolved conflict as prep, two-parent merge, and resolution co
     (r) => r.body?.variables?.input.fileChanges.additions.map((a) => a.path) ?? [],
   );
   assert.ok(!uploaded.includes("main-only.txt") && !uploaded.includes("feature-only.txt"));
+  const writes = await readRequests();
+  assert.ok(
+    writes.every(
+      (r) => r.pathname !== "/graphql" || r.body?.variables?.input.branch.branchName !== "feature",
+    ),
+  );
+  assert.equal(
+    writes.filter((r) => r.method === "PATCH" && r.pathname.endsWith("/heads/feature")).length,
+    1,
+  );
+  assert.equal(await tempBranches(), "");
   assert.equal(await git(work, "rev-parse", "HEAD"), finalOid);
   assert.equal(await git(work, "status", "--porcelain"), "");
   await assert.rejects(git(work, "rev-parse", "--verify", "MERGE_HEAD"));
@@ -282,42 +299,49 @@ for (const [name, setup, error] of [
   });
 }
 
-test("a resolution commit that fails after the merge prints recovery steps that finish the merge", async () => {
-  await conflictOnShared();
-  await resolve({ "shared.txt": "resolved\n" });
-  const expectedTree = await git(work, "write-tree");
-  const args = ["--repo", "owner/repo", "--branch", "feature", "-m", "Merge main"];
-  await assert.rejects(
-    run(args, work, { FAKE_FAIL_RESOLVE: "1" }),
-    stderrMatches(/now ends at merge \w+ without your resolution.*git merge --quit/u),
-  );
-  await git(work, "fetch", "--quiet", "origin", "feature");
-  await git(work, "update-ref", "HEAD", "FETCH_HEAD");
-  await git(work, "merge", "--quit");
-  await run(args);
-  assert.equal(await git(remote, "rev-parse", "feature^{tree}"), expectedTree);
-});
-
-for (const [name, env, error] of [
-  ["an unverified merge", { FAKE_VERIFIED: "false" }, /did not verify merge.*now ends at merge/u],
-  [
-    "a push that lands during the merge",
-    { FAKE_PUSH_BEFORE_MERGE: "1" },
-    /includes commits this command did not write.*do not publish the staged resolution/u,
-  ],
+for (const [name, env] of [
+  ["a resolution commit that fails", { FAKE_FAIL_RESOLVE: "1" }],
+  ["a resolution GitHub stores with a different tree", { FAKE_DROP_MODE: "1" }],
+  ["an unverified merge", { FAKE_VERIFIED: "false" }],
+  ["a push that lands during the merge", { FAKE_PUSH_BEFORE_MERGE: "feature" }],
 ] as const) {
-  test(`stops after ${name} without publishing the resolution`, async () => {
+  test(`leaves the branch untouched after ${name}`, async () => {
     await conflictOnShared();
     await resolve({ "shared.txt": "resolved\n" });
+    await writeFile(join(work, "tool.sh"), "#!/bin/sh\necho resolved\n");
+    await git(work, "add", "tool.sh");
+    const before = await git(remote, "rev-parse", "feature");
+    const args = ["--repo", "owner/repo", "--branch", "feature", "-m", "Merge main"];
     await assert.rejects(
-      run(["--repo", "owner/repo", "--branch", "feature"], work, env),
-      stderrMatches(error),
+      run(args, work, env),
+      stderrMatches(
+        "FAKE_PUSH_BEFORE_MERGE" in env ? /feature now points at \w+/u : /feature was not changed/u,
+      ),
     );
-    assert.equal((await git(remote, "show", "-s", "--format=%P", "feature")).split(" ").length, 2);
-    if ("FAKE_PUSH_BEFORE_MERGE" in env)
+    assert.equal(await tempBranches(), "");
+    if ("FAKE_PUSH_BEFORE_MERGE" in env) {
+      assert.equal(await git(remote, "rev-parse", "feature^"), before);
       assert.equal(await git(remote, "show", "feature:bob.txt"), "bob");
+      return;
+    }
+    assert.equal(await git(remote, "rev-parse", "feature"), before);
+    const expectedTree = await git(work, "write-tree");
+    await run(args);
+    assert.equal(await git(remote, "rev-parse", "feature^{tree}"), expectedTree);
   });
 }
+
+test("publishes to the named branch even when its name contains #", async () => {
+  await commitOn("main#hotfix", { "shared.txt": "hotfix\n" });
+  const main = await commitOn("main", { "shared.txt": "main\n" });
+  await git(work, "checkout", "--quiet", "main#hotfix");
+  await assert.rejects(git(work, "merge", "main"));
+  await resolve({ "shared.txt": "resolved\n" });
+  const expectedTree = await git(work, "write-tree");
+  await run(["--repo", "owner/repo", "--branch", "main#hotfix", "-m", "Merge main"]);
+  assert.equal(await git(remote, "rev-parse", "main"), main);
+  assert.equal(await git(remote, "rev-parse", "main#hotfix^{tree}"), expectedTree);
+});
 
 async function commitOn(branch: string, files: Record<string, string | null>) {
   const exists = await git(work, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(
@@ -355,6 +379,10 @@ async function resolve(files: Record<string, string | null>) {
     if (content !== null) await writeFile(join(work, path), content);
   }
   await git(work, "add", "-A");
+}
+
+function tempBranches() {
+  return git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/gh-signed-commit/");
 }
 
 function stderrMatches(pattern: RegExp) {

@@ -21,7 +21,7 @@ export async function validateRepositoryRoot(
     `r=$(realpath -e -- ${shellQuote(root)} 2>&1) || { printf '%s' "$r" >&2; exit 22; }`,
     `printf '%s\\0%s\\0' "$w" "$r"`,
     `case "$r" in "$w"|"$w"/*) ;; *) [ "$w" = "/" ] || exit 23 ;; esac`,
-    `git -C "$r" rev-parse --show-toplevel || exit 24`,
+    `LC_ALL=C git -C "$r" rev-parse --show-toplevel || exit 24`,
   ].join("\n");
   const result = await sandbox.run({ command });
   const detail = (result.stderr.trim() || result.stdout.trim() || "no command output").slice(
