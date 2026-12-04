@@ -25,6 +25,7 @@ export function defaultBoardAuth(
   board: {
     readonly key?: string;
     readonly name?: string;
+    readonly selfSchedule?: boolean;
     readonly shorthand?: boolean;
     readonly watch?: string;
   },
@@ -41,6 +42,8 @@ export function defaultBoardAuth(
       message_id: message.id,
       principal: message.by.principal,
       ...(message.by.profile !== null && { profile: message.by.profile }),
+      ...(message.schedule !== undefined && { schedule_id: message.schedule.id }),
+      ...(board.selfSchedule === true && { self_schedule: "true" }),
       thread_id: boardThreadId(message),
       ...(board.watch !== undefined && { watch: board.watch }),
     },
@@ -84,7 +87,7 @@ export function formatTaskContext(claim: BoardClaimedTask, boardKey?: string): s
   return [
     `You claimed board task #${claim.task.id} in channel "${claim.task.channel}"${onBoard}, posted by @${authorOf(claim.task)}. Its root message is the brief.`,
     "Read the whole thread with the board read tool first: it holds earlier attempts, questions, and answers.",
-    "Your final message is posted in the task's thread. Settle the task before you stop: complete_task with the result, block_task with the one question a person must answer, or fail_task with why. A task you don't settle returns to the queue when its claim runs out.",
+    "Your final message is posted in the task's thread. Settle the task before you stop: complete_task with the result, block_task with the one question a person must answer, fail_task with why, or release_task to return it to the queue as ready. A task you don't settle returns to the queue when its claim runs out.",
   ].join(" ");
 }
 

@@ -1,9 +1,9 @@
 import { defineDynamic } from "eve/tools";
 
 import extension from "../extension.ts";
-import { defineBoardReleaseTaskTool, holdsSessionTask } from "../lib/tools.ts";
+import { defineBoardReleaseTaskTool, holdsTask } from "../lib/tools.ts";
 
-/** Releases a task claimed with `claim_task` back to the queue as ready. Offered only while the session holds one. */
-export default defineDynamic(() =>
-  holdsSessionTask() ? defineBoardReleaseTaskTool(() => extension.config) : null,
+/** Releases the task the session holds back to the queue as ready. Offered only while the session holds a task. */
+export default defineDynamic((ctx) =>
+  holdsTask(ctx) ? defineBoardReleaseTaskTool(() => extension.config) : null,
 );

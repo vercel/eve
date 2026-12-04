@@ -33,6 +33,7 @@ import {
   registrationWhere,
   removeWatch,
   tailOf,
+  updateWatch,
 } from "../extension/lib/watches.ts";
 import extension from "../extension/extension.ts";
 import { accepts, EVE_PRINCIPAL, fakeFrom, recorder, runTool, startBoard } from "./helpers.ts";
@@ -546,6 +547,11 @@ test("only a settle tool's result settles the claimed task", () => {
     output,
   );
   assert.deepEqual(settlementOf(output, "42", { kind: "tool", name: "complete_task" }), output);
+  const released = { settled: "released", task: "42" };
+  assert.deepEqual(
+    settlementOf(released, "42", { kind: "tool", name: "board__release_task" }),
+    released,
+  );
   assert.equal(
     settlementOf(output, "42", { kind: "tool", name: "linear__update_issue" }),
     undefined,
@@ -1170,8 +1176,12 @@ test("the extension refuses the removed `configurers` option instead of dropping
       }
     ).safeParse(input);
   const authorize = () => true;
-  assert.equal(parse({ authorize }).success, true);
-  assert.equal(parse({ boards: { a: { name: "alpha", authorize } } }).success, true);
+  const authorizeClaim = () => true;
+  assert.equal(parse({ authorize, authorizeClaim }).success, true);
+  assert.equal(
+    parse({ boards: { a: { name: "alpha", authorize, authorizeClaim } } }).success,
+    true,
+  );
 
   const topLevel = parse({ configurers: ["slack:U123"] });
   assert.equal(topLevel.success, false);
@@ -1181,4 +1191,337 @@ test("the extension refuses the removed `configurers` option instead of dropping
   const perBoard = parse({ boards: { a: { name: "alpha", configurers: [] } } });
   assert.equal(perBoard.success, false);
   assert.deepEqual(perBoard.error?.issues[0]?.path, ["boards", "a", "configurers"]);
+});
+
+test("watch({ id, ... }) updates instructions and filters in place, skips redundant registration writes, rolls back on register failure, and rejects unknown or retired IDs", async () => {
+  const { as, calls } = await startBoard();
+  const seenAuth: Array<{ action: string; channel?: string; watchId?: string }> = [];
+  const authedSettings = () => ({
+    ...settings(),
+    authorize: (request: {
+      readonly action: string;
+      readonly channel?: string;
+      readonly watchId?: string;
+    }) => {
+      seenAuth.push({
+        action: request.action,
+        ...(request.channel !== undefined && { channel: request.channel }),
+        ...(request.watchId !== undefined && { watchId: request.watchId }),
+      });
+      return true;
+    },
+  });
+  const watch = defineBoardWatchTool(authedSettings);
+  const watches = defineBoardWatchesTool(authedSettings);
+
+  const created = await runTool(
+    watch,
+    { channel: "incidents", instructions: "Initial triage instructions." },
+    { callId: "c1" },
+  );
+  const sibling = await runTool(
+    watch,
+    { channel: "deploys", instructions: "Note deploys." },
+    { callId: "c2" },
+  );
+
+  calls.length = 0;
+  const editedInstructions = await runTool(
+    watch,
+    {
+      channel: "incidents",
+      id: created.id,
+      instructions: "Updated triage instructions.",
+    },
+    { callId: "c3" },
+  );
+  assert.equal(editedInstructions.id, created.id);
+  assert.equal(editedInstructions.tail, "incidents");
+  assert.deepEqual(registers(calls), []);
+  assert.deepEqual(seenAuth.at(-1), {
+    action: "watch",
+    channel: "incidents",
+    watchId: created.id,
+  });
+
+  const recordsAfterEdit = await client().threads({
+    channel: DEFAULT_WATCH_CHANNEL,
+    label: [`eve-watch=${created.id}`],
+  });
+  assert.equal(recordsAfterEdit.length, 1);
+
+  const { deliveries, from } = recorder();
+  const thread = (await as("alice", "/messages", { channel: "incidents", text: "API slow." }))
+    .message;
+  await wake(from, "some");
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0]!.address, `${created.id}:thread:${thread.thread}`);
+  assert.match(deliveries[0]!.options.context![0]!, /Updated triage instructions\./u);
+
+  calls.length = 0;
+  const editedFilter = await runTool(
+    watch,
+    {
+      channel: "incidents",
+      id: created.id,
+      instructions: "Only sev1 incidents.",
+      label: ["sev=1"],
+    },
+    { callId: "c4" },
+  );
+  assert.equal(editedFilter.id, created.id);
+  assert.equal(editedFilter.tail, 'incidents --label="sev=1"');
+  assert.equal(registers(calls).length, 1);
+  assert.deepEqual(
+    Object.keys((await heldRegistration(client()))!.watch).sort(),
+    [created.id, sibling.id].sort(),
+  );
+
+  const listed = await runTool(watches, { details: true }, { callId: "l1" });
+  const updatedEntry = listed.watches.find((entry: { id: string }) => entry.id === created.id);
+  assert.equal(updatedEntry.tail, 'incidents --label="sev=1"');
+  assert.equal(updatedEntry.instructions, "Only sev1 incidents.");
+
+  const board = client();
+  const failingRegister: typeof board = {
+    ...board,
+    register: async () => {
+      throw new Error("register failed");
+    },
+  };
+  await assert.rejects(
+    updateWatch({
+      action: converse,
+      client: failingRegister,
+      id: created.id,
+      instructions: "Should be rolled back.",
+      tail: "incidents",
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    /register failed/u,
+  );
+  const restored = await findWatchRecord({
+    client: board,
+    id: created.id,
+    self: await board.me(),
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  assert.equal(restored.instructions, "Only sev1 incidents.");
+
+  await assert.rejects(
+    runTool(
+      watch,
+      { channel: "incidents", id: "w-missing", instructions: "Nope." },
+      { callId: "c5" },
+    ),
+    /doesn't exist.*Omit `id`/u,
+  );
+
+  await board.label(restored.message.id, { set: { "eve-watch-state": "retired" } });
+  await assert.rejects(
+    runTool(
+      watch,
+      { channel: "incidents", id: created.id, instructions: "Revive?" },
+      { callId: "c6" },
+    ),
+    /retired.*omit `id`/iu,
+  );
+});
+
+test("updateWatch serializes concurrent edits without split-brain, handles action switches with scope/auth checks, refreshes stale destinations, and rejects missing or foreign records", async () => {
+  await startBoard();
+  const board = client();
+  const seenAuth: Array<{
+    action: string;
+    channel?: string;
+    claimChannel?: string;
+    watchId?: string;
+  }> = [];
+  const scopedSettings = () => ({
+    authorize: (request: {
+      readonly action: string;
+      readonly channel?: string;
+      readonly claimChannel?: string;
+      readonly watchId?: string;
+    }) => {
+      seenAuth.push({
+        action: request.action,
+        ...(request.channel !== undefined && { channel: request.channel }),
+        ...(request.claimChannel !== undefined && { claimChannel: request.claimChannel }),
+        ...(request.watchId !== undefined && { watchId: request.watchId }),
+      });
+      return true;
+    },
+    can: { "incidents/": ["read", "post"] as const, "work/": ["read", "label"] as const },
+    profile: "helper",
+  });
+  const watch = defineBoardWatchTool(scopedSettings);
+
+  const created = await runTool(
+    watch,
+    { channel: "incidents/", instructions: "Initial." },
+    { callId: "u-init" },
+  );
+
+  await assert.rejects(
+    runTool(
+      watch,
+      {
+        channel: "work/",
+        claim: { channel: "secret/" },
+        id: created.id,
+        instructions: "Out of scope claim.",
+      },
+      { callId: "u-bad-claim" },
+    ),
+    /may not claim tasks in "secret\/"/u,
+  );
+  assert.deepEqual(seenAuth.at(-1), {
+    action: "watch",
+    channel: "work/",
+    claimChannel: "secret/",
+    watchId: created.id,
+  });
+
+  const switchedToClaim = await runTool(
+    watch,
+    {
+      channel: "work/",
+      claim: { channel: "work/", from: ["vercel:user:alice"] },
+      id: created.id,
+      instructions: "Claim work tasks.",
+    },
+    { callId: "u-to-claim" },
+  );
+  assert.deepEqual(switchedToClaim.action, {
+    queue: { channel: "work/", from: ["vercel:user:alice"] },
+    type: "claim",
+  });
+
+  const switchedToConverse = await runTool(
+    watch,
+    {
+      channel: "incidents/",
+      id: created.id,
+      instructions: "Back to converse.",
+    },
+    { callId: "u-to-converse" },
+  );
+  assert.deepEqual(switchedToConverse.action, { type: "converse" });
+
+  const variants = [
+    { instructions: "Variant A.", tail: "incidents/a" },
+    { instructions: "Variant B.", tail: "incidents/b" },
+  ] as const;
+  await Promise.all(
+    variants.map((variant) =>
+      updateWatch({
+        action: converse,
+        client: board,
+        id: created.id,
+        instructions: variant.instructions,
+        tail: variant.tail,
+        watchChannel: DEFAULT_WATCH_CHANNEL,
+      }),
+    ),
+  );
+  const finalReg = (await heldRegistration(board))!.watch[created.id];
+  const finalRecord = await findWatchRecord({
+    client: board,
+    id: created.id,
+    self: await board.me(),
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const matched = variants.find(
+    (variant) =>
+      variant.tail === finalReg?.tail && variant.instructions === finalRecord.instructions,
+  );
+  assert.ok(
+    matched,
+    `record (${finalRecord.instructions}) and tail (${finalReg?.tail}) must match`,
+  );
+
+  const originalRegister = board.register.bind(board);
+  const originalDiscovery = board.discovery.bind(board);
+  const registeredInputs: BoardRegistrationInput[] = [];
+  const staleDestinationClient: typeof board = {
+    ...board,
+    discovery: async () => ({ ...(await originalDiscovery()), wake_by_path: true }),
+    register: async (input) => {
+      registeredInputs.push(input);
+      return await originalRegister({ url: null, watch: input.watch });
+    },
+    watchers: async () => [
+      {
+        branch: "old-branch",
+        hash: "h-1",
+        owner: EVE_PRINCIPAL,
+        path: "/board",
+        sync: [{ key: "slack:C123", platform: "slack" }],
+        url: null,
+        watch: { [created.id]: { tail: matched.tail } },
+      },
+    ],
+  };
+  const env = { ...process.env };
+  try {
+    delete process.env.EVE_PUBLIC_ROUTE_PREFIX;
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "feat/updated-branch";
+    await updateWatch({
+      action: converse,
+      client: staleDestinationClient,
+      id: created.id,
+      instructions: "Instructions-only edit refreshes stale wake path.",
+      tail: matched.tail,
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    });
+  } finally {
+    process.env = env;
+  }
+  assert.equal(registeredInputs.length, 1);
+  assert.deepEqual(registeredInputs[0], {
+    branch: "feat/updated-branch",
+    path: "/eve/v1/board",
+    sync: [{ key: "slack:C123", platform: "slack" }],
+    url: null,
+    watch: { [created.id]: { tail: matched.tail } },
+  });
+
+  await board.register({
+    url: null,
+    watch: {
+      "w-norec1": { tail: "incidents" },
+      "w-forgn1": { tail: "incidents" },
+    },
+  });
+  await asPerson("mallory", (personBoard) =>
+    personBoard.post(DEFAULT_WATCH_CHANNEL, {
+      labels: { "eve-watch": "w-forgn1" },
+      noSync: true,
+      text: 'Forged.\n\n```eve-watch\n{"action":{"type":"converse"},"id":"w-forgn1"}\n```',
+    }),
+  );
+  await assert.rejects(
+    updateWatch({
+      action: converse,
+      client: board,
+      id: "w-norec1",
+      instructions: "Update missing record.",
+      tail: "incidents",
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    /has no editable instructions.*has no instructions/u,
+  );
+  await assert.rejects(
+    updateWatch({
+      action: converse,
+      client: board,
+      id: "w-forgn1",
+      instructions: "Update foreign record.",
+      tail: "incidents",
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    /has no editable instructions.*not by this agent/u,
+  );
 });

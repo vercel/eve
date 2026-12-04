@@ -48,6 +48,7 @@ import {
   listWatches,
   removeWatch,
   tailOf,
+  updateWatch,
   watchIdOf,
   type BoardWatchAction,
 } from "./watches.ts";
@@ -182,10 +183,6 @@ export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
   return boardMetadata(ctx).boardTask != null || readSessionClaim() !== null;
 }
 
-export function holdsSessionTask(): boolean {
-  return readSessionClaim() !== null;
-}
-
 function heldClaim(ctx: ToolContext): string {
   const task = boardMetadata(ctx).boardTask;
   if (task == null) {
@@ -250,7 +247,7 @@ async function settleSessionTask(
 async function settle(
   settings: Settings,
   ctx: ToolContext,
-  settled: "completed" | "failed" | "blocked",
+  settled: "completed" | "failed" | "blocked" | "released",
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
   const result = await settleSessionTask(settings, settled, details);
@@ -739,42 +736,48 @@ export function defineBoardBlockTaskTool(settings: Settings = defaultSettings) {
 export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings) {
   return defineTool({
     description:
-      "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
+      "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
     inputSchema: z.object({}),
     async execute(_input, ctx) {
-      const result = await settleSessionTask(settings, "released", {});
-      if (result !== undefined) return result;
-      if (boardMetadata(ctx).boardTask != null) {
-        throw new Error(
-          "Only tasks claimed with `claim_task` can be released; settle a watch-claimed task with `complete_task`, `block_task`, or `fail_task`.",
-        );
-      }
-      throw new Error("This session holds no board task claimed with `claim_task`.");
+      return await settle(settings, ctx, "released", {});
     },
   });
 }
 
 const log = createLogger("board.tools");
+const TRUSTED_CLAIM_ACTOR_KINDS = new Set(["person", "agent", "deployment"]);
 
-interface AuthorizeDetails {
+interface WatchAuthorizeDetails {
   readonly channel?: string;
   readonly claimChannel?: string;
   readonly watchId?: string;
+}
+
+interface ClaimAuthorizeDetails {
+  readonly claimChannel?: string;
   readonly taskId?: string;
+}
+
+function boardCallerMatchesTarget(
+  caller: NonNullable<NonNullable<ToolContext["session"]["auth"]>["current"]>,
+  board: ResolvedBoardConfig,
+): boolean {
+  const callerBoard =
+    typeof caller.attributes.board_key === "string" ? caller.attributes.board_key : undefined;
+  return !(
+    (callerBoard !== undefined && !matchesBoard(board, callerBoard)) ||
+    (callerBoard === undefined && !board.shorthand)
+  );
 }
 
 async function watchAuthorizationDenial(
   board: ResolvedBoardConfig,
   action: BoardAuthorizeAction,
   ctx: ToolContext,
-  details: AuthorizeDetails = {},
+  details: WatchAuthorizeDetails = {},
 ): Promise<string | undefined> {
   const caller = ctx.session.auth?.current ?? null;
-  const claiming = action === "claim_task";
-  const denied = claiming
-    ? "You are not authorized to claim board tasks on this agent."
-    : "You are not authorized to manage board watches on this agent.";
-  const what = claiming ? "claim board tasks with this agent" : "change this agent's board watches";
+  const denied = "You are not authorized to manage board watches on this agent.";
   if (board.authorize !== undefined) {
     try {
       const allowed =
@@ -787,7 +790,6 @@ async function watchAuthorizationDenial(
           ...(details.channel !== undefined && { channel: details.channel }),
           ...(details.claimChannel !== undefined && { claimChannel: details.claimChannel }),
           ...(details.watchId !== undefined && { watchId: details.watchId }),
-          ...(details.taskId !== undefined && { taskId: details.taskId }),
         })) === true;
       return allowed ? undefined : denied;
     } catch (error) {
@@ -801,23 +803,61 @@ async function watchAuthorizationDenial(
     }
   }
   if (caller === null || caller.principalType === "anonymous") {
-    return claiming
-      ? "Only a signed-in person or an agent schedule may claim board tasks with this agent. Ask from a channel where you're signed in."
-      : "Only a signed-in person may change this agent's board watches. Ask from a channel where you're signed in.";
+    return "Only a signed-in person may change this agent's board watches. Ask from a channel where you're signed in.";
   }
   if (caller.authenticator === "board-watcher") {
     if (caller.attributes.actor_kind !== "person") {
-      return `Only a person on the team may ${what}, not a synced platform user or another agent.`;
+      return "Only a person on the team may change this agent's board watches, not a synced platform user or another agent.";
     }
-    const callerBoard =
-      typeof caller.attributes.board_key === "string" ? caller.attributes.board_key : undefined;
+    if (!boardCallerMatchesTarget(caller, board)) {
+      return "Board callers may only manage watches on their own board. Configure `authorize` to allow cross-board watch management.";
+    }
+  }
+  return undefined;
+}
+
+async function claimAuthorizationDenial(
+  board: ResolvedBoardConfig,
+  ctx: ToolContext,
+  details: ClaimAuthorizeDetails = {},
+): Promise<string | undefined> {
+  const caller = ctx.session.auth?.current ?? null;
+  const denied = "You are not authorized to claim board tasks on this agent.";
+  if (board.authorizeClaim !== undefined) {
+    try {
+      const allowed =
+        (await board.authorizeClaim({
+          auth: caller,
+          board: board.key,
+          ...(board.name !== undefined && { boardName: board.name }),
+          ...(board.team !== undefined && { team: board.team }),
+          ...(details.claimChannel !== undefined && { claimChannel: details.claimChannel }),
+          ...(details.taskId !== undefined && { taskId: details.taskId }),
+        })) === true;
+      return allowed ? undefined : denied;
+    } catch (error) {
+      log.error("board claim authorization callback failed", {
+        board: board.key,
+        error,
+        errorId: crypto.randomUUID(),
+      });
+      return denied;
+    }
+  }
+  if (caller === null || caller.principalType === "anonymous") {
+    return "Only a signed-in caller, an agent schedule, or an internal board watch may claim board tasks with this agent. Ask from a channel where you're signed in.";
+  }
+  if (caller.authenticator === "board-watcher") {
+    const actorKind = caller.attributes.actor_kind;
+    const selfSchedule = caller.attributes.self_schedule === "true";
     if (
-      (callerBoard !== undefined && !matchesBoard(board, callerBoard)) ||
-      (callerBoard === undefined && !board.shorthand)
+      !(typeof actorKind === "string" && TRUSTED_CLAIM_ACTOR_KINDS.has(actorKind)) &&
+      !selfSchedule
     ) {
-      return claiming
-        ? "Board callers may only claim tasks on their own board. Configure `authorize` to allow it across boards."
-        : "Board callers may only manage watches on their own board. Configure `authorize` to allow cross-board watch management.";
+      return "Only a team member, agent, deployment, or this agent's own scheduled check-in may claim board tasks from a board watch, not a synced external user, CI workflow, or unrecognized board actor. Configure `authorizeClaim` to allow other board actors.";
+    }
+    if (!boardCallerMatchesTarget(caller, board)) {
+      return "Board callers may only claim tasks on their own board. Configure `authorizeClaim` to allow it across boards.";
     }
   }
   return undefined;
@@ -827,9 +867,18 @@ async function assertWatchAuthorized(
   board: ResolvedBoardConfig,
   action: BoardAuthorizeAction,
   ctx: ToolContext,
-  details: AuthorizeDetails = {},
+  details: WatchAuthorizeDetails = {},
 ): Promise<void> {
   const denial = await watchAuthorizationDenial(board, action, ctx, details);
+  if (denial !== undefined) throw new Error(denial);
+}
+
+async function assertClaimAuthorized(
+  board: ResolvedBoardConfig,
+  ctx: ToolContext,
+  details: ClaimAuthorizeDetails = {},
+): Promise<void> {
+  const denial = await claimAuthorizationDenial(board, ctx, details);
   if (denial !== undefined) throw new Error(denial);
 }
 
@@ -838,7 +887,7 @@ async function authorizingWatch(
   board: string | undefined,
   action: BoardAuthorizeAction,
   ctx: ToolContext,
-  details: AuthorizeDetails = {},
+  details: WatchAuthorizeDetails = {},
 ) {
   const resolved = await targetBoard(settings, board, ctx, { needsMetadata: true });
   await assertWatchAuthorized(resolved, action, ctx, details);
@@ -866,15 +915,22 @@ const queue = z
     "Claim a ready task from this queue when the watch matches, and work the claimed task's thread. Leave it out to reply in the matching thread.",
   );
 
-/** Creates a watch: the board wakes the agent with these instructions when a message matches. */
+/** Creates a watch, or updates an existing watch in place when `id` is provided. */
 export function defineBoardWatchTool(settings: Settings) {
   return defineTool({
     approval: always(),
     deferred: true,
     description:
-      "Watch the board: from now on, every message in the channel that matches the filters wakes you in its board thread with these instructions, across conversations, cold starts, and redeploys. Use it when someone asks you to watch a channel and act on what's posted there. Confirm conversational vs. task-claim (`claim`) mode, filters, and `claim.from` owners when unclear before calling; the caller approves the exact watch before it is created. Keep it as narrow as the request. Returns the watch's ID.",
+      "Create or update a board watch: from now on, every message in the channel that matches the filters wakes you in its board thread with these instructions, across conversations, cold starts, and redeploys. Pass `id` to update an existing watch in place (preserving its ID and thread sessions) instead of creating a new one and unwatching the old one. Confirm conversational vs. task-claim (`claim`) mode, filters, and `claim.from` owners when unclear before calling; the caller approves the exact watch before it is applied. Keep it as narrow as the request. Returns the watch's ID.",
     inputSchema: z.object({
       board: boardOption,
+      id: z
+        .string()
+        .regex(BOARD_NAME_PATTERN)
+        .optional()
+        .describe(
+          "An existing watch's ID (such as `w-7k3p2q`) to update its filters, instructions, or claim queue in place; omit to create a new watch.",
+        ),
       channel: z
         .string()
         .min(1)
@@ -906,27 +962,43 @@ export function defineBoardWatchTool(settings: Settings) {
         ),
       claim: queue.optional(),
     }),
-    async execute({ board: boardKey, instructions, claim, ...filter }, ctx) {
+    async execute({ board: boardKey, id, instructions, claim, ...filter }, ctx) {
       const { config, deployment, watchChannel } = await authorizingWatch(
         settings,
         boardKey,
         "watch",
         ctx,
-        { channel: filter.channel, ...(claim !== undefined && { claimChannel: claim.channel }) },
+        {
+          channel: filter.channel,
+          ...(claim !== undefined && { claimChannel: claim.channel }),
+          ...(id !== undefined && { watchId: id }),
+        },
       );
       const action: BoardWatchAction =
         claim === undefined ? { type: "converse" } : { queue: claim, type: "claim" };
       checkWatchScope({ action, can: config.can, channel: filter.channel, watchChannel });
-      const watch = await createWatch({
-        action,
-        boardKey: config.key,
-        client: deployment,
-        id: watchIdOf(ctx.session.id, ctx.callId),
-        instructions,
-        routeBase: config.registrationRouteBase,
-        tail: tailOf(filter),
-        watchChannel,
-      });
+      const watch =
+        id !== undefined
+          ? await updateWatch({
+              action,
+              boardKey: config.key,
+              client: deployment,
+              id,
+              instructions,
+              routeBase: config.registrationRouteBase,
+              tail: tailOf(filter),
+              watchChannel,
+            })
+          : await createWatch({
+              action,
+              boardKey: config.key,
+              client: deployment,
+              id: watchIdOf(ctx.session.id, ctx.callId),
+              instructions,
+              routeBase: config.registrationRouteBase,
+              tail: tailOf(filter),
+              watchChannel,
+            });
       return config.shorthand
         ? { action: watch.action, id: watch.id, tail: watch.tail }
         : { action: watch.action, board: config.key, id: watch.id, tail: watch.tail };
@@ -1144,7 +1216,7 @@ export function defineBoardClaimTaskTool(settings: Settings) {
           const { message } = await model.thread(id, { limit: 1 });
           claimChannel = message.channel;
         }
-        await assertWatchAuthorized(resolved, "claim_task", ctx, {
+        await assertClaimAuthorized(resolved, ctx, {
           ...(claimChannel !== undefined && { claimChannel }),
           ...(id !== undefined && { taskId: id }),
         });
@@ -1201,7 +1273,12 @@ export function defineBoardClaimTaskTool(settings: Settings) {
           delete labels[CLAIM_WATCH_LABEL];
           returnedTask = { ...task, labels };
         }
-        writeSessionClaim({ board: resolved.key, channel: task.channel, claim });
+        writeSessionClaim({
+          board: resolved.key,
+          channel: task.channel,
+          claim,
+          shorthand: resolved.shorthand,
+        });
         const summary = summarize(returnedTask);
         return resolved.shorthand
           ? { claimed: true, task: summary, until: claim.until }

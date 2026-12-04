@@ -3,9 +3,15 @@ import { mock } from "node:test";
 import * as realVercelBoard from "@vercel/board";
 
 let store = new Map<string, unknown>();
+let contextError: Error | null = null;
 
 export function resetTestState(): void {
   store = new Map<string, unknown>();
+  contextError = null;
+}
+
+export function setContextError(error: Error | null): void {
+  contextError = error;
 }
 
 export interface VercelBoardInterceptor {
@@ -48,10 +54,12 @@ mock.module("eve/context", {
     defineState<T>(name: string, initial: () => T) {
       return {
         get(): T {
+          if (contextError !== null) throw contextError;
           if (!store.has(name)) store.set(name, initial());
           return store.get(name) as T;
         },
         update(fn: (current: T) => T): void {
+          if (contextError !== null) throw contextError;
           const current = store.has(name) ? (store.get(name) as T) : initial();
           store.set(name, fn(current));
         },
