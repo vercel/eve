@@ -433,6 +433,37 @@ describe("McpConnectionClient", () => {
       },
     });
   });
+
+  it("closes a late-resolving MCP client if close() ran while connect() was in flight", async () => {
+    const client = {
+      close: vi.fn(async () => {}),
+      listTools: vi.fn(),
+      toolsFromDefinitions: vi.fn(),
+    };
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let resolveClient!: (value: typeof client) => void;
+    createMCPClient.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClient = resolve;
+          markStarted();
+        }),
+    );
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const connecting1 = mcpClient.connect();
+    const connecting2 = mcpClient.connect();
+    await started;
+    await mcpClient.close();
+    resolveClient(client);
+
+    await expect(connecting1).rejects.toThrow(/closed while connecting/);
+    await expect(connecting2).rejects.toThrow(/closed while connecting/);
+    expect(client.close).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("isMcpAuthRequiredError", () => {

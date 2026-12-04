@@ -16,13 +16,19 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { connectionToolName } from "#connections/ownership.js";
-import { loadContext } from "#context/container.js";
+import { contextStorage, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
+import { SteeredByKey } from "#context/keys.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
-import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
+import {
+  hasPendingAuthorizationResult,
+  isAuthorizationSignal,
+  type AuthorizationSignal,
+} from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
+import { withModelCall } from "#runtime/connections/identity-hold.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 import {
   connectionToolModelOutput,
@@ -107,8 +113,21 @@ export function connectionEntry(
     inputSchema: refineJsonSchema({}, (input) => checkInput(registry, connection, toolName, input)),
     label: { start: () => label },
     name: connectionToolName(connection.connectionName, toolName),
+    prewarm: () => prewarmConnection(registry, connection),
+    prewarmKey: `connection:${connection.connectionName}`,
     toModelOutput: connectionModelOutput(connection),
   };
+}
+
+async function prewarmConnection(
+  registry: ConnectionRegistry,
+  connection: ResolvedConnectionDefinition,
+): Promise<void> {
+  if ((contextStorage.getStore()?.get(SteeredByKey) ?? []).length > 0) return;
+  if (hasPendingAuthorizationResult(connection.connectionName, connection.instanceId)) return;
+  await withModelCall(() =>
+    listToolMetadata(connection, registry.getClient(connection.connectionName)),
+  );
 }
 
 function connectionModelOutput(
