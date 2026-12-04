@@ -1,5 +1,3 @@
-import { CONNECTION_EVENT_CHANNEL_KIND } from "#channel/delivery-metadata.js";
-import { createAttachSessionFn } from "#channel/session.js";
 import type { AlsContext } from "#context/container.js";
 import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
@@ -9,6 +7,7 @@ import {
 } from "#runtime/connections/principal.js";
 import { readHttpStatus } from "#runtime/connections/mcp-client.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { createConnectionEventDispatchers } from "#runtime/subscriptions/dispatch-helpers.js";
 import { retireSubscriptionOwner } from "#runtime/subscriptions/owner.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
 import {
@@ -150,6 +149,15 @@ export const connectionSource: SubscriptionSourceRuntime = {
             `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
           );
         }
+        const dispatchers = createConnectionEventDispatchers({
+          runtime:
+            runtime ??
+            createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+          channels: bundle.resolvedAgent.channels,
+          connectionName: source.name,
+          deliveryId: delivery.deliveryId,
+          requestTraceContext: reference,
+        });
         const common = {
           auth: binding.auth,
           deliveryId: delivery.deliveryId,
@@ -158,17 +166,8 @@ export const connectionSource: SubscriptionSourceRuntime = {
             connectionName: source.name,
             subscriptionId: delivery.subscriptionId,
           },
-          attachSession: createAttachSessionFn(
-            runtime ??
-              createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
-            {
-              turnPolicy: "queue",
-              channelKind: CONNECTION_EVENT_CHANNEL_KIND,
-              channelName: source.name,
-              requestId: delivery.deliveryId,
-              requestTraceContext: reference,
-            },
-          ),
+          to: dispatchers.to,
+          attachSession: dispatchers.attachSession,
         };
         if ("event" in delivery) await callbacks.onEvent({ ...common, event: delivery.event });
         else if (delivery.control.type === "gap")

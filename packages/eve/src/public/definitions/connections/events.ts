@@ -1,3 +1,4 @@
+import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { Session } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
@@ -10,14 +11,18 @@ export interface ConnectionEventOrigin {
 
 /**
  * Context passed to every {@link ConnectionEvents} callback: the subscription's origin, the
- * subscriber's auth, and `attachSession` for sending into the originating session. Use `deliveryId`
- * to deduplicate side effects, since callbacks can run more than once.
+ * subscriber's auth, `to` for handing work to an authored channel, and `attachSession` for
+ * sending into an existing session. Sends through `to` and `attachSession` default their
+ * `idempotencyKey` from the connection and `deliveryId`; use `deliveryId` directly to deduplicate
+ * other side effects, since callbacks can run more than once.
  */
 export interface ConnectionEventContext {
   readonly origin: ConnectionEventOrigin;
   readonly deliveryId: string;
   /** The subscription creator's authenticated session identity. */
   readonly auth: SessionAuthContext | null;
+  /** Selects a proactive target on an authored channel. */
+  readonly to: CrossChannelToFn;
   /** Attaches to an existing session; never creates a replacement session. */
   readonly attachSession: (sessionId: string) => Session;
 }

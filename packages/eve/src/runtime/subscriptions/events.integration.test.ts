@@ -10,6 +10,7 @@ import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import { defineChannel, POST } from "#public/definitions/channel.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
@@ -1131,4 +1132,77 @@ it("delivers one upstream event to every session holding the same upstream subsc
       origin: expect.objectContaining({ subscriptionId: "sub_shared" }),
     }),
   );
+});
+
+it("lets connection event callbacks hand off to an authored channel via to() with a default idempotency key", async () => {
+  const received: Array<{ target: unknown; message: unknown; idempotencyKey?: string }> = [];
+  const ops = defineChannel<undefined, void, { room: string }>({
+    routes: [POST("/eve/v1/ops", async () => new Response("ok"))],
+    async receive({ message, target, idempotencyKey }) {
+      received.push({ target, message, idempotencyKey });
+      return {
+        deliveryId: "d-ops",
+        sessionId: "sess-ops",
+        result: async () => ({
+          deliveryId: "d-ops",
+          sessionId: "sess-ops",
+          outcome: "handled",
+          status: "completed",
+          sessionEnded: false,
+          reply: undefined,
+          data: undefined,
+          interactions: [],
+        }),
+        stream: async function* () {},
+      };
+    },
+  });
+  const { manifest, moduleMap } = await compileFromMemory({
+    model: "openai/gpt-5.4",
+    channels: { ops },
+    connections: {
+      issues: defineMcpClientConnection({
+        url: connection.url,
+        description: connection.description,
+        auth: connection.authorization,
+        experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
+      }),
+    },
+  });
+  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
+  const root = graph.root;
+  connection = root.agent.connections[0]!;
+  const bundle: CompiledRuntimeAgentBundle = {
+    adapterRegistry: createRuntimeAdapterRegistry({ channels: root.channels }),
+    compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/events-to" },
+    graph,
+    modelMetadata: undefined as never,
+    moduleMap,
+    resolvedAgent: root.agent,
+    subagentRegistry: root.subagentRegistry,
+    toolRegistry: root.toolRegistry,
+    turnAgent: root.turnAgent,
+  };
+  loadBundle.mockResolvedValue(bundle);
+  ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+  actions = new ConnectionEventActions(connection, connection.experimental_events!, async () => ({
+    account: ctx.require(AuthKey)!.principalId,
+  }));
+
+  await watch();
+  callback.mockImplementation(async (args) => {
+    const event = args as Parameters<
+      NonNullable<typeof connection.experimental_events>["callbacks"]["onEvent"]
+    >[0];
+    await event.to(ops, { room: "alerts" }).send(`Issue ${event.event.name}`, { auth: event.auth });
+  });
+
+  await dispatch(payload());
+  await dispatch(payload());
+
+  expect(received).toHaveLength(2);
+  expect(received[0]!.target).toEqual({ room: "alerts" });
+  expect(received[0]!.message).toBe("Issue alice.issue.created");
+  expect(received[0]!.idempotencyKey).toMatch(/^eve-conn-event:[a-f0-9]{64}$/);
+  expect(received[1]!.idempotencyKey).toBe(received[0]!.idempotencyKey);
 });
