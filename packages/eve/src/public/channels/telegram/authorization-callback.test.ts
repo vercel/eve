@@ -2,7 +2,10 @@ import { expect, it, vi } from "vitest";
 
 import type { Session } from "#channel/session.js";
 import type { SignIn } from "#channel/sign-in.js";
-import { renderTelegramAuthorizationStatus } from "#public/channels/telegram/authorization.js";
+import {
+  renderTelegramAuthorizationStatus,
+  telegramAuthorizationAttempt,
+} from "#public/channels/telegram/authorization.js";
 import { dispatchTelegramAuthorizationCallback } from "#public/channels/telegram/authorization-callback.js";
 
 const pending = vi.hoisted(() => ({ signIns: [] as SignIn[] }));
@@ -27,7 +30,7 @@ it("reveals only the sign-in on the pressed card to its requester in a shared ch
     url: "https://linear.example/bob",
   };
   pending.signIns = [alice, bob];
-  const status = renderTelegramAuthorizationStatus(alice, "-123", undefined);
+  const status = renderTelegramAuthorizationStatus(alice, "-123");
   const buttons = status.reply_markup?.inline_keyboard as [[{ callback_data: string }]];
   const [[button]] = buttons;
   const postEphemeral = vi.fn();
@@ -60,27 +63,25 @@ it("reveals only the sign-in on the pressed card to its requester in a shared ch
   expect(postEphemeral).toHaveBeenCalledTimes(1);
 });
 
-it("names the requester recorded for a custom auth principal", async () => {
-  const signIn: SignIn = {
+it("rejects a forged press that swaps the user id in the callback data", async () => {
+  const alice: SignIn = {
     displayName: "Linear",
-    interactionId: "custom-attempt",
+    interactionId: "alice-attempt",
     name: "linear",
-    principalId: "acme:user-7",
-    url: "https://linear.example/custom",
+    principalId: "telegram:-123:42",
+    url: "https://linear.example/alice",
   };
-  pending.signIns = [signIn];
-  expect(renderTelegramAuthorizationStatus(signIn, "-123", undefined).reply_markup).toBeUndefined();
-  const status = renderTelegramAuthorizationStatus(signIn, "-123", { "acme:user-7": "42" });
-  const buttons = status.reply_markup?.inline_keyboard as [[{ callback_data: string }]];
-  const [[button]] = buttons;
+  const custom: SignIn = { ...alice, interactionId: "custom-attempt", principalId: "acme:user-7" };
+  pending.signIns = [alice, custom];
+  expect(renderTelegramAuthorizationStatus(custom, "-123").reply_markup).toBeUndefined();
   const postEphemeral = vi.fn();
   const answerCallbackQuery = vi.fn();
-  const press = (userId: string) =>
+  const forge = (signIn: SignIn) =>
     dispatchTelegramAuthorizationCallback({
       continuationToken: "-123::",
       query: {
-        data: button.callback_data,
-        from: { id: userId, isBot: false },
+        data: `eve_auth:43:${telegramAuthorizationAttempt(signIn)}`,
+        from: { id: "43", isBot: false },
         id: "press",
         message: { chat: { id: "-123", type: "supergroup" }, messageId: "10" },
         raw: {},
@@ -89,12 +90,13 @@ it("names the requester recorded for a custom auth principal", async () => {
       telegram: { postEphemeral, answerCallbackQuery },
     });
 
-  await press("43");
+  await forge(alice);
+  await forge(custom);
   expect(postEphemeral).not.toHaveBeenCalled();
-  await press("42");
-  expect(postEphemeral).toHaveBeenCalledWith("42", expect.anything(), {
-    callbackQueryId: "press",
-  });
+  expect(answerCallbackQuery).toHaveBeenCalledTimes(2);
+  expect(answerCallbackQuery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "Only the requester can authorize this connection." }),
+  );
 });
 
 it("answers a press whose message is no longer available", async () => {

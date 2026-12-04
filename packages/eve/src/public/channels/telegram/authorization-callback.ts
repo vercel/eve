@@ -31,7 +31,7 @@ export async function dispatchTelegramAuthorizationCallback(input: {
       await inactive();
       return;
     }
-    if (expectedUserId === undefined || expectedUserId !== input.query.from.id) {
+    if (expectedUserId !== input.query.from.id) {
       await deny();
       return;
     }
@@ -42,16 +42,14 @@ export async function dispatchTelegramAuthorizationCallback(input: {
       (await findPendingAuthorization(
         session,
         (signIn) =>
-          signIn.responseId === undefined &&
-          telegramAuthorizationAttempt(signIn, expectedUserId) === attempt,
+          signIn.responseId === undefined && telegramAuthorizationAttempt(signIn) === attempt,
       ));
     if (authorization === undefined) {
       await inactive();
       return;
     }
 
-    const requester = telegramAuthorizationRequester(authorization, message.chat.id);
-    if (requester !== undefined && requester !== input.query.from.id) {
+    if (telegramAuthorizationRequester(authorization, message.chat.id) !== input.query.from.id) {
       await deny();
       return;
     }

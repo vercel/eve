@@ -109,8 +109,6 @@ export interface TelegramChannelState extends TelegramHitlState {
   triggeringUserName?: string | null;
   /** @internal The name of the person behind each principal that sent or answered, so an answered prompt can name them. */
   namesByPrincipal?: Record<string, string>;
-  /** @internal The Telegram user id behind each principal that sent a message, so a sign-in card can name its requester. */
-  usersByPrincipal?: Record<string, string>;
   /**
    * Bot message id that the triggering message replied to. The deliver hook
    * reads it from delivery state to answer a pending ForceReply prompt.
@@ -677,18 +675,7 @@ function attachTelegramDeliver(channel: TelegramChannel): void {
   const adapter = channel.adapter;
   adapter.deliver = (payload: DeliverPayload, ctx: ChannelAdapterContext<TelegramChannelState>) => {
     const state = payload.state as Partial<TelegramChannelState> | undefined;
-    recordTelegramPrincipal(
-      ctx.state,
-      "namesByPrincipal",
-      ctx.session.auth.current,
-      state?.triggeringUserName,
-    );
-    recordTelegramPrincipal(
-      ctx.state,
-      "usersByPrincipal",
-      ctx.session.auth.current,
-      state?.triggeringUserId,
-    );
+    recordTelegramName(ctx.state, ctx.session.auth.current, state?.triggeringUserName);
     const responses = [
       ...(payload.answers ?? []),
       ...telegramReplyAnswers(state?.replyToBotMessageId, payload.message),
@@ -707,15 +694,14 @@ function attachTelegramDeliver(channel: TelegramChannel): void {
   };
 }
 
-function recordTelegramPrincipal(
+function recordTelegramName(
   state: TelegramChannelState,
-  key: "namesByPrincipal" | "usersByPrincipal",
   caller: SessionAuthContext | null,
-  value: string | null | undefined,
+  name: string | null | undefined,
 ): void {
-  if (caller === null || typeof value !== "string" || value === "") return;
-  if (state[key]?.[caller.principalId] === value) return;
-  state[key] = { ...state[key], [caller.principalId]: value };
+  if (caller === null || typeof name !== "string" || name === "") return;
+  if (state.namesByPrincipal?.[caller.principalId] === name) return;
+  state.namesByPrincipal = { ...state.namesByPrincipal, [caller.principalId]: name };
 }
 
 function readChatId(value: unknown): string | undefined {
