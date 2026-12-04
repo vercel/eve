@@ -240,6 +240,11 @@ export interface ConversationOptions {
   readonly limits?: AgentLimitsDefinition;
   readonly host?: ConformanceHostKind;
   readonly waitTimeoutMs?: number;
+  readonly proactive?: {
+    readonly auth: SessionAuthContext | null;
+    readonly message: string;
+    readonly target: Readonly<Record<string, unknown>>;
+  };
 }
 
 export const TWO_QUESTIONS_TOOL = "plan_review";
@@ -836,6 +841,10 @@ async function converse(
       await Promise.all(background);
     };
     try {
+      if (options.proactive !== undefined) {
+        if (!channel.receive) throw new Error(`${label} does not support proactive sends.`);
+        track(await channel.receive(options.proactive, operations));
+      }
       await body(conversation);
     } catch (error) {
       await view.close().catch(() => {});
