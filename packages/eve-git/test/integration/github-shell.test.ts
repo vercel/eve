@@ -1520,3 +1520,46 @@ test("validateRepositoryRoot resolves workspace, root, and git top-level in one 
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("gh-signed-commit --merge may run outside any git work tree, and nothing else skips the root check", async () => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const sandbox = (rootCheck: { exitCode: number; stdout: string; stderr: string }) =>
+    fakeSandbox(runs, ({ command }) =>
+      command.includes("rev-parse --show-toplevel")
+        ? rootCheck
+        : { exitCode: 0, stdout: "ok\n", stderr: "" },
+    );
+  const outside = {
+    exitCode: 24,
+    stdout: "/workspace\0/workspace\0",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git",
+  };
+  const subdirectory = { exitCode: 0, stdout: "/workspace\0/workspace\0/\n", stderr: "" };
+  const unreadable = { ...outside, stderr: "fatal: detected dubious ownership in repository" };
+  const runIn = (command: string, rootCheck: typeof outside) =>
+    executeGitHubShell(
+      { command, description: "Merge main into feat", repository: "vercel/internal-agents" },
+      CONFIG,
+      {
+        sessionId: "merge-root",
+        getConnectToken: async () => "token",
+        getSandbox: async () => sandbox(rootCheck),
+      },
+    );
+
+  await runIn("gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", outside);
+  assert.ok(runs.some(({ command }) => command.includes("gh-signed-commit")));
+
+  for (const [command, rootCheck] of [
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat -m fix", outside],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat -m --merge", outside],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", subdirectory],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", unreadable],
+  ] as const) {
+    await assert.rejects(
+      runIn(command, rootCheck),
+      (error) => isGitHubCommandInputError(error),
+      command,
+    );
+  }
+});

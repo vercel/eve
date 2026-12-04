@@ -227,8 +227,10 @@ export async function executeGitHubShell(
     let dir = resolveWorkingDirectory(opened, input.workingDirectory);
     if (argv[0] === "gh-signed-commit") {
       const repositoryRoot = await validateRepositoryRoot(opened, dir);
-      if ("refused" in repositoryRoot) throw new GitHubCommandInputError(repositoryRoot.refused);
-      dir = repositoryRoot.root;
+      if ("root" in repositoryRoot) dir = repositoryRoot.root;
+      else if (!repositoryRoot.outsideWorkTree || !argv.some((v, i) => i % 2 && v === "--merge")) {
+        throw new GitHubCommandInputError(repositoryRoot.refused);
+      }
     }
     return { sandbox: opened, workingDirectory: dir };
   })();
