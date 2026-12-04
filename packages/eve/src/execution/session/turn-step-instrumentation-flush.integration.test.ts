@@ -198,10 +198,12 @@ describe("turnStepOn instrumentation flush", () => {
         }),
         name: "flush-overlap-multi-call",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        lookup,
+      },
     });
 
     await app.run(async () => {
@@ -288,10 +290,12 @@ describe("turnStepOn instrumentation flush", () => {
         }),
         name: "flush-on-cancel",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        lookup,
+      },
     });
 
     await app.run(async () => {
@@ -353,9 +357,9 @@ describe("turnStepOn instrumentation flush", () => {
         }),
         name: "flush-on-error",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
     });
 
     await app.run(async () => {
@@ -411,9 +415,9 @@ describe("turnStepOn instrumentation flush", () => {
         }),
         name: "flush-after-cleanup-on-error",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
     });
 
     let writes = 0;
