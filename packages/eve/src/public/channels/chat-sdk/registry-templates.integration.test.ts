@@ -72,6 +72,10 @@ const PLATFORMS: Record<string, Platform> = {
   "channel/chat-sdk-velt": { thread: "velt:org-1:doc-1:annotation-1" },
   "channel/chat-sdk-whatsapp": { thread: "whatsapp:1234567890:15550001111" },
   "channel/chat-sdk-x": { thread: "x:dm:1111-2222" },
+  "channel/chat-sdk-xchat": {
+    thread: "xchat:1111-2222",
+    streamingUntestable: "the adapter encrypts replies only after a live Juicebox key unlock",
+  },
   "channel/chat-sdk-zernio": { thread: "zernio:account-1:conversation-1" },
 };
 
