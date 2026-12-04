@@ -1,4 +1,8 @@
+import { isAbsolute, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
+import type { CompiledAgentNodeManifest, CompiledExtensionMount } from "#compiler/manifest.js";
 import {
   createBundledExtensionMount,
   type BundledExtensionDescriptor,
@@ -10,6 +14,7 @@ import {
   type AgentModuleCandidate,
   type AgentSourceRegistry,
   type ProgrammaticAgentSource,
+  type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
 import type { AgentSourceManifest } from "#discover/manifest.js";
 import { discoverBundledExtension } from "#discover/bundled-extension.js";
@@ -51,6 +56,42 @@ function getBundledExtensionById(): ReadonlyMap<string, BundledExtensionMount> {
     );
   }
   return bundledExtensionById;
+}
+
+function isInsideDirectory(filePath: string, directoryPath: string): boolean {
+  const rel = relative(directoryPath, filePath);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+export function isPrebuiltDevelopmentExtensionSourcePath(
+  sourcePath: string,
+  namespace: string,
+): boolean {
+  if (!sourcePath.endsWith(".js") && !sourcePath.endsWith(".mjs")) return false;
+  const extension = getBundledExtensionById().get(namespace);
+  return extension !== undefined && isInsideDirectory(sourcePath, extension.sourceRoot);
+}
+
+export function isPrebuiltDevelopmentExtensionMount(
+  node: Pick<CompiledAgentNodeManifest, "bindings">,
+  mount: CompiledExtensionMount,
+): boolean {
+  const extension = getBundledExtensionById().get(mount.namespace);
+  if (extension === undefined || !extension.entryPath.endsWith(".js")) return false;
+  const binding = node.bindings[mount.mountSourceId];
+  return (
+    binding !== undefined &&
+    binding.backing.kind === "programmatic" &&
+    binding.backing.registryId === extension.declaration.id
+  );
+}
+
+export async function loadPrebuiltDevelopmentExtensionModule(
+  sourcePath: string,
+  namespace: string,
+): Promise<ProgrammaticModuleNamespace> {
+  await getBundledExtensionById().get(namespace)?.declaration.modules[0]?.loadNamespace();
+  return (await import(pathToFileURL(sourcePath).href)) as ProgrammaticModuleNamespace;
 }
 
 export function getDevelopmentExtensionSourceRegistry(): AgentSourceRegistry {

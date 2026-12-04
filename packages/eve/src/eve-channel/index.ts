@@ -1,21 +1,13 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
-import { readStubFailure, readMatchedStubRules } from "#execution/tool-stubs/steps.js";
+import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
 import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
-import { descendantStreamResponse } from "#eve-channel/descendant-stream.js";
-import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
 import { internalSession, type Session } from "#channel/session.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
-import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import { handleSessionCallbackRequest } from "#subagents/callback-route.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
-import {
-  handleWorkflowWebhookRequest,
-  WORKFLOW_WEBHOOK_ROUTE_PATTERN,
-} from "#execution/workflow-webhook-route.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
   readAgentInfoRouteResponse,
@@ -41,6 +33,7 @@ import {
   EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
   EVE_SESSION_STUBS_ROUTE_PATTERN,
   EVE_SUBAGENT_STREAM_ROUTE_PATTERN,
+  WORKFLOW_WEBHOOK_ROUTE_PATTERN,
   createEveSessionStreamRoutePath,
   createEveSubagentStreamRoutePath,
 } from "#protocol/routes.js";
@@ -60,7 +53,16 @@ import { isLocalDevAuth } from "#channel/auth/definitions.js";
 import { defaultEveAudience } from "#eve-channel/audience.js";
 import { turnPolicyForRequest } from "#eve-channel/turn-policy-request.js";
 import { mergeUploadPolicy } from "#public/channels/upload-policy.js";
-import { defineChannel, DELETE, GET, HEAD, PATCH, POST, PUT } from "#public/definitions/channel.js";
+import {
+  defineChannel,
+  DELETE,
+  GET,
+  HEAD,
+  PATCH,
+  POST,
+  PUT,
+  type RouteContext,
+} from "#public/definitions/channel.js";
 import {
   checkUploadPolicy,
   createSessionStreamResponse,
@@ -140,6 +142,22 @@ function createdSessionBody(sessionId: string, body: ParsedCreateBody, deliveryI
   return created;
 }
 
+const lazyRoute =
+  (load: () => Promise<(req: Request, ctx: RouteContext) => Promise<Response>>) =>
+  async (req: Request, ctx: RouteContext) =>
+    await (
+      await load()
+    )(req, ctx);
+
+const lazyWorkflowWebhookHandler = lazyRoute(
+  async () => (await import("#execution/workflow-webhook-route.js")).handleWorkflowWebhookRequest,
+);
+
+const lazyConnectionCallbackHandler = lazyRoute(
+  async () =>
+    (await import("#execution/connections/callback-route.js")).handleConnectionCallbackRequest,
+);
+
 /**
  * Defines the eve channel, the agent's default HTTP API under `/eve/v1` for creating sessions,
  * sending messages, and streaming events. Export it from `agent/channels/eve.ts` only to change
@@ -191,14 +209,19 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         `${EVE_ROUTE_PREFIX}/connections/:name/callback/:token`,
         handleExpiredLegacyAuthorization,
       ),
-      GET(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, handleConnectionCallbackRequest),
-      POST(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, handleConnectionCallbackRequest),
-      POST(EVE_CALLBACK_ROUTE_PATTERN, handleSessionCallbackRequest),
-      GET(WORKFLOW_WEBHOOK_ROUTE_PATTERN, handleWorkflowWebhookRequest),
-      POST(WORKFLOW_WEBHOOK_ROUTE_PATTERN, handleWorkflowWebhookRequest),
-      PUT(WORKFLOW_WEBHOOK_ROUTE_PATTERN, handleWorkflowWebhookRequest),
-      PATCH(WORKFLOW_WEBHOOK_ROUTE_PATTERN, handleWorkflowWebhookRequest),
-      DELETE(WORKFLOW_WEBHOOK_ROUTE_PATTERN, handleWorkflowWebhookRequest),
+      GET(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, lazyConnectionCallbackHandler),
+      POST(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, lazyConnectionCallbackHandler),
+      POST(
+        EVE_CALLBACK_ROUTE_PATTERN,
+        lazyRoute(
+          async () => (await import("#subagents/callback-route.js")).handleSessionCallbackRequest,
+        ),
+      ),
+      GET(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
+      POST(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
+      PUT(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
+      PATCH(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
+      DELETE(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
 
       POST(EVE_SESSION_ROUTE_PATH, async (req, args) => {
         const authResult = await routeAuth(req, input.auth);
@@ -662,6 +685,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
             return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
           }
+          const { readMatchedStubRules, readStubFailure } =
+            await import("#execution/tool-stubs/steps.js");
           return Response.json(
             {
               error: (await readStubFailure(sessionId)) ?? null,
@@ -693,6 +718,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (authResult instanceof Response) return authResult;
         const sessionId = requireSessionId(args.params);
         if (sessionId instanceof Response) return sessionId;
+        const { descendantStreamResponse } = await import("#eve-channel/descendant-stream.js");
         return descendantStreamResponse({
           request: req,
           root: args.attachSession(sessionId),

@@ -1,6 +1,7 @@
 import {
   defineProgrammaticExtensionMountDeclaration,
   type ProgrammaticAgentSource,
+  type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
 import { resolveInstalledPackageInfo, resolvePackageRoot } from "#internal/application/package.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
@@ -34,6 +35,7 @@ export function createBundledExtensionMount(
   const revision = `eve@${packageInfo.version}:development-extensions-v1`;
   const logicalPath = `extensions/${descriptor.namespace}.ts`;
   const config = parseJsonObject(descriptor.config);
+  let loadedNamespace: Promise<ProgrammaticModuleNamespace> | undefined;
   const declaration = defineProgrammaticExtensionMountDeclaration({
     id: `eve:development-extension:${descriptor.namespace}`,
     revision,
@@ -41,8 +43,14 @@ export function createBundledExtensionMount(
       {
         logicalPath,
         loadNamespace: async () => {
-          const { default: extension } = await import(descriptor.importSpecifier);
-          return { default: extension(config) };
+          loadedNamespace ??= (async () => {
+            const { default: extension } = await import(descriptor.importSpecifier);
+            return { default: extension(config) };
+          })().catch((error) => {
+            loadedNamespace = undefined;
+            throw error;
+          });
+          return await loadedNamespace;
         },
       },
     ],

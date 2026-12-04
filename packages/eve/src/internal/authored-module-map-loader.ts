@@ -4,6 +4,11 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import {
+  isPrebuiltDevelopmentExtensionMount,
+  isPrebuiltDevelopmentExtensionSourcePath,
+  loadPrebuiltDevelopmentExtensionModule,
+} from "#compiler/development-extensions.js";
 import type {
   CompiledAgentManifest,
   CompiledAgentNodeManifest,
@@ -17,7 +22,7 @@ import {
   resolveExtensionBindingMountId,
   type CompiledModuleMap,
 } from "#compiler/module-map.js";
-import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
+import { loadFrameworkProgrammaticModule } from "#internal/development-programmatic-source-loader.js";
 import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
@@ -70,8 +75,8 @@ async function hydrateCompiledModuleMapFromManifest(
   }
 
   if (
-    [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some(
-      (node) => node.extensionMounts.length > 0,
+    [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some((node) =>
+      node.extensionMounts.some((mount) => !isPrebuiltDevelopmentExtensionMount(node, mount)),
     )
   ) {
     const { bundleAuthoredModuleMapForGeneration } =
@@ -169,20 +174,34 @@ async function hydrateCompiledNodeScope(
 ): Promise<CompiledModuleMap["nodes"][string]["modules"]> {
   const modules: CompiledModuleMap["nodes"][string]["modules"] = {};
   for (const { binding, sourceId } of collectRuntimeModuleBindingsForManifest(manifest)) {
-    modules[sourceId] =
-      binding.backing.kind === "programmatic"
-        ? await loadFrameworkProgrammaticModule(binding.backing)
-        : memoizeModuleNamespaceFactories(
-            await loadAuthoredModuleNamespace(resolveSourcePath(binding.backing.sourcePath), {
-              appRoot: binding.owner.kind === "application" ? appRoot : undefined,
-              externalDependencies: binding.backing.externalDependencies,
-              graph: binding.owner.kind === "application" ? graph : undefined,
-              extension: (() => {
-                const mountId = resolveExtensionBindingMountId(binding);
-                return mountId === undefined ? undefined : { mountId };
-              })(),
-            }),
-          );
+    if (binding.backing.kind === "programmatic") {
+      modules[sourceId] = await loadFrameworkProgrammaticModule(binding.backing);
+      continue;
+    }
+    const resolvedPath =
+      binding.owner.kind === "application"
+        ? resolveSourcePath(binding.backing.sourcePath)
+        : binding.backing.sourcePath;
+    if (
+      binding.owner.kind === "extension" &&
+      isPrebuiltDevelopmentExtensionSourcePath(resolvedPath, binding.owner.namespace)
+    ) {
+      modules[sourceId] = memoizeModuleNamespaceFactories(
+        await loadPrebuiltDevelopmentExtensionModule(resolvedPath, binding.owner.namespace),
+      );
+      continue;
+    }
+    modules[sourceId] = memoizeModuleNamespaceFactories(
+      await loadAuthoredModuleNamespace(resolvedPath, {
+        appRoot: binding.owner.kind === "application" ? appRoot : undefined,
+        externalDependencies: binding.backing.externalDependencies,
+        graph: binding.owner.kind === "application" ? graph : undefined,
+        extension: (() => {
+          const mountId = resolveExtensionBindingMountId(binding);
+          return mountId === undefined ? undefined : { mountId };
+        })(),
+      }),
+    );
   }
   return modules;
 }
