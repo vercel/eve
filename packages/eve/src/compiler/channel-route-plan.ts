@@ -4,7 +4,11 @@ import type {
   CompiledChannelRoutePlan,
   CompiledShadowedChannelRoute,
 } from "#compiler/manifest.js";
-import type { AgentModuleBinding, AgentSourceDescriptor } from "#compiler/source-graph.js";
+import type {
+  AgentModuleBinding,
+  AgentSourceDescriptor,
+  AgentSourceOwner,
+} from "#compiler/source-graph.js";
 import {
   createChannelRouteShadowedDiagnostic,
   type CompilerDiagnostic,
@@ -17,11 +21,12 @@ import {
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 export function createCompiledChannelRoutePlan(input: {
-  readonly bindings: Readonly<Record<string, AgentModuleBinding>>;
+  readonly bindings?: Readonly<Record<string, AgentModuleBinding>>;
   readonly channels: readonly CompiledChannelDefinition[];
   readonly diagnostics?: CompilerDiagnostic[];
   readonly nodeId: string;
-  readonly sources: Readonly<Record<string, AgentSourceDescriptor>>;
+  readonly ownerKinds?: Readonly<Record<string, AgentSourceOwner["kind"]>>;
+  readonly sources?: Readonly<Record<string, AgentSourceDescriptor>>;
 }): CompiledChannelRoutePlan {
   const effective: CompiledChannelDefinition[] = [];
   const shadowed: CompiledShadowedChannelRoute[] = [];
@@ -33,8 +38,10 @@ export function createCompiledChannelRoutePlan(input: {
         `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} overlaps reserved ${reserved.method} ${reserved.path}.`,
       );
     }
+    const ownerKind =
+      input.ownerKinds?.[channel.sourceId] ?? input.sources?.[channel.sourceId]?.owner.kind;
     const namespaceCollision = findReservedEveNamespaceCollision(channel.urlPath, {
-      allowEveProtocol: isRootEveChannel(channel, input.sources[channel.sourceId]?.owner.kind),
+      allowEveProtocol: isRootEveChannel(channel, ownerKind),
     });
     if (namespaceCollision !== undefined) {
       if (namespaceCollision.kind === "dynamic") {
@@ -55,6 +62,9 @@ export function createCompiledChannelRoutePlan(input: {
       throw new Error(
         `compile/channel-route-duplicate: source "${channel.sourceId}" emits ${channel.method} ${channel.urlPath} more than once.`,
       );
+    }
+    if (input.sources === undefined || input.bindings === undefined) {
+      continue;
     }
     const binding = input.bindings[channel.sourceId];
     const source = input.sources[channel.sourceId];
@@ -166,7 +176,7 @@ function parameterNames(path: string): string[] {
     .map((segment) => segment.replace(/^:|^\[|\]$/g, ""));
 }
 
-function routesOverlap(
+export function routesOverlap(
   left: { readonly method: string; readonly urlPath: string },
   right: { readonly method: string; readonly path?: string; readonly urlPath?: string },
 ): boolean {
@@ -180,7 +190,7 @@ function methodsOverlap(left: string, right: string): boolean {
   return left === "ALL" || right === "ALL" || left === right;
 }
 
-function routePatternsOverlap(left: string, right: string): boolean {
+export function routePatternsOverlap(left: string, right: string): boolean {
   const leftSegments = splitRoute(left);
   const rightSegments = splitRoute(right);
   if (leftSegments.length !== rightSegments.length) return false;

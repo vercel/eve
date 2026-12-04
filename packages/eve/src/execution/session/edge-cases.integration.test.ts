@@ -387,43 +387,38 @@ async function withSession(
       }),
       name,
     },
-    modules: [
-      ...Object.entries(options.hooks ?? {}).map(([slug, hook]) => ({
-        loadNamespace: async () => ({ default: hook }),
-        logicalPath: `hooks/${slug}.ts`,
-      })),
-      ...options.tools.map((tool) => ({
-        loadNamespace: async () => ({
-          default: tool.workflow
-            ? defineWorkflowTool({
-                description: `Run ${tool.name}.`,
-                execute: tool.workflow as WorkflowExecuteToolDefinition["execute"],
-                inputSchema: {},
-              })
-            : defineTool({
-                approval:
-                  tool.approval === true
-                    ? {
-                        request: always(),
-                        ...(tool.allowOtherResponders && {
-                          response: () => ({ status: "allowed" as const }),
-                        }),
-                        ...(tool.response !== undefined && { response: tool.response }),
-                      }
-                    : undefined,
-                description: `Run ${tool.name}.`,
-                execute: async (input, ctx) => {
-                  ran.push(tool.name);
-                  return tool.execute === undefined
-                    ? { ran: tool.name }
-                    : await tool.execute(input, ctx);
-                },
-                inputSchema: tool.inputSchema ?? z.object({}).passthrough(),
-              }),
-        }),
-        logicalPath: `tools/${tool.name}.ts`,
-      })),
-    ],
+    ...(options.hooks !== undefined && { hooks: options.hooks }),
+    tools: Object.fromEntries(
+      options.tools.map((tool) => [
+        tool.name,
+        tool.workflow
+          ? defineWorkflowTool({
+              description: `Run ${tool.name}.`,
+              execute: tool.workflow as WorkflowExecuteToolDefinition["execute"],
+              inputSchema: {},
+            })
+          : defineTool({
+              approval:
+                tool.approval === true
+                  ? {
+                      request: always(),
+                      ...(tool.allowOtherResponders && {
+                        response: () => ({ status: "allowed" as const }),
+                      }),
+                      ...(tool.response !== undefined && { response: tool.response }),
+                    }
+                  : undefined,
+              description: `Run ${tool.name}.`,
+              execute: async (input, ctx) => {
+                ran.push(tool.name);
+                return tool.execute === undefined
+                  ? { ran: tool.name }
+                  : await tool.execute(input, ctx);
+              },
+              inputSchema: tool.inputSchema ?? z.object({}).passthrough(),
+            }),
+      ]),
+    ),
   });
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];

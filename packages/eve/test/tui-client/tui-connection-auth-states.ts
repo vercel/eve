@@ -2,8 +2,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { InteractionSettledData } from "#protocol/session-events/families/interaction.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { Client } from "eve/client";
-import { EveTUIRunner, FakeEveServer, MockScreen, MockUserInput } from "./lib/tui.ts";
+import { createStubSessionHandle, EveTUIRunner, MockScreen, MockUserInput } from "./lib/tui.ts";
 
 import { theme } from "./lib/theme.ts";
 
@@ -137,14 +136,13 @@ const secondCallbackTurn = callbackTurn({
 process.env.EVE_TUI_UNICODE = "1";
 
 void (async () => {
-  const server = new FakeEveServer(({ deliveryId }) =>
-    deliveryId === "delivery_1" ? firstTurn : secondTurn,
-  );
-  globalThis.fetch = server.fetch;
+  const session = createStubSessionHandle({
+    respond: ({ deliveryId }) => (deliveryId === "delivery_1" ? firstTurn : secondTurn),
+  });
   const screen = new MockScreen({ columns: 100, rows: 40 });
   const input = new MockUserInput();
   const runner = new EveTUIRunner({
-    client: new Client({ baseUrl: "http://fake.invalid" }),
+    session,
     screen,
     userInput: input,
     name: "TUI states smoke",
@@ -183,7 +181,7 @@ void (async () => {
     );
     console.log(theme.muted("[states] URL, code, and instructions all rendered"));
 
-    server.emit(firstCallbackTurn);
+    session.emit(firstCallbackTurn);
 
     await waitForCondition(() => screen.snapshot().includes("authorized"), {
       timeoutMs: 10_000,
@@ -218,7 +216,7 @@ void (async () => {
 
     await screen.waitForText("● other-mcp · authorization", 10_000);
     console.log(theme.muted("[states] other-mcp section header rendered"));
-    server.emit(secondCallbackTurn);
+    session.emit(secondCallbackTurn);
 
     await waitForCondition(() => screen.snapshot().includes("failed"), {
       timeoutMs: 10_000,
@@ -237,7 +235,7 @@ void (async () => {
     input.ctrlC();
     input.ctrlC();
     await runPromise;
-    server.close();
+    session.close();
   } catch (error) {
     input.ctrlC();
     input.ctrlC();

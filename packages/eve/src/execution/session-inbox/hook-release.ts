@@ -39,8 +39,7 @@ async function servesSession(
   const holder = await findSessionHookHolder(token);
   if (holder === undefined) return false;
   try {
-    if (holder.hook !== undefined)
-      return requireSessionId(await holder.hook.metadata) === session.sessionId;
+    return requireSessionId(await holder.metadata) === session.sessionId;
   } catch {}
   return holder.runId === session.ownerRunId;
 }

@@ -9,6 +9,7 @@ import {
   type AgentActionInput,
   type SubagentStartTarget,
 } from "#execution/agent-sessions/target.js";
+import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import {
   InvalidRuntimeModelSelectionError,
@@ -56,12 +57,29 @@ export function compiledAgentRoster(
   dynamicSelections: DynamicSubagentSelections,
 ): AgentRoster {
   return {
-    childRuntime: (target, overrides) => ({
-      agentSessionRuntimeOverrides: overrides,
-      compiledArtifactsSource: bundle.compiledArtifactsSource,
-      dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
-      nodeId: target.action.nodeId,
-    }),
+    childRuntime: (target, overrides) => {
+      if (bundle.compiledArtifactsSource.kind !== "memory") {
+        return {
+          agentSessionRuntimeOverrides: overrides,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+          nodeId: target.action.nodeId,
+        };
+      }
+      if (bundle.agentGraph !== undefined) {
+        return {
+          agent: fromAgentGraph(bundle.agentGraph, { nodeId: target.action.nodeId }),
+          agentSessionRuntimeOverrides: overrides,
+          dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+        };
+      }
+      return {
+        agentSessionRuntimeOverrides: overrides,
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+        nodeId: target.action.nodeId,
+      };
+    },
     graph: bundle.graph,
     remote: bundle.subagentRegistry,
     remoteAgentNames: () => remoteAgentNames(bundle, dynamicSelections),
@@ -107,14 +125,18 @@ async function loadAgentModelsTool(
       ? undefined
       : bundle.resolvedAgent.tools.find((candidate) => candidate.name === toolName);
   if (definition?.behavior?.handling?.kind !== "workflow-tool") return undefined;
-  const models = readAgentToolModels(
-    await loadResolvedModuleExport({
-      definition,
-      kindLabel: "tool",
-      moduleMap: bundle.moduleMap,
-      nodeId: bundle.nodeId,
-    }),
-  );
+  const models =
+    definition.agentToolModels ??
+    (bundle.moduleMap === undefined
+      ? undefined
+      : readAgentToolModels(
+          await loadResolvedModuleExport({
+            definition,
+            kindLabel: "tool",
+            moduleMap: bundle.moduleMap,
+            nodeId: bundle.nodeId,
+          }),
+        ));
   return models === undefined ? undefined : { definition, models };
 }
 

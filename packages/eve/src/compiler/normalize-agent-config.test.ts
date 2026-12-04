@@ -1,45 +1,13 @@
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
-import {
-  createAgentSourceRegistry,
-  defineProgrammaticAgentSource,
-} from "#compiler/source-graph.js";
-import { createAgentSourceManifest } from "#discover/manifest.js";
+import { compileAgentSpec } from "#compiler/normalize-manifest.js";
 import {
   createModelMetadata,
   lookupCatalogModelByProviderModelId,
   lookupCatalogModelBySlug,
   type ModelCatalog,
 } from "#internal/model-catalog.js";
-import { defineAgent } from "#public/definitions/agent.js";
-
-function createTestManifest(agentId: string) {
-  return createAgentSourceManifest({
-    agentId,
-    agentRoot: `/virtual/${agentId}/agent`,
-    appRoot: `/virtual/${agentId}`,
-  });
-}
-
-function createTestRegistry(agentId: string, definition: unknown) {
-  return createAgentSourceRegistry([
-    {
-      applyTo: "root",
-      source: defineProgrammaticAgentSource({
-        id: `test:${agentId}`,
-        revision: "v1",
-        modules: [
-          {
-            logicalPath: "agent.ts",
-            loadNamespace: async () => ({ default: definition }),
-          },
-        ],
-      }),
-    },
-  ]);
-}
 
 function createInMemoryCatalogLoader(catalog: ModelCatalog) {
   return {
@@ -56,23 +24,23 @@ describe("agent model catalog diagnostics", () => {
     const error = new TypeError("fetch failed", {
       cause: Object.assign(new Error("socket closed"), { code: "ECONNRESET" }),
     });
-    const manifest = createTestManifest("catalog-diagnostic");
-    const registry = createTestRegistry(
-      "catalog-diagnostic",
-      defineAgent({ model: "openai/gpt-5.4" }),
-    );
 
     await expect(
-      compileAgentManifest(manifest, {
-        sourceRegistries: [registry],
-        modelCatalog: {
-          getModelLimits: async () => {
-            throw error;
-          },
-          getByProviderModelId: async () => null,
-          loadModelMetadata: async () => createModelMetadata(null),
+      compileAgentSpec(
+        {
+          appRoot: "/virtual/catalog-diagnostic",
+          root: { model: "openai/gpt-5.4", name: "catalog-diagnostic" },
         },
-      }),
+        {
+          modelCatalog: {
+            getModelLimits: async () => {
+              throw error;
+            },
+            getByProviderModelId: async () => null,
+            loadModelMetadata: async () => createModelMetadata(null),
+          },
+        },
+      ),
     ).rejects.toMatchObject({
       message:
         'Failed to load AI Gateway model metadata for the primary compaction trigger model "openai/gpt-5.4". fetch failed',
@@ -101,10 +69,13 @@ describe("agent model catalog diagnostics", () => {
       modelId: "claude-opus-5",
     });
 
-    const compiled = await compileAgentManifest(createTestManifest("vertex-claude"), {
-      sourceRegistries: [createTestRegistry("vertex-claude", defineAgent({ model: vertexClaude }))],
-      modelCatalog: createInMemoryCatalogLoader(catalog),
-    });
+    const { manifest: compiled } = await compileAgentSpec(
+      {
+        appRoot: "/virtual/vertex-claude",
+        root: { model: vertexClaude, name: "vertex-claude" },
+      },
+      { modelCatalog: createInMemoryCatalogLoader(catalog) },
+    );
 
     expect(compiled.config.model).toMatchObject({
       contextWindowTokens: 1_000_000,
@@ -112,15 +83,17 @@ describe("agent model catalog diagnostics", () => {
       routing: { kind: "external", provider: "googleVertex" },
     });
 
-    const withOverride = await compileAgentManifest(createTestManifest("vertex-claude-override"), {
-      sourceRegistries: [
-        createTestRegistry(
-          "vertex-claude-override",
-          defineAgent({ model: vertexClaude, modelContextWindowTokens: 500_000 }),
-        ),
-      ],
-      modelCatalog: createInMemoryCatalogLoader(catalog),
-    });
+    const { manifest: withOverride } = await compileAgentSpec(
+      {
+        appRoot: "/virtual/vertex-claude-override",
+        root: {
+          model: vertexClaude,
+          modelContextWindowTokens: 500_000,
+          name: "vertex-claude-override",
+        },
+      },
+      { modelCatalog: createInMemoryCatalogLoader(catalog) },
+    );
 
     expect(withOverride.config.model).toMatchObject({
       contextWindowTokens: 500_000,

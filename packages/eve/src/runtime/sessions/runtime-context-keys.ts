@@ -9,7 +9,7 @@ import {
 } from "#context/key-names.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import {
   type BundleReference,
@@ -23,7 +23,7 @@ interface SerializedAdapter {
   readonly state: Record<string, unknown>;
 }
 
-export type CompiledBundle = CompiledRuntimeAgentBundle;
+export type CompiledBundle = AgentNodeBundle;
 
 interface SerializedBundleReference {
   readonly nodeId?: string;

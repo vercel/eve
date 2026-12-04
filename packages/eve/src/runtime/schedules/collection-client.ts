@@ -123,12 +123,16 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       application: callContext.application,
       bundle: () => requireCompiledBundle(loadContext()),
       collection: callContext.collection,
-      runtime: () =>
-        installedInProcessRuntime() ??
-        installedDurableHost()?.createRuntime({
-          compiledArtifactsSource: requireCompiledBundle(loadContext()).compiledArtifactsSource,
-        }) ??
-        NO_SCHEDULED_RUNS,
+      runtime: () => {
+        const inProcess = installedInProcessRuntime();
+        if (inProcess !== undefined) return inProcess;
+        const bundle = requireCompiledBundle(loadContext());
+        return (
+          installedDurableHost()?.createRuntime({
+            compiledArtifactsSource: bundle.compiledArtifactsSource,
+          }) ?? NO_SCHEDULED_RUNS
+        );
+      },
       definition,
       operationId: nextOperationId(),
       scope,

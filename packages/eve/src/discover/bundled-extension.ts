@@ -1,45 +1,53 @@
 import { discoverAgent } from "#discover/discover-agent.js";
-import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import type { DiscoverDiagnostic } from "#discover/diagnostics.js";
 import type { ResolvedExtensionMount } from "#discover/manifest.js";
-import type { BundledExtensionMount } from "#compiler/bundled-extension.js";
+import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
+import { resolveInstalledPackageInfo, resolvePackageRoot } from "#internal/application/package.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
+
+export interface BundledExtensionDescriptor {
+  readonly config: JsonObject;
+  readonly entryPath: string;
+  readonly importSpecifier: string;
+  readonly namespace: string;
+  readonly sourceDirectory: string;
+}
 
 export async function discoverBundledExtension(input: {
-  readonly mount: BundledExtensionMount;
+  readonly descriptor: BundledExtensionDescriptor;
   readonly source?: ProjectSource;
 }): Promise<{
   readonly diagnostics: readonly DiscoverDiagnostic[];
   readonly mount: ResolvedExtensionMount;
 }> {
-  const source = input.source ?? createDiskProjectSource();
+  const packageName = resolveInstalledPackageInfo().name;
+  const packageRoot = resolvePackageRoot();
+  const config = parseJsonObject(input.descriptor.config);
   const result = await discoverAgent({
-    agentRoot: input.mount.sourceRoot,
-    appRoot: input.mount.packageRoot,
+    agentRoot: input.descriptor.sourceDirectory,
+    appRoot: packageRoot,
     role: "extension",
-    source,
+    source: input.source ?? createDiskProjectSource(),
   });
-  const declaration = input.mount.declaration.modules[0];
-  if (declaration === undefined) {
-    throw new Error(`Bundled extension "${input.mount.namespace}" has no declaration module.`);
-  }
+  const logicalPath = `extensions/${input.descriptor.namespace}.ts`;
 
   return {
     diagnostics: result.diagnostics,
     mount: {
       externalDependencies: [],
       manifest: result.manifest,
-      namespace: input.mount.namespace,
-      packageName: input.mount.packageName,
-      packageRoot: input.mount.packageRoot,
+      namespace: input.descriptor.namespace,
+      packageName,
+      packageRoot,
       programmaticDeclaration: {
-        logicalPath: declaration.logicalPath,
-        sourceId: `${input.mount.declaration.id}:${declaration.logicalPath}`,
-        importSpecifier: input.mount.importSpecifier,
-        entryPath: input.mount.entryPath,
-        config: input.mount.config,
+        config,
+        entryPath: input.descriptor.entryPath,
+        importSpecifier: input.descriptor.importSpecifier,
+        logicalPath,
+        sourceId: `eve:development-extension:${input.descriptor.namespace}:${logicalPath}`,
       },
-      sourceRoot: input.mount.sourceRoot,
-      specifier: input.mount.specifier,
+      sourceRoot: input.descriptor.sourceDirectory,
+      specifier: `${packageName}/${input.descriptor.namespace}`,
     },
   };
 }

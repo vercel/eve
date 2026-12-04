@@ -59,10 +59,7 @@ async function runPromotionScenario(
       }),
       name: input.name,
     },
-    modules: Object.entries(input.tools).map(([toolName, tool]) => ({
-      loadNamespace: async () => ({ default: tool }),
-      logicalPath: `tools/${toolName}.ts`,
-    })),
+    tools: input.tools,
   });
   await app.run(async () => {
     const runtime = createTestInProcessRuntime({

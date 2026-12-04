@@ -197,19 +197,14 @@ beforeEach(async () => {
   };
   const { manifest, moduleMap } = await compileFromMemory({
     model: "openai/gpt-5.4",
-    modules: [
-      {
-        logicalPath: "connections/issues.ts",
-        loadNamespace: async () => ({
-          default: defineMcpClientConnection({
-            url: connection.url,
-            description: connection.description,
-            auth: connection.authorization,
-            experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
-          }),
-        }),
-      },
-    ],
+    connections: {
+      issues: defineMcpClientConnection({
+        url: connection.url,
+        description: connection.description,
+        auth: connection.authorization,
+        experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
+      }),
+    },
   });
   const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const root = graph.root;
@@ -1041,7 +1036,7 @@ it("links callback sends to the callback span through durable channel delivery m
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
   const runtime = workflowRuntime.createWorkflowRuntime({
-    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource,
+    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
   vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({
