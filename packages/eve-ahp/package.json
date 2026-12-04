@@ -1,0 +1,71 @@
+{
+  "name": "@eve/ahp",
+  "version": "0.1.0",
+  "description": "Agent Host Protocol host for eve agents: an AHP 1.1.0 WebSocket channel backed by eve sessions",
+  "keywords": [
+    "agent-host-protocol",
+    "ahp",
+    "eve",
+    "eve-channel",
+    "eve-extension"
+  ],
+  "homepage": "https://eve.dev/docs/channels/ahp",
+  "bugs": {
+    "url": "https://github.com/vercel/eve/issues"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/eve.git",
+    "directory": "packages/eve-ahp"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.mjs"
+    },
+    "./channel": {
+      "types": "./dist/extension/lib/channel.d.ts",
+      "default": "./dist/extension/lib/channel.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "eve extension build && node scripts/strip-tools-export.mjs && node ../../scripts/copy-package-license.mjs .",
+    "test": "pnpm run test:integration",
+    "typecheck": "tsc",
+    "test:integration": "node --import ./test/setup.ts --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@microsoft/agent-host-protocol": "^1.1.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eve": "workspace:*",
+    "typescript": "catalog:",
+    "ws": "^8.22.2"
+  },
+  "peerDependencies": {
+    "eve": ">=1.5.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "eve": {
+    "extension": {
+      "source": "./extension",
+      "dist": "./dist/extension"
+    }
+  }
+}
