@@ -37,11 +37,14 @@ export interface AgentServerCommandPlan {
 export async function startAgentServer(input: {
   readonly appName: string;
   readonly port?: number;
+  readonly signal?: AbortSignal;
   readonly startEnv?: NodeJS.ProcessEnv;
 }): Promise<AgentServerHandle> {
   const plan = createAgentServerCommandPlan(input);
   const port = input.port ?? DEFAULT_PORT;
   const baseUrl = `http://localhost:${port}`;
+
+  input.signal?.throwIfAborted();
 
   if (PREBUILT_APPS.has(input.appName)) {
     console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
@@ -50,6 +53,7 @@ export async function startAgentServer(input: {
     await runPnpmCommand({ ...plan.build, env: process.env });
   }
 
+  input.signal?.throwIfAborted();
   console.log(theme.muted(`[tui] starting "${input.appName}" built server on ${baseUrl} ...`));
 
   const serverEnv = { ...(input.startEnv ?? process.env), EVE_DEV: "1" };
@@ -88,6 +92,7 @@ export async function startAgentServer(input: {
       appName: input.appName,
       baseUrl,
       child,
+      signal: input.signal,
     });
   } catch (error) {
     await stop();
@@ -176,23 +181,35 @@ async function waitForAgentServer(input: {
   readonly appName: string;
   readonly baseUrl: string;
   readonly child: ChildProcess;
+  readonly signal?: AbortSignal;
 }): Promise<void> {
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
+    input.signal?.throwIfAborted();
     if (input.child.exitCode !== null) {
       throw new Error(
         `Agent server process exited (code=${input.child.exitCode}) before becoming healthy.`,
       );
     }
 
+    const requestSignal =
+      input.signal === undefined
+        ? AbortSignal.timeout(2_000)
+        : AbortSignal.any([AbortSignal.timeout(2_000), input.signal]);
     const healthResponse = await fetch(`${input.baseUrl}/eve/v1/health`, {
-      signal: AbortSignal.timeout(2_000),
+      signal: requestSignal,
     }).catch(() => undefined);
+    input.signal?.throwIfAborted();
     if (healthResponse?.ok) {
+      const infoSignal =
+        input.signal === undefined
+          ? AbortSignal.timeout(2_000)
+          : AbortSignal.any([AbortSignal.timeout(2_000), input.signal]);
       const infoResponse = await fetch(`${input.baseUrl}/eve/v1/info`, {
-        signal: AbortSignal.timeout(2_000),
+        signal: infoSignal,
       }).catch(() => undefined);
+      input.signal?.throwIfAborted();
       if (infoResponse?.ok) {
         const agentName = getAgentNameFromInfoPayload(await infoResponse.json());
         if (agentName === input.appName) return;
@@ -207,7 +224,7 @@ async function waitForAgentServer(input: {
       }
     }
 
-    await sleep(HEALTH_POLL_INTERVAL_MS);
+    await sleep(HEALTH_POLL_INTERVAL_MS, undefined, { signal: input.signal });
   }
 
   throw new Error(

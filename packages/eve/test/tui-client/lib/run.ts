@@ -62,10 +62,12 @@ export function runEnvironment(
 ): void {
   void (async () => {
     const cleanups: RunCleanup[] = [];
+    const shutdown = new AbortController();
     let nextPort = Number(process.env.PORT ?? 3000);
     let stopPromise: Promise<void> | undefined;
 
     const resolveTarget = async (input: RunTargetRequest): Promise<AgentServerHandle> => {
+      shutdown.signal.throwIfAborted();
       let port = input.port;
       if (port === undefined) {
         while (!(await portIsFree(nextPort))) {
@@ -86,8 +88,10 @@ export function runEnvironment(
       }
 
       let activeServer: AgentServerHandle | undefined;
+      let startPromise: Promise<AgentServerHandle> | undefined;
       cleanups.push(async () => {
         try {
+          await startPromise?.catch(() => undefined);
           await activeServer?.stop();
         } finally {
           if (workflowDataDir !== undefined) {
@@ -96,11 +100,13 @@ export function runEnvironment(
         }
       });
 
-      activeServer = await startAgentServer({
+      startPromise = startAgentServer({
         appName: input.app,
         port,
+        signal: shutdown.signal,
         startEnv,
       });
+      activeServer = await startPromise;
       return activeServer;
     };
 
@@ -108,6 +114,7 @@ export function runEnvironment(
       if (stopPromise !== undefined) return stopPromise;
 
       stopPromise = (async () => {
+        shutdown.abort();
         const results = await Promise.allSettled(cleanups.toReversed().map((cleanup) => cleanup()));
         const errors = results
           .filter((result): result is PromiseRejectedResult => result.status === "rejected")
