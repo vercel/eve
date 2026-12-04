@@ -3248,6 +3248,48 @@ During local development, the connection uses Shopify's public example because S
 
 See Shopify's [agent profile documentation](https://shopify.dev/docs/agents/profiles) for profile requirements.`,
   },
+  specstream: {
+    logo: "specstream",
+    docsHref: "https://specstream.ai/docs/mcp",
+    keywords: [
+      "mcp",
+      "web search",
+      "search",
+      "deep search",
+      "read pages",
+      "markdown",
+      "research",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "specstream/specstream", service: "specstream", name: "specstream" },
+    },
+    quickStart: `Create \`agent/connections/specstream.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/specstream.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://api.specstream.ai/mcp",
+  description: "SpecStream: search the live web and read pages as markdown.",
+  auth: connect("specstream"),
+
+  // For a single-account SpecStream API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.SPECSTREAM_API_KEY!}\` }),
+
+  approval: always(),
+});
+\`\`\`
+
+eve requires user approval for every tool call by default because SpecStream bills per search, page read, and Deep Search run.`,
+    configureNote:
+      'For a single-account setup without Vercel Connect, replace `auth: connect("specstream")` with the commented `headers` function using a `SPECSTREAM_API_KEY` bearer token from [SpecStream workspace settings](https://specstream.ai/workspace/settings) (keys can carry their own spending limit).',
+  },
   stripe: {
     logo: "stripe",
     docsHref: "/docs/connections/mcp",
