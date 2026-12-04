@@ -90,6 +90,8 @@ export class ChatTracker {
   readonly finishedTurns = new Set<string>();
   readonly clientCancellations = new Set<string>();
   readonly deliveryAuthors = new Map<string, AhpPrincipal>();
+  readonly deliveryAuthorKeys = new Map<string, string>();
+  readonly deliveryAuthorIssuers = new Map<string, string>();
   readonly turnAuthors = new Map<string, AhpPrincipal>();
   readonly turnAuthorKeys = new Map<string, string>();
   readonly turnAuthorIssuers = new Map<string, string>();
@@ -278,8 +280,12 @@ export class ChatTracker {
         author.id,
         delivery.principal?.issuer,
       );
-      if (principalKey !== undefined) this.turnAuthorKeys.set(delivery.turnId, principalKey);
+      if (principalKey !== undefined) {
+        this.deliveryAuthorKeys.set(delivery.deliveryId, principalKey);
+        this.turnAuthorKeys.set(delivery.turnId, principalKey);
+      }
       if (delivery.principal?.issuer !== undefined) {
+        this.deliveryAuthorIssuers.set(delivery.deliveryId, delivery.principal.issuer);
         this.turnAuthorIssuers.set(delivery.turnId, delivery.principal.issuer);
       }
     }
@@ -425,7 +431,7 @@ export class ChatTracker {
         this.onDeliveryAdmitted(
           event.data as {
             deliveryId: string;
-            principal?: { id: string; type: string };
+            principal?: { id: string; type: string; issuer?: string };
             source?: { channel: string };
           },
         );
@@ -504,21 +510,28 @@ export class ChatTracker {
     this.activeTurnIds.add(data.turnId);
   }
 
-  private ensureTurnStarted(eveTurnId: string, text?: string, author?: AhpPrincipal): void {
+  private ensureTurnStarted(
+    eveTurnId: string,
+    text?: string,
+    author?: AhpPrincipal,
+    authorKey?: string,
+    authorIssuer?: string,
+  ): void {
     if (this.startedTurns.has(eveTurnId)) return;
     const pending = this.pendingTurns.shift();
     const clientTurnId = pending?.clientTurnId ?? this.turnId(eveTurnId);
     const resolved =
       this.turnAuthors.get(eveTurnId) ?? author ?? pending?.principal ?? this.expectedAuthor;
     if (resolved !== undefined) this.turnAuthors.set(eveTurnId, resolved);
+    const resolvedIssuer = this.turnAuthorIssuers.get(eveTurnId) ?? authorIssuer ?? pending?.issuer;
     const resolvedKey =
       this.turnAuthorKeys.get(eveTurnId) ??
+      authorKey ??
       pending?.principalKey ??
       (resolved === undefined
         ? undefined
-        : this.host.principalKeyFor(this.chat.session.namespace, resolved.id));
+        : this.host.principalKeyFor(this.chat.session.namespace, resolved.id, resolvedIssuer));
     if (resolvedKey !== undefined) this.turnAuthorKeys.set(eveTurnId, resolvedKey);
-    const resolvedIssuer = pending?.issuer;
     if (resolvedIssuer !== undefined) this.turnAuthorIssuers.set(eveTurnId, resolvedIssuer);
     this.expectedAuthor = undefined;
     this.turnIds.set(eveTurnId, clientTurnId);
@@ -549,22 +562,43 @@ export class ChatTracker {
         kind: PendingMessageKind.Queued,
       });
     }
+    const fromView = deliveries(this.view).find(
+      (delivery) => delivery.deliveryId === data.deliveryId,
+    );
+    const author =
+      this.deliveryAuthors.get(data.deliveryId) ??
+      (fromView === undefined ? undefined : this.authorOfDelivery(fromView));
+    const authorIssuer =
+      this.deliveryAuthorIssuers.get(data.deliveryId) ?? fromView?.principal?.issuer;
     this.ensureTurnStarted(
       data.turnId,
       textOfUserParts(data.parts),
-      this.deliveryAuthors.get(data.deliveryId),
+      author,
+      this.deliveryAuthorKeys.get(data.deliveryId),
+      authorIssuer,
     );
   }
 
   private onDeliveryAdmitted(data: {
     deliveryId: string;
-    principal?: { id: string; type: string };
+    principal?: { id: string; type: string; issuer?: string };
     source?: { channel: string };
   }): void {
     const author =
       this.host.principalForDelivery(this.chat.session.namespace, data.principal, data.source) ??
       this.expectedAuthor;
     if (author !== undefined) this.deliveryAuthors.set(data.deliveryId, author);
+    if (data.principal !== undefined) {
+      if (data.principal.issuer !== undefined) {
+        this.deliveryAuthorIssuers.set(data.deliveryId, data.principal.issuer);
+      }
+      const key = this.host.principalKeyFor(
+        this.chat.session.namespace,
+        data.principal.id,
+        data.principal.issuer,
+      );
+      if (key !== undefined) this.deliveryAuthorKeys.set(data.deliveryId, key);
+    }
     if (this.activeTurnIds.size === 0) return;
     const pending = this.pendingTurns[0];
     const id = `pending-${data.deliveryId}`;

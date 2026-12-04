@@ -1734,3 +1734,132 @@ test("an issuer-less durable delivery never matches an issuer-bearing principal"
     await dupB.close();
   }
 });
+
+test("a live proactive turn keeps its delivery principal key and issuer", async () => {
+  const issuerA = "https://issuer-a.example";
+  const runtime = new FakeRuntime();
+  const host = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+  });
+  const { channel } = createAhpChannelInternal(() => ({}), host);
+  const dupA = await connect(host, runtime, authFromIssuer(issuerA));
+  const sources = (address: string) => ({
+    async create() {
+      return { created: true, session: runtime.session(address) };
+    },
+    async send(message: string, options: { readonly auth?: AuthResult | null }) {
+      await runtime
+        .session(address)
+        .send(message, { auth: options.auth ?? null, idempotencyKey: "live" });
+      return {
+        sessionId: "s",
+        deliveryId: "d",
+        stream: async function* () {},
+        result: Promise.resolve({}),
+      };
+    },
+  });
+  try {
+    await initialize(dupA.client, "live-dup-a");
+    const fake = runtime.session("ahp:acme:proactive") as FakeSession;
+    fake.deliveryPrincipal = { id: "dup", type: "user", issuer: issuerA };
+    await dupA.client.subscribe("ahp-chat:/proactive");
+    await dupA.client.subscribe("ahp-session:/proactive");
+
+    await channel.receive!(
+      {
+        message: "approve",
+        target: { session: "proactive", chat: "proactive" },
+        auth: authFromIssuer(issuerA),
+      } as never,
+      {
+        from: ((address: string) => sources(address)) as never,
+        resolveSession: (async (address: string) => runtime.resolve(address)) as never,
+      } as never,
+    );
+    await waitFor(
+      () =>
+        actionFrames(dupA.sink).find((envelope) => envelope.action.type === "chat/toolCallReady"),
+      "live approval",
+    );
+    fake.emit("interaction.opened", {
+      interactionId: "int-live-question",
+      subject: { turnId: fake.lastTurnId },
+      request: {
+        kind: "question",
+        prompt: "Which environment?",
+        options: [
+          { id: "staging", label: "Staging" },
+          { id: "production", label: "Production" },
+        ],
+      },
+    });
+    await waitFor(
+      () =>
+        actionFrames(dupA.sink).find((envelope) => envelope.action.type === "chat/inputRequested"),
+      "live question",
+    );
+
+    const dupNoIssuer = await connect(host, runtime, {
+      ...authOf("dup", { workspace: "acme" }),
+      issuer: undefined,
+    });
+    try {
+      await initialize(dupNoIssuer.client, "live-dup-none");
+      await dupNoIssuer.client.subscribe("ahp-chat:/proactive");
+      const answersBefore = fake.answers.length;
+      dupNoIssuer.client.dispatch(
+        "ahp-chat:/proactive",
+        {
+          type: "chat/inputCompleted",
+          requestId: "int-live-question",
+          response: "accept",
+        } as never,
+        1,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(fake.answers.length, answersBefore);
+      dupNoIssuer.client.dispatch(
+        "ahp-chat:/proactive",
+        {
+          type: "chat/toolCallConfirmed",
+          turnId: String(fake.lastTurnId),
+          toolCallId: "call-proactive",
+          approved: true,
+          confirmed: "user-action",
+        } as never,
+        2,
+      );
+      dupNoIssuer.client.dispatch(
+        "ahp-chat:/proactive",
+        {
+          type: "chat/turnStarted",
+          turnId: "issuerless-turn",
+          startedAt: new Date().toISOString(),
+          message: { text: "approve", origin: { kind: "user" } } as never,
+        } as never,
+        3,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      assert.equal(fake.answers.length, answersBefore);
+    } finally {
+      await dupNoIssuer.close();
+    }
+
+    dupA.client.dispatch(
+      "ahp-chat:/proactive",
+      {
+        type: "chat/inputCompleted",
+        requestId: "int-live-question",
+        response: "accept",
+      } as never,
+      4,
+    );
+    await waitFor(() => (fake.answers.length > 0 ? true : undefined), "issuer-bearing answer");
+  } finally {
+    await dupA.close();
+  }
+});

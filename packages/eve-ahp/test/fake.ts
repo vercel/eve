@@ -68,9 +68,15 @@ export class FakeSession implements AhpSessionOps {
     const admission = {
       deliveryId,
       source: { channel: "ahp" },
-      ...(this.lastAuth !== null && {
-        principal: { id: this.lastAuth.principalId, type: this.lastAuth.principalType },
-      }),
+      ...(this.deliveryPrincipal !== undefined
+        ? { principal: this.deliveryPrincipal }
+        : this.lastAuth !== null && {
+            principal: {
+              id: this.lastAuth.principalId,
+              type: this.lastAuth.principalType,
+              ...(this.lastAuth.issuer !== undefined && { issuer: this.lastAuth.issuer }),
+            },
+          }),
     };
     if (this.active) {
       this.emit("delivery.admitted", admission);
