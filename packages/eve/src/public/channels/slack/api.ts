@@ -572,7 +572,7 @@ export function buildSlackBinding(input: {
     return undefined;
   }
 
-  async function fetchFileInfo(fileId: string): Promise<Record<string, unknown> | undefined> {
+  async function fetchFileInfo(fileId: string): Promise<Record<string, unknown>> {
     const response = await send("files.info", { file: fileId });
     if (response.ok !== true) {
       throw new Error(`Slack files.info failed: ${response.error ?? "unknown_error"}`);
