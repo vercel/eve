@@ -9,6 +9,8 @@ import type { ModuleSourceRef } from "#shared/source-ref.js";
 
 export const BOOTSTRAP_RUNTIME_MODEL_ID = "eve-bootstrap-model";
 
+export type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+
 export type RuntimeModelReference = Readonly<
   InternalAgentModelDefinition & {
     reasoning?: AgentReasoningDefinition;

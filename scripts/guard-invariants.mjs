@@ -378,6 +378,8 @@ function isTsLike(relPath) {
  *   rule63: Violation[];
  *   rule64: Violation[];
  *   rule66: Violation[];
+ *   rule70: Violation[];
+ *   rule71: Violation[];
  *   symlinks: string[];
  * }} state
  */
@@ -469,6 +471,8 @@ async function scanRepo(state) {
     checkRule63(posix, lines, state.rule63);
     checkRule64(posix, lines, state.rule64);
     checkRule66(posix, lines, state.rule66);
+    checkRule70(posix, lines, state.rule70);
+    checkRule71(posix, lines, state.rule71);
   }
 }
 
@@ -1229,6 +1233,54 @@ function checkRule63(posix, lines, violations) {
       file: posix,
       line: index + 1,
       message: `imports ${specifier}, which the kernel doesn't offer definitions. Use a module rule 63 lists, or add one there deliberately.`,
+    });
+  }
+}
+
+// ---------- Rule 70: the kernel does not re-import evicted subsystems ----------
+
+const KERNEL_FORBIDDEN_SPECIFIER_RE =
+  /^(?:#definitions\/|#execution\/attachments\/|#execution\/compaction\/|#execution\/hitl\/|#execution\/model-port\/|#execution\/policy\/|#execution\/tool-port\/call-executor\.js$|#execution\/tool-port\/index\.js$|#execution\/code-mode\/program-step\.js$|#models\/|#compiled\/|#public\/|#internal\/attachments\/|#internal\/application\/package\.js$|#channel\/adapter|#channel\/resolve-text\.js$|#channel\/session\.js$|#runtime\/agent\/resolve-model\.js$|#runtime\/connections\/|#runtime\/subagents\/)/;
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule70(posix, lines, violations) {
+  if (!posix.startsWith("packages/eve/src/harness/") || posix.endsWith(".test.ts")) return;
+  for (const [index, line] of lines.entries()) {
+    const specifier = IMPORT_SPECIFIER_RE.exec(line)?.[1];
+    if (specifier === undefined || !KERNEL_FORBIDDEN_SPECIFIER_RE.test(specifier)) continue;
+    violations.push({
+      rule: 70,
+      file: posix,
+      line: index + 1,
+      message: `imports evicted subsystem ${specifier} into the kernel. Route product, vendor, and I/O behavior through a narrow port in \`harness/ports.ts\` and implement the adapter under \`execution/\`.`,
+    });
+  }
+}
+
+// ---------- Rule 71: kernel port adapters stay leaf modules ----------
+
+const PORT_ADAPTER_PREFIXES = [
+  "packages/eve/src/execution/attachments/",
+  "packages/eve/src/execution/compaction/",
+  "packages/eve/src/execution/hitl/",
+  "packages/eve/src/execution/model-port/",
+  "packages/eve/src/execution/policy/",
+  "packages/eve/src/execution/tool-port/",
+];
+const PORT_ADAPTER_FORBIDDEN_RE = /^(?:#execution\/session\/|#execution\/node-step\.js$)/;
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule71(posix, lines, violations) {
+  if (posix.endsWith(".test.ts")) return;
+  if (!PORT_ADAPTER_PREFIXES.some((prefix) => posix.startsWith(prefix))) return;
+  for (const [index, line] of lines.entries()) {
+    const specifier = IMPORT_SPECIFIER_RE.exec(line)?.[1];
+    if (specifier === undefined || !PORT_ADAPTER_FORBIDDEN_RE.test(specifier)) continue;
+    violations.push({
+      rule: 71,
+      file: posix,
+      line: index + 1,
+      message: `imports ${specifier} from a kernel port adapter. Keep port adapters under \`execution/\` as leaf modules so session-loop orchestration stays in \`execution/session/\` and \`execution/node-step.ts\`.`,
     });
   }
 }
@@ -2421,6 +2473,8 @@ async function main() {
     rule63: /** @type {Violation[]} */ ([]),
     rule64: /** @type {Violation[]} */ ([]),
     rule66: /** @type {Violation[]} */ ([]),
+    rule70: /** @type {Violation[]} */ ([]),
+    rule71: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2556,6 +2610,8 @@ async function main() {
   violations.push(...state.rule64);
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
+  violations.push(...state.rule70);
+  violations.push(...state.rule71);
 
   for (const issue of await checkPublicExports()) {
     violations.push({ rule: 55, ...issue });
