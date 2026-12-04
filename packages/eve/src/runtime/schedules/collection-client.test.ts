@@ -279,7 +279,7 @@ describe("dynamic schedules client", () => {
     });
   });
 
-  it("fails get with payload: true when the stored payload no longer matches inputSchema", async () => {
+  it("fails get with payload: true when the stored payload doesn't match inputSchema", async () => {
     const { provider, client } = setup();
     const created = await client.create(input);
     const get = provider.get.bind(provider);
