@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type { JsonValue } from "../../json";
-import { callApi } from "../api";
+import { ContentfulApiError, callApi } from "../api";
 /**
  * Recoverable page and asset-backed creation using reserved IDs and recorded resource progress.
  * State persistence is supplied by the caller; this module does not depend on eve.
@@ -9,7 +9,7 @@ import { callApi } from "../api";
  * @packageDocumentation
  */
 import { configurationKey } from "../config";
-import { prepareCreation } from "../create";
+import { prepareCreation, verifyExistingCreatedEntry } from "../create";
 import {
   contentfulCreateInputSchema,
   updateFieldIdSchema,
@@ -85,10 +85,19 @@ export interface ContentfulAssetCreationResult {
   recoveryId: string;
 }
 
-const normalize = (input: JsonValue) => ({
-  ...contentfulCreateInputSchema.parse(input),
-  resumeFrom: null,
-});
+const normalize = (input: JsonValue) => {
+  const parsed = contentfulCreateInputSchema.parse(input);
+  return {
+    ...parsed,
+    fields: parsed.fields.toSorted((left, right) => {
+      if (left.fieldId < right.fieldId) {
+        return -1;
+      }
+      return left.fieldId > right.fieldId ? 1 : 0;
+    }),
+    resumeFrom: null,
+  };
+};
 
 /**
  * Compare parsed creation inputs, ignoring only the recovery selector.
@@ -260,32 +269,55 @@ export const executeContentfulAssetCreation = async (
     if (plan.entry.version === null) {
       plan.entry.stage = "creating";
       record();
-      const raw = await callApi<RawEntry>(
-        creationResourcePath(plan, plan.entry, "entries"),
-        {},
-        signal,
-        {
-          body: JSON.stringify({ fields: plan.fields }),
-          headers: {
-            "Content-Type": "application/vnd.contentful.management.v1+json",
-            "X-Contentful-Content-Type": plan.input.contentTypeId,
-          },
-          method: "PUT",
+      try {
+        const raw = await callApi<RawEntry>(
+          creationResourcePath(plan, plan.entry, "entries"),
+          {},
+          signal,
+          {
+            body: JSON.stringify({ fields: plan.fields }),
+            headers: {
+              "Content-Type": "application/vnd.contentful.management.v1+json",
+              "X-Contentful-Content-Type": plan.input.contentTypeId,
+            },
+            method: "PUT",
+          }
+        );
+        if (
+          raw.sys.contentType?.sys.id !== plan.input.contentTypeId ||
+          !isDeepStrictEqual(raw.fields, plan.fields)
+        ) {
+          throw new Error("Entry creation returned unexpected content.");
         }
-      );
-      if (
-        raw.sys.contentType?.sys.id !== plan.input.contentTypeId ||
-        !isDeepStrictEqual(raw.fields, plan.fields)
-      ) {
-        throw new Error("Entry creation returned unexpected content.");
+        verifyCreationVersion(raw, plan.entry, false);
+        // SAFETY: verifyCreationVersion above checked the entry identity and positive safe-integer version.
+        plan.entry.version = raw.sys.version as number;
+        plan.entry.stage = "created";
+        record();
+      } catch (error) {
+        if (!(error instanceof ContentfulApiError && error.status === 409)) {
+          throw error;
+        }
+        const existing = await callApi<RawEntry>(
+          creationResourcePath(plan, plan.entry, "entries"),
+          {},
+          signal
+        );
+        const verified = verifyExistingCreatedEntry(existing, {
+          contentTypeId: plan.input.contentTypeId,
+          entryId: plan.entry.id,
+          fields: plan.fields,
+          publicationTarget: prepared.publicationTarget,
+        });
+        plan.entry.version = verified.version;
+        plan.entry.stage = verified.stage;
+        record();
       }
-      verifyCreationVersion(raw, plan.entry, false);
-      // SAFETY: verifyCreationVersion above checked the entry identity and positive safe-integer version.
-      plan.entry.version = raw.sys.version as number;
-      plan.entry.stage = "created";
-      record();
     }
-    if (prepared.publicationTarget === "published") {
+    if (
+      prepared.publicationTarget === "published" &&
+      plan.entry.stage !== "published"
+    ) {
       await publishCreationResource(
         plan,
         plan.entry,
