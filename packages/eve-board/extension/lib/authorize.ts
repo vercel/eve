@@ -29,8 +29,13 @@ export interface BoardAuthorizeRequest {
  */
 export type BoardAuthorize = (request: BoardAuthorizeRequest) => boolean | Promise<boolean>;
 
-/** Context passed to `authorizeClaim` before claiming a board task with `claim_task`. */
+/** Operation passed to {@link BoardClaimAuthorize}. */
+export type BoardClaimAuthorizeAction = "claim_task" | "schedule";
+
+/** Context passed to `authorizeClaim` before claiming a board task with `claim_task` or scheduling a board check-in with `schedule`. */
 export interface BoardClaimAuthorizeRequest {
+  /** Which operation is being requested. */
+  readonly action: BoardClaimAuthorizeAction;
   /** The session's current caller, or `null` when the session has none. */
   readonly auth: SessionAuthContext | null;
   /** The board identifier: a configured board key, a discovered board ID (`brd_…`), or `"default"` for a pinned single-board mount. */
@@ -39,15 +44,15 @@ export interface BoardClaimAuthorizeRequest {
   readonly boardName?: string;
   /** The board's configured team, when set. */
   readonly team?: string;
-  /** The task's channel or queue channel selector. */
+  /** The task's or thread's channel, or the queue channel selector. */
   readonly claimChannel?: string;
   /** For `claim_task` by ID, the ID of the task being claimed. */
   readonly taskId?: string;
 }
 
 /**
- * Decides whether the current caller may claim a board task with `claim_task`.
- * Return `true` to allow the claim; any other value denies it.
+ * Decides whether the current caller may claim a board task with `claim_task` or schedule a board
+ * check-in with `schedule`. Return `true` to allow the operation; any other value denies it.
  */
 export type BoardClaimAuthorize = (
   request: BoardClaimAuthorizeRequest,

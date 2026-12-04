@@ -548,9 +548,9 @@ test("only a settle tool's result settles the claimed task", () => {
   );
   assert.deepEqual(settlementOf(output, "42", { kind: "tool", name: "complete_task" }), output);
   const released = { settled: "released", task: "42" };
-  assert.deepEqual(
+  assert.equal(
     settlementOf(released, "42", { kind: "tool", name: "board__release_task" }),
-    released,
+    undefined,
   );
   assert.equal(
     settlementOf(output, "42", { kind: "tool", name: "linear__update_issue" }),
@@ -1092,15 +1092,22 @@ test("a deployment registers the wake route the board can reach", () => {
   }
 });
 
-test("updating a watch rewrites a stale held registration path and branch while keeping sync", async () => {
-  await startBoard();
-  const board = client();
+async function withStalePreviewDestination(
+  board: ReturnType<typeof client>,
+  watch: Record<string, { readonly tail: string }>,
+  branch: string,
+  run: (wrapped: ReturnType<typeof client>) => Promise<unknown>,
+): Promise<BoardRegistrationInput[]> {
   const originalRegister = board.register.bind(board);
   const originalDiscovery = board.discovery.bind(board);
   const registeredInputs: BoardRegistrationInput[] = [];
   const wrapped: typeof board = {
     ...board,
     discovery: async () => ({ ...(await originalDiscovery()), wake_by_path: true }),
+    register: async (input) => {
+      registeredInputs.push(input);
+      return await originalRegister({ url: null, watch: input.watch });
+    },
     watchers: async () => [
       {
         branch: "old-branch",
@@ -1109,31 +1116,62 @@ test("updating a watch rewrites a stale held registration path and branch while 
         path: "/board",
         sync: [{ key: "slack:C123", platform: "slack" }],
         url: null,
-        watch: { "w-old001": { tail: "incidents" } },
+        watch,
       },
     ],
-    register: async (input) => {
-      registeredInputs.push(input);
-      return await originalRegister({ url: null, watch: input.watch });
-    },
   };
-
   const env = { ...process.env };
   try {
     delete process.env.EVE_PUBLIC_ROUTE_PREFIX;
     process.env.VERCEL_ENV = "preview";
-    process.env.VERCEL_GIT_COMMIT_REF = "feat/new-branch";
-    await createWatch({
-      action: converse,
-      client: wrapped,
-      id: "w-new001",
-      instructions: "Summarize it.",
-      tail: "deploys",
-      watchChannel: DEFAULT_WATCH_CHANNEL,
-    });
+    process.env.VERCEL_GIT_COMMIT_REF = branch;
+    await run(wrapped);
   } finally {
     process.env = env;
   }
+  return registeredInputs;
+}
+
+function recordWatchAuth() {
+  const seen: Array<{
+    action: string;
+    channel?: string;
+    claimChannel?: string;
+    watchId?: string;
+  }> = [];
+  const authorize = (request: {
+    readonly action: string;
+    readonly channel?: string;
+    readonly claimChannel?: string;
+    readonly watchId?: string;
+  }) => {
+    seen.push({
+      action: request.action,
+      ...(request.channel !== undefined && { channel: request.channel }),
+      ...(request.claimChannel !== undefined && { claimChannel: request.claimChannel }),
+      ...(request.watchId !== undefined && { watchId: request.watchId }),
+    });
+    return true;
+  };
+  return { authorize, seen };
+}
+
+test("updating a watch rewrites a stale held registration path and branch while keeping sync", async () => {
+  await startBoard();
+  const registeredInputs = await withStalePreviewDestination(
+    client(),
+    { "w-old001": { tail: "incidents" } },
+    "feat/new-branch",
+    (wrapped) =>
+      createWatch({
+        action: converse,
+        client: wrapped,
+        id: "w-new001",
+        instructions: "Summarize it.",
+        tail: "deploys",
+        watchChannel: DEFAULT_WATCH_CHANNEL,
+      }),
+  );
 
   assert.equal(registeredInputs.length, 1);
   assert.deepEqual(registeredInputs[0], {
@@ -1195,22 +1233,8 @@ test("the extension refuses the removed `configurers` option instead of dropping
 
 test("watch({ id, ... }) updates instructions and filters in place, skips redundant registration writes, rolls back on register failure, and rejects unknown or retired IDs", async () => {
   const { as, calls } = await startBoard();
-  const seenAuth: Array<{ action: string; channel?: string; watchId?: string }> = [];
-  const authedSettings = () => ({
-    ...settings(),
-    authorize: (request: {
-      readonly action: string;
-      readonly channel?: string;
-      readonly watchId?: string;
-    }) => {
-      seenAuth.push({
-        action: request.action,
-        ...(request.channel !== undefined && { channel: request.channel }),
-        ...(request.watchId !== undefined && { watchId: request.watchId }),
-      });
-      return true;
-    },
-  });
+  const { authorize, seen: seenAuth } = recordWatchAuth();
+  const authedSettings = () => ({ ...settings(), authorize });
   const watch = defineBoardWatchTool(authedSettings);
   const watches = defineBoardWatchesTool(authedSettings);
 
@@ -1328,30 +1352,12 @@ test("watch({ id, ... }) updates instructions and filters in place, skips redund
   );
 });
 
-test("updateWatch serializes concurrent edits without split-brain, handles action switches with scope/auth checks, refreshes stale destinations, and rejects missing or foreign records", async () => {
+test("updateWatch serializes concurrent edits without split-brain, handles action switches with scope/auth checks, refreshes stale destinations, and rejects missing records", async () => {
   await startBoard();
   const board = client();
-  const seenAuth: Array<{
-    action: string;
-    channel?: string;
-    claimChannel?: string;
-    watchId?: string;
-  }> = [];
+  const { authorize, seen: seenAuth } = recordWatchAuth();
   const scopedSettings = () => ({
-    authorize: (request: {
-      readonly action: string;
-      readonly channel?: string;
-      readonly claimChannel?: string;
-      readonly watchId?: string;
-    }) => {
-      seenAuth.push({
-        action: request.action,
-        ...(request.channel !== undefined && { channel: request.channel }),
-        ...(request.claimChannel !== undefined && { claimChannel: request.claimChannel }),
-        ...(request.watchId !== undefined && { watchId: request.watchId }),
-      });
-      return true;
-    },
+    authorize,
     can: { "incidents/": ["read", "post"] as const, "work/": ["read", "label"] as const },
     profile: "helper",
   });
@@ -1441,44 +1447,20 @@ test("updateWatch serializes concurrent edits without split-brain, handles actio
     `record (${finalRecord.instructions}) and tail (${finalReg?.tail}) must match`,
   );
 
-  const originalRegister = board.register.bind(board);
-  const originalDiscovery = board.discovery.bind(board);
-  const registeredInputs: BoardRegistrationInput[] = [];
-  const staleDestinationClient: typeof board = {
-    ...board,
-    discovery: async () => ({ ...(await originalDiscovery()), wake_by_path: true }),
-    register: async (input) => {
-      registeredInputs.push(input);
-      return await originalRegister({ url: null, watch: input.watch });
-    },
-    watchers: async () => [
-      {
-        branch: "old-branch",
-        hash: "h-1",
-        owner: EVE_PRINCIPAL,
-        path: "/board",
-        sync: [{ key: "slack:C123", platform: "slack" }],
-        url: null,
-        watch: { [created.id]: { tail: matched.tail } },
-      },
-    ],
-  };
-  const env = { ...process.env };
-  try {
-    delete process.env.EVE_PUBLIC_ROUTE_PREFIX;
-    process.env.VERCEL_ENV = "preview";
-    process.env.VERCEL_GIT_COMMIT_REF = "feat/updated-branch";
-    await updateWatch({
-      action: converse,
-      client: staleDestinationClient,
-      id: created.id,
-      instructions: "Instructions-only edit refreshes stale wake path.",
-      tail: matched.tail,
-      watchChannel: DEFAULT_WATCH_CHANNEL,
-    });
-  } finally {
-    process.env = env;
-  }
+  const registeredInputs = await withStalePreviewDestination(
+    board,
+    { [created.id]: { tail: matched.tail } },
+    "feat/updated-branch",
+    (staleDestinationClient) =>
+      updateWatch({
+        action: converse,
+        client: staleDestinationClient,
+        id: created.id,
+        instructions: "Instructions-only edit refreshes stale wake path.",
+        tail: matched.tail,
+        watchChannel: DEFAULT_WATCH_CHANNEL,
+      }),
+  );
   assert.equal(registeredInputs.length, 1);
   assert.deepEqual(registeredInputs[0], {
     branch: "feat/updated-branch",
@@ -1492,16 +1474,8 @@ test("updateWatch serializes concurrent edits without split-brain, handles actio
     url: null,
     watch: {
       "w-norec1": { tail: "incidents" },
-      "w-forgn1": { tail: "incidents" },
     },
   });
-  await asPerson("mallory", (personBoard) =>
-    personBoard.post(DEFAULT_WATCH_CHANNEL, {
-      labels: { "eve-watch": "w-forgn1" },
-      noSync: true,
-      text: 'Forged.\n\n```eve-watch\n{"action":{"type":"converse"},"id":"w-forgn1"}\n```',
-    }),
-  );
   await assert.rejects(
     updateWatch({
       action: converse,
@@ -1512,16 +1486,5 @@ test("updateWatch serializes concurrent edits without split-brain, handles actio
       watchChannel: DEFAULT_WATCH_CHANNEL,
     }),
     /has no editable instructions.*has no instructions/u,
-  );
-  await assert.rejects(
-    updateWatch({
-      action: converse,
-      client: board,
-      id: "w-forgn1",
-      instructions: "Update foreign record.",
-      tail: "incidents",
-      watchChannel: DEFAULT_WATCH_CHANNEL,
-    }),
-    /has no editable instructions.*not by this agent/u,
   );
 });

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import extension from "../extension/extension.ts";
 import { createBoardChannel, type BoardChannelState } from "../extension/lib/board-channel.ts";
 import { formatConfiguredBoards, resolveBoards } from "../extension/lib/boards.ts";
-import { boardChannel, heldBoardTask } from "../extension/lib/channel.ts";
+import { boardChannel } from "../extension/lib/channel.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
 import {
   defineBoardActorsTool,
@@ -429,15 +429,23 @@ test("per-board registration paths, async authorize, instructions, and schema va
   assert.deepEqual(resolvedWatchChannels.byKey.get("a")?.can, ["read"]);
   assert.equal(resolvedWatchChannels.byKey.get("a")?.team, "acme");
   assert.equal(
-    resolvedWatchChannels.byKey.get("a")?.authorizeClaim?.({ auth: null, board: "a" }),
+    resolvedWatchChannels.byKey
+      .get("a")
+      ?.authorizeClaim?.({ action: "claim_task", auth: null, board: "a" }),
     true,
   );
   assert.equal(
-    resolvedWatchChannels.byKey.get("b")?.authorizeClaim?.({ auth: null, board: "b" }),
+    resolvedWatchChannels.byKey
+      .get("b")
+      ?.authorizeClaim?.({ action: "claim_task", auth: null, board: "b" }),
     false,
   );
   assert.equal(
-    resolvedWatchChannels.fallback?.authorizeClaim?.({ auth: null, board: "brd_1" }),
+    resolvedWatchChannels.fallback?.authorizeClaim?.({
+      action: "claim_task",
+      auth: null,
+      board: "brd_1",
+    }),
     false,
   );
   assert.notEqual(resolvedWatchChannels.fallback, undefined);
@@ -659,11 +667,6 @@ test("multi-board claim_task targets the chosen board, defaults replies to it, s
   );
   assert.equal(claimed.board, "b");
   assert.equal(claimed.claimed, true);
-  assert.deepEqual(heldBoardTask({ channel: { metadata: {} } }), {
-    board: "b",
-    id: String(taskB2.id),
-    until: claimed.until,
-  });
 
   const posted = await runTool(
     reply,

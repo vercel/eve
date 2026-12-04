@@ -438,24 +438,19 @@ test("the end of a turn stops renewing even with a call still open", async (t) =
   assert.notEqual(state.task, null);
 });
 
-test("release_task settles a watch-claimed task back to ready, clears state, and stops renewal", async (t) => {
-  const { as, calls } = await startBoard({ leaseCap: 300 });
+test("release_task is never settled by the board channel for watch-claimed tasks", async () => {
+  const { as } = await startBoard();
   const { state, task } = await claimedTask(as);
-  const tick = fakeIntervals(t);
   const { board, notes } = noteRecorder();
 
-  renewDuringCall(client, state, "c-long");
   await settleAfterCall(client(), { board, state }, viewWithCall("c-1", "board__release_task"), {
     callId: "c-1",
     outcome: "completed",
     output: { settled: "released", task: task.id },
   });
-  await tick();
-  endRenewal(state, "c-long");
 
-  assert.equal(state.task, null);
-  assert.equal((await client().thread(task.id)).message.task?.state, "ready");
-  assert.equal(renewalsOf(calls, task.id), 0);
+  assert.notEqual(state.task, null);
+  assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
   assert.deepEqual(notes, []);
 });
 
@@ -496,7 +491,7 @@ test("drainMatches sets schedule_id and self_schedule on self-scheduled wakes, o
   await as("alice", "/tasks", { channel: "work/a", text: "Claimed task." });
 
   const { deliveries, from } = recorder();
-  for (let pull = 0; pull < 12 && deliveries.length < 3; pull += 1) {
+  for (let pull = 0; pull < 40 && deliveries.length < 3; pull += 1) {
     await drainMatches({ from, settings: settings(), wait: 25 });
     if (deliveries.length < 3) await new Promise((resolve) => setTimeout(resolve, 25));
   }

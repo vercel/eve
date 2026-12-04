@@ -18,6 +18,7 @@ export type {
   BoardAuthorizeAction,
   BoardAuthorizeRequest,
   BoardClaimAuthorize,
+  BoardClaimAuthorizeAction,
   BoardClaimAuthorizeRequest,
 } from "./authorize.ts";
 export type {
@@ -27,4 +28,3 @@ export type {
   BoardChannelState,
   BoardReceiveTarget,
 } from "./board-channel.ts";
-export { heldBoardTask, type HeldBoardTask } from "./claims.ts";

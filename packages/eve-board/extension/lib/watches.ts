@@ -486,7 +486,7 @@ function watchContent(
   return text;
 }
 
-export async function createWatch(input: {
+export interface BoardWatchWriteInput {
   readonly boardKey?: string;
   readonly client: BoardClient;
   readonly watchChannel: string;
@@ -495,7 +495,9 @@ export async function createWatch(input: {
   readonly instructions: string;
   readonly action: BoardWatchAction;
   readonly routeBase?: string;
-}): Promise<BoardWatch> {
+}
+
+export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
   const text = watchContent(id, action, input.instructions, tail);
   const held = await heldRegistration(client);
@@ -535,16 +537,7 @@ export async function createWatch(input: {
   return { action, id, instructions: input.instructions, tail };
 }
 
-export async function updateWatch(input: {
-  readonly boardKey?: string;
-  readonly client: BoardClient;
-  readonly watchChannel: string;
-  readonly id: string;
-  readonly tail: string;
-  readonly instructions: string;
-  readonly action: BoardWatchAction;
-  readonly routeBase?: string;
-}): Promise<BoardWatch> {
+export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
   assertWatchId(id);
   const text = watchContent(id, action, input.instructions, tail);

@@ -14,69 +14,19 @@ const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
-const SETTLEMENTS = new Set(["completed", "failed", "blocked", "released"]);
-const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block|release)_task$/u;
-
-/** The board task currently held by a session, without its claim token. */
-export interface HeldBoardTask {
-  /** The board key or discovered board ID (`brd_…`), or `null` for a pinned single-board mount. */
-  readonly board: string | null;
-  /** The held task's root message ID. */
-  readonly id: string;
-  /** ISO-8601 timestamp when the current lease ends. */
-  readonly until: string;
-}
+const SETTLEMENTS = new Set(["completed", "failed", "blocked"]);
+const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
 
 export interface SessionBoardClaim {
   readonly board: string;
   readonly channel: string;
   readonly claim: BoardClaim;
-  readonly shorthand?: boolean;
 }
 
 const sessionClaimState = defineState<SessionBoardClaim | null>("board.claim", () => null);
 
 export function readSessionClaim(): SessionBoardClaim | null {
   return sessionClaimState.get();
-}
-
-function readSessionClaimIfAvailable(): SessionBoardClaim | null {
-  try {
-    return readSessionClaim();
-  } catch (error) {
-    if ((error as { readonly fatal?: unknown } | null)?.fatal === true) throw error;
-    return null;
-  }
-}
-
-/**
- * Returns the unexpired board task currently held by this session (whether claimed by a watch or by
- * `claim_task`), or `null` when the session holds no active task. Never exposes the claim token.
- */
-export function heldBoardTask(
-  context: { readonly channel?: { readonly metadata?: Readonly<Record<string, unknown>> } },
-  now = Date.now(),
-): HeldBoardTask | null {
-  const held = readSessionClaimIfAvailable();
-  if (held !== null && Date.parse(held.claim.until) > now) {
-    return {
-      board: held.shorthand === true ? null : held.board,
-      id: held.claim.taskId,
-      until: held.claim.until,
-    };
-  }
-  const meta = context.channel?.metadata;
-  const task = meta?.boardTask;
-  if (typeof task !== "object" || task === null) return null;
-  const { id, until } = task as { readonly id?: unknown; readonly until?: unknown };
-  if (typeof id !== "string" || typeof until !== "string" || !(Date.parse(until) > now)) {
-    return null;
-  }
-  return {
-    board: typeof meta?.board === "string" && meta.board.length > 0 ? meta.board : null,
-    id,
-    until,
-  };
 }
 
 export function writeSessionClaim(claim: SessionBoardClaim): void {

@@ -352,32 +352,25 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     keys.push(key);
   }
 
+  const defaults: ResolvedBoardFallback = {
+    authorize: wildcardObj?.authorize ?? settings.authorize,
+    authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
+    can: wildcardObj?.can ?? settings.can,
+    profile: wildcardObj?.profile ?? settings.profile,
+    team: wildcardObj?.team ?? settings.team,
+    watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
+  };
+
   if (!discover && keys.length === 0) {
     if (pinnedByEnv && wildcard !== false) {
-      return singleBoardSet(routeBase, {
-        authorize: wildcardObj?.authorize ?? settings.authorize,
-        authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
-        can: wildcardObj?.can ?? settings.can,
-        profile: wildcardObj?.profile ?? settings.profile,
-        team: wildcardObj?.team ?? settings.team,
-        watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
-      });
+      return singleBoardSet(routeBase, defaults);
     }
     throw new Error(
       'Board extension `boards` with `"*": false` must configure at least one board.',
     );
   }
 
-  const fallback: ResolvedBoardFallback | undefined = discover
-    ? {
-        authorize: wildcardObj?.authorize ?? settings.authorize,
-        authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
-        can: wildcardObj?.can ?? settings.can,
-        profile: wildcardObj?.profile ?? settings.profile,
-        team: wildcardObj?.team ?? settings.team,
-        watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
-      }
-    : undefined;
+  const fallback = discover ? defaults : undefined;
 
   return {
     byKey,

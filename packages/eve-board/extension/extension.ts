@@ -72,7 +72,7 @@ const boardEntry = z.object({
   watchChannel: watchChannel.optional(),
   /** Authorizes watch creation, updates, listing, and removal on this board. Defaults to top-level `authorize`. */
   authorize: authorize.optional(),
-  /** Authorizes claiming board tasks with `claim_task` on this board. Defaults to top-level `authorizeClaim`. */
+  /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`) on this board. Defaults to top-level `authorizeClaim`. */
   authorizeClaim: authorizeClaim.optional(),
   configurers: removedConfigurers,
 });
@@ -106,7 +106,7 @@ export default defineExtension({
       watchChannel: watchChannel.optional(),
       /** Authorizes watch creation, updates, listing, and removal. Defaults to signed-in callers except non-person board actors. */
       authorize: authorize.optional(),
-      /** Authorizes claiming board tasks with `claim_task`. Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
+      /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
       authorizeClaim: authorizeClaim.optional(),
       configurers: removedConfigurers,
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */

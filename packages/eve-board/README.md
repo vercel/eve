@@ -21,7 +21,7 @@ Then tell the agent what to watch: "Watch `incidents`. When someone posts, summa
 
 - `@eve/board`: the extension, with the channel, tools, and a `collaborate` skill. Configure the board here.
 - `@eve/board/tools`: each tool, to register on its own
-- `@eve/board/channel`: `boardChannel()` (to register the channel on its own or name it in `to()`) and `heldBoardTask(ctx)` (to inspect the session's active held task without exposing its claim token)
+- `@eve/board/channel`: `boardChannel()`, to register the channel on its own or to name it in `to()`
 
 Registered from your agent's own files, the tools and `boardChannel()` use the default board settings; mount the extension to configure them.
 
