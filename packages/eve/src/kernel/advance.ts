@@ -3,8 +3,10 @@ import type {
   KernelEffect,
   KernelEvent,
   KernelMode,
+  KernelPhase,
   KernelSnapshot,
   KernelState,
+  TerminalEffect,
 } from "#kernel/types.js";
 
 export const EMPTY_SNAPSHOT: KernelSnapshot = {
@@ -18,6 +20,18 @@ export const EMPTY_SNAPSHOT: KernelSnapshot = {
   runnableProgramId: undefined,
   workingTaskIds: [],
 };
+
+const TERMINAL_KINDS: ReadonlySet<KernelEffect["kind"]> = new Set([
+  "clear_context",
+  "compact_history",
+  "run_program",
+  "call_model",
+  "settle_turn",
+  "park",
+  "yield_queued",
+  "hold",
+  "done",
+]);
 
 export function initialKernelState(
   mode: KernelMode,
@@ -38,274 +52,164 @@ export function initialKernelState(
   };
 }
 
-export function isTerminalEffect(effect: KernelEffect): boolean {
-  return (
-    effect.kind === "done" ||
-    effect.kind === "park" ||
-    effect.kind === "yield_queued" ||
-    effect.kind === "hold" ||
-    effect.kind === "settle_turn"
-  );
+export function isTerminalEffect(effect: KernelEffect): effect is TerminalEffect {
+  return TERMINAL_KINDS.has(effect.kind);
 }
 
-function done(state: KernelState): AdvanceResult {
-  return { effect: { kind: "done" }, state: { ...state, phase: "done" } };
+function finish(state: KernelState, effect: TerminalEffect = { kind: "done" }): AdvanceResult {
+  return { effect, state: { ...state, phase: "done" } };
+}
+
+function stepTo(state: KernelState, phase: KernelPhase, effect: KernelEffect): AdvanceResult {
+  return { effect, state: { ...state, phase } };
+}
+
+function expectEvent<T extends KernelEvent["type"]>(
+  state: KernelState,
+  event: KernelEvent,
+  expected: T,
+): Extract<KernelEvent, { readonly type: T }> {
+  if (event.type !== expected) {
+    throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
+  }
+  return event as Extract<KernelEvent, { readonly type: T }>;
 }
 
 function proceedAfterDecisions(state: KernelState): AdvanceResult {
   const { snapshot } = state;
   const steered = state.hasTurnMessages || snapshot.queuedMessagePresent;
   if (snapshot.runnableProgramId !== undefined) {
-    if (!steered) {
-      return {
-        effect: { kind: "run_program", programId: snapshot.runnableProgramId },
-        state: { ...state, phase: "awaiting_program" },
-      };
-    }
-    return {
-      effect: { kind: "stop_program", programId: snapshot.runnableProgramId },
-      state: { ...state, phase: "awaiting_program_stop" },
-    };
+    return steered
+      ? stepTo(state, "awaiting_program_stop", {
+          kind: "stop_program",
+          programId: snapshot.runnableProgramId,
+        })
+      : finish(state, { kind: "run_program", programId: snapshot.runnableProgramId });
   }
-  if (snapshot.blocked) {
-    return {
-      effect: { kind: "park", queueCompactInput: false },
-      state: { ...state, phase: "done" },
-    };
-  }
+  if (snapshot.blocked) return finish(state, { kind: "park", queueCompactInput: false });
   if (snapshot.hasQueuedTurnInput && !snapshot.awaitsProviderToolResult) {
-    return {
-      effect: { kind: "yield_queued" },
-      state: { ...state, phase: "done" },
-    };
+    return finish(state, { kind: "yield_queued" });
   }
   const endsTurn = state.runtimeEndsTurn || snapshot.endingStepCommitted;
   if (endsTurn && !state.hasTurnMessages && !snapshot.hasQueuedTurnInput) {
-    if (snapshot.workingTaskIds.length > 0) {
-      return {
-        effect: { kind: "hold", taskIds: snapshot.workingTaskIds },
-        state: { ...state, phase: "done" },
-      };
-    }
-    return {
-      effect: { kind: "settle_turn" },
-      state: { ...state, phase: "done" },
-    };
+    return snapshot.workingTaskIds.length > 0
+      ? finish(state, { kind: "hold", taskIds: snapshot.workingTaskIds })
+      : finish(state, { kind: "settle_turn" });
   }
-  if (
-    snapshot.hasQueuedClientContext &&
-    !(snapshot.awaitsProviderToolResult && snapshot.hasQueuedTurnInput)
-  ) {
-    return {
-      effect: { kind: "take_queued_client_context" },
-      state: { ...state, phase: "awaiting_client_context" },
-    };
-  }
-  return {
-    effect: { kind: "call_model" },
-    state: { ...state, phase: "awaiting_model" },
-  };
+  return finish(state, {
+    kind: "call_model",
+    takeQueuedClientContext:
+      snapshot.hasQueuedClientContext &&
+      !(snapshot.awaitsProviderToolResult && snapshot.hasQueuedTurnInput),
+  });
 }
 
 export function advance(state: KernelState, event: KernelEvent): AdvanceResult {
   switch (state.phase) {
     case "enter": {
-      if (event.type !== "step_entered") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      if (state.mode === "clear_only") {
-        return {
-          effect: { kind: "clear_context" },
-          state: { ...state, phase: "awaiting_clear" },
-        };
-      }
-      if (state.mode === "compact_only") {
-        return {
-          effect: { kind: "compact_history" },
-          state: { ...state, phase: "awaiting_compact" },
-        };
-      }
-      return {
-        effect: { kind: "settle_runtime_work" },
-        state: { ...state, phase: "awaiting_runtime" },
-      };
-    }
-
-    case "awaiting_clear": {
-      if (event.type !== "context_cleared") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      return done(state);
-    }
-
-    case "awaiting_compact": {
-      if (event.type !== "history_compacted") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      return done(state);
+      expectEvent(state, event, "step_entered");
+      if (state.mode === "clear_only") return finish(state, { kind: "clear_context" });
+      if (state.mode === "compact_only") return finish(state, { kind: "compact_history" });
+      return stepTo(state, "awaiting_runtime", { kind: "settle_runtime_work" });
     }
 
     case "awaiting_runtime": {
-      if (event.type !== "runtime_settled") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      const nextState: KernelState = {
+      const settled = expectEvent(state, event, "runtime_settled");
+      const next: KernelState = {
         ...state,
-        runtimeEndsTurn: event.endsTurn,
-        runtimeWaited: event.waited,
-        snapshot: event.snapshot,
+        runtimeEndsTurn: settled.endsTurn,
+        runtimeWaited: settled.waited,
+        snapshot: settled.snapshot,
       };
-      if (event.ended) return done(nextState);
-      return {
-        effect: { kind: "admit_human_input", takeQueued: !event.waited },
-        state: { ...nextState, phase: "awaiting_intake" },
-      };
+      return settled.ended
+        ? finish(next)
+        : stepTo(next, "awaiting_intake", {
+            kind: "admit_human_input",
+            takeQueued: !settled.waited,
+          });
     }
 
     case "awaiting_intake": {
-      if (event.type !== "human_input_admitted") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      const nextState: KernelState = {
+      const admitted = expectEvent(state, event, "human_input_admitted");
+      const next: KernelState = {
         ...state,
-        consumedMessage: event.consumedMessage,
-        opensTurn: event.opensTurn,
-        snapshot: event.snapshot,
+        consumedMessage: admitted.consumedMessage,
+        opensTurn: admitted.opensTurn,
+        snapshot: admitted.snapshot,
       };
-      if (event.stopped) return done(nextState);
-      return {
-        effect: { kind: "settle_human_input" },
-        state: { ...nextState, phase: "awaiting_settle" },
-      };
+      return admitted.stopped
+        ? finish(next)
+        : stepTo(next, "awaiting_settle", { kind: "settle_human_input" });
     }
 
     case "awaiting_settle": {
-      if (event.type !== "human_input_settled") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      const { snapshot } = event;
-      const nextState: KernelState = {
+      const settled = expectEvent(state, event, "human_input_settled");
+      const { snapshot } = settled;
+      const next: KernelState = {
         ...state,
-        approvedCount: event.approvedCount,
-        settledApprovals: event.settledApprovals,
+        approvedCount: settled.approvedCount,
+        settledApprovals: settled.settledApprovals,
         snapshot,
       };
       const queueTurnInputFirst =
-        event.approvedCount > 0 ||
-        event.settledApprovals ||
+        settled.approvedCount > 0 ||
+        settled.settledApprovals ||
         (snapshot.awaitsProviderToolResult && snapshot.activeTurnId !== undefined);
       if (
-        event.approvedCount === 0 &&
+        settled.approvedCount === 0 &&
         snapshot.runnableProgramId === undefined &&
         snapshot.blocked
       ) {
-        return {
-          effect: { kind: "park", queueCompactInput: true, queueTurnInputFirst },
-          state: { ...nextState, phase: "done" },
-        };
+        return finish(next, { kind: "park", queueCompactInput: true, queueTurnInputFirst });
       }
-      return {
-        effect: { kind: "prepare_turn_input", queueTurnInputFirst },
-        state: { ...nextState, phase: "awaiting_turn_input" },
-      };
+      return stepTo(next, "awaiting_turn_input", {
+        kind: "prepare_turn_input",
+        queueTurnInputFirst,
+      });
     }
 
     case "awaiting_turn_input": {
-      if (event.type !== "turn_input_prepared") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      const nextState: KernelState = {
+      const prepared = expectEvent(state, event, "turn_input_prepared");
+      const next: KernelState = {
         ...state,
-        hasDeliveries: event.hasDeliveries,
-        hasTurnMessages: event.hasTurnMessages,
-        snapshot: event.snapshot,
+        hasDeliveries: prepared.hasDeliveries,
+        hasTurnMessages: prepared.hasTurnMessages,
+        snapshot: prepared.snapshot,
       };
-      if (state.opensTurn) {
-        return {
-          effect: { kind: "open_turn" },
-          state: { ...nextState, phase: "awaiting_open_turn" },
-        };
+      if (state.opensTurn) return stepTo(next, "awaiting_open_turn", { kind: "open_turn" });
+      if (prepared.hasDeliveries) {
+        return stepTo(next, "awaiting_open_turn", { kind: "join_deliveries" });
       }
-      if (event.hasDeliveries) {
-        return {
-          effect: { kind: "join_deliveries" },
-          state: { ...nextState, phase: "awaiting_open_turn" },
-        };
-      }
-      if (event.snapshot.activeTurnId === undefined) {
-        return done(nextState);
-      }
-      return {
-        effect: { kind: "check_hook_failure" },
-        state: { ...nextState, phase: "awaiting_hook_check" },
-      };
+      if (prepared.snapshot.activeTurnId === undefined) return finish(next);
+      return stepTo(next, "awaiting_hook_check", { kind: "check_hook_failure" });
     }
 
     case "awaiting_open_turn": {
-      if (event.type !== "turn_opened") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
+      const opened = expectEvent(state, event, "turn_opened");
+      const next: KernelState = { ...state, snapshot: opened.snapshot };
+      if (opened.failed || (!state.opensTurn && opened.snapshot.activeTurnId === undefined)) {
+        return finish(next);
       }
-      const nextState: KernelState = { ...state, snapshot: event.snapshot };
-      if (event.failed) return done(nextState);
-      if (!state.opensTurn && event.snapshot.activeTurnId === undefined) {
-        return done(nextState);
-      }
-      return {
-        effect: { kind: "check_hook_failure" },
-        state: { ...nextState, phase: "awaiting_hook_check" },
-      };
+      return stepTo(next, "awaiting_hook_check", { kind: "check_hook_failure" });
     }
 
     case "awaiting_hook_check": {
-      if (event.type !== "hook_checked") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      const nextState: KernelState = { ...state, snapshot: event.snapshot };
-      if (event.failed) return done(nextState);
-      return {
-        effect: { kind: "apply_human_decisions" },
-        state: { ...nextState, phase: "awaiting_decisions" },
-      };
+      const checked = expectEvent(state, event, "hook_checked");
+      const next: KernelState = { ...state, snapshot: checked.snapshot };
+      return checked.failed
+        ? finish(next)
+        : stepTo(next, "awaiting_decisions", { kind: "apply_human_decisions" });
     }
 
     case "awaiting_decisions": {
-      if (event.type !== "human_decisions_applied") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      const nextState: KernelState = { ...state, snapshot: event.snapshot };
-      if (event.stopped) return done(nextState);
-      return proceedAfterDecisions(nextState);
+      const applied = expectEvent(state, event, "human_decisions_applied");
+      const next: KernelState = { ...state, snapshot: applied.snapshot };
+      return applied.stopped ? finish(next) : proceedAfterDecisions(next);
     }
 
     case "awaiting_program_stop": {
-      if (event.type !== "program_stopped") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      return proceedAfterDecisions({ ...state, snapshot: event.snapshot });
-    }
-
-    case "awaiting_program": {
-      if (event.type !== "program_completed") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      return done(state);
-    }
-
-    case "awaiting_client_context": {
-      if (event.type !== "client_context_taken") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      return {
-        effect: { kind: "call_model" },
-        state: { ...state, phase: "awaiting_model" },
-      };
-    }
-
-    case "awaiting_model": {
-      if (event.type !== "model_completed") {
-        throw new Error(`Unexpected event "${event.type}" in phase "${state.phase}".`);
-      }
-      return done(state);
+      const stopped = expectEvent(state, event, "program_stopped");
+      return proceedAfterDecisions({ ...state, snapshot: stopped.snapshot });
     }
 
     case "done": {

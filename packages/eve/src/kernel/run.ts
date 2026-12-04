@@ -40,10 +40,9 @@ export async function runKernel(
     observer?.onTransition?.(current, event, step.state, step.effect);
     current = step.state;
     if (isTerminalEffect(step.effect)) {
-      return { state: current, terminal: step.effect as TerminalEffect };
+      return { state: current, terminal: step.effect };
     }
-    const work = step.effect as WorkEffect;
-    const handler = handlers[work.kind] as (effect: WorkEffect) => Promise<KernelEvent>;
-    event = await handler(work);
+    const handler = handlers[step.effect.kind] as (effect: WorkEffect) => Promise<KernelEvent>;
+    event = await handler(step.effect);
   }
 }

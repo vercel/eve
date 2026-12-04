@@ -30,18 +30,9 @@ function replay(
 }
 
 describe("kernel state machine (advance)", () => {
-  it("routes clear_only directly to clear_context and done", () => {
-    expect(replay("clear_only", [{ type: "context_cleared" }])).toEqual([
-      { kind: "clear_context" },
-      { kind: "done" },
-    ]);
-  });
-
-  it("routes compact_only directly to compact_history and done", () => {
-    expect(replay("compact_only", [{ type: "history_compacted" }])).toEqual([
-      { kind: "compact_history" },
-      { kind: "done" },
-    ]);
+  it("routes clear_only and compact_only directly to terminal effects", () => {
+    expect(replay("clear_only", [])).toEqual([{ kind: "clear_context" }]);
+    expect(replay("compact_only", [])).toEqual([{ kind: "compact_history" }]);
   });
 
   it("walks a full normal turn from intake through open_turn to call_model", () => {
@@ -66,9 +57,8 @@ describe("kernel state machine (advance)", () => {
       {
         type: "human_decisions_applied",
         stopped: false,
-        snapshot: snap({ activeTurnId: "t-1" }),
+        snapshot: snap({ activeTurnId: "t-1", hasQueuedClientContext: true }),
       },
-      { type: "model_completed" },
     ]);
 
     expect(effects).toEqual([
@@ -79,8 +69,7 @@ describe("kernel state machine (advance)", () => {
       { kind: "open_turn" },
       { kind: "check_hook_failure" },
       { kind: "apply_human_decisions" },
-      { kind: "call_model" },
-      { kind: "done" },
+      { kind: "call_model", takeQueuedClientContext: true },
     ]);
   });
 
@@ -133,7 +122,6 @@ describe("kernel state machine (advance)", () => {
 
     expect(effects.at(-1)).toEqual({ kind: "done" });
     expect(effects).not.toContainEqual({ kind: "apply_human_decisions" });
-    expect(effects).not.toContainEqual({ kind: "call_model" });
   });
 
   it("resumes a runnable program when not steered, and drains all programs via stop_program when steered", () => {
@@ -161,12 +149,8 @@ describe("kernel state machine (advance)", () => {
       },
       { type: "hook_checked", failed: false, snapshot: withProg },
       { type: "human_decisions_applied", stopped: false, snapshot: withProg },
-      { type: "program_completed" },
     ]);
-    expect(unsteered.slice(-2)).toEqual([
-      { kind: "run_program", programId: "prog-1" },
-      { kind: "done" },
-    ]);
+    expect(unsteered.at(-1)).toEqual({ kind: "run_program", programId: "prog-1" });
 
     const steered = replay("normal", [
       { type: "runtime_settled", ended: false, endsTurn: false, waited: false, snapshot: withProg },
@@ -196,26 +180,18 @@ describe("kernel state machine (advance)", () => {
         snapshot: snap({ activeTurnId: "t-1", runnableProgramId: "prog-2" }),
       },
       { type: "program_stopped", snapshot: snap({ activeTurnId: "t-1" }) },
-      { type: "model_completed" },
     ]);
-    expect(steered.slice(-4)).toEqual([
+    expect(steered.slice(-3)).toEqual([
       { kind: "stop_program", programId: "prog-1" },
       { kind: "stop_program", programId: "prog-2" },
-      { kind: "call_model" },
-      { kind: "done" },
+      { kind: "call_model", takeQueuedClientContext: false },
     ]);
   });
 
   it("holds on working tasks or settles turn when endsTurn applies without new input", () => {
     const withTasks = snap({ activeTurnId: "t-1", workingTaskIds: ["task-1"] });
     const held = replay("normal", [
-      {
-        type: "runtime_settled",
-        ended: false,
-        endsTurn: true,
-        waited: false,
-        snapshot: withTasks,
-      },
+      { type: "runtime_settled", ended: false, endsTurn: true, waited: false, snapshot: withTasks },
       {
         type: "human_input_admitted",
         stopped: false,
@@ -305,22 +281,16 @@ describe("kernel state machine (advance)", () => {
     const unexpected = vi.fn(async (): Promise<KernelEvent> => {
       throw new Error("unexpected effect");
     });
-    const compact = vi.fn(async () => ({ type: "history_compacted" as const }));
     const handlers: WorkEffectHandlers = {
       admit_human_input: unexpected,
       apply_human_decisions: unexpected,
-      call_model: unexpected,
       check_hook_failure: unexpected,
-      clear_context: unexpected,
-      compact_history: compact,
       join_deliveries: unexpected,
       open_turn: unexpected,
       prepare_turn_input: unexpected,
-      run_program: unexpected,
       settle_human_input: unexpected,
       settle_runtime_work: unexpected,
       stop_program: unexpected,
-      take_queued_client_context: unexpected,
     };
     const trace: string[] = [];
 
@@ -330,8 +300,7 @@ describe("kernel state machine (advance)", () => {
       },
     });
 
-    expect(compact).toHaveBeenCalledTimes(1);
-    expect(result.terminal).toEqual({ kind: "done" });
-    expect(trace).toEqual(["step_entered->compact_history", "history_compacted->done"]);
+    expect(result.terminal).toEqual({ kind: "compact_history" });
+    expect(trace).toEqual(["step_entered->compact_history"]);
   });
 });
