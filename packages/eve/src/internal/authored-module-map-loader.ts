@@ -25,7 +25,6 @@ import {
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
 import { importInMemoryEsm, supportsInMemoryEsm } from "#internal/in-memory-esm.js";
-import { readMaterializedAuthoredModuleIndex } from "#internal/materialized-authored-modules.js";
 import type {
   RuntimeDiskCompiledArtifactsSource,
   RuntimeMemoryCompiledArtifactsSource,
@@ -61,14 +60,6 @@ async function hydrateCompiledModuleMapFromManifest(
   authoredAppRoot: string = manifest.appRoot,
   moduleGraph?: AuthoredModuleGraph | "shared",
 ): Promise<CompiledModuleMap> {
-  const materializedIndex = await readMaterializedAuthoredModuleIndex(runtimeAppRoot);
-  if (materializedIndex !== undefined) {
-    return await loadMaterializedCompiledModuleMap({
-      moduleMapPath: materializedIndex.moduleMap,
-      runtimeAppRoot,
-    });
-  }
-
   if (
     [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some(
       (node) => node.extensionMounts.length > 0,

@@ -6,7 +6,6 @@ import { eveGlobal } from "#shared/eve-global.js";
 import type { Definition } from "#definitions/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
@@ -36,7 +35,7 @@ export interface SessionAgentSettings {
 
 export interface BundleReference {
   readonly kind: "bundle";
-  readonly source: DurableCompiledArtifactsSource;
+  readonly source: RuntimeCompiledArtifactsSource;
   readonly nodeId?: string;
 }
 

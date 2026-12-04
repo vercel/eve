@@ -4,7 +4,11 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { resolvePackageRoot, resolveWorkflowModulePath } from "#internal/application/package.js";
+import {
+  resolvePackageExportPath,
+  resolvePackageRoot,
+  resolveWorkflowModulePath,
+} from "#internal/application/package.js";
 import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostPlugins, type HostPluginsInput } from "#internal/nitro/host/host-plugins.js";
@@ -17,7 +21,6 @@ const STEP_SOURCE = 'export async function add(a, b) { "use step"; return a + b;
 
 const NO_EXTERNALS: ExternalsPolicy = {
   checkedExternals: [],
-  pruneDevelopmentRuntime: false,
   pruneSandboxProviders: false,
   traceDeps: [],
   untracedExternals: [],
@@ -60,7 +63,6 @@ describe("createHostPlugins", () => {
       externals: {
         ...NO_EXTERNALS,
         checkedExternals: ["sharp"],
-        pruneDevelopmentRuntime: true,
         pruneSandboxProviders: true,
         untracedExternals: ["just-bash"],
       },
@@ -107,8 +109,17 @@ describe("createHostPlugins", () => {
         workflowsPath: `${WORKFLOW_DIR}/workflows.mjs`,
       },
     });
+    const stepExecutionPath = resolvePackageExportPath("eve/internal/workflow-step-execution")!;
     const bundle = async (id: string) =>
-      await bundleThroughPlugins({ files: { [id]: STEP_SOURCE }, plugins: list, reexports: [id] });
+      await bundleThroughPlugins({
+        files: {
+          [id]: STEP_SOURCE,
+          [stepExecutionPath]:
+            "export const withWorkflowStepAuthorization = (fn) => fn;\nexport const withWorkflowStepScope = (fn) => fn;\n",
+        },
+        plugins: list,
+        reexports: [id],
+      });
 
     expect(await bundle(authoredStep)).toContain(
       'registerStepFunction("step//./agent/steps/add//add", withWorkflowStepScope(add))',

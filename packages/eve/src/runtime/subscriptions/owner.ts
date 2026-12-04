@@ -7,7 +7,6 @@ import {
   startWorkflowOnCurrentDeployment,
 } from "#execution/workflow-runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { serializeDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#runtime/subscriptions/hooks.js";
@@ -92,7 +91,7 @@ async function eventFrom(
     ...occurrence,
     origin: {
       deploymentId: await resolveCurrentWorkflowDeploymentId(),
-      compiledArtifactsSource: serializeDurableCompiledArtifactsSource(source),
+      compiledArtifactsSource: source,
     },
   };
 }

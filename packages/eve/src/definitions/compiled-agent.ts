@@ -3,7 +3,6 @@ import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
 import { memoryDefinition, memoryToolsDefinition } from "#memory/definition.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
-import { serializeDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
@@ -41,7 +40,7 @@ export function fromCompiledBundle(bundle: CompiledBundle): SessionAgent {
     reference: () => ({
       kind: "bundle",
       nodeId: bundle.nodeId,
-      source: serializeDurableCompiledArtifactsSource(bundle.compiledArtifactsSource),
+      source: bundle.compiledArtifactsSource,
     }),
     revision: async () => {
       const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();

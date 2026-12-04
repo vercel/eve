@@ -65,13 +65,11 @@ export async function createHostNitro(spec: HostSpec): Promise<Nitro> {
     inlineSourcemap: false,
     rootDir: resolvePackageRoot(),
   }).build();
-  const skillFilesPlugin = spec.runtimePlugins.includes("skill-files")
-    ? await writeSkillFilesPlugin({
-        skills: spec.skills,
-        skillsRoot: locations.skillsRoot,
-        stagingDirectory: join(locations.buildDir, "eve-skill-files"),
-      })
-    : undefined;
+  const skillFilesPlugin = await writeSkillFilesPlugin({
+    skills: spec.skills,
+    skillsRoot: locations.skillsRoot,
+    stagingDirectory: join(locations.buildDir, "eve-skill-files"),
+  });
   const routes = await renderHostRoutes(spec.routes, {
     artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot),
     artifactsConfigPath: join(locations.buildDir, "eve-route-config.json"),
@@ -115,7 +113,7 @@ function toNitroConfig(
   spec: HostSpec,
   built: {
     readonly routes: HostNitroRoutes;
-    readonly skillFilesPlugin: string | undefined;
+    readonly skillFilesPlugin: string;
     readonly timezoneSchedulesPlugin: string | undefined;
     readonly workflowArtifacts: WorkflowArtifacts;
   },
@@ -197,9 +195,7 @@ function toNitroConfig(
       ...(built.timezoneSchedulesPlugin !== undefined && {
         [TIMEZONE_SCHEDULES_PLUGIN_ID]: built.timezoneSchedulesPlugin,
       }),
-      ...(built.skillFilesPlugin !== undefined && {
-        [SKILL_FILES_PLUGIN_ID]: built.skillFilesPlugin,
-      }),
+      [SKILL_FILES_PLUGIN_ID]: built.skillFilesPlugin,
     },
   };
 }

@@ -18,8 +18,8 @@ import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { z } from "zod";
 
 const APP_ROOT = "/tmp/weather-agent";
-const PRODUCTION: HostMode = { kind: "production", preset: undefined };
-const VERCEL: HostMode = { kind: "production", preset: "vercel" };
+const PRODUCTION: HostMode = { preset: undefined };
+const VERCEL: HostMode = { preset: "vercel" };
 
 type Modules = Array<NonNullable<Parameters<typeof compileFromMemory>[0]["modules"]>[number]>;
 
@@ -171,11 +171,10 @@ afterEach(() => {
 describe("createHostSpec", () => {
   it("adds instrumentation runtime plugin when authored instrumentation is present", async () => {
     const instrumented = spec(await compileAgent(), PRODUCTION, { instrumented: true });
-    expect(instrumented.instrumented).toBe(true);
     expect(instrumented.runtimePlugins).toContain("instrumentation");
   });
 
-  it("adds embedded skill files, sandbox shutdown, and development-runtime pruning to production hosts", async () => {
+  it("adds embedded skill files and sandbox shutdown to production hosts", async () => {
     const manifest = await compileAgent();
     const production = spec(manifest, PRODUCTION);
 
@@ -185,7 +184,6 @@ describe("createHostSpec", () => {
       "connection-drain",
     ]);
     expect(spec(manifest, VERCEL).runtimePlugins).not.toContain("connection-drain");
-    expect(production.externals.pruneDevelopmentRuntime).toBe(true);
   });
 
   it.each([

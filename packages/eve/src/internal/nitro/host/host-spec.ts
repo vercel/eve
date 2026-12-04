@@ -13,10 +13,8 @@ import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
-import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
 
 export interface HostMode {
-  readonly kind: "production";
   readonly preset: "vercel" | undefined;
   readonly publicRoutePrefix?: string;
   readonly vercelService?: boolean;
@@ -41,7 +39,6 @@ export interface HostSpec {
   readonly extensionMounts: readonly CompiledExtensionMount[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
-  readonly instrumented: boolean;
   readonly preset: "vercel" | undefined;
   readonly routes: HostRouteTable;
   readonly runtime: HostRuntime;
@@ -49,7 +46,6 @@ export interface HostSpec {
   readonly skills: readonly string[];
   readonly vercel: ReturnType<typeof createEveVercelOptions>;
   readonly websocket: boolean;
-  readonly world: AgentWorkflowWorldDefinition | undefined;
   readonly locations: HostLocations;
 }
 
@@ -101,7 +97,6 @@ export function createHostSpec(
     extensionMounts: nodes.flatMap((node) => node.extensionMounts),
     extensionOverridePaths: extensionOverridePaths(manifest),
     externals: createExternalsPolicy({ manifest, preset }),
-    instrumented,
     locations: {
       appRoot,
       buildDir: dirs.buildDir,
@@ -129,7 +124,6 @@ export function createHostSpec(
       workspaceMember: mode.workspaceMember,
     }),
     websocket: routes.routes.some((route) => route.method === "WEBSOCKET"),
-    world: manifest.config.experimental?.workflow?.world,
   };
 }
 

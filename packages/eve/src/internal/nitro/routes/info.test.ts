@@ -14,8 +14,8 @@ const mocks = vi.hoisted(() => ({
     },
     schedules: [],
   })),
-  resolveAgentInfoCompiledArtifactsSource: vi.fn(() => ({
-    appRoot: "/tmp/app/.eve/dev-runtime/snapshots/current/app",
+  resolveNitroCompiledArtifactsSource: vi.fn(() => ({
+    appRoot: "/tmp/app",
     kind: "disk" as const,
   })),
 }));
@@ -34,7 +34,10 @@ vi.mock("#internal/nitro/routes/agent-info/build-agent-info-response.js", () => 
 
 vi.mock("#internal/nitro/routes/agent-info/load-agent-info-data.js", () => ({
   loadAgentInfoManifestData: mocks.loadAgentInfoManifestData,
-  resolveAgentInfoCompiledArtifactsSource: mocks.resolveAgentInfoCompiledArtifactsSource,
+}));
+
+vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
+  resolveNitroCompiledArtifactsSource: mocks.resolveNitroCompiledArtifactsSource,
 }));
 
 const ROUTE_INPUT = {
@@ -81,7 +84,7 @@ describe("handleAgentInfoRequest", () => {
     mocks.refreshChatGptState.mockClear();
     mocks.loadAgentInfoManifestData.mockReset();
     mocks.loadAgentInfoManifestData.mockResolvedValue(GATEWAY_MANIFEST_DATA);
-    mocks.resolveAgentInfoCompiledArtifactsSource.mockClear();
+    mocks.resolveNitroCompiledArtifactsSource.mockClear();
   });
 
   afterEach(() => {
@@ -92,10 +95,10 @@ describe("handleAgentInfoRequest", () => {
     const response = await requestAgentInfo();
 
     expect(response.status).toBe(200);
-    expect(mocks.resolveAgentInfoCompiledArtifactsSource).toHaveBeenCalledWith(ROUTE_INPUT);
+    expect(mocks.resolveNitroCompiledArtifactsSource).toHaveBeenCalledWith(ROUTE_INPUT);
     expect(mocks.loadAgentInfoManifestData).toHaveBeenCalledWith({
       compiledArtifactsSource: {
-        appRoot: "/tmp/app/.eve/dev-runtime/snapshots/current/app",
+        appRoot: "/tmp/app",
         kind: "disk",
       },
     });

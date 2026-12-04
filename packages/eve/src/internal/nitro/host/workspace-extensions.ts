@@ -27,12 +27,12 @@ import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const SOURCE_ROOT_MARKER_NAMES = [".git", "pnpm-workspace.yaml"] as const;
 
-export function isAuthoredSourcePath(path: string, sourceRoot: string): boolean {
+function isAuthoredSourcePath(path: string, sourceRoot: string): boolean {
   if (!isPathInsideOrEqual(path, sourceRoot)) return false;
   return !relative(sourceRoot, path).split(/[\\/]/).includes("node_modules");
 }
 
-export function resolveDevelopmentSourceRoot(appRoot: string): string {
+function resolveDevelopmentSourceRoot(appRoot: string): string {
   let currentDirectory = resolve(appRoot);
   while (true) {
     if (
@@ -58,42 +58,10 @@ function isWorkspaceManifestRoot(directory: string): boolean {
   }
 }
 
-export interface WorkspaceExtension {
+interface WorkspaceExtension {
   readonly config: ExtensionBuildConfig;
   readonly packageRoot: string;
   readonly buildConfigPaths: readonly string[];
-}
-
-export async function prepareDevelopmentWorkspaceExtensions(input: {
-  readonly appRoot: string;
-  readonly changedPaths?: readonly string[];
-  readonly previousExtensions?: readonly WorkspaceExtension[];
-}): Promise<readonly WorkspaceExtension[]> {
-  const extensions = await discoverWorkspaceExtensions(input.appRoot);
-  const previousByPackageRoot = new Map(
-    input.previousExtensions?.map((extension) => [extension.packageRoot, extension]),
-  );
-  const changedPaths =
-    input.changedPaths === undefined
-      ? undefined
-      : await Promise.all(input.changedPaths.map(async (path) => await toCanonicalPath(path)));
-  const force = input.previousExtensions === undefined || changedPaths?.length === 0;
-
-  await buildInDependencyOrder(extensions, async (extension) => {
-    const previous = previousByPackageRoot.get(extension.packageRoot);
-    if (
-      force === true ||
-      previous === undefined ||
-      !sameBuildInputs(previous, extension) ||
-      changedPaths?.some((path) => affectsExtensionBuild(path, extension)) === true
-    ) {
-      await withExtensionBuildLock(extension.packageRoot, async () => {
-        await buildExtensionPackage(extension.packageRoot, extension.config);
-      });
-    }
-  });
-
-  return extensions;
 }
 
 export async function buildWorkspaceExtensions(appRoot: string): Promise<void> {
@@ -332,35 +300,6 @@ async function readWorkspaceExtension(input: {
       (left, right) => left.localeCompare(right),
     ),
   };
-}
-
-function affectsExtensionBuild(changedPath: string, extension: WorkspaceExtension): boolean {
-  return (
-    isPathInsideOrEqual(changedPath, extension.config.sourceRoot) ||
-    extension.buildConfigPaths.includes(changedPath)
-  );
-}
-
-function sameBuildConfig(left: ExtensionBuildConfig, right: ExtensionBuildConfig): boolean {
-  return (
-    left.sourceRoot === right.sourceRoot &&
-    left.distRoot === right.distRoot &&
-    left.outDir === right.outDir &&
-    left.packageName === right.packageName &&
-    left.shortName === right.shortName &&
-    left.runtimeDependencies.length === right.runtimeDependencies.length &&
-    left.runtimeDependencies.every(
-      (dependency, index) => dependency === right.runtimeDependencies[index],
-    )
-  );
-}
-
-function sameBuildInputs(left: WorkspaceExtension, right: WorkspaceExtension): boolean {
-  return (
-    sameBuildConfig(left.config, right.config) &&
-    left.buildConfigPaths.length === right.buildConfigPaths.length &&
-    left.buildConfigPaths.every((path, index) => path === right.buildConfigPaths[index])
-  );
 }
 
 async function toCanonicalPath(path: string): Promise<string> {

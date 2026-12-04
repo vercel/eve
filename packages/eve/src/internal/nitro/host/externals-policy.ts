@@ -23,7 +23,6 @@ export interface ExternalsPolicy {
   readonly untracedExternals: readonly string[];
   readonly checkedExternals: readonly string[];
   readonly pruneSandboxProviders: boolean;
-  readonly pruneDevelopmentRuntime: boolean;
 }
 
 export function createExternalsPolicy(input: {
@@ -51,7 +50,6 @@ export function createExternalsPolicy(input: {
 
   return {
     checkedExternals: configuredExternals,
-    pruneDevelopmentRuntime: true,
     pruneSandboxProviders:
       input.preset === "vercel" &&
       ![...backendNames].some((backendName) => LOCAL_SANDBOX_BACKEND_NAMES.has(backendName)),
