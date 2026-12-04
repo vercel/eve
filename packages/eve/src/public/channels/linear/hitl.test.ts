@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { linearInteractionSignal, renderLinearInteractions } from "#public/channels/linear/hitl.js";
+import {
+  linearInteractionSignal,
+  renderLinearInteractions,
+  renderLinearPromptReminder,
+} from "#public/channels/linear/hitl.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 
 function makeRequest(
@@ -64,5 +68,32 @@ describe("Linear HITL helpers", () => {
 
   it("does not emit a select signal for requests without options", () => {
     expect(linearInteractionSignal([makeRequest({ allowFreeform: true })])).toEqual({});
+  });
+
+  it("formats prompt reminders for two options, three options, and optionless requests", () => {
+    const twoOptions = renderLinearPromptReminder(
+      makeRequest({
+        options: [
+          { id: "approve", label: "Approve" },
+          { id: "deny", label: "Stop" },
+        ],
+      }),
+    );
+    expect(twoOptions).toContain("Choose Approve or Stop");
+    expect(twoOptions).toContain("Approve deployment?");
+
+    const threeOptions = renderLinearPromptReminder(
+      makeRequest({
+        options: [
+          { id: "a", label: "Alpha" },
+          { id: "b", label: "Beta" },
+          { id: "c", label: "Gamma" },
+        ],
+      }),
+    );
+    expect(threeOptions).toContain("Choose Alpha, Beta, or Gamma");
+
+    const optionless = renderLinearPromptReminder(makeRequest({ allowFreeform: true }));
+    expect(optionless).toBe("Approve deployment?\n\nYou can also reply with a custom answer.");
   });
 });

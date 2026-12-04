@@ -1,19 +1,26 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
+import { nextPrompt } from "#protocol/session-projection/public-view.js";
 import { signInEndedText, signInOf } from "#channel/sign-in.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, queue, showsActivity } from "#protocol/session-projection/selectors.js";
 import { failureNotice } from "#public/channels/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";
+import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
 import { createLinearAgentActivity, type LinearApiOptions } from "#public/channels/linear/api.js";
 import type { LinearChannelCredentials } from "#public/channels/linear/auth.js";
-import { linearInteractionSignal, renderLinearInteractions } from "#public/channels/linear/hitl.js";
+import {
+  linearInteractionSignal,
+  renderLinearInteractions,
+  renderLinearPromptReminder,
+} from "#public/channels/linear/hitl.js";
 import type { LinearAgentSessionEvent, LinearUser } from "#public/channels/linear/inbound.js";
 import type { SessionContext } from "#public/definitions/callback-context.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type {
   LinearChannelEvents,
+  LinearChannelState,
   LinearEventContext,
   LinearInboundResult,
   LinearSessionContext,
@@ -65,16 +72,24 @@ interface LinearDefaultEventOptions {
 }
 
 export function createDefaultEvents(options: LinearDefaultEventOptions = {}): LinearChannelEvents {
-  async function showPrompt(channel: LinearEventContext, request: Interaction): Promise<void> {
+  const justShown = new WeakMap<LinearChannelState, string>();
+
+  async function showPrompt(
+    channel: LinearEventContext,
+    request: Interaction,
+    body: string,
+  ): Promise<void> {
     await postActivity(
       channel,
       options,
-      { body: renderLinearInteractions([request]), type: "elicitation" },
+      { body, type: "elicitation" },
       linearInteractionSignal([request]),
     );
   }
 
-  const prompts = promptQueue(showPrompt);
+  const prompts = promptQueue<LinearEventContext>((channel, request) =>
+    showPrompt(channel, request, renderLinearInteractions([request])),
+  );
 
   return {
     async "turn.started"(_event, { channel }) {
@@ -153,7 +168,42 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
       );
     },
 
-    committed: prompts,
+    async committed(line, ctx) {
+      const { channel, view } = ctx;
+      if (line.facts.some((fact) => fact.type === "delivery.admitted")) {
+        justShown.delete(channel.state);
+      }
+      const shownBefore = channel.state.shownPromptId;
+      await prompts(line, ctx);
+      const shownAfter = channel.state.shownPromptId;
+      if (shownAfter === undefined) {
+        justShown.delete(channel.state);
+        return;
+      }
+      if (shownAfter !== shownBefore) {
+        justShown.set(channel.state, shownAfter);
+        return;
+      }
+      if (!line.facts.some((fact) => fact.type === "turn.paused")) return;
+      if (justShown.get(channel.state) === shownAfter) {
+        justShown.delete(channel.state);
+        return;
+      }
+      const first = nextPrompt(view);
+      if (first === undefined || first.interactionId !== shownAfter) return;
+      const tables = sessionTables(view);
+      const interaction = tables.interactions[first.interactionId];
+      const latest = queue(tables).at(-1);
+      if (
+        interaction === undefined ||
+        latest === undefined ||
+        latest.introducedAt <= interaction.introducedAt ||
+        !isUserDeliverySource(latest.source)
+      ) {
+        return;
+      }
+      await showPrompt(channel, first, renderLinearPromptReminder(first));
+    },
 
     async "interaction.settled"(fact, ctx) {
       const { data } = fact;
@@ -277,6 +327,13 @@ function firstNonEmptyLine(text: string): string | undefined {
     if (trimmed.length > 0) return trimmed;
   }
   return undefined;
+}
+
+function isUserDeliverySource(source: DeliverySource | undefined): boolean {
+  return (
+    source === undefined ||
+    ("channel" in source && source.scheduleId === undefined && source.hook === undefined)
+  );
 }
 
 function actionParameter(action: {
