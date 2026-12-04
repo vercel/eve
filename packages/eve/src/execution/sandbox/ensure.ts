@@ -154,6 +154,7 @@ export async function ensureSandboxAccess(
       async open() {
         return null;
       },
+      peek: () => null,
       prepare() {},
       async release() {},
       sessionId: input.sessionId,
@@ -501,6 +502,7 @@ export async function ensureSandboxAccess(
       return await openSession();
     },
     open: openSession,
+    peek: () => opened?.sandbox ?? null,
     prepare(work) {
       enqueue(work === undefined ? requireOpened : () => work(openSession));
     },

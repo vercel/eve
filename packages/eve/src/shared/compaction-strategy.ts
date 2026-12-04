@@ -1,5 +1,6 @@
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
 
 export const DEFAULT_COMPACTION_THRESHOLD = 0.9;
 
@@ -47,6 +48,15 @@ export interface CompactionContext {
    */
   readonly fixedTokens: number;
   readonly session: { readonly id: string };
+  /**
+   * The session's sandbox if it is already open, or `undefined` when the agent has no sandbox or
+   * it has not started. A strategy can write what it drops to a file there and point the summary
+   * at it. `{ start: true }` starts a sandbox that is not open yet, which can take seconds. Absent
+   * when eve has no session to open one for.
+   */
+  readonly getSandbox?: (options?: {
+    readonly start?: boolean;
+  }) => Promise<SandboxSession | undefined>;
   /**
    * The session model: the AI SDK's `provider` and `modelId` (`"openai.responses"` for OpenAI's
    * Responses API called directly, `"gateway"` for a model routed through AI Gateway), and its
@@ -137,6 +147,16 @@ export function withCompactionInternals(
     summaryRatio: internals.summaryRatio ?? estimateRatio,
   });
   return ctx;
+}
+
+export function deriveCompactionContext(
+  ctx: CompactionContext,
+  changes: Partial<Pick<CompactionContext, "fixedTokens" | "history">>,
+): CompactionContext {
+  const derived = { ...ctx, ...changes };
+  const internals = INTERNALS.get(ctx);
+  if (internals !== undefined) INTERNALS.set(derived, internals);
+  return derived;
 }
 
 export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {

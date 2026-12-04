@@ -2,7 +2,7 @@ import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from 
 
 import { estimateTokens } from "#harness/token-estimate.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { AuthKey, ModelMaxOutputTokensKey } from "#context/keys.js";
+import { AuthKey, ModelMaxOutputTokensKey, SandboxKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   type RequestInstructions,
@@ -306,6 +306,10 @@ async function decideHistory(
     call: run.call,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
+    getSandbox: async (options) => {
+      const access = step.ctx?.get(SandboxKey);
+      return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
+    },
     identity,
     overflow: run.overflow,
     requested: run.requested,
