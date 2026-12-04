@@ -1,6 +1,7 @@
 import { SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { mcpClientPool } from "#runtime/connections/mcp-client-pool.js";
+import { mcpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -19,6 +20,7 @@ export const connectionProvider: FrameworkContextProvider<ConnectionRegistry> = 
       session === undefined
         ? undefined
         : {
+            catalogCache: mcpToolCatalogCache,
             pool: mcpClientPool,
             scope: JSON.stringify([session.sessionId, session.turn.sequence, session.auth]),
           };
