@@ -78,7 +78,7 @@ If both `agent/sandbox.ts` and `agent/sandbox/` exist, move the definition to `a
 
 eve's default image for Vercel and Docker sandboxes includes Corepack but doesn't bundle pnpm or pip. Set up project dependencies in the sandbox `prepare` callback:
 
-- In a repository with a `packageManager` pin, run `corepack pnpm install --frozen-lockfile` to use the pinned pnpm version.
+- For pnpm, run `corepack pnpm install --frozen-lockfile` to use the version in `packageManager`. Without that pin, run `npm install -g pnpm`.
 - For pip, run `sudo apt-get install -y python3-venv` and use the pip inside a virtual environment. Ubuntu's system Python refuses `pip install`.
 
 Expect the sandbox template to rebuild once after the upgrade. See [Docker sandbox](/docs/sandbox/docker).

@@ -35,7 +35,7 @@ eve's default image runs Ubuntu with Node.js 26, npm, Corepack, Python 3, git, r
 
 The default image doesn't bundle pnpm or pip. Use `prepare` to set up project dependencies:
 
-- In a repository with a `packageManager` pin, `corepack pnpm install --frozen-lockfile` uses that version of pnpm.
+- `corepack pnpm install --frozen-lockfile` uses the pnpm version in `packageManager`. Without that pin, `npm install -g pnpm` installs pnpm for the `vercel-sandbox` user.
 - Ubuntu's system Python refuses `pip install`, so run `sudo apt-get install -y python3-venv` and use the pip inside a virtual environment.
 
 For example, this sandbox installs matplotlib once for every session:
