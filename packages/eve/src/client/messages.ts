@@ -86,7 +86,7 @@ export function assistantMessages(
     });
   }
 
-  for (const row of view.data) {
+  for (const row of view.data ?? []) {
     if (!shows(row.turnId)) continue;
     place(row.turnId, {
       at: row.introducedAt,

@@ -131,6 +131,7 @@ async function runHandler(call: {
   };
   const emitData = (kind: string, value: JsonValue, options?: EmitDataOptions): void => {
     assertOpen("emitData");
+    if (call.event.type === "session.ended") return;
     const validated = validateCustomDataPayload(kind, value, options);
     const isSessionLevelEvent =
       call.event.type.startsWith("delivery.") || call.event.type.startsWith("session.");

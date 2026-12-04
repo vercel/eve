@@ -46,7 +46,12 @@ export function storedProjection(state: SessionStateMap | undefined): SessionPro
   const initial = initialSessionProjection();
   const projection: SessionProjection = {
     counters: stored.counters ?? initial.counters,
-    view: stored.view ?? initial.view,
+    view:
+      stored.view === undefined
+        ? initial.view
+        : stored.view.data === undefined
+          ? { ...stored.view, data: [] }
+          : stored.view,
     usageWindow: stored.usageWindow,
   };
   return stored.outputStarted === undefined

@@ -158,7 +158,7 @@ export function copyView(view: SessionView): SessionView {
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
-    data: [...view.data],
+    data: [...(view.data ?? [])],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -253,13 +253,14 @@ function foldFact(
       const taskId = scope?.taskId;
       const runId = scope?.runId;
       const changeId = scope?.changeId;
+      const existingData = view.data ?? [];
       if (id !== undefined) {
-        const existingIndex = view.data.findIndex(
+        const existingIndex = existingData.findIndex(
           (row) => row.kind === kind && row.id === id && row.turnId === turnId,
         );
         if (existingIndex !== -1) {
-          const existing = view.data[existingIndex]!;
-          const next = [...view.data];
+          const existing = existingData[existingIndex]!;
+          const next = [...existingData];
           next[existingIndex] = {
             ...existing,
             ...(taskId !== undefined && { taskId }),
@@ -274,7 +275,7 @@ function foldFact(
         }
       }
       view.data = [
-        ...view.data,
+        ...existingData,
         {
           ...introduced,
           ...(id !== undefined && { id }),
@@ -623,6 +624,15 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
   }
   for (const row of Object.values(view.calls)) {
     if (row.status === "settled" && !pinned.has(`calls:${row.callId}`)) withholdLarge(view, row);
+  }
+  const dataRows = view.data ?? [];
+  if (dataRows.length > 0) {
+    view.data = dataRows.filter((row) => {
+      const size = JSON.stringify(row.value)?.length ?? 0;
+      if (size > MAX_KEPT_VALUE_LENGTH) return false;
+      if (row.turnId !== undefined) return turns.has(row.turnId);
+      return row.id !== undefined;
+    });
   }
 }
 

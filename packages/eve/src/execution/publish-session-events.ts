@@ -446,6 +446,7 @@ export function openSessionEventPublisher(input: {
       const pendingData = ctx.get(PendingDataPublicationsKey);
       if (pendingData === undefined || pendingData.length === 0) return;
       const queued = pendingData.splice(0);
+      if (currentView(ctx).session.status === "ended") return;
       for (const dataIntent of queued) {
         await emit(buildDataPublication(dataIntent));
       }

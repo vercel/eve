@@ -88,6 +88,11 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
       if (typeof payload.dataKind !== "string" || payload.dataKind.trim().length === 0) {
         throw new SessionInboxPayloadError("Session emit-data command needs a non-empty dataKind.");
       }
+      if (payload.scope !== undefined && payload.scope !== "session" && payload.scope !== "turn") {
+        throw new SessionInboxPayloadError(
+          'Session emit-data command scope must be "session" or "turn".',
+        );
+      }
       return value as DecodedSessionInbox;
     case "session-timeout":
       return value as DecodedSessionInbox;

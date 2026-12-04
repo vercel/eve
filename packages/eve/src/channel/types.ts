@@ -199,6 +199,7 @@ export type SessionCommand =
       readonly dataKind: string;
       readonly value: import("#protocol/session-events/envelope.js").JsonValue;
       readonly id?: string;
+      readonly scope?: "session" | "turn";
       readonly transient?: boolean;
     };
 

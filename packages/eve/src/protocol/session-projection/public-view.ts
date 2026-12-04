@@ -498,7 +498,7 @@ export function sessionData<
   TData extends AppDataMap = AppDataMap,
   TKind extends keyof TData & string = keyof TData & string,
 >(view: SessionView, kind?: TKind): readonly DataObservation<TKind, TData[TKind]>[] {
-  const rows = sessionTables(view).data;
+  const rows = sessionTables(view).data ?? [];
   return frozen(
     rows
       .filter((row) => kind === undefined || row.kind === kind)
@@ -515,7 +515,7 @@ export function turnData<
   turnId: string,
   kind?: TKind,
 ): readonly DataObservation<TKind, TData[TKind]>[] {
-  const rows = sessionTables(view).data;
+  const rows = sessionTables(view).data ?? [];
   return frozen(
     rows
       .filter((row) => row.turnId === turnId && (kind === undefined || row.kind === kind))
@@ -528,7 +528,7 @@ export function latestData<
   TData extends AppDataMap = AppDataMap,
   TKind extends keyof TData & string = keyof TData & string,
 >(view: SessionView, kind: TKind): TData[TKind] | undefined {
-  const rows = sessionTables(view).data;
+  const rows = sessionTables(view).data ?? [];
   let latest: import("./tables.js").DataRow | undefined;
   for (const row of rows) {
     if (row.kind !== kind) continue;

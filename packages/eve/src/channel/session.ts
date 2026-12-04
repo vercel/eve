@@ -267,6 +267,7 @@ export function createSession(
           dataKind: kind,
           value,
           ...(options?.id !== undefined && { id: options.id }),
+          ...(options?.scope !== undefined && { scope: options.scope }),
           ...(options?.transient !== undefined && { transient: options.transient }),
         },
         sessionId: id,
