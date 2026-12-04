@@ -64,9 +64,8 @@ interface CreateExecutionNodeStepInput {
 export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): StepFn {
   const resolveModel = createRuntimeModelResolver(input.modelResolutionScope);
   const tools = createNodeHarnessTools({ node: input.node });
-  const instrumentation = input.instrumentation;
-  const sessionInstrumentation = instrumentation?.prepareExecution();
-  const step = createKernel({
+  const sessionInstrumentation = input.instrumentation?.prepareExecution();
+  return createKernel({
     steeringSignal: input.steeringSignal,
     abortSignal: input.abortSignal,
     capabilities: input.capabilities,
@@ -83,14 +82,6 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
     tools,
     setAttributes: input.setAttributes,
   });
-  if (instrumentation === undefined) return step;
-  return async (session, stepInput) => {
-    try {
-      return await step(session, stepInput);
-    } finally {
-      await instrumentation.flush();
-    }
-  };
 }
 
 export interface RuntimeAgentIdentity {
