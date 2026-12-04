@@ -73,14 +73,16 @@ import {
 import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
-import type {
-  ApprovalAsk,
-  ApprovedCall,
-  ProgramCallResult,
-  SuspendedStep,
-  TurnState,
-} from "./state.js";
-import { isProgramCall, programsOf, resumePrograms, withoutPrograms } from "./programs.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
+import type { ApprovalAsk, ApprovedCall, SuspendedStep, TurnState } from "./state.js";
+import {
+  isProgramCall,
+  programsOf,
+  resumePrograms,
+  withProgram,
+  withoutPrograms,
+  type ProgramCallResult,
+} from "#execution/code-mode/programs.js";
 import { activeTurnId, answeredCallIds, turnPosition, type SessionView } from "./view.js";
 import {
   isComplete,
@@ -297,6 +299,43 @@ export function discardAttempt(
           usage: input.usage,
         };
   return unchanged(view, [...work, ...runSettledFacts(run)]);
+}
+
+export function saveContinuations(
+  view: SessionView,
+  continuations: readonly ToolContinuation[],
+): Transition {
+  const ids = new Set(continuations.map((continuation) => continuation.callId));
+  const others = (view.turn.continuations ?? []).filter(({ callId }) => !ids.has(callId));
+  return transition({
+    events: [],
+    turn: {
+      ...view.turn,
+      continuations: [...others, ...continuations],
+      suspended: view.turn.suspended.map((step) => stripApprovedCalls(step, ids)),
+    },
+  });
+}
+
+export function endContinuation(view: SessionView, callId: string): Transition {
+  const continuations = (view.turn.continuations ?? []).filter((c) => c.callId !== callId);
+  const { continuations: _continuations, ...rest } = view.turn;
+  return transition({
+    events: [],
+    turn: {
+      ...rest,
+      ...(continuations.length > 0 && { continuations }),
+      suspended: view.turn.suspended.filter((step) => step.program?.callId !== callId),
+    },
+  });
+}
+
+function stripApprovedCalls(step: SuspendedStep, ids: ReadonlySet<string>): SuspendedStep {
+  if (step.approved === undefined || step.approved.length === 0) return step;
+  const approved = step.approved.filter((entry) => !ids.has(entry.call.callId));
+  if (approved.length === step.approved.length) return step;
+  const { approved: _approved, ...rest } = step;
+  return approved.length === 0 ? rest : { ...rest, approved };
 }
 
 export function suspendStep(
@@ -1022,7 +1061,7 @@ export function stopInterruptedSteps(
     events: [],
     history,
     stopped,
-    turn: recovered.length === 0 ? turn : { ...turn, programs: recovered },
+    turn: recovered.reduce(withProgram, turn),
   });
 }
 

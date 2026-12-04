@@ -27,7 +27,7 @@ import { fail, receive } from "#harness/session-machine/transitions.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { decidePark, resumesOnPerson } from "#kernel/park.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { runnableProgram } from "#harness/session-machine/programs.js";
+import { runnableProgram } from "#execution/code-mode/programs.js";
 import {
   activeTurnId,
   ownOpenRequestIds,

@@ -23,7 +23,7 @@ import {
   stepProjection,
   type StepProjection,
 } from "#harness/session-machine/current.js";
-import { runnableProgram } from "#harness/session-machine/programs.js";
+import { runnableProgram } from "#execution/code-mode/programs.js";
 import {
   clear,
   clearQueuedClientContext,

@@ -51,18 +51,19 @@ import { requestCall, settleCall, startCall } from "#harness/session-machine/cal
 import {
   batchCall,
   batchMessages,
-  endProgram,
+  programAsContinuation,
   programCallId,
   programResultOf,
-  savePrograms,
   withSettledCall,
   type ProgramCallResult,
   type ProgramRun,
-} from "#harness/session-machine/programs.js";
+} from "#execution/code-mode/programs.js";
 import type { ApprovalAsk } from "#harness/session-machine/view.js";
 import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
 import {
+  endContinuation,
   interruptedProgramCall,
+  saveContinuations,
   settle,
   suspendStep,
 } from "#harness/session-machine/transitions.js";
@@ -425,7 +426,7 @@ async function parkProgram(
     })),
     resolutions: [],
   };
-  await step.apply(savePrograms(step.view(), [next]));
+  await step.apply(saveContinuations(step.view(), [next].map(programAsContinuation)));
 
   const calls = pending.map(({ call }) => call);
   const requests = calls.flatMap((call) => (call.kind === "approval" ? [call.ask] : []));
@@ -491,7 +492,7 @@ async function finishProgram(
       notCompleted: program.unfinished.map((call) => ({ ...call })),
     }),
   };
-  await step.apply(endProgram(step.view(), program.callId));
+  await step.apply(endContinuation(step.view(), program.callId));
   if (step.view().projection.view.calls[program.callId]?.status !== "settled") {
     await step.publish(
       settleCall(

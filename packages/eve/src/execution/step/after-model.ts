@@ -21,7 +21,12 @@ import {
   type Step,
   stepReference,
 } from "#execution/step/context.js";
-import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
+import {
+  complete,
+  fail,
+  saveContinuations,
+  suspendStep,
+} from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
@@ -37,7 +42,7 @@ import {
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
 import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
 import { isProgramTool } from "#execution/code-mode/program-calls.js";
-import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
+import { newProgram, programAsContinuation } from "#execution/code-mode/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
@@ -180,7 +185,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
           definition?.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
         );
       });
-      await step.apply(savePrograms(step.view(), programs));
+      await step.apply(saveContinuations(step.view(), programs.map(programAsContinuation)));
     }
     if (authorizationInterrupt) return stopForSignIn(step, authorizationInterrupt);
     return park(step);

@@ -14,8 +14,17 @@ import {
   withOwnOutputs,
 } from "#execution/code-mode/program-calls.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { newProgram, savePrograms, type ProgramRun } from "#harness/session-machine/programs.js";
-import { completeSignIn, runnableCalls, settle } from "#harness/session-machine/transitions.js";
+import {
+  newProgram,
+  programAsContinuation,
+  type ProgramRun,
+} from "#execution/code-mode/programs.js";
+import {
+  completeSignIn,
+  runnableCalls,
+  saveContinuations,
+  settle,
+} from "#harness/session-machine/transitions.js";
 import {
   type ApprovalAsk,
   type ApprovedCall,
@@ -360,7 +369,8 @@ async function runApproved(
   }
   if (denied.length > 0) await step.apply(settle(step.view(), { results: denied }));
   if (tasks.length > 0) await step.apply(dispatch(step.view(), { tasks }));
-  if (programs.length > 0) await step.apply(savePrograms(step.view(), programs));
+  if (programs.length > 0)
+    await step.apply(saveContinuations(step.view(), programs.map(programAsContinuation)));
   if (asks.length > 0) {
     await step.apply(
       askRecheckedApprovals(step.view(), {
