@@ -6,6 +6,8 @@ import {
 } from "#harness/action-presentation.js";
 import { resolveToolCallInputObject } from "#harness/coordination.js";
 import type { HarnessToolLookup } from "#harness/types.js";
+import { toError, toErrorMessage } from "#shared/errors.js";
+import { isObject } from "#shared/guards.js";
 
 export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {
   return toolCall.invalid === true;
@@ -49,6 +51,36 @@ export function createInvalidToolCallInputError(input: {
   }
 
   return toolError as TypedToolError<ToolSet>;
+}
+
+export function createRejectedToolCallError(
+  toolCall: TypedToolCall<ToolSet>,
+): TypedToolError<ToolSet> {
+  const error = toError((toolCall as { readonly error?: unknown }).error);
+  const rejected = new Error(rejectionReason(error));
+  rejected.name = error.name;
+  return createInvalidToolCallInputError({ error: rejected, toolCall });
+}
+
+function rejectionReason(error: Error): string {
+  const seen = new Set<Error>();
+  let root: unknown = error;
+  while (root instanceof Error && root.cause !== undefined && !seen.has(root)) {
+    seen.add(root);
+    root = root.cause;
+  }
+  const issues = Array.isArray(root) ? root : isObject(root) ? root.issues : undefined;
+  if (!Array.isArray(issues) || issues.length === 0) return toErrorMessage(root);
+  return issues.map(formatIssue).join("\n");
+}
+
+function formatIssue(issue: unknown): string {
+  if (!isObject(issue)) return toErrorMessage(issue);
+  const path = Array.isArray(issue.path)
+    ? issue.path.map((segment) => String(isObject(segment) ? segment.key : segment)).join(".")
+    : "";
+  const message = toErrorMessage(issue);
+  return path === "" ? message : `${path}: ${message}`;
 }
 
 export function resolveProviderToolCallRequest(

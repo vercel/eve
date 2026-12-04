@@ -7,6 +7,8 @@ import { createTestKernel, type TestKernelConfig } from "#internal/testing/kerne
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessSession } from "#harness/types.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 const usage = {
   inputTokens: {
@@ -250,5 +252,94 @@ describe("framework tool input validation (real AI SDK)", () => {
       "call.settled:read-skipped:failed",
       "model.settled",
     ]);
+  });
+
+  it("records calls the AI SDK rejects without persisting their raw input", async () => {
+    const pasted = "Alice's pasted meeting notes. ".repeat(100);
+    const model = new MockLanguageModelV4({
+      doStream: scriptedStreams([
+        [
+          toolCall("call-unknown", "read_calendar", JSON.stringify({ day: "friday" })),
+          toolCall("call-schema", "read_note", JSON.stringify({ path: 7, notes: pasted })),
+          finish("tool-calls"),
+        ],
+        [
+          { id: "reply", type: "text-start" },
+          { delta: "I will retry with a valid path.", id: "reply", type: "text-delta" },
+          { id: "reply", type: "text-end" },
+          finish("stop"),
+        ],
+      ]),
+      modelId: "invalid-call-model",
+      provider: "eve-integration-mock",
+    });
+    const events: Extract<SessionEvent, { type: "call.requested" | "call.settled" }>[] = [];
+    const execute = vi.fn(async () => ({ text: "Meeting moved to Friday." }));
+    const runStep = createTestKernel({
+      agent: { model: { id: "invalid-call-model" } },
+      handleEvent: eachEvent((event) => {
+        if (event.type === "call.requested" || event.type === "call.settled") events.push(event);
+      }),
+      resolveModel: async (): Promise<LanguageModel> => model,
+      tools: new Map([
+        [
+          "read_note",
+          {
+            name: "read_note",
+            description: "Read one of Alice's notes.",
+            execute,
+            inputSchema: defineJsonSchema({
+              properties: { path: { type: "string" } },
+              required: ["path"],
+              type: "object",
+            }),
+          },
+        ],
+      ]),
+    });
+
+    const invalidStep = await runStep(
+      {
+        compaction: {},
+        continuationToken: "task:invalid-call-session",
+        history: [],
+        sessionId: "invalid-call-session",
+      },
+      { message: "Read Alice's note." },
+    );
+
+    expect(events.map((event) => `${event.type}:${event.data.callId}`)).toEqual([
+      "call.requested:call-unknown",
+      "call.settled:call-unknown",
+      "call.requested:call-schema",
+      "call.settled:call-schema",
+    ]);
+    for (const event of events) {
+      if (event.type === "call.requested") {
+        expect(event.data.input).toBeUndefined();
+        expect(event.data.inputError?.code).toBe("INVALID_TOOL_INPUT");
+      } else if (event.type === "call.settled") {
+        expect(event.data.outcome).toBe("failed");
+      }
+      expect(JSON.stringify(event)).not.toContain("pasted meeting notes");
+      expect(JSON.stringify(event).length).toBeLessThan(2000);
+    }
+    expect(events[0]?.data).toMatchObject({
+      capability: { name: "read_calendar" },
+      inputError: { message: expect.stringContaining("read_calendar") },
+    });
+    expect(events[2]?.data).toMatchObject({
+      capability: { name: "read_note" },
+      inputError: { message: expect.stringContaining("path") },
+    });
+
+    if (typeof invalidStep.next !== "function") {
+      throw new TypeError("Expected the invalid calls to continue the tool loop.");
+    }
+    await invalidStep.next(invalidStep.session);
+    const retryPrompt = model.doStreamCalls[1]?.prompt ?? [];
+    expect(execute).not.toHaveBeenCalled();
+    expect(findToolResult(retryPrompt, "call-unknown")).toBeDefined();
+    expect(findToolResult(retryPrompt, "call-schema")).toBeDefined();
   });
 });
