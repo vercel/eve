@@ -1,3 +1,8 @@
+import { formatPromptWithOverflowingOptions } from "#channel/resolve-text.js";
+import {
+  DISCORD_MESSAGE_CONTENT_MAX_LENGTH,
+  splitDiscordMessageContent,
+} from "#public/channels/discord/api.js";
 import {
   DISCORD_INTERACTION_RESPONSE_TYPE,
   type DiscordComponentInteraction,
@@ -31,6 +36,24 @@ const DISCORD_SELECT_OPTION_LIMIT = 25;
 interface HitlCustomIdPayload {
   readonly optionId?: string;
   readonly requestId: string;
+}
+
+export function renderInteractionContent(request: Interaction): string {
+  const options = request.request.options;
+  if (options && options.length > 0) {
+    const isSelect = request.request.display === "select";
+    const shown = options.slice(
+      0,
+      isSelect ? DISCORD_SELECT_OPTION_LIMIT : DISCORD_ACTION_ROW_LIMIT * DISCORD_ACTION_ROW_LIMIT,
+    );
+    const withOptions = formatPromptWithOverflowingOptions(request.request.prompt, shown, {
+      descriptionMaxLength: isSelect ? DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH : 0,
+      labelMaxLength: isSelect ? DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH : DISCORD_LABEL_MAX_LENGTH,
+      maxLength: DISCORD_MESSAGE_CONTENT_MAX_LENGTH,
+    });
+    if (withOptions !== undefined) return withOptions;
+  }
+  return splitDiscordMessageContent(request.request.prompt)[0] ?? request.request.prompt;
 }
 
 export function renderInteractionComponents(

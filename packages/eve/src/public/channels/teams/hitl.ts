@@ -1,3 +1,4 @@
+import { formatOverflowingOptions } from "#channel/resolve-text.js";
 import { parseAnswer, type ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
@@ -55,11 +56,15 @@ export function renderInteractionMessage(
 ): TeamsMessageBody {
   const details = formatApprovalInput(request);
   const renderedDetails = details ? truncate(details, TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH) : null;
+  const optionDetails = formatTeamsOptionDetails(request);
+  const textParts = [
+    request.request.prompt,
+    ...(renderedDetails ? [`Tool input:\n${renderedDetails}`] : []),
+    ...(optionDetails ? [optionDetails] : []),
+  ];
   return {
     attachments: [renderInteractionAttachment(request, options)],
-    text: renderedDetails
-      ? `${request.request.prompt}\n\nTool input:\n${renderedDetails}`
-      : request.request.prompt,
+    text: textParts.join("\n\n"),
     textFormat: "plain",
   };
 }
@@ -72,12 +77,14 @@ export function renderInteractionAttachment(
   } = {},
 ): TeamsAttachment {
   const details = formatApprovalInput(request);
+  const optionDetails = formatTeamsOptionDetails(request);
   const card: Record<string, unknown> = {
     $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
     actions: renderActions(request, options.replyToActivityId),
     body: [
       literalText(request.request.prompt),
       ...(details ? [literalText(details, { fontType: "Monospace" })] : []),
+      ...(optionDetails ? [literalText(optionDetails)] : []),
       ...renderInputs(request),
     ],
     type: "AdaptiveCard",
@@ -316,4 +323,20 @@ function formatApprovalInput(request: Interaction): string | null {
   }
   const json = JSON.stringify(request.call?.input ?? {}, null, 2);
   return json === "{}" ? null : json;
+}
+
+function formatTeamsOptionDetails(request: Interaction): string | undefined {
+  const options = request.request.options;
+  if (!options || options.length === 0) return undefined;
+  const isSelect = request.request.display === "select";
+  return formatOverflowingOptions(
+    isSelect ? options : options.slice(0, TEAMS_ADAPTIVE_CARD_ACTION_LIMIT),
+    {
+      descriptionMaxLength: 0,
+      labelMaxLength: isSelect
+        ? TEAMS_ADAPTIVE_CARD_CHOICE_TITLE_MAX_LENGTH
+        : TEAMS_ADAPTIVE_CARD_ACTION_TITLE_MAX_LENGTH,
+      maxLength: TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH,
+    },
+  );
 }

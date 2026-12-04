@@ -1,5 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
 
+import { formatPromptWithOverflowingOptions } from "#channel/resolve-text.js";
 import { resolvedPromptLabel } from "#channel/resolved-prompt.js";
 import type { RequestSettlement } from "#channel/interaction-prompts.js";
 import { type Answer, parseAnswer, parseAnswers, type ValidatedAnswer } from "#shared/input.js";
@@ -66,11 +67,17 @@ export function renderTelegramInteraction(
       }),
       text: truncate(option.label, TELEGRAM_BUTTON_LABEL_MAX_LENGTH),
     }));
+    const text =
+      formatPromptWithOverflowingOptions(request.request.prompt, options, {
+        descriptionMaxLength: 0,
+        labelMaxLength: TELEGRAM_BUTTON_LABEL_MAX_LENGTH,
+        maxLength: TELEGRAM_PROMPT_MAX_LENGTH,
+      }) ?? truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH);
     return {
       replyMarkup: {
         inline_keyboard: chunk(buttons, TELEGRAM_INLINE_ROW_SIZE),
       },
-      text: truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH),
+      text,
     };
   }
 

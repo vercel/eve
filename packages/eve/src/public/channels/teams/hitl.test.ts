@@ -129,6 +129,66 @@ describe("Teams HITL helpers", () => {
     expect(card.body).toContainEqual(
       expect.objectContaining({ type: "Input.ChoiceSet", value: "platform" }),
     );
+    expect(card.body).toHaveLength(2);
+  });
+
+  it("renders full option descriptions literally in the card body and fallback text", () => {
+    const warning = `${"A".repeat(90)} IMPORTANT: selecting this option loses data. [docs](https://evil.example)`;
+    const body = renderInteractionMessage({
+      ...request(),
+      request: {
+        allowFreeform: true,
+        display: "select",
+        kind: "question",
+        options: [
+          { description: warning, id: "one", label: "Option one" },
+          { description: "No data is lost.", id: "two", label: "Option two" },
+        ],
+        prompt: "Choose an option",
+      },
+    });
+    const card = body.attachments?.[0]?.content as { body?: Array<Record<string, unknown>> };
+    const textBlocks = (card.body ?? []).filter((block) => block.type === "RichTextBlock");
+    const renderedCardText = textBlocks.map((block) => literalText(block as CardBlock)).join("\n");
+
+    expect(card.body?.every((block) => block.type !== "TextBlock")).toBe(true);
+    expect(renderedCardText).toContain(warning);
+    expect(renderedCardText).toContain("No data is lost.");
+    expect(body.text).toContain(warning);
+    expect(body.text).toContain("No data is lost.");
+    expect(body.textFormat).toBe("plain");
+    expect(card.body).toContainEqual(
+      expect.objectContaining({
+        choices: [
+          { title: "Option one", value: "one" },
+          { title: "Option two", value: "two" },
+        ],
+        type: "Input.ChoiceSet",
+      }),
+    );
+  });
+
+  it("also renders option descriptions for button-style option cards within card text limits", () => {
+    const options = Array.from({ length: 6 }, (_, index) => ({
+      description: `Choice ${index + 1}: ${"D".repeat(900)}`,
+      id: `opt_${index + 1}`,
+      label: `Option ${index + 1}`,
+    }));
+    const body = renderInteractionMessage({
+      ...request(),
+      request: {
+        kind: "question",
+        options,
+        prompt: "Pick one",
+      },
+    });
+    const card = body.attachments?.[0]?.content as { body?: CardBlock[] };
+    const optionsBlock = literalText(card.body?.[1]);
+
+    expect(optionsBlock).toBeDefined();
+    expect(optionsBlock!.length).toBeLessThanOrEqual(4000);
+    expect(optionsBlock).toContain("Option 1");
+    expect(optionsBlock).toContain("Option 6");
   });
 
   it("decodes message and invoke submission values", () => {
