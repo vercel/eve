@@ -3,7 +3,11 @@ import { readStubFailure, readMatchedStubRules } from "#execution/tool-stubs/ste
 import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
-import { descendantStreamResponse } from "#eve-channel/descendant-stream.js";
+import {
+  descendantStreamResponse,
+  descendantUnavailableResponse,
+} from "#eve-channel/descendant-stream.js";
+import { canReadSession } from "#execution/session-readers.js";
 import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
@@ -124,6 +128,25 @@ async function canReadAgentInfo(
   if (caller.allowAgentInfo === false) return false;
   if (AGENT_INFO_PRINCIPAL_TYPES.has(caller.principalType)) return true;
   return localDevConfigured && Boolean(await localDevelopmentCaller(request));
+}
+
+async function readableBy(
+  sessionId: string,
+  caller: EveAuthResult,
+): Promise<true | Response | undefined> {
+  try {
+    return (await canReadSession(sessionId, sessionAuthFromResult(caller))) ? true : undefined;
+  } catch (error) {
+    const errorId = logError(log, "session-stream access check failed", error, { sessionId });
+    return Response.json(
+      { error: "Session stream unavailable.", errorId, ok: false },
+      { status: 503 },
+    );
+  }
+}
+
+function sessionNotFoundResponse(): Response {
+  return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
 }
 
 function createdSessionBody(sessionId: string, body: ParsedCreateBody, deliveryId?: string) {
@@ -685,6 +708,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (authResult instanceof Response) return authResult;
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
+        const readable = await readableBy(sessionId, authResult);
+        if (readable !== true) return readable ?? sessionNotFoundResponse();
         return await createSessionStreamResponse(req, attachSession(sessionId));
       }),
 
@@ -693,6 +718,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (authResult instanceof Response) return authResult;
         const sessionId = requireSessionId(args.params);
         if (sessionId instanceof Response) return sessionId;
+        const readable = await readableBy(sessionId, authResult);
+        if (readable !== true) return readable ?? descendantUnavailableResponse();
         return descendantStreamResponse({
           request: req,
           root: args.attachSession(sessionId),
@@ -712,6 +739,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           return Response.json(
             { error: "Missing subagent stream coordinates.", ok: false },
             { status: 400 },
+          );
+        }
+
+        const readable = await readableBy(parentSessionId, authResult);
+        if (readable !== true) {
+          return (
+            readable ??
+            Response.json({ error: "Subagent stream not found.", ok: false }, { status: 404 })
           );
         }
 

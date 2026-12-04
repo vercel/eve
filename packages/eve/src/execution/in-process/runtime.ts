@@ -18,6 +18,7 @@ import {
   readSessionStreamTailIndex,
 } from "#execution/session-event-stream.js";
 import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { SESSION_READERS_ATTRIBUTE, sessionReadersAttribute } from "#execution/session-readers.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { runPreparedSession } from "#execution/session/program.js";
@@ -142,10 +143,12 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
   return {
     async createSession(input: RunInput): Promise<RunHandle> {
       const prepared = await prepareInitialEntry(config, input);
-      const attributes =
-        input.externalInvocation === undefined
+      const attributes = {
+        [SESSION_READERS_ATTRIBUTE]: sessionReadersAttribute(input),
+        ...(input.externalInvocation === undefined
           ? {}
-          : buildInvocationAttributes(input.externalInvocation);
+          : buildInvocationAttributes(input.externalInvocation)),
+      };
       const started = await bootEntry(prepared.entry, input.continuationToken, attributes);
       const delivery = prepared.input.delivery;
       if (!started.claimedContinuation) {

@@ -42,7 +42,7 @@ export async function readOwnedInvocationRun(sessionId: string, auth: SessionAut
   }
 }
 
-function isMissingRun(error: unknown): boolean {
+export function isMissingRun(error: unknown): boolean {
   return (
     WorkflowRunNotFoundError.is(error) ||
     RunExpiredError.is(error) ||
