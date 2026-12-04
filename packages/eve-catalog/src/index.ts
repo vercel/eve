@@ -1024,6 +1024,17 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "specstream",
+    name: "SpecStream",
+    kind: "connection",
+    tagline: "Search the live web and read pages as markdown through SpecStream's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "SpecStream: search the live web and read pages as markdown.",
+      mcp: { url: "https://api.specstream.ai/mcp" },
+    },
+  },
+  {
     slug: "stripe",
     name: "Stripe",
     kind: "connection",
