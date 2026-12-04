@@ -6,22 +6,21 @@ eve dev [options]
 
 Starts a local development server and terminal UI. To connect the UI to an existing agent, use `eve remote connect --url <url>`.
 
-| Flag                                | Type   | Default            | Description                                                     |
-| ----------------------------------- | ------ | ------------------ | --------------------------------------------------------------- |
-| `--host <host>`                     | string | `127.0.0.1`        | Host interface to bind                                          |
-| `--port <port>`                     | number | `$PORT`, then 2000 | Port to listen on                                               |
-| `--no-ui`                           | flag   | UI on              | Start the server without an interactive UI                      |
-| `--resume`                          | flag   | off                | Attempt recovery of retained runs from previous dev invocations |
-| `--no-default-extensions`           | flag   | extensions on      | Do not mount bundled development extensions                     |
-| `--name <name>`                     | string | app folder name    | Title shown in the terminal UI                                  |
-| `--input <text>`                    | string | none               | Pre-fill the prompt input                                       |
-| `--show-tools <mode>`               | enum   | `auto-collapsed`   | Tool-call rendering                                             |
-| `--show-reasoning <mode>`           | enum   | `auto-collapsed`   | Reasoning rendering                                             |
-| `--show-subagents <mode>`           | enum   | `collapsed`        | Subagent task rendering: `full`, `collapsed`, or `hidden`       |
-| `--show-connection-auth <mode>`     | enum   | `full`             | Connection-authorization rendering                              |
-| `--assistant-response-stats <mode>` | enum   | `tokensPerSecond`  | Assistant header statistic                                      |
-| `--context-size <tokens>`           | number | none               | Model context window size                                       |
-| `--logs <mode>`                     | enum   | `error`            | Display `none`, `error`, `warn`, `debug`, or `all` logs         |
+| Flag                                | Type   | Default            | Description                                               |
+| ----------------------------------- | ------ | ------------------ | --------------------------------------------------------- |
+| `--host <host>`                     | string | `127.0.0.1`        | Host interface to bind                                    |
+| `--port <port>`                     | number | `$PORT`, then 2000 | Port to listen on                                         |
+| `--no-ui`                           | flag   | UI on              | Start the server without an interactive UI                |
+| `--no-default-extensions`           | flag   | extensions on      | Do not mount bundled development extensions               |
+| `--name <name>`                     | string | app folder name    | Title shown in the terminal UI                            |
+| `--input <text>`                    | string | none               | Pre-fill the prompt input                                 |
+| `--show-tools <mode>`               | enum   | `auto-collapsed`   | Tool-call rendering                                       |
+| `--show-reasoning <mode>`           | enum   | `auto-collapsed`   | Reasoning rendering                                       |
+| `--show-subagents <mode>`           | enum   | `collapsed`        | Subagent task rendering: `full`, `collapsed`, or `hidden` |
+| `--show-connection-auth <mode>`     | enum   | `full`             | Connection-authorization rendering                        |
+| `--assistant-response-stats <mode>` | enum   | `tokensPerSecond`  | Assistant header statistic                                |
+| `--context-size <tokens>`           | number | none               | Model context window size                                 |
+| `--logs <mode>`                     | enum   | `error`            | Display `none`, `error`, `warn`, `debug`, or `all` logs   |
 
 `localDev()` refuses callers connecting from another machine. When `--host` binds another interface, such as `0.0.0.0`, those callers need another authenticator in the channel's `auth` list. A same-machine tunnel or reverse proxy, such as ngrok, cloudflared, or a local nginx, connects locally. eve authenticates every caller it forwards as `local-dev`, so put an authenticator in front of any dev server you expose that way.
 
@@ -31,7 +30,7 @@ A fresh `eve init` opens the TUI and reuses an available model connection or ope
 
 ### Run without the UI
 
-With `--no-ui`, or when the terminal isn't a TTY, `eve dev` prints one line after it compiles the agent, builds the dev bundle, and starts accepting requests:
+With `--no-ui`, or when the terminal isn't a TTY, `eve dev` prints one line after it loads the agent and starts accepting requests:
 
 ```text
 [DEV] ready at http://127.0.0.1:2000
@@ -54,31 +53,13 @@ kill "$pid"
 
 A second interactive `eve dev` for the same app root reconnects to the running server when it is on loopback and healthy. Each terminal UI gets a fresh client session on the shared server. Passing `--host`, `--port`, or a `PORT` value skips reconnection and reports the running server instead.
 
-Each rebuild saves a snapshot of the built code under `.eve/dev-runtime/snapshots/`. In-flight turns finish on the code they started with, and new turns use the latest rebuild. The terminal REPL keeps its session across rebuilds, so the next turn continues the conversation. `/new` ends that session and clears the transcript; the next prompt starts a fresh session with a new sandbox.
+`eve dev` runs the agent in-process and reloads changed files under `agent/` and local `.env` files on edit. Active turns finish on the version they started with, and new turns use the latest reload. The terminal UI keeps its session across reloads, so the next turn continues the conversation. `/new` ends that session and clears the transcript; the next prompt starts a fresh session with a new sandbox.
 
-With any Workflow World, eve keeps each replaced snapshot for at least 30 minutes, and keeps the five most recently replaced snapshots. It never prunes the active snapshot. eve prunes old snapshots and local sandbox templates in the background, and a turn left unfinished past the retention window can't resume. To clean up manually, stop `eve dev` before deleting `.eve/dev-runtime/snapshots/` or `.eve/sandbox-cache/local/templates/`.
+Sessions live in memory for the lifetime of the `eve dev` process and end when the server stops. To clear cached local sandbox templates manually, stop `eve dev` before deleting `.eve/sandbox-cache/local/templates/`.
 
 Local dev records traces under `.eve/traces/`, bounded by age, size, and a keep-newest floor. Configure the store with `EVE_TRACES*` in `.env.local`, or disable it with `agent/instrumentation/local.ts`; see [`eve traces`](#retention).
 
-`eve acp` reserves stdin and stdout for newline-delimited JSON-RPC and sends diagnostics to stderr. Without a URL, it supervises an isolated local development server. With a URL, it bridges ACP to that server's existing eve HTTP API. See [Agent Client Protocol (ACP)](/docs/protocols/acp) for client configuration and supported features.
-
-### Local workflow recovery
-
-With the built-in local Workflow World, a new `eve dev` server leaves runs from previous invocations dormant. Their timers and hooks don't fire. A message or control request to a dormant conversation fails instead of being accepted without a response; the HTTP channel reports its usual request failure. Start a new conversation, or restart with `eve dev --resume`. Already-open event streams are unaffected, and rebuilds and worker restarts within one server keep current runs eligible.
-
-`eve dev --resume` attempts to recover unfinished runs from previous invocations that have a retained snapshot with readable metadata. A step that was running when the previous server stopped runs again right away. Framework or workflow source changes don't block the attempt, but replay can fail and leave the run terminally failed after executing some work.
-
-Runs with malformed snapshot metadata stay stored and dormant for that server invocation, and their later timers and hooks don't fire. `--resume` reports why it skipped them without blocking other runs. Restore the metadata from a backup or start a new session.
-
-eve decides which runs to recover at startup. Hot reload doesn't recheck recovered runs against the latest workflow sources, so changing a workflow body while it runs can cause replay failure.
-
-With the built-in local Workflow World, `eve dev` cancels unfinished runs whose snapshots are missing, at startup and after pruning. This includes waiting conversations and session timeout workflows. The reason goes in the run history without a terminal warning. Stopping `eve dev` doesn't cancel runs whose snapshots remain, but recovering them requires `--resume`.
-
-`eve dev --resume`:
-
-- Rejects custom Workflow Worlds, which don't use this cleanup and recovery policy.
-- Refuses to attach to an already running local server.
-- Recovers workflows, not the terminal transcript or a particular TUI conversation.
+`eve acp` reserves stdin and stdout for newline-delimited JSON-RPC and sends diagnostics to stderr. Without a URL, it runs an isolated local development server. With a URL, it bridges ACP to that server's existing eve HTTP API. See [Agent Client Protocol (ACP)](/docs/protocols/acp) for client configuration and supported features.
 
 ## `eve remote`
 
