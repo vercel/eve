@@ -1,3 +1,4 @@
+import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
@@ -193,47 +194,54 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
 
   const finalOutput =
     step.session.outputSchema === undefined ? undefined : extractFinalOutput(result);
-  const calledFinalOutput = finalOutput !== undefined;
   const workingTasks = workingTaskIds(step.session);
-  const finalOutputRejected = calledFinalOutput && workingTasks.length > 0;
-  const responseTail: readonly ModelMessage[] = finalOutputRejected
+  const calledFinalOutput = finalOutput !== undefined;
+  const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
+  const rejectOutput = calledFinalOutput && workingTasks.length > 0;
+  const responseTail: readonly ModelMessage[] = rejectOutput
     ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
+  const decision = decideAfterModel({
+    calledFinalOutput,
+    endsTurn,
+    finishReason: result.finishReason,
+    hasQueuedTurnInput: hasQueuedTurnInput(step.view()),
+    hasSuspendedWork: false,
+    lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
+    outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
+    trailingLengthContinuations: countTrailingLengthContinuations([
+      ...step.session.history,
+      ...promptMessages,
+      ...responseTail,
+    ]),
+    workingTaskIds: workingTasks,
+  });
   const historyTail: readonly ModelMessage[] =
-    calledFinalOutput && !finalOutputRejected
+    decision.kind === "settle_turn" && decision.deliverFinalOutput
       ? [{ content: JSON.stringify(finalOutput), role: "assistant" }]
       : responseTail;
   step.session = changeHistory(step.session, { extend: [...promptMessages, ...historyTail] });
 
-  const delivered = calledFinalOutput && !finalOutputRejected;
-  const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
-  const continueLoop =
-    !delivered &&
-    ((responseTail.at(-1)?.role === "tool" && !endsTurn) ||
-      normalizedProviderHistory.outcomeEndsResponse ||
-      hasQueuedTurnInput(step.view()));
-  if (continueLoop) return { next: step.runStep, session: step.session };
-  if (workingTasks.length > 0) {
-    return { held: { kind: "tasks", taskIds: workingTasks }, next: null, session: step.session };
-  }
-  if (
-    !delivered &&
-    !endsTurn &&
-    result.finishReason === "length" &&
-    countTrailingLengthContinuations(step.session.history) < MAX_LENGTH_CONTINUATIONS
-  ) {
-    step.session = changeHistory(step.session, {
-      extend: [
-        ...step.session.history,
-        createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
-      ],
-    });
+  if (decision.kind === "continue") {
+    if (decision.appendLengthRetry) {
+      step.session = changeHistory(step.session, {
+        extend: [
+          ...step.session.history,
+          createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
+        ],
+      });
+    }
     return { next: step.runStep, session: step.session };
+  }
+  if (decision.kind === "hold_tasks") {
+    return {
+      held: { kind: "tasks", taskIds: [...decision.taskIds] },
+      next: null,
+      session: step.session,
+    };
   }
   return settleTurn(step, { result, stepOutput: endsTurn ? null : stepOutput });
 }
-
-const MAX_LENGTH_CONTINUATIONS = 3;
 
 const LENGTH_CONTINUATION_PROMPT =
   "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";

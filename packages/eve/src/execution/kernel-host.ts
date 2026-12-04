@@ -36,7 +36,7 @@ import {
   endingStepKeys,
   turnPosition,
 } from "#harness/session-machine/view.js";
-import { settleTurn } from "#execution/step/after-model.js";
+import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
 import {
   blocked,
   createStep,
@@ -314,7 +314,11 @@ async function driveKernel(
           };
         }
       }
-      return await runModelStep(step, { generation, turn: modelTurn });
+      return await runModelStep(step, {
+        generation,
+        onResponse: (response) => handleStepResult(step, response),
+        turn: modelTurn,
+      });
     }
     case "park":
       if (terminal.queueTurnInputFirst) {

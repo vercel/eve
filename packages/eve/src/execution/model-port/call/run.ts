@@ -1,6 +1,5 @@
 import { suspendedSteps } from "#harness/session-machine/view.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
-import { handleStepResult } from "#execution/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
 import { DefinitionFailedError } from "#definitions/kernel.js";
@@ -62,6 +61,7 @@ export async function runModelStep(
   input: {
     readonly turn: TurnInput;
     readonly generation: GenerationSteering;
+    readonly onResponse: (response: ModelResponse) => Promise<StepResult>;
   },
 ): Promise<StepResult> {
   const { generation } = input;
@@ -150,7 +150,7 @@ export async function runModelStep(
   try {
     await recordUsage({ tools: caller.catalog.advertised.size });
     generation.check();
-    stepResult = await handleStepResult(step, {
+    stepResult = await input.onResponse({
       catalog: caller.catalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0

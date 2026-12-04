@@ -1,3 +1,9 @@
+export {
+  decideAfterModel,
+  MAX_LENGTH_CONTINUATIONS,
+  type AfterModelDecision,
+  type AfterModelDecisionInput,
+} from "#kernel/after-model.js";
 export { advance, EMPTY_SNAPSHOT, initialKernelState, isTerminalEffect } from "#kernel/advance.js";
 export {
   earliestWakeAt,
