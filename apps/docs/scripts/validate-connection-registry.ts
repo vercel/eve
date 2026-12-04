@@ -65,6 +65,7 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   honeycomb: "mcp.honeycomb.io",
   context: "mcp.context.dev",
   flora: "agents.flora.ai/mcp",
+  fly: "mcp.fly.io",
   natural: "mcp.natural.com",
   upstash: "upstash-redis",
 };

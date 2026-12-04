@@ -13,6 +13,7 @@ import brightdataConnection from "../../registry/connections/brightdata";
 import attioConnection from "../../registry/connections/attio";
 import cloudflareConnection from "../../registry/connections/cloudflare";
 import firefliesConnection from "../../registry/connections/fireflies";
+import flyConnection from "../../registry/connections/fly";
 import gitlabConnection from "../../registry/connections/gitlab";
 import inkboxConnection from "../../registry/connections/inkbox";
 import incidentIoConnection from "../../registry/connections/incident-io";
@@ -548,6 +549,33 @@ describe("Jira connection setup", () => {
     ]) {
       expect(approvalFor(toolName)).toBe("user-approval");
     }
+  });
+});
+
+describe("Fly.io connection setup", () => {
+  it("uses host-based MCP Connect setup and fails closed on production mutations and unknown tools", () => {
+    const integration = getIntegration("fly")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/fly.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/fly");
+    expect(markdown).toContain("vercel connect create mcp.fly.io --name fly");
+    expect(markdown).toContain(source.trim());
+
+    const { approval } = flyConnection;
+    if (typeof approval !== "function") {
+      throw new Error("Fly.io requires a per-tool approval policy.");
+    }
+    expect(approval({ toolName: "fly__get_fly_context" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "fly__file_write" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "fly__create_sprite" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__uncordon_machine" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__start_machine" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__create_postgres_database" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__future_tool" } as never)).toBe("user-approval");
   });
 });
 
