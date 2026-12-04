@@ -1279,3 +1279,60 @@ test("hydrating an older session keeps its historical modifiedAt", async () => {
     await client.close();
   }
 });
+
+test("a hydrated active turn resumes without re-emitting turnStarted or wiping its text", async () => {
+  const runtime = new FakeRuntime();
+  const history = new FakeSession("s-resume", "ahp:resume:resume");
+  history.emit("delivery.admitted", { deliveryId: "d-resume", source: { channel: "ahp" } });
+  history.emit("delivery.consumed", {
+    deliveryId: "d-resume",
+    turnId: "eve-resume",
+    parts: [{ kind: "text", text: "Resume" }],
+  });
+  history.emit("turn.started", { turnId: "eve-resume", cause: { kind: "delivery" } });
+  history.emit("content.delta", { partId: "p-resume", kind: "text", delta: "Partial " });
+  runtime.sessions.set(history.address, history);
+
+  const { host } = makeHost(runtime);
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "resume-user", protocolVersions: ["1.1.0"] });
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/resume");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
+    const actions: ActionEnvelope[] = [];
+    void (async () => {
+      for await (const event of subscription) {
+        if (event.type !== "action") continue;
+        actions.push(event.params);
+        mirror.apply(event.params);
+      }
+    })();
+    const hydratedPart = mirror.chats.get("ahp-chat:/resume")!.activeTurn?.responseParts[0];
+    assert.ok(hydratedPart !== undefined && "content" in hydratedPart);
+    assert.equal(hydratedPart.content, "Partial ");
+
+    history.emit("content.delta", { partId: "p-resume", kind: "text", delta: "and more" });
+    history.emit("content.completed", {
+      partId: "p-resume",
+      kind: "text",
+      phase: "reply",
+      value: "Partial and more",
+    });
+    history.emit("turn.settled", { turnId: "eve-resume", outcome: "completed" });
+    await waitFor(
+      () => actions.find((event) => event.action.type === "chat/turnComplete"),
+      "turnComplete",
+    );
+
+    assert.equal(actions.filter((event) => event.action.type === "chat/turnStarted").length, 0);
+    const chat = mirror.chats.get("ahp-chat:/resume")!;
+    const text = chat.turns
+      .at(-1)!
+      .responseParts.map((part) => ("content" in part ? part.content : ""))
+      .join("");
+    assert.equal(text, "Partial and more");
+  } finally {
+    await client.close();
+  }
+});

@@ -85,6 +85,11 @@ function sessionKey(principalKey: string, id: string): string {
   return `${principalKey}\u0000${id}`;
 }
 
+interface ReplayEntry {
+  readonly principal: string;
+  readonly envelope: ActionEnvelope;
+}
+
 export class AhpHost {
   readonly provider: string;
   readonly models: readonly string[];
@@ -96,10 +101,11 @@ export class AhpHost {
   readonly sessions = new Map<string, AhpSessionRecord>();
   readonly connections = new Set<AhpConnection>();
   readonly chatLocations = new Map<string, { readonly sessionId: string }>();
-  runtime: AhpRuntime | undefined;
+
+  private readonly runtimes = new Map<string, AhpRuntime>();
 
   private seq = 0;
-  private readonly replay: ActionEnvelope[] = [];
+  private readonly replay: ReplayEntry[] = [];
 
   constructor(options: AhpHostOptions) {
     this.provider = options.provider;
@@ -141,7 +147,7 @@ export class AhpHost {
     principalKey: string = ANONYMOUS_PRINCIPAL,
     auth: unknown = null,
   ): AhpConnection {
-    this.runtime = runtime;
+    this.runtimes.set(principalKey, runtime);
     const connection = new AhpConnection(this, peer, runtime, principalKey, auth);
     this.connections.add(connection);
     return connection;
@@ -167,7 +173,7 @@ export class AhpHost {
   ): ActionEnvelope {
     this.seq += 1;
     const envelope: ActionEnvelope = { channel, action, serverSeq: this.seq, origin };
-    this.replay.push(envelope);
+    this.replay.push({ principal: principalKey, envelope });
     if (this.replay.length > REPLAY_LIMIT) this.replay.shift();
     for (const connection of this.connections) {
       if (connection.principalKey !== principalKey) continue;
@@ -260,18 +266,23 @@ export class AhpHost {
     return next === undefined ? { items } : { items, nextCursor: next };
   }
 
-  replayFrom(lastSeen: number, subscriptions: readonly URI[]): ActionEnvelope[] {
+  replayFrom(
+    lastSeen: number,
+    subscriptions: readonly URI[],
+    principalKey: string,
+  ): ActionEnvelope[] {
     const subscribed = new Set(subscriptions);
-    return this.replay.filter(
-      (envelope) => envelope.serverSeq > lastSeen && subscribed.has(envelope.channel),
-    );
+    return this.replay
+      .filter((entry) => entry.principal === principalKey)
+      .map((entry) => entry.envelope)
+      .filter((envelope) => envelope.serverSeq > lastSeen && subscribed.has(envelope.channel));
   }
 
-  canReplay(lastSeen: number): boolean {
+  canReplay(lastSeen: number, principalKey: string): boolean {
     if (lastSeen < 0 || lastSeen > this.seq || this.seq === 0) return false;
     if (lastSeen === this.seq) return true;
-    const oldest = this.replay[0];
-    return oldest !== undefined && lastSeen + 1 >= oldest.serverSeq;
+    const oldest = this.replay.find((entry) => entry.principal === principalKey);
+    return oldest !== undefined && lastSeen + 1 >= oldest.envelope.serverSeq;
   }
 
   async createSession(
@@ -358,7 +369,7 @@ export class AhpHost {
       childSessionId,
       name,
       ops,
-      this.runtime ?? attachRuntime(attach),
+      this.runtimes.get(session.principalKey) ?? attachRuntime(attach),
       {
         interactivity: ChatInteractivity.ReadOnly,
         ...(parentCallId !== undefined && {
@@ -498,7 +509,7 @@ export class AhpHost {
     const pending = this.hydration.get(sessionKey(principalKey, sessionUri(id)));
     if (pending !== undefined) return (await pending) as AhpSessionRecord;
     const task = (async () => {
-      const runtime = this.requireRuntime();
+      const runtime = this.requireRuntime(principalKey);
       const ops = await runtime.resolve(channelAddress(id, id));
       if (ops === undefined) throw new AhpRequestError(-32001, "Session not found");
       const record = new AhpSessionRecord(this, {
@@ -534,7 +545,7 @@ export class AhpHost {
       return (await pending) as { session: AhpSessionRecord; chat: AhpChatRecord };
     }
     const task = (async () => {
-      const runtime = this.requireRuntime();
+      const runtime = this.requireRuntime(principalKey);
       const ops = await runtime.resolve(channelAddress(sessionId, chatId));
       if (ops === undefined) throw new AhpRequestError(-32001, "Chat not found");
       const session =
@@ -554,11 +565,12 @@ export class AhpHost {
     }
   }
 
-  private requireRuntime(): AhpRuntime {
-    if (this.runtime === undefined) {
+  private requireRuntime(principalKey: string): AhpRuntime {
+    const runtime = this.runtimes.get(principalKey);
+    if (runtime === undefined) {
       throw new AhpRequestError(-32603, "AHP has no session runtime");
     }
-    return this.runtime;
+    return runtime;
   }
 }
 

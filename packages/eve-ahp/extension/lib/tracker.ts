@@ -21,12 +21,18 @@ import type {
 } from "@microsoft/agent-host-protocol";
 import {
   activeTurn,
+  callState,
   calls,
+  children,
+  contentPreviews,
   emptySessionView,
   foldEvents,
   interactions,
   openInteractions,
+  parts,
   position,
+  queue,
+  tasks,
   turns,
 } from "eve/events";
 import type { Interaction, SessionView } from "eve/events";
@@ -159,6 +165,7 @@ export class ChatTracker {
       })) {
         this.apply(event, false);
       }
+      this.seedFromView();
       this.resolveReady();
       this.host.summaryChanged(this.sessionRecord);
       for await (const event of this.chat.ops.stream({
@@ -179,6 +186,37 @@ export class ChatTracker {
           message: error instanceof Error ? error.message : String(error),
         },
       });
+    }
+  }
+
+  private seedFromView(): void {
+    for (const turn of turns(this.view)) {
+      this.startedTurns.add(turn.turnId);
+      if (turn.status === "settled") this.finishedTurns.add(turn.turnId);
+      else this.activeTurnIds.add(turn.turnId);
+    }
+    const active = activeTurn(this.view);
+    if (active !== undefined) this.activeTurnIds.add(active.turnId);
+    for (const part of parts(this.view)) this.parts.add(part.partId);
+    for (const preview of contentPreviews(this.view)) this.parts.add(preview.partId);
+    for (const call of calls(this.view)) {
+      this.calls.add(call.callId);
+      if (callState(this.view, call.callId) !== "requested") this.readyCalls.add(call.callId);
+    }
+    for (const delivery of queue(this.view)) {
+      this.queued.set(delivery.deliveryId, `pending-${delivery.deliveryId}`);
+    }
+    for (const task of tasks(this.view)) {
+      if (task.status === "running") this.tasks.set(task.taskId, task.name);
+    }
+    for (const child of children(this.view)) this.children.add(child.sessionId);
+    for (const interaction of openInteractions(this.view)) {
+      if (interaction.request.kind !== "sign-in") continue;
+      const resource =
+        interaction.request.signIn?.grant ??
+        interaction.request.signIn?.url ??
+        `https://eve.local/auth/${interaction.interactionId}`;
+      this.signIns.set(interaction.interactionId, resource);
     }
   }
 

@@ -200,3 +200,82 @@ test("principals are isolated and their auth reaches eve create and send", async
     await bob.close();
   }
 });
+
+test("reconnect replays only the reconnecting principal's actions", async () => {
+  const { route } = makeChannel((request) => {
+    const header = request.headers.get("x-principal");
+    return header === null ? null : agent(header, header);
+  });
+  const runtime = new FakeRuntime();
+  const captured: Captured = { creates: [], sends: [] };
+
+  const alice = await connect(
+    route,
+    runtime,
+    captured,
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "alice" } }),
+  );
+  const bob = await connect(
+    route,
+    runtime,
+    captured,
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "bob" } }),
+  );
+  assert.ok(alice.rejected === undefined && bob.rejected === undefined);
+  let lastSeen = 0;
+  try {
+    const initialized = await alice.client.initialize({
+      clientId: "alice",
+      protocolVersions: ["1.1.0"],
+    });
+    lastSeen = initialized.serverSeq;
+    await alice.client.request("createSession", { channel: "ahp-session:/same" });
+    alice.client.dispatch("ahp-chat:/same", {
+      type: "chat/turnStarted",
+      turnId: "alice-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Alice turn", origin: { kind: "user" } } as never,
+    } as never);
+
+    await bob.client.initialize({ clientId: "bob", protocolVersions: ["1.1.0"] });
+    await bob.client.request("createSession", { channel: "ahp-session:/same" });
+    bob.client.dispatch("ahp-chat:/same", {
+      type: "chat/turnStarted",
+      turnId: "bob-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Bob turn", origin: { kind: "user" } } as never,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const root = await alice.client.subscribe("ahp-root://");
+    const rootState = root.result.snapshot!.state as { readonly activeSessions: number };
+    assert.equal(rootState.activeSessions, 1);
+  } finally {
+    await alice.close();
+    await bob.close();
+  }
+
+  const reconnect = await connect(
+    route,
+    runtime,
+    captured,
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "alice" } }),
+  );
+  assert.ok(reconnect.rejected === undefined);
+  try {
+    const result = await reconnect.client.reconnect({
+      clientId: "alice",
+      lastSeenServerSeq: lastSeen,
+      subscriptions: ["ahp-chat:/same"],
+    });
+    assert.equal(result.type, "replay");
+    if (result.type !== "replay") return;
+    const turnIds = result.actions
+      .filter((entry) => entry.action.type === "chat/turnStarted")
+      .map((entry) => (entry.action as { turnId: string }).turnId);
+    assert.ok(turnIds.includes("alice-turn"));
+    assert.ok(!turnIds.includes("bob-turn"));
+  } finally {
+    await reconnect.close();
+  }
+});

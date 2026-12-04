@@ -242,7 +242,7 @@ export class AhpConnection {
     this.subscriptions.clear();
     for (const uri of requested) this.subscriptions.add(uri);
     const lastSeen = typeof params.lastSeenServerSeq === "number" ? params.lastSeenServerSeq : 0;
-    if (this.host.canReplay(lastSeen)) {
+    if (this.host.canReplay(lastSeen, this.principalKey)) {
       const missing: URI[] = [];
       for (const uri of requested) {
         if (uri === ROOT_URI) continue;
@@ -250,7 +250,7 @@ export class AhpConnection {
       }
       return {
         type: ReconnectResultType.Replay,
-        actions: this.host.replayFrom(lastSeen, requested),
+        actions: this.host.replayFrom(lastSeen, requested, this.principalKey),
         missing,
       };
     }
