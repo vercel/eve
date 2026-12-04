@@ -107,7 +107,7 @@ describe("kernel state machine (advance)", () => {
       { kind: "settle_runtime_work" },
       { kind: "admit_human_input", takeQueued: false },
       { kind: "settle_human_input" },
-      { kind: "park", queueCompactInput: true },
+      { kind: "park", queueCompactInput: true, queueTurnInputFirst: false },
     ]);
   });
 

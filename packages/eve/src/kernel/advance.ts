@@ -200,7 +200,7 @@ export function advance(state: KernelState, event: KernelEvent): AdvanceResult {
         snapshot.blocked
       ) {
         return {
-          effect: { kind: "park", queueCompactInput: true },
+          effect: { kind: "park", queueCompactInput: true, queueTurnInputFirst },
           state: { ...nextState, phase: "done" },
         };
       }

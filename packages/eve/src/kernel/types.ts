@@ -112,7 +112,11 @@ export type KernelEffect =
   | { readonly kind: "take_queued_client_context" }
   | { readonly kind: "call_model" }
   | { readonly kind: "settle_turn" }
-  | { readonly kind: "park"; readonly queueCompactInput: boolean }
+  | {
+      readonly kind: "park";
+      readonly queueCompactInput: boolean;
+      readonly queueTurnInputFirst?: boolean;
+    }
   | { readonly kind: "yield_queued" }
   | { readonly kind: "hold"; readonly taskIds: readonly string[] }
   | { readonly kind: "done" };
