@@ -139,9 +139,10 @@ export class ChatTracker {
     this.clientCancellations.add(turnId);
   }
 
-  registerConfirmation(interactionId: string, callId: string): void {
+  registerConfirmation(interactionId: string, callId: string, approved = true): void {
     this.confirmations.add(interactionId);
-    this.confirmedCalls.add(callId);
+    if (approved) this.confirmedCalls.add(callId);
+    else this.deniedCalls.add(callId);
   }
 
   registerInputCompletion(requestId: string): void {
@@ -159,6 +160,7 @@ export class ChatTracker {
         this.apply(event, false);
       }
       this.resolveReady();
+      this.host.summaryChanged(this.sessionRecord);
       for await (const event of this.chat.ops.stream({
         startIndex: position(this.view),
         follow: true,
@@ -185,11 +187,15 @@ export class ChatTracker {
   }
 
   emit(action: StateAction, origin?: ActionOrigin): ActionEnvelope {
-    return this.host.broadcastAction(this.chat.uri, action, origin);
+    return this.host.broadcastAction(this.chat.session.principalKey, this.chat.uri, action, origin);
   }
 
   emitSession(action: StateAction): ActionEnvelope {
-    return this.host.broadcastAction(this.sessionRecord.uri, action);
+    return this.host.broadcastAction(
+      this.sessionRecord.principalKey,
+      this.sessionRecord.uri,
+      action,
+    );
   }
 
   apply(event: AhpEveEvent, live: boolean): void {
@@ -200,8 +206,12 @@ export class ChatTracker {
     this.view = foldEvents(this.view, batch);
     if (live) {
       for (const item of batch) this.translate(item);
+      this.host.summaryChanged(this.sessionRecord);
+      return;
     }
-    this.host.summaryChanged(this.sessionRecord);
+    if (this.modifiedAt > this.sessionRecord.modifiedAt) {
+      this.sessionRecord.modifiedAt = this.modifiedAt;
+    }
   }
 
   turnId(eveTurnId: string): string {
@@ -582,7 +592,7 @@ export class ChatTracker {
         },
         reason: AuthRequiredReason.Required,
       };
-      this.host.broadcastNotification("auth/required", params);
+      this.host.broadcastNotification(this.sessionRecord.principalKey, "auth/required", params);
       return;
     }
     const request = chatInputRequestOf(interaction);

@@ -30,15 +30,25 @@ export class AhpConnection {
   readonly host: AhpHost;
   readonly peer: AhpPeer;
   readonly runtime: AhpRuntime;
+  readonly principalKey: string;
+  readonly auth: unknown;
   clientId: string | undefined;
   initialized = false;
   closed = false;
   readonly subscriptions = new Set<URI>();
 
-  constructor(host: AhpHost, peer: AhpPeer, runtime: AhpRuntime) {
+  constructor(
+    host: AhpHost,
+    peer: AhpPeer,
+    runtime: AhpRuntime,
+    principalKey: string,
+    auth: unknown,
+  ) {
     this.host = host;
     this.peer = peer;
     this.runtime = runtime;
+    this.principalKey = principalKey;
+    this.auth = auth;
   }
 
   subscribed(channel: URI): boolean {
@@ -132,7 +142,7 @@ export class AhpConnection {
       case "subscribe":
         return this.subscribe(params);
       case "listSessions":
-        return this.host.listSessions({
+        return this.host.listSessions(this.principalKey, {
           ...(typeof params.limit === "number" && { limit: params.limit }),
           ...(typeof params.cursor === "string" && { cursor: params.cursor }),
         });
@@ -257,7 +267,7 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "subscribe requires a channel");
     }
     const channel = params.channel;
-    const snapshot = await this.host.snapshot(channel);
+    const snapshot = await this.host.snapshot(this.principalKey, channel);
     this.subscriptions.add(channel);
     return { snapshot };
   }
@@ -274,6 +284,7 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Invalid session URI");
     await this.host.createSession(this.runtime, {
       id,
+      principalKey: this.principalKey,
       ...(typeof params.provider === "string" && { provider: params.provider }),
     });
     return null;
@@ -291,7 +302,7 @@ export class AhpConnection {
     if (sessionId === undefined || chatId === undefined) {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Invalid session or chat URI");
     }
-    const session = this.host.sessions.get(sessionId);
+    const session = this.host.sessionRecord(this.principalKey, sessionId);
     if (session === undefined)
       throw new AhpRequestError(AhpErrorCodes.SessionNotFound, "Session not found");
     const initial = params.initialMessage as Message | undefined;
@@ -313,7 +324,7 @@ export class AhpConnection {
       );
     }
     const id = parseSessionUri(params.channel);
-    const session = id === undefined ? undefined : this.host.sessions.get(id);
+    const session = id === undefined ? undefined : this.host.sessionRecord(this.principalKey, id);
     if (session === undefined)
       throw new AhpRequestError(AhpErrorCodes.SessionNotFound, "Session not found");
     for (const chat of session.chats.values()) {
@@ -331,7 +342,7 @@ export class AhpConnection {
     if (typeof params.channel !== "string") {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "disposeChat requires a chat URI");
     }
-    const found = this.host.findChat(params.channel);
+    const found = this.host.findChat(this.principalKey, params.channel);
     if (found === undefined)
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Chat not found");
     try {
@@ -341,7 +352,7 @@ export class AhpConnection {
     }
     found.chat.stop();
     found.session.chats.delete(found.chat.id);
-    this.host.broadcastAction(found.session.uri, {
+    this.host.broadcastAction(this.principalKey, found.session.uri, {
       type: ActionType.SessionChatRemoved,
       chat: found.chat.uri,
     });
@@ -356,31 +367,60 @@ export class AhpConnection {
         "authenticate requires a resource and token",
       );
     }
-    for (const session of this.host.sessions.values()) {
-      for (const chat of session.chats.values()) {
-        for (const [interactionId, resource] of chat.tracker.signIns) {
-          if (resource !== params.resource) continue;
-          const options = chatInputOptions(chat.tracker.view, interactionId);
-          const optionId = options[0];
-          await chat.ops.respond([
+    const pending = this.pendingSignIn(params.resource);
+    if (pending === undefined) {
+      throw new AhpRequestError(
+        AhpErrorCodes.AuthRequired,
+        `No pending sign-in for ${params.resource}`,
+        { resources: [{ resource: params.resource }] },
+      );
+    }
+    const onAuthenticate = this.host.onAuthenticate;
+    if (onAuthenticate === undefined) {
+      throw new AhpRequestError(
+        AhpErrorCodes.AuthRequired,
+        "eve connector sign-in completes through the connector's OAuth flow, not an AHP authenticate token; configure onAuthenticate to accept one.",
+        {
+          resources: [
             {
-              interactionId,
-              ...(optionId !== undefined && { optionId }),
-              ...(optionId === undefined && { text: "authenticated" }),
+              resource: params.resource,
+              ...(pending.name !== undefined && { resource_name: pending.name }),
             },
-          ]);
-          return {};
+          ],
+        },
+      );
+    }
+    await onAuthenticate({ resource: params.resource, token: params.token });
+    return {};
+  }
+
+  private pendingSignIn(
+    resource: string,
+  ): { readonly interactionId: string; readonly name?: string } | undefined {
+    for (const session of this.host.sessionsOf(this.principalKey)) {
+      for (const chat of session.chats.values()) {
+        for (const [interactionId, signInResource] of chat.tracker.signIns) {
+          if (signInResource !== resource) continue;
+          return { interactionId, ...this.signInName(chat, interactionId) };
         }
       }
     }
-    return {};
+    return undefined;
+  }
+
+  private signInName(chat: AhpChatRecord, interactionId: string): { readonly name?: string } {
+    const interaction = interactions(chat.tracker.view).find(
+      (item) => item.interactionId === interactionId,
+    );
+    const name = interaction?.request.signIn?.name ?? interaction?.request.signIn?.displayName;
+    return name === undefined ? {} : { name };
   }
 
   private async fetchTurns(params: Record<string, unknown>): Promise<Record<string, never>> {
     if (typeof params.channel !== "string") {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "fetchTurns requires a chat URI");
     }
-    const found = this.host.findChat(params.channel);
+    const found = this.host.findChat(this.principalKey, params.channel);
     if (found === undefined) {
       throw new AhpRequestError(AhpErrorCodes.SessionNotFound, "Chat not found");
     }
@@ -396,7 +436,7 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Invalid cursor");
     }
     if (page.turns.length === 0) return {};
-    this.host.broadcastAction(found.chat.uri, {
+    this.host.broadcastAction(this.principalKey, found.chat.uri, {
       type: ActionType.ChatTurnsLoaded,
       turns: page.turns,
       ...(page.turnsNextCursor !== undefined && { turnsNextCursor: page.turnsNextCursor }),
@@ -406,7 +446,7 @@ export class AhpConnection {
 
   private async trySnapshot(uri: URI): Promise<Snapshot | undefined> {
     try {
-      return await this.host.snapshot(uri);
+      return await this.host.snapshot(this.principalKey, uri);
     } catch {
       return undefined;
     }
@@ -424,21 +464,25 @@ export class AhpConnection {
     const action = params.action as StateAction;
     const clientSeq = typeof params.clientSeq === "number" ? params.clientSeq : 0;
     const origin: ActionOrigin = { clientId: this.clientId ?? "unknown", clientSeq };
-    const chat = this.host.findChat(channel);
+    const chat = this.host.findChat(this.principalKey, channel);
     if (chat !== undefined) {
       await this.dispatchChat(chat.session, chat.chat, action, origin);
       return;
     }
     const sessionId = parseSessionUri(channel);
     if (sessionId !== undefined) {
-      await this.dispatchSession(this.host.sessions.get(sessionId), action, origin);
+      await this.dispatchSession(
+        this.host.sessionRecord(this.principalKey, sessionId),
+        action,
+        origin,
+      );
       return;
     }
     this.echo(ROOT_URI, action, origin);
   }
 
   private echo(channel: URI, action: StateAction, origin: ActionOrigin): void {
-    this.host.broadcastAction(channel, action, origin);
+    this.host.broadcastAction(this.principalKey, channel, action, origin);
   }
 
   private async dispatchChat(
@@ -453,7 +497,7 @@ export class AhpConnection {
         try {
           await chat.send(action.message.text, `ahp:${origin.clientId}:${origin.clientSeq}`);
         } catch (error) {
-          this.host.broadcastAction(chat.uri, {
+          this.host.broadcastAction(chat.session.principalKey, chat.uri, {
             type: ActionType.ChatError,
             turnId: action.turnId,
             duration: 0,
@@ -477,7 +521,7 @@ export class AhpConnection {
           );
         this.echo(chat.uri, action, origin);
         if (interaction === undefined) return;
-        chat.tracker.registerConfirmation(interaction.id, action.toolCallId);
+        chat.tracker.registerConfirmation(interaction.id, action.toolCallId, action.approved);
         const optionId = action.approved
           ? (action.selectedOptionId ??
             pickOption(chat.tracker.view, interaction.id, "primary") ??
@@ -567,10 +611,6 @@ export class AhpConnection {
       this.host.disconnect(this);
     }
   }
-}
-
-function chatInputOptions(view: SessionView, interactionId: string): string[] {
-  return findInteraction(view, interactionId)?.request.options?.map((option) => option.id) ?? [];
 }
 
 function pickOption(

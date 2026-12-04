@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { AhpClient, InMemoryTransport, RpcError } from "@microsoft/agent-host-protocol/client";
+import type { WebSocketRouteHooks } from "eve/channels";
+import type { AuthResult } from "eve/channels/auth";
+
+import { AhpHost } from "../extension/lib/host.ts";
+import { createAhpChannelInternal } from "../extension/lib/create.ts";
+import { FakeRuntime, eventFrame } from "./fake.ts";
+
+interface Captured {
+  readonly creates: { address: string; auth?: AuthResult | null }[];
+  readonly sends: { address: string; auth?: AuthResult | null }[];
+}
+
+function agent(name: string, principalId: string): AuthResult {
+  return {
+    attributes: {},
+    authenticator: "test",
+    principalId: `${principalId}:${name}`,
+    principalType: "user",
+  };
+}
+
+function sources(runtime: FakeRuntime, captured: Captured) {
+  return (address: string) => ({
+    async create(options: { readonly auth?: AuthResult | null }) {
+      captured.creates.push({ address, auth: options.auth });
+      return { created: true, session: runtime.session(address) };
+    },
+    async send(message: string, options: { readonly auth?: AuthResult | null }) {
+      captured.sends.push({ address, auth: options.auth });
+      await runtime.session(address).send(message, { idempotencyKey: "auth-test" });
+      return {
+        sessionId: "s",
+        deliveryId: "d",
+        stream: async function* () {},
+        result: Promise.resolve({}),
+      };
+    },
+  });
+}
+
+function routeArgs(runtime: FakeRuntime, captured: Captured) {
+  return {
+    describe: async () => ({
+      name: "Auth agent",
+      description: "Auth agent",
+      tools: [],
+      skills: [],
+    }),
+    from: sources(runtime, captured),
+    resolveSession: async (address: string) => runtime.resolve(address),
+    attachSession: (id: string) => runtime.attach(id),
+  };
+}
+
+function makeChannel(auth: (request: Request) => AuthResult | null) {
+  const host = new AhpHost({
+    provider: "eve",
+    name: "Auth agent",
+    description: "Auth agent",
+  });
+  const { channel } = createAhpChannelInternal(() => ({ auth, route: "/ahp" }), host);
+  const route = channel.routes[0]!;
+  if (route.transport !== "websocket") throw new Error("expected a websocket route");
+  return { host, channel, route };
+}
+
+async function connect(
+  route: { readonly handler: (request: Request, args: never) => unknown },
+  runtime: FakeRuntime,
+  captured: Captured,
+  request: Request,
+): Promise<
+  | { readonly rejected: Response }
+  | {
+      readonly rejected?: undefined;
+      readonly client: AhpClient;
+      readonly hooks: WebSocketRouteHooks;
+      readonly peer: { readonly id: string; readonly context: Record<string, unknown> };
+      readonly close: () => Promise<void>;
+    }
+> {
+  const hooks = (await route.handler(
+    request,
+    routeArgs(runtime, captured) as never,
+  )) as WebSocketRouteHooks;
+  const upgraded = await hooks.upgrade?.(request);
+  if (upgraded instanceof Response) return { rejected: upgraded };
+  const [clientTransport, serverTransport] = InMemoryTransport.pair();
+  const peer = {
+    id: `peer-${Math.random()}`,
+    context: upgraded?.context ?? {},
+    send: (data: string) => serverTransport.send(data),
+    close: () => void 0,
+  };
+  await hooks.open?.(peer as never);
+  void (async () => {
+    for (;;) {
+      const frame = await serverTransport.recv();
+      if (frame === null) return;
+      await hooks.message?.(peer as never, { text: () => eventFrame(frame) } as never);
+    }
+  })();
+  const client = new AhpClient(clientTransport, { requestTimeoutMs: 5_000 });
+  client.connect();
+  return {
+    client,
+    hooks,
+    peer,
+    async close() {
+      await client.shutdown();
+      await hooks.close?.(peer as never, { code: 1000, reason: "done" });
+    },
+  };
+}
+
+test("an upgrade without an auth policy is rejected with a 401 response", async () => {
+  const host = new AhpHost({ provider: "eve", name: "eve", description: "eve" });
+  const { channel } = createAhpChannelInternal(() => ({ route: "/ahp" }), host);
+  const route = channel.routes[0]!;
+  if (route.transport !== "websocket") throw new Error("expected a websocket route");
+  const hooks = await route.handler(new Request("http://agent.test/ahp"), {} as never);
+  const upgraded = await hooks.upgrade?.(new Request("http://agent.test/ahp"));
+  assert.ok(upgraded instanceof Response);
+  assert.equal(upgraded.status, 401);
+});
+
+test("principals are isolated and their auth reaches eve create and send", async () => {
+  const { channel, route } = makeChannel((request) => {
+    const header = request.headers.get("x-principal");
+    return header === null ? null : agent(header, header);
+  });
+  const runtime = new FakeRuntime();
+  const captured: Captured = { creates: [], sends: [] };
+
+  const alice = await connect(
+    route,
+    runtime,
+    captured,
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "alice" } }),
+  );
+  const bob = await connect(
+    route,
+    runtime,
+    captured,
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "bob" } }),
+  );
+  assert.ok(alice.rejected === undefined && bob.rejected === undefined);
+  try {
+    await alice.client.initialize({ clientId: "alice", protocolVersions: ["1.1.0"] });
+    await bob.client.initialize({ clientId: "bob", protocolVersions: ["1.1.0"] });
+    await alice.client.request("createSession", { channel: "ahp-session:/alice" });
+    await alice.client.request("createChat", {
+      channel: "ahp-session:/alice",
+      chat: "ahp-chat:/alice-work",
+      title: "Alice chat",
+      initialMessage: { text: "Hello", origin: { kind: "user" } } as never,
+    });
+    await bob.client.request("createSession", { channel: "ahp-session:/bob" });
+
+    const aliceList = await alice.client.request("listSessions", { channel: "ahp-root://" });
+    const bobList = await bob.client.request("listSessions", { channel: "ahp-root://" });
+    assert.deepEqual(
+      aliceList.items.map((item) => item.resource),
+      ["ahp-session:/alice"],
+    );
+    assert.deepEqual(
+      bobList.items.map((item) => item.resource),
+      ["ahp-session:/bob"],
+    );
+
+    await assert.rejects(
+      bob.client.subscribe("ahp-chat:/alice-work"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    await assert.rejects(
+      bob.client.request("disposeSession", { channel: "ahp-session:/alice" }),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+
+    const aliceAuth = agent("alice", "alice");
+    assert.ok(captured.creates.some((entry) => entry.auth?.principalId === aliceAuth.principalId));
+    await channel.receive!(
+      {
+        message: "Hello again",
+        target: { session: "alice", chat: "alice-work" },
+        auth: aliceAuth,
+      } as never,
+      {
+        from: sources(runtime, captured) as never,
+        resolveSession: async (address: string) => runtime.resolve(address),
+      } as never,
+    );
+    assert.ok(captured.sends.some((entry) => entry.auth?.principalId === aliceAuth.principalId));
+  } finally {
+    await alice.close();
+    await bob.close();
+  }
+});

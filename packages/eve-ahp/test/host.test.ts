@@ -4,26 +4,39 @@ import { test } from "node:test";
 import { AhpClient, InMemoryTransport, RpcError } from "@microsoft/agent-host-protocol/client";
 import type { ActionEnvelope, ChatState, SessionState } from "@microsoft/agent-host-protocol";
 
-import { AhpHost } from "../extension/lib/host.ts";
+import { AhpHost, ANONYMOUS_PRINCIPAL } from "../extension/lib/host.ts";
 import { createAhpChannelInternal } from "../extension/lib/create.ts";
+import { none } from "eve/channels/auth";
 import { ClientMirror } from "./mirror.ts";
-import { FakeRuntime, eventFrame } from "./fake.ts";
+import { FakeRuntime, FakeSession, eventFrame } from "./fake.ts";
 
-function makeHost(runtime = new FakeRuntime()) {
+function makeHost(
+  runtime = new FakeRuntime(),
+  onAuthenticate?: (input: { readonly resource: string; readonly token: string }) => void,
+) {
   const host = new AhpHost({
     provider: "eve",
     name: "eve test agent",
     description: "Test agent",
     models: ["test-model"],
+    ...(onAuthenticate !== undefined && { onAuthenticate }),
   });
   return { host, runtime };
 }
 
-async function connect(host: AhpHost, runtime: FakeRuntime) {
+async function connect(
+  host: AhpHost,
+  runtime: FakeRuntime,
+  principalKey: string = ANONYMOUS_PRINCIPAL,
+) {
   const [clientTransport, serverTransport] = InMemoryTransport.pair();
   const client = new AhpClient(clientTransport, { requestTimeoutMs: 5_000 });
   client.connect();
-  const connection = host.connect({ send: (data) => serverTransport.send(data) }, runtime);
+  const connection = host.connect(
+    { send: (data) => serverTransport.send(data) },
+    runtime,
+    principalKey,
+  );
   void (async () => {
     for (;;) {
       const frame = await serverTransport.recv();
@@ -113,11 +126,15 @@ test("root subscribe emits live sessionAdded, sessionSummaryChanged, and session
     );
     assert.equal(added.params.summary.resource, "ahp-session:/live");
 
-    const session = host.sessions.get("live")!;
+    const session = host.sessionRecord(ANONYMOUS_PRINCIPAL, "live")!;
     session.title = "Renamed";
     host.summaryChanged(session);
     const changed = await waitFor(
-      () => events.find((event) => event.type === "sessionSummaryChanged"),
+      () =>
+        events.find(
+          (event) =>
+            event.type === "sessionSummaryChanged" && event.params?.changes?.title === "Renamed",
+        ),
       "sessionSummaryChanged",
     );
     assert.equal(changed.params.changes.title, "Renamed");
@@ -228,7 +245,8 @@ test("createChat honors a client-chosen URI and initial message", async () => {
     assert.equal(state.title, "Chosen chat");
 
     const confirmation = await waitFor(() => {
-      const current = host.sessions.get("multi")?.chats.get("chosen")?.tracker.view;
+      const current = host.sessionRecord(ANONYMOUS_PRINCIPAL, "multi")?.chats.get("chosen")
+        ?.tracker.view;
       return current;
     }, "chosen tracker");
     assert.ok(confirmation);
@@ -491,16 +509,19 @@ test("authentication requirements are notified and accepted", async () => {
     assert.equal(required.params.resource.resource, "https://api.github.com");
 
     const fake = runtime.sessions.get("ahp:auth:auth")!;
-    fake.respondHook = () => {
-      fake.emit("interaction.settled", { interactionId: "int-auth", outcome: "accepted" });
-    };
-    const result = await client.client.request("authenticate", {
-      channel: "ahp-root://",
-      resource: "https://api.github.com",
-      token: "token-123",
-    });
-    assert.deepEqual(result, {});
-    await waitFor(() => fake.answers.length > 0, "sign-in answer");
+    await assert.rejects(
+      client.client.request("authenticate", {
+        channel: "ahp-root://",
+        resource: "https://api.github.com",
+        token: "token-123",
+      }),
+      (error: unknown) =>
+        error instanceof RpcError &&
+        error.code === -32007 &&
+        /OAuth/i.test(error.message) &&
+        JSON.stringify(error.data).includes("https://api.github.com"),
+    );
+    assert.equal(fake.answers.length, 0);
     assert.ok(actions.length >= 0);
   } finally {
     await client.close();
@@ -778,7 +799,7 @@ test("sessions created by another channel are shared with AHP clients", async ()
       "shared sessionAdded",
     );
     await waitFor(() => {
-      const record = host.sessions.get("shared");
+      const record = host.sessionRecord(ANONYMOUS_PRINCIPAL, "shared");
       const chat = record?.chats.get("shared");
       if (record === undefined || chat === undefined) return undefined;
       const state = chat.snapshot(record, 0).state as ChatState;
@@ -787,7 +808,7 @@ test("sessions created by another channel are shared with AHP clients", async ()
     const { result } = await client.client.subscribe("ahp-chat:/shared");
     const state = result.snapshot!.state as ChatState;
     assert.equal(state.turns[0]!.message.text, "From Slack");
-    assert.equal(host.sessions.get("shared")?.title, "Shared session");
+    assert.equal(host.sessionRecord(ANONYMOUS_PRINCIPAL, "shared")?.title, "Shared session");
   } finally {
     await client.close();
   }
@@ -795,7 +816,10 @@ test("sessions created by another channel are shared with AHP clients", async ()
 
 test("the channel exposes a configurable WS() route that serves AHP frames", async () => {
   const { host, runtime } = makeHost();
-  const { channel } = createAhpChannelInternal(() => ({ route: "/custom/ahp" }), host);
+  const { channel } = createAhpChannelInternal(
+    () => ({ route: "/custom/ahp", auth: none() }),
+    host,
+  );
   const route = channel.routes[0]!;
   assert.equal(route.path, "/custom/ahp");
   assert.equal(route.transport, "websocket");
@@ -821,10 +845,14 @@ test("the channel exposes a configurable WS() route that serves AHP frames", asy
     resolveSession: async (address: string) => runtime.session(address),
     attachSession: (id: string) => runtime.attach(id),
   };
-  const hooks = await route.handler(new Request("http://agent.test/custom/ahp"), args as never);
+  const request = new Request("http://agent.test/custom/ahp");
+  const hooks = await route.handler(request, args as never);
+  const upgraded = await hooks.upgrade?.(request);
+  assert.ok(upgraded !== undefined && !(upgraded instanceof Response));
   const [clientTransport, serverTransport] = InMemoryTransport.pair();
   const peer = {
     id: "peer-1",
+    context: upgraded.context ?? {},
     send: (data: string) => serverTransport.send(data),
     close: () => void 0,
   };
@@ -1000,7 +1028,8 @@ test("fetchTurns pages older turns into the chat through chat/turnsLoaded", asyn
     for (let index = 0; index < 45; index += 1) fake.emitTurn(index, `question ${index}`);
     await waitFor(
       () =>
-        host.sessions.get("pages")?.chats.get("pages")?.tracker.finishedTurns.size === 45
+        host.sessionRecord(ANONYMOUS_PRINCIPAL, "pages")?.chats.get("pages")?.tracker.finishedTurns
+          .size === 45
           ? true
           : undefined,
       "45 turns",
@@ -1071,7 +1100,8 @@ test("a fresh AhpHost hydrates durable session and chat state for reconnect", as
     } as never);
     await waitFor(
       () =>
-        host.sessions.get("durable")?.chats.get("durable")?.tracker.finishedTurns.size === 1
+        host.sessionRecord(ANONYMOUS_PRINCIPAL, "durable")?.chats.get("durable")?.tracker
+          .finishedTurns.size === 1
           ? true
           : undefined,
       "durable turn",
@@ -1107,5 +1137,145 @@ test("a fresh AhpHost hydrates durable session and chat state for reconnect", as
     assert.equal((subscribed.result.snapshot!.state as ChatState).turns.length, 1);
   } finally {
     await reconnected.close();
+  }
+});
+
+test("chat URIs stay unique across every session of a principal", async () => {
+  const { host, runtime } = makeHost();
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "chat-uri-user", protocolVersions: ["1.1.0"] });
+    await client.client.request("createSession", { channel: "ahp-session:/first" });
+    await client.client.request("createSession", { channel: "ahp-session:/second" });
+
+    await client.client.request("createChat", {
+      channel: "ahp-session:/first",
+      chat: "ahp-chat:/main",
+    });
+    await assert.rejects(
+      client.client.request("createChat", {
+        channel: "ahp-session:/second",
+        chat: "ahp-chat:/main",
+      }),
+      (error: unknown) => error instanceof RpcError && error.code === -32602,
+    );
+    await assert.rejects(
+      client.client.request("createChat", {
+        channel: "ahp-session:/second",
+        chat: "ahp-chat:/first",
+      }),
+      (error: unknown) => error instanceof RpcError && error.code === -32602,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("a cold host snapshots rather than replaying when the client saw a positive seq", async () => {
+  const runtime = new FakeRuntime();
+  const { host } = makeHost(runtime);
+  const first = await connect(host, runtime);
+  try {
+    await first.client.initialize({ clientId: "cold", protocolVersions: ["1.1.0"] });
+    await first.client.request("createSession", { channel: "ahp-session:/cold" });
+    first.client.dispatch("ahp-chat:/cold", {
+      type: "chat/turnStarted",
+      turnId: "cold-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Survive a cold start", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () =>
+        host.sessionRecord(ANONYMOUS_PRINCIPAL, "cold")?.chats.get("cold")?.tracker.finishedTurns
+          .size === 1
+          ? true
+          : undefined,
+      "cold turn",
+    );
+  } finally {
+    await first.close();
+  }
+
+  const coldHost = new AhpHost({
+    provider: "eve",
+    name: "eve test agent",
+    description: "Test agent",
+    models: ["test-model"],
+  });
+  const reconnected = await connect(coldHost, runtime);
+  try {
+    const result = await reconnected.client.reconnect({
+      clientId: "cold",
+      lastSeenServerSeq: 42,
+      subscriptions: ["ahp-session:/cold", "ahp-chat:/cold"],
+    });
+    assert.equal(result.type, "snapshot");
+    const mirror = new ClientMirror();
+    if (result.type === "snapshot") {
+      for (const snapshot of result.snapshots) mirror.applySnapshot(snapshot);
+    }
+    const chat = mirror.chats.get("ahp-chat:/cold")!;
+    assert.equal(chat.turns.length, 1);
+    assert.equal(chat.turns[0]!.message.text, "Survive a cold start");
+  } finally {
+    await reconnected.close();
+  }
+});
+
+test("streaming deltas do not flood root/sessionSummaryChanged", async () => {
+  const { host, runtime } = makeHost();
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "summary-user", protocolVersions: ["1.1.0"] });
+    const { subscription: rootSub } = await client.client.subscribe("ahp-root://");
+    const events: { type: string; params?: any }[] = [];
+    void (async () => {
+      for await (const event of rootSub) events.push(event);
+    })();
+    await client.client.request("createSession", { channel: "ahp-session:/stream" });
+    await client.client.subscribe("ahp-chat:/stream");
+    await waitFor(() => events.find((event) => event.type === "sessionAdded"), "sessionAdded");
+    const fake = runtime.sessions.get("ahp:stream:stream")!;
+    fake.active = true;
+    fake.emit("turn.started", { turnId: "stream-turn", cause: { kind: "delivery" } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const before = events.filter((event) => event.type === "sessionSummaryChanged").length;
+    for (let index = 0; index < 10; index += 1) {
+      fake.emit("content.delta", { partId: "p-stream", kind: "text", delta: `chunk-${index}` });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const after = events.filter((event) => event.type === "sessionSummaryChanged").length;
+    assert.equal(after, before);
+  } finally {
+    await client.close();
+  }
+});
+
+test("hydrating an older session keeps its historical modifiedAt", async () => {
+  const runtime = new FakeRuntime();
+  const { host } = makeHost(runtime);
+  const older = new FakeSession("s-older", "ahp:older:older");
+  older.emit(
+    "turn.started",
+    { turnId: "old-turn", cause: { kind: "delivery" } },
+    "2020-01-02T03:04:05.000Z",
+  );
+  older.emit(
+    "turn.settled",
+    { turnId: "old-turn", outcome: "completed" },
+    "2020-01-02T03:04:06.000Z",
+  );
+  runtime.sessions.set(older.address, older);
+
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "history-user", protocolVersions: ["1.1.0"] });
+    const { result } = await client.client.subscribe("ahp-session:/older");
+    assert.ok(result.snapshot);
+    const record = host.sessionRecord(ANONYMOUS_PRINCIPAL, "older")!;
+    assert.equal(record.modifiedAt, "2020-01-02T03:04:06.000Z");
+  } finally {
+    await client.close();
   }
 });

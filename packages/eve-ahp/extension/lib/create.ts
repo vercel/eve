@@ -1,13 +1,29 @@
 import { defineChannel, WS, type Channel } from "eve/channels";
+import { routeAuth, type AuthFn, type AuthResult } from "eve/channels/auth";
 import { ActionType } from "@microsoft/agent-host-protocol";
 
 import { createReceiveRuntime, createRouteRuntime } from "./adapter.ts";
-import { AhpHost, AhpChatRecord, type AhpHostOptions } from "./host.ts";
+import { AhpHost, AhpChatRecord, ANONYMOUS_PRINCIPAL, type AhpHostOptions } from "./host.ts";
 import type { AhpChannelState } from "./runtime.ts";
 import { channelAddress, chatUri } from "./uri.ts";
 
-/** Configuration for the AHP channel: identity advertised on `ahp-root://` and its route. */
+/** Configuration for the AHP channel: who may connect, identity advertised on `ahp-root://`, and its route. */
 export interface AhpChannelConfig {
+  /**
+   * Who may open the AHP WebSocket: an eve route-auth policy. Each AHP principal sees only the
+   * sessions it created or that another channel addressed to it. Use `none()` for explicit public
+   * access; without an `auth` policy every upgrade is rejected.
+   */
+  readonly auth?: AuthFn<Request> | readonly AuthFn<Request>[];
+  /**
+   * Completes an AHP `authenticate` request for a resource that needs eve connector sign-in. eve
+   * settles connector sign-in through the connection's OAuth callback, so without this callback an
+   * `authenticate` request is answered with `AuthRequired`.
+   */
+  readonly onAuthenticate?: (input: {
+    readonly resource: string;
+    readonly token: string;
+  }) => void | Promise<void>;
   readonly provider?: string;
   readonly name?: string;
   readonly description?: string;
@@ -47,18 +63,33 @@ export function hostOptions(config: AhpChannelConfig): AhpHostOptions {
     description: config.description ?? "An eve agent",
     models: config.models,
     version: config.version,
+    ...(config.onAuthenticate !== undefined && { onAuthenticate: config.onAuthenticate }),
   };
+}
+
+export function principalKeyOf(auth: AuthResult): string {
+  if (auth.principalType === "anonymous" || auth.principalId.length === 0) {
+    return ANONYMOUS_PRINCIPAL;
+  }
+  return `${auth.authenticator}:${auth.principalType}:${auth.principalId}`;
 }
 
 export function createAhpChannelInternal(
   settings: () => AhpChannelConfig,
   existingHost?: AhpHost,
 ): { channel: AhpChannel; host: AhpHost } {
-  const route = normalizeRoute(settings().route);
+  const read = (): AhpChannelConfig => {
+    try {
+      return settings();
+    } catch {
+      return {};
+    }
+  };
+  const route = normalizeRoute(read().route);
   const peers = new Map<string, ReturnType<AhpHost["connect"]>>();
   let host = existingHost;
   const hostOf = (): AhpHost => {
-    host ??= new AhpHost(hostOptions(settings()));
+    host ??= new AhpHost(hostOptions(read()));
     return host;
   };
 
@@ -73,8 +104,12 @@ export function createAhpChannelInternal(
     },
     async receive({ message, target, auth, idempotencyKey }, { from, resolveSession }) {
       const current = hostOf();
-      const runtime = createReceiveRuntime({ from, resolveSession });
-      const sessionRecord = current.ensureSession({ id: target.session, title: target.title });
+      const principalKey = auth == null ? ANONYMOUS_PRINCIPAL : principalKeyOf(auth);
+      const runtime = createReceiveRuntime({ from, resolveSession }, auth ?? null);
+      const sessionRecord = current.ensureSession(principalKey, {
+        id: target.session,
+        title: target.title,
+      });
       const chatId = target.chat ?? target.session;
       let chat = sessionRecord.chats.get(chatId);
       const address = channelAddress(target.session, chatId);
@@ -100,7 +135,7 @@ export function createAhpChannelInternal(
         });
         sessionRecord.chats.set(chatId, chat);
         void chat.start();
-        current.broadcastAction(sessionRecord.uri, {
+        current.broadcastAction(principalKey, sessionRecord.uri, {
           type: ActionType.SessionChatAdded,
           summary: chat.summary(),
         });
@@ -114,7 +149,7 @@ export function createAhpChannelInternal(
     routes: [
       WS<AhpChannelState>(route, async (_request, args) => {
         const current = hostOf();
-        const config = settings();
+        const config = read();
         if (config.name === undefined || config.description === undefined) {
           try {
             const described = await args.describe();
@@ -126,10 +161,31 @@ export function createAhpChannelInternal(
             void 0;
           }
         }
-        const runtime = createRouteRuntime(args);
+        const authPolicy = config.auth ?? [];
         return {
+          async upgrade(request) {
+            const auth = await routeAuth(request, authPolicy);
+            if (auth instanceof Response) return auth;
+            return { context: { auth, principalKey: principalKeyOf(auth) } };
+          },
           open(peer) {
-            peers.set(peer.id, current.connect({ send: (data) => peer.send(data) }, runtime));
+            const context = peer.context as {
+              readonly auth?: AuthResult;
+              readonly principalKey?: string;
+            };
+            if (context.auth === undefined || context.principalKey === undefined) {
+              peer.close(1008, "Unauthorized");
+              return;
+            }
+            peers.set(
+              peer.id,
+              current.connect(
+                { send: (data) => peer.send(data) },
+                createRouteRuntime(args, context.auth),
+                context.principalKey,
+                context.auth,
+              ),
+            );
           },
           message(peer, incoming) {
             peers.get(peer.id)?.receive(incoming.text());

@@ -1,7 +1,19 @@
 import { defineExtension } from "eve/extension";
+import type { AuthFn } from "eve/channels/auth";
 import { z } from "zod";
 
 import { normalizeRoute } from "./lib/create.ts";
+
+const authFn = z.custom<AuthFn<Request> | readonly AuthFn<Request>[]>(
+  (value) =>
+    typeof value === "function" ||
+    (Array.isArray(value) && value.every((entry) => typeof entry === "function")),
+  "an eve route-auth policy such as none() or localDev()",
+);
+
+const onAuthenticate = z.custom<
+  (input: { readonly resource: string; readonly token: string }) => void | Promise<void>
+>((value) => typeof value === "function", "expected a function");
 
 /**
  * Mounts the Agent Host Protocol channel so AHP clients can list sessions, create chats, stream
@@ -9,6 +21,10 @@ import { normalizeRoute } from "./lib/create.ts";
  */
 export default defineExtension({
   config: z.object({
+    /** Who may open the AHP WebSocket. Use `none()` for explicit public access. */
+    auth: authFn,
+    /** Completes an AHP `authenticate` request for a resource that needs eve connector sign-in. */
+    onAuthenticate: onAuthenticate.optional(),
     /** Agent provider ID advertised to AHP clients. Defaults to `"eve"`. */
     provider: z.string().min(1).optional(),
     /** Human-readable agent name advertised on `ahp-root://`. */

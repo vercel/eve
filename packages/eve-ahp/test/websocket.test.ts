@@ -9,6 +9,7 @@ import type { RootState } from "@microsoft/agent-host-protocol";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 
 import type { WebSocketRouteHooks } from "eve/channels";
+import { none } from "eve/channels/auth";
 
 import { ahpChannel } from "../extension/lib/channel.ts";
 import { FakeRuntime } from "./fake.ts";
@@ -56,7 +57,7 @@ function routeArgs(runtime: FakeRuntime) {
 }
 
 async function startServer() {
-  const channel = ahpChannel({ route: "/ahp" });
+  const channel = ahpChannel({ route: "/ahp", auth: none() });
   const route = channel.routes[0]!;
   if (route.transport !== "websocket") throw new Error("expected a websocket route");
   const runtime = new FakeRuntime();
@@ -72,13 +73,17 @@ async function startServer() {
   let peerIndex = 0;
   server.on("connection", (socket) => {
     void (async () => {
-      const hooks = await route.handler(
-        new Request("http://agent.test/ahp"),
-        routeArgs(runtime) as never,
-      );
+      const request = new Request("http://agent.test/ahp");
+      const hooks = await route.handler(request, routeArgs(runtime) as never);
+      const upgraded = await hooks.upgrade?.(request);
+      if (upgraded instanceof Response) {
+        socket.close();
+        return;
+      }
       peerIndex += 1;
       const peer = {
         id: `peer-${peerIndex}`,
+        context: upgraded?.context ?? {},
         send: (data: string) => socket.send(data),
         close: () => socket.close(),
       };

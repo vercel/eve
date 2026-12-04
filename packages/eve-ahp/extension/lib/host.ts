@@ -37,6 +37,10 @@ export interface AhpHostOptions {
   readonly description: string;
   readonly models?: readonly string[];
   readonly version?: string;
+  readonly onAuthenticate?: (input: {
+    readonly resource: string;
+    readonly token: string;
+  }) => void | Promise<void>;
 }
 
 export interface AhpIdentity {
@@ -75,10 +79,17 @@ const REPLAY_LIMIT = 2048;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
 
+export const ANONYMOUS_PRINCIPAL = "anonymous";
+
+function sessionKey(principalKey: string, id: string): string {
+  return `${principalKey}\u0000${id}`;
+}
+
 export class AhpHost {
   readonly provider: string;
   readonly models: readonly string[];
   readonly version: string;
+  readonly onAuthenticate: AhpHostOptions["onAuthenticate"];
   name: string;
   description: string;
 
@@ -99,6 +110,7 @@ export class AhpHost {
         ? [options.provider]
         : options.models;
     this.version = options.version ?? "1.0.0";
+    this.onAuthenticate = options.onAuthenticate;
   }
 
   setIdentity(identity: AhpIdentity): void {
@@ -123,9 +135,14 @@ export class AhpHost {
     ];
   }
 
-  connect(peer: AhpPeer, runtime: AhpRuntime): AhpConnection {
+  connect(
+    peer: AhpPeer,
+    runtime: AhpRuntime,
+    principalKey: string = ANONYMOUS_PRINCIPAL,
+    auth: unknown = null,
+  ): AhpConnection {
     this.runtime = runtime;
-    const connection = new AhpConnection(this, peer, runtime);
+    const connection = new AhpConnection(this, peer, runtime, principalKey, auth);
     this.connections.add(connection);
     return connection;
   }
@@ -134,52 +151,73 @@ export class AhpHost {
     this.connections.delete(connection);
   }
 
-  broadcastAction(channel: URI, action: StateAction, origin?: ActionOrigin): ActionEnvelope {
+  sessionsOf(principalKey: string): AhpSessionRecord[] {
+    return [...this.sessions.values()].filter((record) => record.principalKey === principalKey);
+  }
+
+  sessionRecord(principalKey: string, id: string): AhpSessionRecord | undefined {
+    return this.sessions.get(sessionKey(principalKey, id));
+  }
+
+  broadcastAction(
+    principalKey: string,
+    channel: URI,
+    action: StateAction,
+    origin?: ActionOrigin,
+  ): ActionEnvelope {
     this.seq += 1;
     const envelope: ActionEnvelope = { channel, action, serverSeq: this.seq, origin };
     this.replay.push(envelope);
     if (this.replay.length > REPLAY_LIMIT) this.replay.shift();
     for (const connection of this.connections) {
+      if (connection.principalKey !== principalKey) continue;
       if (connection.subscribed(channel)) connection.sendNotification("action", envelope);
     }
     return envelope;
   }
 
-  broadcastNotification(method: string, params: object): void {
+  broadcastNotification(principalKey: string, method: string, params: object): void {
     const channel = (params as { channel?: URI }).channel;
     if (channel === undefined) return;
     for (const connection of this.connections) {
+      if (connection.principalKey !== principalKey) continue;
       if (connection.subscribed(channel)) connection.sendNotification(method, params);
     }
   }
 
-  rootState(): RootState {
-    return { agents: this.agents(), activeSessions: this.sessions.size };
+  rootState(principalKey: string): RootState {
+    return { agents: this.agents(), activeSessions: this.sessionsOf(principalKey).length };
   }
 
-  rootSnapshot(): Snapshot {
-    return { resource: ROOT_URI, state: this.rootState(), fromSeq: this.seq };
+  rootSnapshot(principalKey: string): Snapshot {
+    return { resource: ROOT_URI, state: this.rootState(principalKey), fromSeq: this.seq };
   }
 
-  async snapshot(channel: URI): Promise<Snapshot | undefined> {
-    if (channel === ROOT_URI) return this.rootSnapshot();
+  async snapshot(principalKey: string, channel: URI): Promise<Snapshot | undefined> {
+    if (channel === ROOT_URI) return this.rootSnapshot(principalKey);
     const sessionId = parseSessionUri(channel);
     if (sessionId !== undefined) {
-      const record = this.sessions.get(sessionId) ?? (await this.hydrateSession(sessionId));
+      const record =
+        this.sessionRecord(principalKey, sessionId) ??
+        (await this.hydrateSession(principalKey, sessionId));
       await Promise.all([...record.chats.values()].map((chat) => chat.tracker.ready));
       return record.snapshot(this.seq);
     }
     const chatId = parseChatUri(channel);
     if (chatId !== undefined) {
-      const found = this.findChat(channel) ?? (await this.hydrateChat(chatId));
+      const found =
+        this.findChat(principalKey, channel) ?? (await this.hydrateChat(principalKey, chatId));
       await found.chat.tracker.ready;
       return found.chat.snapshot(found.session, this.seq);
     }
     throw new AhpRequestError(-32602, "Unknown channel");
   }
 
-  findChat(channel: URI): { session: AhpSessionRecord; chat: AhpChatRecord } | undefined {
-    for (const session of this.sessions.values()) {
+  findChat(
+    principalKey: string,
+    channel: URI,
+  ): { session: AhpSessionRecord; chat: AhpChatRecord } | undefined {
+    for (const session of this.sessionsOf(principalKey)) {
       for (const chat of session.chats.values()) {
         if (chat.uri === channel) return { session, chat };
       }
@@ -187,8 +225,8 @@ export class AhpHost {
     return undefined;
   }
 
-  listSessions(options: SessionListOptions = {}): SessionListPage {
-    const all = [...this.sessions.values()]
+  listSessions(principalKey: string, options: SessionListOptions = {}): SessionListPage {
+    const all = this.sessionsOf(principalKey)
       .map((record) => record.summary())
       .sort((a, b) =>
         a.modifiedAt === b.modifiedAt
@@ -230,7 +268,8 @@ export class AhpHost {
   }
 
   canReplay(lastSeen: number): boolean {
-    if (lastSeen >= this.seq) return true;
+    if (lastSeen < 0 || lastSeen > this.seq || this.seq === 0) return false;
+    if (lastSeen === this.seq) return true;
     const oldest = this.replay[0];
     return oldest !== undefined && lastSeen + 1 >= oldest.serverSeq;
   }
@@ -239,6 +278,7 @@ export class AhpHost {
     runtime: AhpRuntime,
     input: {
       readonly id: string;
+      readonly principalKey: string;
       readonly provider?: string;
       readonly title?: string;
     },
@@ -246,8 +286,11 @@ export class AhpHost {
     if (input.provider !== undefined && input.provider !== this.provider) {
       throw new AhpRequestError(-32002, "No agent for provider");
     }
-    if (this.sessions.has(input.id)) {
+    if (this.sessionRecord(input.principalKey, input.id) !== undefined) {
       throw new AhpRequestError(-32003, "Session already exists");
+    }
+    if (this.findChat(input.principalKey, chatUri(input.id)) !== undefined) {
+      throw new AhpRequestError(-32602, "Chat already exists");
     }
     const id = input.id;
     const title = input.title ?? this.name;
@@ -257,7 +300,7 @@ export class AhpHost {
       { ahpSession: sessionUri(id), ahpChat: chatUri(id), title },
       title,
     );
-    return this.addSession(id, title, createdAt, ops, runtime);
+    return this.addSession(input.principalKey, id, title, createdAt, ops, runtime);
   }
 
   async createChat(
@@ -270,7 +313,8 @@ export class AhpHost {
       readonly parentCallId?: string;
     },
   ): Promise<AhpChatRecord> {
-    if (input.session.chats.has(input.id)) {
+    const principalKey = input.session.principalKey;
+    if (this.findChat(principalKey, chatUri(input.id)) !== undefined) {
       throw new AhpRequestError(-32602, "Chat already exists");
     }
     const title = input.title ?? "Chat";
@@ -287,8 +331,8 @@ export class AhpHost {
     const chat = this.addChat(input.session, input.id, title, ops, runtime, {
       ...(input.parentCallId !== undefined && { parentCallId: input.parentCallId }),
     });
-    this.chatLocations.set(chat.uri, { sessionId: input.session.id });
-    this.broadcastAction(input.session.uri, {
+    this.chatLocations.set(sessionKey(principalKey, chat.uri), { sessionId: input.session.id });
+    this.broadcastAction(principalKey, input.session.uri, {
       type: ActionType.SessionChatAdded,
       summary: chat.summary(),
     });
@@ -326,7 +370,7 @@ export class AhpHost {
         }),
       },
     );
-    this.broadcastAction(session.uri, {
+    this.broadcastAction(session.principalKey, session.uri, {
       type: ActionType.SessionChatAdded,
       summary: chat.summary(),
     });
@@ -334,18 +378,22 @@ export class AhpHost {
     return chat;
   }
 
-  ensureSession(input: { readonly id: string; readonly title?: string }): AhpSessionRecord {
-    const existing = this.sessions.get(input.id);
+  ensureSession(
+    principalKey: string,
+    input: { readonly id: string; readonly title?: string },
+  ): AhpSessionRecord {
+    const existing = this.sessionRecord(principalKey, input.id);
     if (existing !== undefined) return existing;
     const createdAt = now();
     const record = new AhpSessionRecord(this, {
       id: input.id,
+      principalKey,
       title: input.title ?? "Session",
       createdAt,
       defaultChat: chatUri(input.id),
     });
-    this.sessions.set(input.id, record);
-    this.broadcastNotification("root/sessionAdded", {
+    this.sessions.set(sessionKey(principalKey, input.id), record);
+    this.broadcastNotification(principalKey, "root/sessionAdded", {
       channel: ROOT_URI,
       summary: record.summary(),
     } satisfies SessionAddedParams);
@@ -353,21 +401,28 @@ export class AhpHost {
   }
 
   removeSession(record: AhpSessionRecord): void {
-    this.sessions.delete(record.id);
+    this.sessions.delete(sessionKey(record.principalKey, record.id));
     for (const chat of record.chats.values()) {
       chat.stop();
-      this.chatLocations.delete(chat.uri);
+      this.chatLocations.delete(sessionKey(record.principalKey, chat.uri));
     }
-    this.broadcastNotification("root/sessionRemoved", {
+    this.broadcastNotification(record.principalKey, "root/sessionRemoved", {
       channel: ROOT_URI,
       session: record.uri,
     } satisfies SessionRemovedParams);
   }
 
   summaryChanged(record: AhpSessionRecord): void {
-    record.modifiedAt = now();
+    const latest = [...record.chats.values()]
+      .map((chat) => chat.tracker.modifiedAt)
+      .sort()
+      .at(-1);
+    if (latest !== undefined) record.modifiedAt = latest;
     const summary = record.summary();
-    this.broadcastNotification("root/sessionSummaryChanged", {
+    const fingerprint = summaryFingerprint(summary);
+    if (record.summaryFingerprint === fingerprint) return;
+    record.summaryFingerprint = fingerprint;
+    this.broadcastNotification(record.principalKey, "root/sessionSummaryChanged", {
       channel: ROOT_URI,
       session: record.uri,
       changes: {
@@ -382,6 +437,7 @@ export class AhpHost {
   }
 
   private addSession(
+    principalKey: string,
     id: string,
     title: string,
     createdAt: string,
@@ -390,15 +446,16 @@ export class AhpHost {
   ): AhpSessionRecord {
     const record = new AhpSessionRecord(this, {
       id,
+      principalKey,
       title,
       createdAt,
       defaultChat: chatUri(id),
     });
-    this.sessions.set(id, record);
+    this.sessions.set(sessionKey(principalKey, id), record);
     const chat = this.addChat(record, id, title, ops, runtime);
-    this.chatLocations.set(chatUri(id), { sessionId: id });
+    this.chatLocations.set(sessionKey(principalKey, chatUri(id)), { sessionId: id });
     void chat.start();
-    this.broadcastNotification("root/sessionAdded", {
+    this.broadcastNotification(principalKey, "root/sessionAdded", {
       channel: ROOT_URI,
       summary: record.summary(),
     } satisfies SessionAddedParams);
@@ -426,7 +483,6 @@ export class AhpHost {
       ...extra,
     });
     session.chats.set(id, chat);
-    session.modifiedAt = now();
     void chat.start();
     return chat;
   }
@@ -436,10 +492,10 @@ export class AhpHost {
     Promise<AhpSessionRecord | { session: AhpSessionRecord; chat: AhpChatRecord }>
   >();
 
-  private async hydrateSession(id: string): Promise<AhpSessionRecord> {
-    const existing = this.sessions.get(id);
+  private async hydrateSession(principalKey: string, id: string): Promise<AhpSessionRecord> {
+    const existing = this.sessionRecord(principalKey, id);
     if (existing !== undefined) return existing;
-    const pending = this.hydration.get(sessionUri(id));
+    const pending = this.hydration.get(sessionKey(principalKey, sessionUri(id)));
     if (pending !== undefined) return (await pending) as AhpSessionRecord;
     const task = (async () => {
       const runtime = this.requireRuntime();
@@ -447,31 +503,33 @@ export class AhpHost {
       if (ops === undefined) throw new AhpRequestError(-32001, "Session not found");
       const record = new AhpSessionRecord(this, {
         id,
+        principalKey,
         title: this.name,
         createdAt: now(),
         defaultChat: chatUri(id),
       });
-      this.sessions.set(id, record);
+      this.sessions.set(sessionKey(principalKey, id), record);
       const chat = this.addChat(record, id, this.name, ops, runtime);
-      this.chatLocations.set(chat.uri, { sessionId: id });
+      this.chatLocations.set(sessionKey(principalKey, chat.uri), { sessionId: id });
       void chat.start();
       await chat.tracker.ready;
       return record;
     })();
-    this.hydration.set(sessionUri(id), task);
+    this.hydration.set(sessionKey(principalKey, sessionUri(id)), task);
     try {
       return (await task) as AhpSessionRecord;
     } finally {
-      this.hydration.delete(sessionUri(id));
+      this.hydration.delete(sessionKey(principalKey, sessionUri(id)));
     }
   }
 
   private async hydrateChat(
+    principalKey: string,
     chatId: string,
   ): Promise<{ session: AhpSessionRecord; chat: AhpChatRecord }> {
-    const known = this.chatLocations.get(chatUri(chatId));
+    const known = this.chatLocations.get(sessionKey(principalKey, chatUri(chatId)));
     const sessionId = known?.sessionId ?? chatId;
-    const pending = this.hydration.get(chatUri(chatId));
+    const pending = this.hydration.get(sessionKey(principalKey, chatUri(chatId)));
     if (pending !== undefined) {
       return (await pending) as { session: AhpSessionRecord; chat: AhpChatRecord };
     }
@@ -479,18 +537,20 @@ export class AhpHost {
       const runtime = this.requireRuntime();
       const ops = await runtime.resolve(channelAddress(sessionId, chatId));
       if (ops === undefined) throw new AhpRequestError(-32001, "Chat not found");
-      const session = this.sessions.get(sessionId) ?? this.ensureSession({ id: sessionId });
+      const session =
+        this.sessionRecord(principalKey, sessionId) ??
+        this.ensureSession(principalKey, { id: sessionId });
       const chat = this.addChat(session, chatId, "Chat", ops, runtime);
-      this.chatLocations.set(chat.uri, { sessionId });
+      this.chatLocations.set(sessionKey(principalKey, chat.uri), { sessionId });
       void chat.start();
       await chat.tracker.ready;
       return { session, chat };
     })();
-    this.hydration.set(chatUri(chatId), task);
+    this.hydration.set(sessionKey(principalKey, chatUri(chatId)), task);
     try {
       return (await task) as { session: AhpSessionRecord; chat: AhpChatRecord };
     } finally {
-      this.hydration.delete(chatUri(chatId));
+      this.hydration.delete(sessionKey(principalKey, chatUri(chatId)));
     }
   }
 
@@ -505,17 +565,20 @@ export class AhpHost {
 export class AhpSessionRecord {
   readonly host: AhpHost;
   readonly id: string;
+  readonly principalKey: string;
   readonly uri: URI;
   title: string;
   createdAt: string;
   modifiedAt: string;
   defaultChat: URI;
+  summaryFingerprint: string | undefined;
   readonly chats = new Map<string, AhpChatRecord>();
 
   constructor(
     host: AhpHost,
     input: {
       readonly id: string;
+      readonly principalKey: string;
       readonly title: string;
       readonly createdAt: string;
       readonly defaultChat: URI;
@@ -523,6 +586,7 @@ export class AhpSessionRecord {
   ) {
     this.host = host;
     this.id = input.id;
+    this.principalKey = input.principalKey;
     this.uri = sessionUri(input.id);
     this.title = input.title;
     this.createdAt = input.createdAt;
@@ -637,6 +701,21 @@ function attachRuntime(attach: (sessionId: string) => AhpSessionOps): AhpRuntime
 
 function now(): string {
   return new Date().toISOString();
+}
+
+function summaryFingerprint(summary: SessionSummary): string {
+  return JSON.stringify({
+    title: summary.title,
+    status: summary.status,
+    activity: summary.activity,
+    defaultChat: summary.defaultChat,
+    chats: (summary.chats ?? []).map((chat) => ({
+      resource: chat.resource,
+      title: chat.title,
+      status: chat.status,
+      interactivity: chat.interactivity,
+    })),
+  });
 }
 
 export { SessionStatus };

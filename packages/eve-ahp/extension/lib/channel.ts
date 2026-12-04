@@ -7,7 +7,13 @@ import { createAhpChannelInternal, type AhpChannel, type AhpChannelConfig } from
  * default agent identity; mount the `@eve/ahp` extension to configure it.
  */
 export function ahpChannel(config: AhpChannelConfig = {}): AhpChannel {
-  return createAhpChannelInternal(() => ({ ...extension.config, ...config })).channel;
+  return createAhpChannelInternal(() => {
+    try {
+      return { ...extension.config, ...config };
+    } catch {
+      return config;
+    }
+  }).channel;
 }
 
 export type {

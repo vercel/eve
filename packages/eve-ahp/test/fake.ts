@@ -28,13 +28,13 @@ export class FakeSession implements AhpSessionOps {
     this.address = address;
   }
 
-  emit(type: string, data?: unknown): AhpEveEvent {
+  emit(type: string, data?: unknown, at?: string): AhpEveEvent {
     const event: AhpEveEvent = {
       type,
       ...(data !== undefined && { data }),
       meta: {
         position: { line: this.line, index: 0 },
-        at: new Date().toISOString(),
+        at: at ?? new Date().toISOString(),
         endOfLine: true,
       },
     };
