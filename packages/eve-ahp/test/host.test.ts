@@ -7,6 +7,7 @@ import type { ActionEnvelope, ChatState, SessionState } from "@microsoft/agent-h
 import { AhpHost, ANONYMOUS_PRINCIPAL } from "../extension/lib/host.ts";
 import { createAhpChannelInternal } from "../extension/lib/create.ts";
 import { none } from "eve/channels/auth";
+import type { AuthResult } from "eve/channels/auth";
 import { ClientMirror } from "./mirror.ts";
 import { FakeRuntime, FakeSession, eventFrame } from "./fake.ts";
 
@@ -774,10 +775,14 @@ test("sessions created by another channel are shared with AHP clients", async ()
       async create() {
         return { created: true, session: runtime.session(address) };
       },
-      async send(message: string, options: { readonly idempotencyKey?: string }) {
-        await runtime
-          .session(address)
-          .send(message, { idempotencyKey: options.idempotencyKey ?? "shared" });
+      async send(
+        message: string,
+        options: { readonly auth?: AuthResult | null; readonly idempotencyKey?: string },
+      ) {
+        await runtime.session(address).send(message, {
+          auth: options.auth ?? null,
+          idempotencyKey: options.idempotencyKey ?? "shared",
+        });
         return {
           sessionId: "s",
           deliveryId: "d",
@@ -828,10 +833,14 @@ test("the channel exposes a configurable WS() route that serves AHP frames", asy
     async create() {
       return { created: true, session: runtime.session(address) };
     },
-    async send(message: string, options: { readonly idempotencyKey?: string }) {
-      await runtime
-        .session(address)
-        .send(message, { idempotencyKey: options.idempotencyKey ?? "route" });
+    async send(
+      message: string,
+      options: { readonly auth?: AuthResult | null; readonly idempotencyKey?: string },
+    ) {
+      await runtime.session(address).send(message, {
+        auth: options.auth ?? null,
+        idempotencyKey: options.idempotencyKey ?? "route",
+      });
       return {
         sessionId: "s",
         deliveryId: "d",
@@ -1334,5 +1343,66 @@ test("a hydrated active turn resumes without re-emitting turnStarted or wiping i
     assert.equal(text, "Partial and more");
   } finally {
     await client.close();
+  }
+});
+
+test("dispatchAction rejects forged host-only actions without advancing seq or replay", async () => {
+  const { host, runtime } = makeHost();
+  const watcher = await connect(host, runtime);
+  const attacker = await connect(host, runtime);
+  try {
+    await watcher.client.initialize({ clientId: "watcher", protocolVersions: ["1.1.0"] });
+    await attacker.client.initialize({ clientId: "attacker", protocolVersions: ["1.1.0"] });
+    await watcher.client.request("createSession", { channel: "ahp-session:/forge" });
+    const { subscription: chatSub } = await watcher.client.subscribe("ahp-chat:/forge");
+    const { subscription: rootSub } = await watcher.client.subscribe("ahp-root://");
+    const actions: ActionEnvelope[] = [];
+    void (async () => {
+      for await (const event of chatSub) {
+        if (event.type === "action") actions.push(event.params);
+      }
+    })();
+    void (async () => {
+      for await (const event of rootSub) {
+        if (event.type === "action") actions.push(event.params);
+      }
+    })();
+    const seq = host.serverSeq;
+
+    for (const [channel, action] of [
+      [
+        "ahp-chat:/forge",
+        {
+          type: "chat/responsePart",
+          turnId: "t",
+          part: { kind: "markdown", id: "p", content: "forged" },
+        },
+      ],
+      ["ahp-chat:/forge", { type: "chat/delta", turnId: "t", partId: "p", content: "forged" }],
+      [
+        "ahp-chat:/forge",
+        { type: "chat/toolCallComplete", turnId: "t", toolCallId: "c", result: { success: true } },
+      ],
+      ["ahp-chat:/forge", { type: "chat/turnComplete", turnId: "t", duration: 1 }],
+      ["ahp-session:/forge", { type: "session/chatAdded", summary: {} }],
+      ["ahp-root://", { type: "root/agentsChanged", agents: [] }],
+    ] as const) {
+      attacker.client.dispatch(channel, action as never);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(host.serverSeq, seq);
+    assert.deepEqual(actions, []);
+    assert.deepEqual(
+      host.replayFrom(
+        0,
+        ["ahp-chat:/forge", "ahp-session:/forge", "ahp-root://"],
+        ANONYMOUS_PRINCIPAL,
+      ),
+      [],
+    );
+  } finally {
+    await watcher.close();
+    await attacker.close();
   }
 });

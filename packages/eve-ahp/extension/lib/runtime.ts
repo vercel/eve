@@ -1,3 +1,4 @@
+import type { AuthResult } from "eve/channels/auth";
 import type { Answer } from "eve/events";
 
 export interface AhpEveEvent {
@@ -19,8 +20,12 @@ export interface AhpStreamOptions {
 
 export interface AhpSessionOps {
   readonly id: string;
-  send(text: string, options: { readonly idempotencyKey: string }): Promise<void>;
-  respond(answers: readonly Answer[]): Promise<void>;
+  send(
+    text: string,
+    options: { readonly auth: AuthResult | null; readonly idempotencyKey: string },
+  ): Promise<void>;
+
+  respond(answers: readonly Answer[], options: { readonly auth: AuthResult | null }): Promise<void>;
   cancel(): Promise<void>;
   end(): Promise<void>;
   stream(options?: AhpStreamOptions): AsyncIterable<AhpEveEvent>;
@@ -31,6 +36,7 @@ export interface AhpRuntime {
     address: string,
     state: Readonly<Record<string, unknown>>,
     title: string,
+    auth: AuthResult | null,
   ): Promise<AhpSessionOps>;
   resolve(address: string): Promise<AhpSessionOps | undefined>;
   attach(sessionId: string): AhpSessionOps;

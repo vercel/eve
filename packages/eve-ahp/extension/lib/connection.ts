@@ -17,6 +17,7 @@ import type {
   URI,
 } from "@microsoft/agent-host-protocol";
 
+import type { AuthResult } from "eve/channels/auth";
 import { interactions } from "eve/events";
 import type { SessionView } from "eve/events";
 
@@ -31,7 +32,7 @@ export class AhpConnection {
   readonly peer: AhpPeer;
   readonly runtime: AhpRuntime;
   readonly principalKey: string;
-  readonly auth: unknown;
+  readonly auth: AuthResult | null;
   clientId: string | undefined;
   initialized = false;
   closed = false;
@@ -42,7 +43,7 @@ export class AhpConnection {
     peer: AhpPeer,
     runtime: AhpRuntime,
     principalKey: string,
-    auth: unknown,
+    auth: AuthResult | null,
   ) {
     this.host = host;
     this.peer = peer;
@@ -285,6 +286,7 @@ export class AhpConnection {
     await this.host.createSession(this.runtime, {
       id,
       principalKey: this.principalKey,
+      auth: this.auth,
       ...(typeof params.provider === "string" && { provider: params.provider }),
     });
     return null;
@@ -309,6 +311,7 @@ export class AhpConnection {
     await this.host.createChat(this.runtime, {
       session,
       id: chatId,
+      auth: this.auth,
       ...(typeof params.title === "string" && { title: params.title }),
       ...(initial !== undefined &&
         typeof initial.text === "string" && { initialText: initial.text }),
@@ -466,19 +469,19 @@ export class AhpConnection {
     const origin: ActionOrigin = { clientId: this.clientId ?? "unknown", clientSeq };
     const chat = this.host.findChat(this.principalKey, channel);
     if (chat !== undefined) {
+      if (!isClientChatAction(action)) return;
       await this.dispatchChat(chat.session, chat.chat, action, origin);
       return;
     }
     const sessionId = parseSessionUri(channel);
     if (sessionId !== undefined) {
+      if (!isClientSessionAction(action)) return;
       await this.dispatchSession(
         this.host.sessionRecord(this.principalKey, sessionId),
         action,
         origin,
       );
-      return;
     }
-    this.echo(ROOT_URI, action, origin);
   }
 
   private echo(channel: URI, action: StateAction, origin: ActionOrigin): void {
@@ -495,7 +498,11 @@ export class AhpConnection {
       case ActionType.ChatTurnStarted: {
         chat.tracker.registerTurn(action.turnId, action.message.text, origin);
         try {
-          await chat.send(action.message.text, `ahp:${origin.clientId}:${origin.clientSeq}`);
+          await chat.send(
+            action.message.text,
+            `ahp:${origin.clientId}:${origin.clientSeq}`,
+            this.auth,
+          );
         } catch (error) {
           this.host.broadcastAction(chat.session.principalKey, chat.uri, {
             type: ActionType.ChatError,
@@ -528,7 +535,9 @@ export class AhpConnection {
             "approve")
           : (pickOption(chat.tracker.view, interaction.id, "danger") ?? "deny");
         try {
-          await chat.ops.respond([{ interactionId: interaction.id, optionId }]);
+          await chat.ops.respond([{ interactionId: interaction.id, optionId }], {
+            auth: this.auth,
+          });
         } catch {
           return;
         }
@@ -552,13 +561,16 @@ export class AhpConnection {
                   : undefined
               : undefined;
         try {
-          await chat.ops.respond([
-            {
-              interactionId: interaction.id,
-              ...(answerValue !== undefined && { optionId: answerValue }),
-              text: answerValue ?? (action.response === "accept" ? "yes" : action.response),
-            },
-          ]);
+          await chat.ops.respond(
+            [
+              {
+                interactionId: interaction.id,
+                ...(answerValue !== undefined && { optionId: answerValue }),
+                text: answerValue ?? (action.response === "accept" ? "yes" : action.response),
+              },
+            ],
+            { auth: this.auth },
+          );
         } catch {
           return;
         }
@@ -579,8 +591,6 @@ export class AhpConnection {
         return;
       }
       default:
-        this.echo(chat.uri, action, origin);
-        this.host.summaryChanged(session);
         return;
     }
   }
@@ -593,9 +603,9 @@ export class AhpConnection {
     if (session === undefined) return;
     if (action.type === ActionType.SessionTitleChanged) {
       session.title = action.title;
+      this.host.summaryChanged(session);
     }
     this.echo(session.uri, action, origin);
-    this.host.summaryChanged(session);
   }
 
   sendNotification(method: string, params: object): void {
@@ -624,4 +634,54 @@ function pickOption(
 
 function findInteraction(view: SessionView, interactionId: string) {
   return interactions(view).find((item) => item.interactionId === interactionId);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isClientChatAction(action: StateAction): boolean {
+  const read = (key: string): unknown => Reflect.get(action, key);
+  switch (action.type) {
+    case ActionType.ChatTurnStarted: {
+      const message = read("message");
+      return (
+        typeof read("turnId") === "string" &&
+        isRecord(message) &&
+        typeof Reflect.get(message, "text") === "string"
+      );
+    }
+    case ActionType.ChatTurnCancelled:
+      return typeof read("turnId") === "string";
+    case ActionType.ChatToolCallConfirmed:
+    case ActionType.ChatToolCallResultConfirmed:
+      return (
+        typeof read("turnId") === "string" &&
+        typeof read("toolCallId") === "string" &&
+        typeof read("approved") === "boolean"
+      );
+    case ActionType.ChatInputCompleted: {
+      const response = read("response");
+      return (
+        typeof read("requestId") === "string" &&
+        (response === "accept" || response === "decline" || response === "cancel")
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+function isClientSessionAction(action: StateAction): boolean {
+  const read = (key: string): unknown => Reflect.get(action, key);
+  switch (action.type) {
+    case ActionType.SessionTitleChanged:
+      return typeof read("title") === "string";
+    case ActionType.SessionConfigChanged: {
+      const replace = read("replace");
+      return isRecord(read("config")) && (replace === undefined || typeof replace === "boolean");
+    }
+    default:
+      return false;
+  }
 }

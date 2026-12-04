@@ -18,6 +18,8 @@ import type {
   URI,
 } from "@microsoft/agent-host-protocol";
 
+import type { AuthResult } from "eve/channels/auth";
+
 import { sessionStateOf, sessionSummaryOf } from "./projection.ts";
 import { AhpConnection } from "./connection.ts";
 import { ChatTracker } from "./tracker.ts";
@@ -145,7 +147,7 @@ export class AhpHost {
     peer: AhpPeer,
     runtime: AhpRuntime,
     principalKey: string = ANONYMOUS_PRINCIPAL,
-    auth: unknown = null,
+    auth: AuthResult | null = null,
   ): AhpConnection {
     this.runtimes.set(principalKey, runtime);
     const connection = new AhpConnection(this, peer, runtime, principalKey, auth);
@@ -295,6 +297,7 @@ export class AhpHost {
     input: {
       readonly id: string;
       readonly principalKey: string;
+      readonly auth: AuthResult | null;
       readonly provider?: string;
       readonly title?: string;
     },
@@ -315,6 +318,7 @@ export class AhpHost {
       channelAddress(input.principalKey, id, id),
       { ahpSession: sessionUri(id), ahpChat: chatUri(id), title },
       title,
+      input.auth,
     );
     return this.addSession(input.principalKey, id, title, createdAt, ops, runtime);
   }
@@ -324,6 +328,7 @@ export class AhpHost {
     input: {
       readonly session: AhpSessionRecord;
       readonly id: string;
+      readonly auth: AuthResult | null;
       readonly title?: string;
       readonly initialText?: string;
       readonly parentCallId?: string;
@@ -343,6 +348,7 @@ export class AhpHost {
         ...(input.parentCallId !== undefined && { parentCallId: input.parentCallId }),
       },
       title,
+      input.auth,
     );
     const chat = this.addChat(input.session, input.id, title, ops, runtime, {
       ...(input.parentCallId !== undefined && { parentCallId: input.parentCallId }),
@@ -353,7 +359,7 @@ export class AhpHost {
       summary: chat.summary(),
     });
     if (input.initialText !== undefined && input.initialText.length > 0) {
-      await chat.send(input.initialText, `ahp-chat:${input.id}`);
+      await chat.send(input.initialText, `ahp-chat:${input.id}`, input.auth);
     }
     this.summaryChanged(input.session);
     return chat;
@@ -691,8 +697,8 @@ export class AhpChatRecord {
     this.tracker.stop();
   }
 
-  async send(text: string, idempotencyKey: string): Promise<void> {
-    await this.ops.send(text, { idempotencyKey });
+  async send(text: string, idempotencyKey: string, auth: AuthResult | null): Promise<void> {
+    await this.ops.send(text, { auth, idempotencyKey });
   }
 
   summary(): ChatSummary {

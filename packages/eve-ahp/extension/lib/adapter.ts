@@ -1,6 +1,5 @@
 import { sessions } from "eve/server";
 import type { ChannelFrom, ChannelResolveSession } from "eve/channels";
-import type { AuthResult } from "eve/channels/auth";
 import type { Answer } from "eve/events";
 import type { Session } from "eve/sessions";
 
@@ -26,14 +25,14 @@ function channelState(state: Readonly<Record<string, unknown>>): AhpChannelState
   };
 }
 
-function opsOf(session: Session, auth: AuthResult | null, id = session.id): AhpSessionOps {
+function opsOf(session: Session, id = session.id): AhpSessionOps {
   return {
     id,
     async send(text, options) {
-      await session.send(text, { auth, idempotencyKey: options.idempotencyKey });
+      await session.send(text, { auth: options.auth, idempotencyKey: options.idempotencyKey });
     },
-    async respond(answers: readonly Answer[]) {
-      await session.respond(answers as never, { auth });
+    async respond(answers: readonly Answer[], options) {
+      await session.respond(answers as never, { auth: options.auth });
     },
     async cancel() {
       await session.cancel();
@@ -47,7 +46,7 @@ function opsOf(session: Session, auth: AuthResult | null, id = session.id): AhpS
   };
 }
 
-function readerOf(id: string, _auth: AuthResult | null): AhpSessionOps {
+function readerOf(id: string): AhpSessionOps {
   const reader = sessions.attach(id);
   return {
     id,
@@ -69,44 +68,42 @@ function readerOf(id: string, _auth: AuthResult | null): AhpSessionOps {
   };
 }
 
-export function createRouteRuntime(args: RouteArgs, auth: AuthResult | null): AhpRuntime {
+export function createRouteRuntime(args: RouteArgs): AhpRuntime {
   return {
-    async create(address, state, title) {
+    async create(address, state, title, auth) {
       const created = await args.from(address).create({
         auth,
         state: channelState(state),
         title,
       });
-      return opsOf(args.attachSession(created.session.id), auth);
+      return opsOf(args.attachSession(created.session.id));
     },
     async resolve(address) {
       const session = await args.resolveSession(address);
-      return session === undefined ? undefined : opsOf(session, auth);
+      return session === undefined ? undefined : opsOf(session);
     },
     attach(sessionId) {
-      return opsOf(args.attachSession(sessionId), auth);
+      return opsOf(args.attachSession(sessionId));
     },
   };
 }
 
-export function createReceiveRuntime(args: ReceiveArgs, auth: AuthResult | null): AhpRuntime {
+export function createReceiveRuntime(args: ReceiveArgs): AhpRuntime {
   const runtime: AhpRuntime = {
-    async create(address, state, title) {
+    async create(address, state, title, auth) {
       const created = await args.from(address).create({
         auth,
         state: channelState(state),
         title,
       });
       const session = await args.resolveSession(address);
-      return session === undefined
-        ? opsOf(created.session, auth)
-        : opsOf(session, auth, created.session.id);
+      return session === undefined ? opsOf(created.session) : opsOf(session, created.session.id);
     },
     async resolve(address) {
       const session = await args.resolveSession(address);
-      return session === undefined ? undefined : opsOf(session, auth);
+      return session === undefined ? undefined : opsOf(session);
     },
-    attach: (id) => readerOf(id, auth),
+    attach: readerOf,
   };
   return runtime;
 }

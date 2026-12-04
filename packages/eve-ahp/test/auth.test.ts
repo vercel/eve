@@ -14,10 +14,11 @@ interface Captured {
   readonly sends: { address: string; auth?: AuthResult | null }[];
 }
 
-function agent(name: string, principalId: string): AuthResult {
+function agent(name: string, principalId: string, issuer?: string): AuthResult {
   return {
     attributes: {},
     authenticator: "test",
+    ...(issuer !== undefined && { issuer }),
     principalId: `${principalId}:${name}`,
     principalType: "user",
   };
@@ -31,7 +32,9 @@ function sources(runtime: FakeRuntime, captured: Captured) {
     },
     async send(message: string, options: { readonly auth?: AuthResult | null }) {
       captured.sends.push({ address, auth: options.auth });
-      await runtime.session(address).send(message, { idempotencyKey: "auth-test" });
+      await runtime
+        .session(address)
+        .send(message, { auth: options.auth ?? null, idempotencyKey: "auth-test" });
       return {
         sessionId: "s",
         deliveryId: "d",
@@ -383,5 +386,174 @@ test("a principal cannot hydrate another principal's durable session by URI", as
     assert.equal(turns[0]!.message.text, "Alice secret");
   } finally {
     await coldAlice.close();
+  }
+});
+
+test("distinct issuers with the same local principal stay isolated", async () => {
+  const issuerA = "https://issuer-a.example";
+  const issuerB = "https://issuer-b.example";
+  const { route } = makeChannel((request) =>
+    request.headers.get("x-issuer") === "b"
+      ? agent("alice", "same-id", issuerB)
+      : agent("alice", "same-id", issuerA),
+  );
+  const runtime = new FakeRuntime();
+  const captured: Captured = { creates: [], sends: [] };
+  const requestOf = (issuer: "a" | "b") =>
+    new Request("http://agent.test/ahp", { headers: { "x-issuer": issuer } });
+
+  const aliceA = await connect(route, runtime, captured, requestOf("a"));
+  assert.ok(aliceA.rejected === undefined);
+  try {
+    await aliceA.client.initialize({ clientId: "alice-a", protocolVersions: ["1.1.0"] });
+    await aliceA.client.request("createSession", { channel: "ahp-session:/shared-id" });
+    aliceA.client.dispatch("ahp-chat:/shared-id", {
+      type: "chat/turnStarted",
+      turnId: "a-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Issuer A", origin: { kind: "user" } } as never,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } finally {
+    await aliceA.close();
+  }
+
+  const aliceB = await connect(route, runtime, captured, requestOf("b"));
+  assert.ok(aliceB.rejected === undefined);
+  try {
+    await aliceB.client.initialize({ clientId: "alice-b", protocolVersions: ["1.1.0"] });
+    const listed = await aliceB.client.request("listSessions", { channel: "ahp-root://" });
+    assert.deepEqual(listed.items, []);
+    await assert.rejects(
+      aliceB.client.subscribe("ahp-session:/shared-id"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    await assert.rejects(
+      aliceB.client.subscribe("ahp-chat:/shared-id"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    aliceB.client.dispatch("ahp-chat:/shared-id", {
+      type: "chat/turnStarted",
+      turnId: "b-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Issuer B", origin: { kind: "user" } } as never,
+    } as never);
+    const replay = await aliceB.client.reconnect({
+      clientId: "alice-b",
+      lastSeenServerSeq: -1,
+      subscriptions: ["ahp-session:/shared-id", "ahp-chat:/shared-id"],
+    });
+    assert.equal(replay.type, "snapshot");
+    if (replay.type === "snapshot") assert.equal(replay.snapshots.length, 0);
+  } finally {
+    await aliceB.close();
+  }
+
+  const coldHost = new AhpHost({ provider: "eve", name: "Auth agent", description: "Auth agent" });
+  const { route: coldRoute } = makeChannel(
+    (request) =>
+      request.headers.get("x-issuer") === "b"
+        ? agent("alice", "same-id", issuerB)
+        : agent("alice", "same-id", issuerA),
+    coldHost,
+  );
+  const coldB = await connect(coldRoute, runtime, captured, requestOf("b"));
+  assert.ok(coldB.rejected === undefined);
+  try {
+    await coldB.client.initialize({ clientId: "cold-b", protocolVersions: ["1.1.0"] });
+    await assert.rejects(
+      coldB.client.subscribe("ahp-session:/shared-id"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+  } finally {
+    await coldB.close();
+  }
+
+  const coldA = await connect(coldRoute, runtime, captured, requestOf("a"));
+  assert.ok(coldA.rejected === undefined);
+  try {
+    await coldA.client.initialize({ clientId: "cold-a", protocolVersions: ["1.1.0"] });
+    const resumed = await coldA.client.reconnect({
+      clientId: "cold-a",
+      lastSeenServerSeq: -1,
+      subscriptions: ["ahp-session:/shared-id", "ahp-chat:/shared-id"],
+    });
+    assert.equal(resumed.type, "snapshot");
+    if (resumed.type !== "snapshot") return;
+    assert.equal(resumed.snapshots.length, 2);
+    const chat = resumed.snapshots.find((snapshot) => snapshot.resource === "ahp-chat:/shared-id");
+    assert.ok(chat !== undefined);
+    const turns = (
+      chat.state as { readonly turns: readonly { readonly message: { readonly text: string } }[] }
+    ).turns;
+    assert.equal(turns[0]!.message.text, "Issuer A");
+  } finally {
+    await coldA.close();
+  }
+});
+
+test("reconnected chats forward the caller's current auth, not the creator's", async () => {
+  const { route } = makeChannel((request) =>
+    request.headers.get("x-role") === "viewer"
+      ? { ...agent("alice", "alice"), attributes: { roles: ["viewer"] } }
+      : { ...agent("alice", "alice"), attributes: { roles: ["admin"] } },
+  );
+  const runtime = new FakeRuntime();
+  const captured: Captured = { creates: [], sends: [] };
+  const requestOf = (role: "admin" | "viewer") =>
+    new Request("http://agent.test/ahp", { headers: { "x-role": role } });
+
+  const admin = await connect(route, runtime, captured, requestOf("admin"));
+  assert.ok(admin.rejected === undefined);
+  try {
+    await admin.client.initialize({ clientId: "admin", protocolVersions: ["1.1.0"] });
+    await admin.client.request("createSession", { channel: "ahp-session:/roles" });
+    admin.client.dispatch("ahp-chat:/roles", {
+      type: "chat/turnStarted",
+      turnId: "approve-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "approve this", origin: { kind: "user" } } as never,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } finally {
+    await admin.close();
+  }
+
+  const viewer = await connect(route, runtime, captured, requestOf("viewer"));
+  assert.ok(viewer.rejected === undefined);
+  try {
+    await viewer.client.initialize({ clientId: "viewer", protocolVersions: ["1.1.0"] });
+    const { result } = await viewer.client.subscribe("ahp-chat:/roles");
+    assert.ok(result.snapshot);
+    viewer.client.dispatch(
+      "ahp-chat:/roles",
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "approve-turn",
+        toolCallId: "call-1",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      1,
+    );
+    viewer.client.dispatch(
+      "ahp-chat:/roles",
+      {
+        type: "chat/turnStarted",
+        turnId: "viewer-turn",
+        startedAt: new Date().toISOString(),
+        message: { text: "viewer message", origin: { kind: "user" } } as never,
+      } as never,
+      2,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const fake = [...runtime.sessions.values()].find((session) =>
+      session.address.includes("roles"),
+    )!;
+    assert.deepEqual(fake.answerAuths.at(-1)?.attributes.roles, ["viewer"]);
+    assert.deepEqual(fake.sentAuths.at(-1)?.attributes.roles, ["viewer"]);
+  } finally {
+    await viewer.close();
   }
 });

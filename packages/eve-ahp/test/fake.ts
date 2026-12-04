@@ -1,3 +1,4 @@
+import type { AuthResult } from "eve/channels/auth";
 import type { Answer } from "eve/events";
 
 import type {
@@ -13,7 +14,9 @@ export class FakeSession implements AhpSessionOps {
   readonly id: string;
   readonly history: AhpEveEvent[] = [];
   readonly answers: Answer[][] = [];
+  readonly answerAuths: (AuthResult | null)[] = [];
   readonly sent: { text: string; idempotencyKey: string }[] = [];
+  readonly sentAuths: (AuthResult | null)[] = [];
   readonly address: string;
   active = false;
   activeTurnId: string | undefined;
@@ -44,8 +47,12 @@ export class FakeSession implements AhpSessionOps {
     return event;
   }
 
-  async send(text: string, options: { idempotencyKey: string }): Promise<void> {
+  async send(
+    text: string,
+    options: { readonly auth: AuthResult | null; readonly idempotencyKey: string },
+  ): Promise<void> {
     this.sent.push({ text, idempotencyKey: options.idempotencyKey });
+    this.sentAuths.push(options.auth);
     void this.simulate(text);
   }
 
@@ -204,8 +211,12 @@ export class FakeSession implements AhpSessionOps {
     this.emit("turn.settled", { turnId, outcome: "completed" });
   }
 
-  async respond(answers: readonly Answer[]): Promise<void> {
+  async respond(
+    answers: readonly Answer[],
+    options: { readonly auth: AuthResult | null } = { auth: null },
+  ): Promise<void> {
     this.answers.push([...answers]);
+    this.answerAuths.push(options.auth);
     if (this.respondHook !== undefined) await this.respondHook(answers);
     return;
   }

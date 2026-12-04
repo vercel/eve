@@ -71,7 +71,13 @@ export function principalKeyOf(auth: AuthResult): string {
   if (auth.principalType === "anonymous" || auth.principalId.length === 0) {
     return ANONYMOUS_PRINCIPAL;
   }
-  return `${auth.authenticator}:${auth.principalType}:${auth.principalId}`;
+  return JSON.stringify([
+    auth.authenticator,
+    auth.issuer ?? null,
+    auth.subject ?? null,
+    auth.principalType,
+    auth.principalId,
+  ]);
 }
 
 export function createAhpChannelInternal(
@@ -105,7 +111,7 @@ export function createAhpChannelInternal(
     async receive({ message, target, auth, idempotencyKey }, { from, resolveSession }) {
       const current = hostOf();
       const principalKey = auth == null ? ANONYMOUS_PRINCIPAL : principalKeyOf(auth);
-      const runtime = createReceiveRuntime({ from, resolveSession }, auth ?? null);
+      const runtime = createReceiveRuntime({ from, resolveSession });
       const sessionRecord = current.ensureSession(principalKey, {
         id: target.session,
         title: target.title,
@@ -125,6 +131,7 @@ export function createAhpChannelInternal(
               title: target.title ?? "Session",
             },
             target.title ?? "Session",
+            auth ?? null,
           ));
         chat = new AhpChatRecord(sessionRecord, {
           id: chatId,
@@ -181,7 +188,7 @@ export function createAhpChannelInternal(
               peer.id,
               current.connect(
                 { send: (data) => peer.send(data) },
-                createRouteRuntime(args, context.auth),
+                createRouteRuntime(args),
                 context.principalKey,
                 context.auth,
               ),

@@ -10,6 +10,7 @@ import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 
 import type { WebSocketRouteHooks } from "eve/channels";
 import { none } from "eve/channels/auth";
+import type { AuthResult } from "eve/channels/auth";
 
 import { ahpChannel } from "../extension/lib/channel.ts";
 import { FakeRuntime } from "./fake.ts";
@@ -19,10 +20,14 @@ function routeArgs(runtime: FakeRuntime) {
     async create() {
       return { created: true, session: runtime.session(address) };
     },
-    async send(message: string, options: { readonly idempotencyKey?: string }) {
-      await runtime
-        .session(address)
-        .send(message, { idempotencyKey: options.idempotencyKey ?? "ws" });
+    async send(
+      message: string,
+      options: { readonly auth?: AuthResult | null; readonly idempotencyKey?: string },
+    ) {
+      await runtime.session(address).send(message, {
+        auth: options.auth ?? null,
+        idempotencyKey: options.idempotencyKey ?? "ws",
+      });
       return {
         sessionId: "s",
         deliveryId: "d",
