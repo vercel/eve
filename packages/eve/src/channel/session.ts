@@ -59,10 +59,10 @@ export interface Session extends SessionReader {
   /** Retires this session without creating a replacement or changing this handle's ID. */
   end(options?: SessionControlOptions & { readonly reason?: string }): Promise<Delivery>;
   /**
-   * Appends an app-defined custom data event to this session's stream. Throws
+   * Appends a session-scoped app-defined custom data event to this session's stream. Throws
    * `SessionNotActiveError` when the session is not active.
    */
-  emitData(kind: string, value: JsonValue, options?: EmitDataOptions): Promise<void>;
+  emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">): Promise<void>;
   /**
    * Opens the recorded stream. Following it throws `SessionStrandedError`
    * while its owner is stranded; `follow: false` reads recorded history up to
@@ -259,7 +259,7 @@ export function createSession(
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, { follow: false });
     },
-    async emitData(kind: string, value: JsonValue, options?: EmitDataOptions) {
+    async emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
       buildDataPublication({ kind, value, options });
       const result = await runtime.dispatchSession({
         command: {
@@ -267,7 +267,6 @@ export function createSession(
           dataKind: kind,
           value,
           ...(options?.id !== undefined && { id: options.id }),
-          ...(options?.scope !== undefined && { scope: options.scope }),
         },
         sessionId: id,
       });

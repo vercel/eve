@@ -229,8 +229,8 @@ export default defineHook({
 });
 ```
 
-- Pass `{ id }` to reconcile updates in place by `(scope, kind, id)` so reconnecting clients read the latest value from `latestData(view, kind)`, `sessionData(view, kind?)`, or `turnData(view, turnId, kind?)`, while live subscribers receive each update via `useEveAgent({ onData })`.
-- Delivery/session hooks and server session handles default to session scope; tools and in-turn hooks default to turn scope and project items inline into `EveMessage.parts` as `{ type: "data", kind, id?, value }`. Pass `{ scope: "session" | "turn" }` to override.
+- Pass `{ id }` to reconcile updates in place by `(scope, kind, id)` so reconnecting clients read the latest value from `latestData(view, kind)` or `data(view, { kind?, turnId? })` (from `eve/events`), while live subscribers receive each update via `useEveAgent({ onData })`.
+- Delivery/session hooks default to session scope, tools and in-turn hooks default to turn scope (and project items inline into `EveMessage.parts` as `{ type: "data", kind, id?, value }`), and server session handles (`session.emitData` / `sessions.emitData`) always emit session-scoped data. In hooks and tools, pass `{ scope: "session" | "turn" }` to override.
 - Custom data events never trigger authored hooks, including `*` handlers.
 
 ## Hook vs tool vs provider

@@ -493,32 +493,28 @@ function toDataObservation<TKind extends string, TValue extends JsonValue>(
   });
 }
 
-/** Durable custom data recorded on the session, optionally filtered by `kind`. */
-export function sessionData<
-  TData extends AppDataMap = AppDataMap,
-  TKind extends keyof TData & string = keyof TData & string,
->(view: SessionView, kind?: TKind): readonly DataObservation<TKind, TData[TKind]>[] {
-  const rows = sessionTables(view).data ?? [];
-  return frozen(
-    rows
-      .filter((row) => kind === undefined || row.kind === kind)
-      .map((row) => toDataObservation<TKind, TData[TKind]>(row)),
-  );
+/** Filter for selecting durable custom data with {@link data}. */
+export interface DataFilter<TKind extends string = string> {
+  readonly kind?: TKind;
+  readonly turnId?: string;
 }
 
-/** Durable custom data scoped to one turn, optionally filtered by `kind`. */
-export function turnData<
+/** Durable custom data recorded on the session, optionally filtered by `kind` and/or `turnId`. */
+export function data<
   TData extends AppDataMap = AppDataMap,
   TKind extends keyof TData & string = keyof TData & string,
 >(
   view: SessionView,
-  turnId: string,
-  kind?: TKind,
+  filter: DataFilter<TKind> = {},
 ): readonly DataObservation<TKind, TData[TKind]>[] {
   const rows = sessionTables(view).data ?? [];
   return frozen(
     rows
-      .filter((row) => row.turnId === turnId && (kind === undefined || row.kind === kind))
+      .filter(
+        (row) =>
+          (filter.kind === undefined || row.kind === filter.kind) &&
+          (filter.turnId === undefined || row.turnId === filter.turnId),
+      )
       .map((row) => toDataObservation<TKind, TData[TKind]>(row)),
   );
 }

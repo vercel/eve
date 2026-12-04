@@ -41,10 +41,10 @@ All three server emitters share `EmitDataOptions = { id?: string; scope?: "sessi
 
 1. **Hooks (`HookBaseContext.emitData`)**: `ctx.emitData(kind, value, options?)`. Buffered while the hook runs and committed after the hook settles. Defaults to session scope on `delivery.*` / `session.*` hooks and turn scope on in-turn hooks; no-op on `session.ended`.
 2. **Tools (`ToolContext.emitData`)**: `ctx.emitData(kind, value, options?)`. Streams during tool execution, defaulting to the active turn scope.
-3. **Server session handles (`Session.emitData` and `eve/server` `sessions.emitData`)**: `await session.emitData(kind, value, options?)` and `await sessions.emitData(sessionId, kind, value, options?)`. Delivers a server-only command to the active session so background jobs, schedules, and routes running alongside a turn can append data without blocking hooks. Browser `ClientSession` does not expose `emitData`.
+3. **Server session handles (`Session.emitData` and `eve/server` `sessions.emitData`)**: `await session.emitData(kind, value, { id? })` and `await sessions.emitData(sessionId, kind, value, { id? })`. Always session-scoped; delivers a server-only command to the active session so background jobs, schedules, and routes running alongside a turn can append data without blocking hooks. Browser `ClientSession` does not expose `emitData`.
 
 ### Client consumption
 
 - **Type map**: Optional generic `TData extends AppDataMap = AppDataMap` on `useEveAgent<TData>` (React, Vue, Solid, Svelte), `SessionStore`, and selectors for autocomplete and discriminated narrowing by `kind`.
 - **Live callback**: `onData?: (data: CustomDataEvent<TData>) => void` on `SessionStoreCallbacks` and `useEveAgent` options. Fires only for live `data.emitted` events (never catch-up replay).
-- **Projection selectors**: `latestData(view, kind)`, `sessionData(view, kind?)`, and `turnData(view, turnId, kind?)` for durable `data.emitted` state that survives reload and reconnect.
+- **Projection selectors (`eve/events`)**: `latestData(view, kind)` and `data(view, { kind?, turnId? })` for durable `data.emitted` state that survives reload and reconnect.

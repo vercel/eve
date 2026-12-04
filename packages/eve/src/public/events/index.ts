@@ -234,8 +234,7 @@ export {
   reply,
   children,
   contentPreviews,
-  sessionData,
-  turnData,
+  data,
   latestData,
   usage,
   failure,
@@ -262,6 +261,7 @@ export {
   type CallPreviewObservation,
   type ContentPreviewObservation,
   type AppDataMap,
+  type DataFilter,
   type DataObservation,
 } from "#protocol/session-projection/public-view.js";
 

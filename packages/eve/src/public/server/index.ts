@@ -16,7 +16,10 @@ import type { EmitDataOptions } from "#protocol/session-events/families/data.js"
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionReader } from "#shared/session.js";
 
-export type { EmitDataOptions, PrewarmSessionResult };
+/** Options for emitting session-scoped custom data with `sessions.emitData()`. */
+export type SessionEmitDataOptions = Pick<EmitDataOptions, "id">;
+
+export type { PrewarmSessionResult };
 
 /** Options for retiring an active or stranded session with `sessions.end()`. */
 export interface SessionEndOptions extends SessionControlOptions {
@@ -92,7 +95,7 @@ export const sessions = {
   },
 
   /**
-   * Appends an app-defined custom data event to an active session's stream by ID.
+   * Appends a session-scoped app-defined custom data event to an active session's stream by ID.
    * Throws `SessionNotActiveError` when the session is not active. Runs without
    * channel auth, so check that the caller may write to the session before passing
    * an ID from a request.
@@ -101,7 +104,7 @@ export const sessions = {
     sessionId: string,
     kind: string,
     value: JsonValue,
-    options?: EmitDataOptions,
+    options?: SessionEmitDataOptions,
   ): Promise<void> {
     buildDataPublication({ kind, value, options });
     const result = await dispatchWorkflowSessionCommand({
@@ -110,7 +113,6 @@ export const sessions = {
         dataKind: kind,
         value,
         ...(options?.id !== undefined && { id: options.id }),
-        ...(options?.scope !== undefined && { scope: options.scope }),
       },
       sessionId,
     });

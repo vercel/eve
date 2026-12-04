@@ -1,1 +1,1 @@
-["EmitDataOptions", "PrewarmSessionResult", "SessionEndOptions", "sessions"]
+["PrewarmSessionResult", "SessionEmitDataOptions", "SessionEndOptions", "sessions"]

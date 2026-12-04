@@ -14,11 +14,10 @@ import {
   foldLine,
 } from "#protocol/session-projection/fold.js";
 import {
+  data,
   emptySessionView,
   foldEvents,
   latestData,
-  sessionData,
-  turnData,
 } from "#protocol/session-projection/public-view.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -174,9 +173,11 @@ describe("custom data events", () => {
     expect(latestData<AppData, "session-title">(view, "session-title")).toEqual({
       title: "Final title",
     });
-    expect(sessionData<AppData, "session-title">(view, "session-title")).toHaveLength(1);
-    expect(sessionData<AppData, "investigation-status">(view, "investigation-status")).toEqual([]);
-    expect(turnData<AppData, "preamble">(view, "turn_0", "preamble")).toMatchObject([
+    expect(data<AppData, "session-title">(view, { kind: "session-title" })).toHaveLength(1);
+    expect(data<AppData, "investigation-status">(view, { kind: "investigation-status" })).toEqual(
+      [],
+    );
+    expect(data<AppData, "preamble">(view, { kind: "preamble", turnId: "turn_0" })).toMatchObject([
       { id: "p1", kind: "preamble", turnId: "turn_0", value: { text: "Checked 3 files." } },
     ]);
 
@@ -290,23 +291,21 @@ describe("custom data events", () => {
     ]);
   });
 
-  it("validates scope on emit-data session inbox payloads", () => {
+  it("validates emit-data session inbox payloads", () => {
     expect(
       decodeSessionInboxPayload({
-        dataKind: "preamble",
+        dataKind: "session-title",
         kind: "emit-data",
-        scope: "turn",
-        value: { text: "Hi" },
+        value: { title: "Hi" },
       }),
-    ).toMatchObject({ dataKind: "preamble", kind: "emit-data", scope: "turn" });
+    ).toMatchObject({ dataKind: "session-title", kind: "emit-data" });
 
     expect(() =>
       decodeSessionInboxPayload({
-        dataKind: "preamble",
+        dataKind: "   ",
         kind: "emit-data",
-        scope: "invalid",
-        value: { text: "Hi" },
+        value: { title: "Hi" },
       }),
-    ).toThrow(/scope/);
+    ).toThrow(/dataKind/);
   });
 });

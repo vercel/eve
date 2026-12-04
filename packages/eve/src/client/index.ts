@@ -53,13 +53,7 @@ export type {
   SessionStoreStatus,
   PrepareSend,
 } from "#client/session-store.js";
-export {
-  latestData,
-  sessionData,
-  turnData,
-  type AppDataMap,
-  type DataObservation,
-} from "#protocol/session-projection/public-view.js";
+export type { AppDataMap } from "#protocol/session-projection/public-view.js";
 
 export type {
   AgentInfoEntry,

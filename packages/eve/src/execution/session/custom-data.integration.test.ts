@@ -16,11 +16,10 @@ import { createStreamChecker, type Violation } from "#protocol/session-events/ch
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import {
+  data,
   emptySessionView,
   foldEvents,
   latestData,
-  sessionData,
-  turnData,
 } from "#protocol/session-projection/public-view.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineAgent } from "#public/definitions/agent.js";
@@ -160,13 +159,13 @@ describe("custom data events integration", () => {
 
         const view = foldEvents(emptySessionView(), events);
         expect(latestData(view, "session-title")).toEqual({ title: "Updated server title" });
-        expect(sessionData(view, "session-title")).toHaveLength(1);
+        expect(data(view, { kind: "session-title" })).toHaveLength(1);
 
         expect(callCount).toBe(2);
         const turnStarted = events.find((event) => event.type === "turn.started");
         expect(turnStarted).toBeDefined();
         const turnId = (turnStarted!.data as { readonly turnId: string }).turnId;
-        expect(turnData(view, turnId, "preamble")).toMatchObject([
+        expect(data(view, { kind: "preamble", turnId })).toMatchObject([
           { id: "p1", kind: "preamble", turnId, value: { text: "Verified billing." } },
         ]);
 

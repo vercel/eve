@@ -49,28 +49,28 @@ A saved snapshot never changes. Read `session.view`, `live.view`, or the binding
 
 Ask a question about the session, then select the relevant observations:
 
-| Question                                    | Selector                                                                                | Result                                                                     |
-| ------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Is a turn open?                             | `activeTurn(view)`                                                                      | The running or paused turn, or `undefined`                                 |
-| What is happening now?                      | `activity(view, { turnId? })`                                                           | A summary such as thinking, calling, or waiting                            |
-| What holds a turn open?                     | `waiting(view, turnId)`                                                                 | Session work, interactions, calls/tasks, or `undefined`                    |
-| Which calls ran?                            | `calls(view, { kind?, name?, turnId?, runId?, taskId? })`                               | Calls with resolved ownership, input, output, state, and timing            |
-| What happened to one call?                  | `call(view, callId)` / `callState(view, callId)`                                        | Its observation or display state, or `undefined`                           |
-| What still needs a response?                | `openInteractions(view, { kind?, about? })`                                             | Open approvals, questions, and sign-ins, oldest first                      |
-| Did a person approve?                       | `interaction(view, interactionId)`                                                      | Request, answer, status, and outcome when known                            |
-| What custom data was emitted?               | `latestData(view, kind)` / `sessionData(view, kind?)` / `turnData(view, turnId, kind?)` | Durable app-defined `data.emitted` values, reconciled by `id`              |
-| What did a turn reply?                      | `reply(view, turnId)`                                                                   | Reply content parts in order, not joined text                              |
-| What did the model produce?                 | `parts(view, { runId?, turnId?, kind? })` / `part(view, partId)`                        | Content observations with kind, phase, value, and references               |
-| What turns are retained?                    | `turns(view)` / `turn(view, turnId)`                                                    | Turn status, outcome, error, and timing                                    |
-| Which turns form the selected conversation? | `conversation(view)`                                                                    | Retained turns in the selected conversation chain; empty after clear       |
-| What input arrived or remains queued?       | `deliveries(view, { turnId? })` / `delivery(view, deliveryId)` / `queue(view)`          | Delivery observations; the queue contains admitted, unconsumed input       |
-| What tasks and model runs exist?            | `tasks(view, { status? })` / `task(view, taskId)` / `runs(view, { turnId? })`           | Execution observations and their outcomes                                  |
-| Which child sessions were opened?           | `children(view)`                                                                        | Child session links, not their event histories                             |
-| What usage was recorded?                    | `usage(view)`                                                                           | Session totals and totals by kind; inspect `runs` for per-turn model usage |
-| Why did a turn or the session fail?         | `failure(view, turnId?)`                                                                | Turn failure, falling back to session failure, or `undefined`              |
-| Has the session ended?                      | `session(view)`                                                                         | Session status, outcome, error, identity, and timing                       |
-| Is the session idle?                        | `idle(view)`                                                                            | `true` when no work can run now; a turn waiting on a person can be idle    |
-| Where does this snapshot resume?            | `position(view)`                                                                        | The next durable line position, not an event count                         |
+| Question                                    | Selector                                                                       | Result                                                                     |
+| ------------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| Is a turn open?                             | `activeTurn(view)`                                                             | The running or paused turn, or `undefined`                                 |
+| What is happening now?                      | `activity(view, { turnId? })`                                                  | A summary such as thinking, calling, or waiting                            |
+| What holds a turn open?                     | `waiting(view, turnId)`                                                        | Session work, interactions, calls/tasks, or `undefined`                    |
+| Which calls ran?                            | `calls(view, { kind?, name?, turnId?, runId?, taskId? })`                      | Calls with resolved ownership, input, output, state, and timing            |
+| What happened to one call?                  | `call(view, callId)` / `callState(view, callId)`                               | Its observation or display state, or `undefined`                           |
+| What still needs a response?                | `openInteractions(view, { kind?, about? })`                                    | Open approvals, questions, and sign-ins, oldest first                      |
+| Did a person approve?                       | `interaction(view, interactionId)`                                             | Request, answer, status, and outcome when known                            |
+| What custom data was emitted?               | `latestData(view, kind)` / `data(view, { kind?, turnId? })`                    | Durable app-defined `data.emitted` values, reconciled by `id`              |
+| What did a turn reply?                      | `reply(view, turnId)`                                                          | Reply content parts in order, not joined text                              |
+| What did the model produce?                 | `parts(view, { runId?, turnId?, kind? })` / `part(view, partId)`               | Content observations with kind, phase, value, and references               |
+| What turns are retained?                    | `turns(view)` / `turn(view, turnId)`                                           | Turn status, outcome, error, and timing                                    |
+| Which turns form the selected conversation? | `conversation(view)`                                                           | Retained turns in the selected conversation chain; empty after clear       |
+| What input arrived or remains queued?       | `deliveries(view, { turnId? })` / `delivery(view, deliveryId)` / `queue(view)` | Delivery observations; the queue contains admitted, unconsumed input       |
+| What tasks and model runs exist?            | `tasks(view, { status? })` / `task(view, taskId)` / `runs(view, { turnId? })`  | Execution observations and their outcomes                                  |
+| Which child sessions were opened?           | `children(view)`                                                               | Child session links, not their event histories                             |
+| What usage was recorded?                    | `usage(view)`                                                                  | Session totals and totals by kind; inspect `runs` for per-turn model usage |
+| Why did a turn or the session fail?         | `failure(view, turnId?)`                                                       | Turn failure, falling back to session failure, or `undefined`              |
+| Has the session ended?                      | `session(view)`                                                                | Session status, outcome, error, identity, and timing                       |
+| Is the session idle?                        | `idle(view)`                                                                   | `true` when no work can run now; a turn waiting on a person can be idle    |
+| Where does this snapshot resume?            | `position(view)`                                                               | The next durable line position, not an event count                         |
 
 ID lookups can return `undefined` when the entity is not in the view. Collection selectors return arrays; an empty result describes this snapshot, not necessarily the session's entire history.
 

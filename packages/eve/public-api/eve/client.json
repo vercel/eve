@@ -42,7 +42,6 @@
   "CreatedClientSession",
   "CreatedIdleClientSession",
   "CustomDataEvent",
-  "DataObservation",
   "EveError",
   "EveInteractionPart",
   "EveMessage",
@@ -86,10 +85,7 @@
   "conversationOf",
   "endsTurn",
   "isAnswer",
-  "latestData",
   "parseAnswer",
   "parseAnswers",
-  "sessionData",
-  "transcriptOf",
-  "turnData"
+  "transcriptOf"
 ]
