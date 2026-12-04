@@ -1,5 +1,6 @@
 import { CONNECTION_EVENT_CHANNEL_KIND } from "#channel/delivery-metadata.js";
-import { createAttachSessionFn } from "#channel/session.js";
+import { createDeliveryKeyGenerator } from "#channel/delivery-key.js";
+import { createAttachSessionFn, type Session } from "#channel/session.js";
 import type { AlsContext } from "#context/container.js";
 import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
@@ -150,6 +151,33 @@ export const connectionSource: SubscriptionSourceRuntime = {
             `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
           );
         }
+        const rawAttach = createAttachSessionFn(
+          runtime ??
+            createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+          {
+            turnPolicy: "queue",
+            channelKind: CONNECTION_EVENT_CHANNEL_KIND,
+            channelName: source.name,
+            requestId: delivery.deliveryId,
+            requestTraceContext: reference,
+          },
+        );
+        const nextKey = createDeliveryKeyGenerator("eve-conn-event", [
+          source.name,
+          delivery.deliveryId,
+        ]);
+        const attachSession = (sessionId: string): Session => {
+          const session = rawAttach(sessionId);
+          return {
+            ...session,
+            send(message, options) {
+              return session.send(message, {
+                ...options,
+                idempotencyKey: options.idempotencyKey ?? nextKey(`session:${sessionId}`),
+              });
+            },
+          };
+        };
         const common = {
           auth: binding.auth,
           deliveryId: delivery.deliveryId,
@@ -158,17 +186,7 @@ export const connectionSource: SubscriptionSourceRuntime = {
             connectionName: source.name,
             subscriptionId: delivery.subscriptionId,
           },
-          attachSession: createAttachSessionFn(
-            runtime ??
-              createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
-            {
-              turnPolicy: "queue",
-              channelKind: CONNECTION_EVENT_CHANNEL_KIND,
-              channelName: source.name,
-              requestId: delivery.deliveryId,
-              requestTraceContext: reference,
-            },
-          ),
+          attachSession,
         };
         if ("event" in delivery) await callbacks.onEvent({ ...common, event: delivery.event });
         else if (delivery.control.type === "gap")

@@ -8,6 +8,7 @@ import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#execution/session-line-store.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import type { WebhookDispatcher } from "#runtime/webhooks/types.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
 
@@ -39,6 +40,7 @@ export interface DurableHost {
   callbackBaseUrl(): string | undefined;
   readonly createRuntime: CreateRuntime;
   readonly subscriptions: SubscriptionOwners;
+  readonly webhooks: WebhookDispatcher;
 }
 
 export interface InProcessRunRecord {
@@ -57,6 +59,7 @@ interface Hosts {
   durable?: DurableHost;
   inProcessRuntime?: Runtime;
   subscriptions?: SubscriptionOwners;
+  webhooks?: WebhookDispatcher;
 }
 
 function hosts(): Hosts {
@@ -138,6 +141,32 @@ export function registerInProcessSubscriptions(owners: SubscriptionOwners): () =
 export function installedSubscriptionOwners(): SubscriptionOwners | undefined {
   const registry = hosts();
   return registry.subscriptions ?? registry.durable?.subscriptions;
+}
+
+const IN_PROCESS_WEBHOOKS_SYMBOL = Symbol.for("eve.in-process-webhooks");
+
+export function registerInProcessWebhooks(dispatcher: WebhookDispatcher): () => void {
+  const registry = hosts();
+  const previous = registry.webhooks;
+  registry.webhooks = dispatcher;
+  (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_WEBHOOKS_SYMBOL] = dispatcher;
+  return () => {
+    if (registry.webhooks === dispatcher) {
+      registry.webhooks = previous;
+      (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_WEBHOOKS_SYMBOL] = previous;
+    }
+  };
+}
+
+export function installedWebhookDispatcher(): WebhookDispatcher | undefined {
+  const registry = hosts();
+  return (
+    registry.webhooks ??
+    ((globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_WEBHOOKS_SYMBOL] as
+      | WebhookDispatcher
+      | undefined) ??
+    registry.durable?.webhooks
+  );
 }
 
 export function registerInProcessRuntime(runtime: Runtime): () => void {

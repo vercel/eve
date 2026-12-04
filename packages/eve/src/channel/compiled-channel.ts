@@ -12,6 +12,7 @@ import type {
   ChannelOnEvent,
   ChannelOnSubscribe,
 } from "#shared/channel-subscriptions.js";
+import type { WebhookHandleFn } from "#shared/webhook-events.js";
 
 export const CHANNEL_SENTINEL = "eve:channel" as const;
 const CHANNEL_BUILD_METADATA = Symbol.for("eve.channel.buildMetadata");
@@ -49,6 +50,7 @@ export interface CompiledChannel<
   readonly onEvent?: ChannelOnEvent;
   readonly onSubscribe?: ChannelOnSubscribe;
   readonly catalog?: ChannelSubscriptionsDefinition["catalog"];
+  readonly webhookHandlers?: ReadonlyMap<string, WebhookHandleFn>;
 }
 
 export function isCompiledChannel(value: unknown): value is CompiledChannel {

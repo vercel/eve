@@ -93,6 +93,9 @@ function durableHost(name: string): DurableHost {
       emit: async () => false,
       deliver: async () => false,
     },
+    webhooks: {
+      enqueueBatch: async () => {},
+    },
   };
 }
 

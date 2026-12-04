@@ -1,3 +1,4 @@
+export { WEBHOOK, type WebhookRouteDefinition, type WebhookRouteOptions } from "#channel/routes.js";
 export type {
   ChannelEvent,
   ChannelEventCatalog,
@@ -13,3 +14,12 @@ export type {
   ChannelSubscriptionsDefinition,
   EmitChannelEventFn,
 } from "#shared/channel-subscriptions.js";
+export type {
+  EventOccurrence,
+  VerifyWebhookContext,
+  VerifyWebhookResult,
+  WebhookHandleContext,
+  WebhookHandleFn,
+  WebhookMethod,
+  WebhookVerifyFn,
+} from "#shared/webhook-events.js";
