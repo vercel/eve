@@ -2,7 +2,7 @@ import { createGateway, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { openaiNativeCompaction } from "#harness/compaction/openai.js";
+import { openaiNativeCompaction } from "#execution/compaction/openai.js";
 import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 

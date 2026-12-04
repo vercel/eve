@@ -1,7 +1,10 @@
 import type { ModelMessage } from "ai";
 
+import { withoutPromptMeasurement } from "#harness/session-machine/history.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import type { CompactionState, PromptMeasurement } from "#harness/types.js";
+
+export { withoutPromptMeasurement };
 
 const DEFAULT_ESTIMATE_RATIO = 1.6;
 
@@ -43,16 +46,6 @@ export function getInputTokenCount(
     (appended.length === 0 ? 0 : Math.ceil(estimateTokens(appended) * scale)) +
     Math.max(0, requestEnvelopeTokens - previousEnvelopeTokens)
   );
-}
-
-export function withoutPromptMeasurement(config: CompactionState): CompactionState {
-  const {
-    lastKnownInputTokens: _input,
-    lastKnownPromptMessageCount: _count,
-    measurementsByModel: _byModel,
-    ...rest
-  } = config;
-  return rest;
 }
 
 export function withPromptMeasurement(

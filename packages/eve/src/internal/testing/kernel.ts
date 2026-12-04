@@ -2,6 +2,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";
 import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
+import { createExecutionCompactionPort } from "#execution/compaction/index.js";
 import { createKernel } from "#harness/kernel.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn, StepResult } from "#harness/types.js";
@@ -21,6 +22,7 @@ export interface TestKernelConfig extends KernelConfig {
 export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn {
   const kernelConfig: KernelConfig = {
     attachments: createExecutionAttachmentPort(),
+    compaction: createExecutionCompactionPort(),
     ...config,
   };
   const step = createKernel(kernelConfig);

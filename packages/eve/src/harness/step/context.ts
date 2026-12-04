@@ -32,7 +32,12 @@ import {
   type TurnPosition,
 } from "#harness/session-machine/view.js";
 import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import { NOOP_ATTACHMENT_PORT, type AttachmentPort } from "#harness/ports.js";
+import {
+  NOOP_ATTACHMENT_PORT,
+  NOOP_COMPACTION_PORT,
+  type AttachmentPort,
+  type CompactionPort,
+} from "#harness/ports.js";
 import type {
   HarnessEmitFn,
   HarnessSession,
@@ -53,6 +58,7 @@ export interface Step {
   model?: ModelChoice;
   frameworkToolNames: ReadonlySet<string>;
   readonly attachments: AttachmentPort;
+  readonly compaction: CompactionPort;
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
   readonly runStep: StepFn;
@@ -89,6 +95,7 @@ export function createStep(input: {
     session: input.session,
     frameworkToolNames: new Set(),
     attachments: input.config.attachments ?? NOOP_ATTACHMENT_PORT,
+    compaction: input.config.compaction ?? NOOP_COMPACTION_PORT,
     config: input.config,
     ctx,
     runStep: input.runStep,

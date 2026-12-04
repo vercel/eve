@@ -35,7 +35,6 @@ import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { withPromptMeasurement } from "#harness/compaction/engine.js";
 import { createLogger } from "#internal/logging.js";
 
 const log = createLogger("harness.tool-loop");
@@ -98,7 +97,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
 
   step.session = {
     ...step.session,
-    compaction: withPromptMeasurement(step.session.compaction, {
+    compaction: step.compaction.recordPromptMeasurement(step.session.compaction, {
       promptMessages,
       inputTokens: result.usage?.inputTokens,
       modelId: stepReference(step).id,

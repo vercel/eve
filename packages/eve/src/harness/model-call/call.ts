@@ -68,10 +68,10 @@ import type { StepResult } from "#harness/types.js";
 import { stepReference } from "#harness/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { getInputTokenCount } from "#harness/compaction/engine.js";
+import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
+import { compactedTurnInput } from "#execution/compaction/step.js";
 import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
 import {
@@ -388,7 +388,7 @@ export class ModelCaller {
     const { step, prompt } = this;
     let compacted: HarnessModelMessage[] | undefined;
     try {
-      compacted = await historyBeforeCall(step, {
+      compacted = await step.compaction.maybeCompact(step, {
         messages: prompt.messages,
         model: this.input.model,
         renew: this.input.renewCredential,

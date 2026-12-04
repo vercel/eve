@@ -6,7 +6,7 @@ import {
   getInputTokenCount,
   withoutPromptMeasurement,
   withPromptMeasurement,
-} from "#harness/compaction/engine.js";
+} from "#execution/compaction/engine.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import type { CompactionConfig } from "#harness/types.js";
 import { encodeSandboxRef } from "#internal/attachments/sandbox-refs.js";

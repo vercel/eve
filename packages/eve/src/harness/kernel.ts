@@ -1,7 +1,6 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
-import { compactHistory } from "#harness/compaction/step.js";
 import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
 import { runModelStep } from "#harness/model-call/run.js";
 import { withUsageSink } from "#harness/usage-sink.js";
@@ -127,7 +126,7 @@ export function createKernel(config: KernelConfig): StepFn {
     generation: GenerationSteering,
   ): Promise<StepResult> {
     if (config.clearOnly === true) return clearContext(step);
-    if (config.compactOnly === true) return compactHistory(step);
+    if (config.compactOnly === true) return step.compaction.compactHistory(step);
     const ending = endingStepKeys(step.view());
 
     const runtime = await runtimeResults(step, input);

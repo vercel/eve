@@ -9,9 +9,9 @@ import {
   type RequestPrefix,
   type StrategyRun,
   compactionContext,
-} from "#harness/compaction/strategy.js";
-import { checkHistory } from "#harness/compaction/check.js";
-import { requestPrefix } from "#harness/compaction/request-prefix.js";
+} from "#execution/compaction/strategy.js";
+import { checkHistory } from "#execution/compaction/check.js";
+import { requestPrefix } from "#execution/compaction/request-prefix.js";
 import {
   type CompactionCallRequest,
   type CompactionCallResult,
@@ -31,7 +31,7 @@ import {
 } from "#harness/messages.js";
 import { type Step, stepReference } from "#harness/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
-import { compactionConfig } from "#harness/compaction/config.js";
+import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import {
   buildGatewayAttributionHeaders,
@@ -40,7 +40,7 @@ import {
 } from "#harness/model-call/model.js";
 import { type CredentialedModel, credentialedModel } from "#harness/model-call/credential.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { estimateRatio, estimateScale, getInputTokenCount } from "#harness/compaction/engine.js";
+import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
 import { takeBlockingFailure } from "#definitions/kernel.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Usage } from "#protocol/session-events/envelope.js";

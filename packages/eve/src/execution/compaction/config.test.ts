@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { compactionConfig } from "#harness/compaction/config.js";
-import { withPromptMeasurement } from "#harness/compaction/engine.js";
+import { compactionConfig } from "#execution/compaction/config.js";
+import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { shouldCompact } from "#internal/testing/compaction-trigger.js";
 import type { CompactionState } from "#harness/types.js";
 

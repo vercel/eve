@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 
-import { withModelPromptMeasurement } from "#harness/compaction/engine.js";
+import { withModelPromptMeasurement } from "#execution/compaction/engine.js";
 import { type Step, stepReference } from "#harness/step/context.js";
 import type { CompactionConfig, CompactionState } from "#harness/types.js";
 

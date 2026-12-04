@@ -8,6 +8,7 @@ import type { Runtime, SessionCapabilities } from "#channel/types.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ExecutionInstrumentation } from "#instrumentation/runtime.js";
 import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
+import { createExecutionCompactionPort } from "#execution/compaction/index.js";
 import { createKernel } from "#harness/kernel.js";
 import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
@@ -69,6 +70,7 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
   const sessionInstrumentation = instrumentation?.prepareExecution();
   const step = createKernel({
     attachments: createExecutionAttachmentPort(),
+    compaction: createExecutionCompactionPort(),
     steeringSignal: input.steeringSignal,
     abortSignal: input.abortSignal,
     capabilities: input.capabilities,

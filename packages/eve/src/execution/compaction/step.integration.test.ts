@@ -9,7 +9,7 @@ import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/state.js";
 import { evaluateValues } from "#definitions/step.js";
 import type { DynamicContext } from "#dynamic/definition.js";
-import { withPromptMeasurement } from "#harness/compaction/engine.js";
+import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import * as compaction from "#public/experimental/compaction/default-engine.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";

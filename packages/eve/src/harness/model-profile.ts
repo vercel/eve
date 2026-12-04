@@ -5,7 +5,7 @@ import {
   openaiUnreadableWarning,
   supportsOpenAICompaction,
   withoutOpenAICompaction,
-} from "#harness/compaction/openai.js";
+} from "#execution/compaction/openai.js";
 import type {
   AgentPromptCacheDefinition,
   AnthropicPromptCacheTtl,
