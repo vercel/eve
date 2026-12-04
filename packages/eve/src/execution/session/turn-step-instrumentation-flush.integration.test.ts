@@ -361,4 +361,98 @@ describe("turnStepOn instrumentation flush", () => {
       }
     });
   });
+
+  it("flushes after step cleanup drains when runStep fails", async () => {
+    const drainStarted = Promise.withResolvers<void>();
+    const drainGate = Promise.withResolvers<void>();
+    const flushStarted = Promise.withResolvers<void>();
+    const flushGate = Promise.withResolvers<void>();
+    let drainFinished = false;
+    let drainFinishedWhenFlushed: boolean | undefined;
+    let flushCalls = 0;
+
+    installFlushRuntime(async () => {
+      flushCalls += 1;
+      drainFinishedWhenFlushed = drainFinished;
+      flushStarted.resolve();
+      await flushGate.promise;
+    });
+
+    const channel = defineChannel({
+      routes,
+      events: {
+        "turn.started"(_event, ctx) {
+          ctx.waitUntil(
+            (async () => {
+              drainStarted.resolve();
+              await drainGate.promise;
+              drainFinished = true;
+            })(),
+          );
+        },
+      },
+    });
+    const app = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({
+            model: mockModel(() => ({ text: "Hello." })),
+            modelContextWindowTokens: 200_000,
+          })),
+        }),
+        name: "flush-after-cleanup-on-error",
+      },
+      modules: [
+        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
+      ],
+    });
+
+    let writes = 0;
+    const failingWritable = new WritableStream<Uint8Array>({
+      write() {
+        writes += 1;
+        if (writes >= 3) throw new Error("stream-write-failed");
+      },
+    });
+
+    await app.run(async () => {
+      const runStep = turnStepOn(createStepHost(async () => undefined));
+      let settled = false;
+      const stepPromise = runStep({
+        ...createTurnStepInput("sess-flush-cleanup-err", "Fail."),
+        sessionWritable: failingWritable,
+      }).then(
+        (result) => {
+          settled = true;
+          return result;
+        },
+        (error) => {
+          settled = true;
+          throw error;
+        },
+      );
+      stepPromise.catch(() => undefined);
+
+      try {
+        await drainStarted.promise;
+        await drainPendingTurns();
+        expect(flushCalls).toBe(0);
+
+        drainGate.resolve();
+        await flushStarted.promise;
+        expect(drainFinishedWhenFlushed).toBe(true);
+        expect(flushCalls).toBe(1);
+        await drainPendingTurns();
+        expect(settled).toBe(false);
+
+        flushGate.resolve();
+        await expect(stepPromise).rejects.toThrow("stream-write-failed");
+        expect(flushCalls).toBe(1);
+      } finally {
+        drainGate.resolve();
+        flushGate.resolve();
+        await stepPromise.catch(() => undefined);
+      }
+    });
+  });
 });

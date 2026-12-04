@@ -156,7 +156,7 @@ interface PendingInstrumentationFlush {
   inFlight?: Promise<void>;
 }
 
-function startInstrumentationFlush(
+function ensureInstrumentationFlush(
   pending: PendingInstrumentationFlush,
   options?: { readonly force?: boolean },
 ): Promise<void> {
@@ -254,7 +254,7 @@ async function runSessionStep(
   } finally {
     if (!keepLive) forgetSessionLive(input.sessionState.sessionId);
     const usageWrite = writePendingUsage(pendingAttributes, host);
-    const instrumentationFlush = startInstrumentationFlush(pendingFlush);
+    const instrumentationFlush = ensureInstrumentationFlush(pendingFlush);
     try {
       await pendingAttributes.title;
     } finally {
@@ -664,7 +664,7 @@ async function runSessionStepBody(
       interrupted?.sessionEnded === undefined
     ) {
       await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
-      void startInstrumentationFlush(pendingFlush);
+      void ensureInstrumentationFlush(pendingFlush);
       const aliased = saveSessionProjection(
         reconcileSessionContinuationToken(ctx, initialSession),
         ctx,
@@ -735,7 +735,7 @@ async function runSessionStepBody(
         stepInput: resolved,
       });
       if ("result" in recovered) {
-        void startInstrumentationFlush(pendingFlush);
+        void ensureInstrumentationFlush(pendingFlush);
         if (recovered.result.action === "done") await publisher.writer.close().catch(() => {});
         return recovered.result;
       }
@@ -830,23 +830,12 @@ async function runSessionStepBody(
                 firstCall && completedAuths !== undefined
                   ? completedAuths.map(({ challenge }) => challenge)
                   : undefined;
-              let harnessResult: StepResult;
-              try {
-                harnessResult = await runHarnessStep(
-                  schemaSession,
-                  stepInput,
-                  completions,
-                  lastCall,
-                );
-              } catch (error) {
-                if (
-                  (!isTurnCancellation(error) && !abortSignal.aborted) ||
-                  completedModelCall !== undefined
-                ) {
-                  void startInstrumentationFlush(pendingFlush);
-                }
-                throw error;
-              }
+              const harnessResult = await runHarnessStep(
+                schemaSession,
+                stepInput,
+                completions,
+                lastCall,
+              );
               if (
                 !canContinueModelCallBatch({
                   lastCall,
@@ -856,7 +845,7 @@ async function runSessionStepBody(
                 })
               ) {
                 void writePendingUsage(pendingAttributes, host);
-                void startInstrumentationFlush(pendingFlush);
+                void ensureInstrumentationFlush(pendingFlush);
               }
               await publisher.finish({ announce: stoppedForPerson(harnessResult) });
               return harnessResult;
@@ -873,11 +862,11 @@ async function runSessionStepBody(
     } catch (error) {
       void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
-        void startInstrumentationFlush(pendingFlush);
+        void ensureInstrumentationFlush(pendingFlush, { force: true });
         throw error;
       }
       const consumed = completedModelCall === undefined ? await consumeCancelledInput() : false;
-      void startInstrumentationFlush(pendingFlush, { force: consumed });
+      void ensureInstrumentationFlush(pendingFlush, { force: consumed });
       await publisher.drain();
       return createCancelledModelCallBatchResult({
         beforeBatchContext: input.serializedContext,
@@ -892,7 +881,7 @@ async function runSessionStepBody(
     }
 
     void writePendingUsage(pendingAttributes, host);
-    void startInstrumentationFlush(pendingFlush);
+    void ensureInstrumentationFlush(pendingFlush);
     await publisher.drain();
     const aliased = saveSessionProjection(
       dropClosedRecords(
@@ -915,7 +904,7 @@ async function runSessionStepBody(
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
-    void startInstrumentationFlush(pendingFlush);
+    void ensureInstrumentationFlush(pendingFlush);
     await publisher.release();
   }
 }
