@@ -45,8 +45,8 @@ runs:
       shell: pwsh
       env:
         PACKAGE_MANAGER: ${{ steps.pnpm.outputs.version }}
-        PINNED_VERSION: "12.21.0"
-        PINNED_SHA256: "4fb64bb37e46c788309e0fd4ea93beb512546fdc7348121194fb704fbb72c09c"
+        PINNED_VERSION: "12.25.1"
+        PINNED_SHA256: "729c9e30a2d00c1d8fb36e179e7e90d1d0da885da6ce4df8c22fb393c390d101"
         # The directory pnpm/action-setup uses as PNPM_HOME, so pnpm resolves
         # the same store path and the jobs' store caches still match.
         PNPM_HOME_DIR: ${{ steps.pnpm.outputs.home }}
