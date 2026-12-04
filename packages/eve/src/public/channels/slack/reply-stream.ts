@@ -34,6 +34,8 @@ interface ReplyStream {
   startedAtMs: number;
   lastSentAtMs: number;
   appendIntervalMs: number;
+  completing?: boolean;
+  postedInThreadBefore?: boolean;
 }
 
 const streams = new WeakMap<SlackChannelState, ReplyStream>();
@@ -82,6 +84,8 @@ export function withReplyStreaming(events: SlackChannelInternalEvents): SlackCha
       if (contentPhase(data.phase) === "narration") {
         await discardSlackReplyStream(ctx.channel, { partId: data.partId });
       }
+      const stream = streams.get(ctx.channel.state);
+      if (stream?.partId === data.partId) stream.completing = true;
       try {
         await renderCompleted?.(event, ctx);
       } finally {
@@ -152,7 +156,7 @@ export async function finishSlackReplyStream(
 ): Promise<boolean> {
   const state = (channel as Partial<SlackChannelContext>).state;
   const stream = state === undefined ? undefined : streams.get(state);
-  if (state === undefined || stream === undefined) return false;
+  if (state === undefined || stream?.completing !== true) return false;
   streams.delete(state);
   const { ts } = stream;
   if (ts === undefined) return false;
@@ -178,8 +182,12 @@ export async function finishSlackReplyStream(
     });
     if (updated) return true;
   }
-  await request(channel, "chat.delete", target);
+  if (await request(channel, "chat.delete", target)) forgetStreamedPost(state, stream);
   return false;
+}
+
+function forgetStreamedPost(state: SlackChannelState, stream: ReplyStream): void {
+  if (stream.postedInThreadBefore !== true) state.postedInThread = false;
 }
 
 function stoppedInSlack(stream: ReplyStream, response: SlackApiResponse | undefined): boolean {
@@ -204,7 +212,7 @@ export async function discardSlackReplyStream(
   if (stream.status === "streaming" || stream.status === "broken") {
     await request(channel, "chat.stopStream", target);
   }
-  await request(channel, "chat.delete", target);
+  if (await request(channel, "chat.delete", target)) forgetStreamedPost(channel.state, stream);
 }
 
 function streamTarget(channel: SlackEventContext): Record<string, string> | undefined {
@@ -248,6 +256,7 @@ async function startStream(channel: SlackEventContext, stream: ReplyStream): Pro
   stream.startedAtMs = Date.now();
   stream.lastSentAtMs = stream.startedAtMs;
   stream.status = "streaming";
+  stream.postedInThreadBefore = channel.state.postedInThread === true;
   channel.state.postedInThread = true;
   channel.state.threadStatus = null;
 }

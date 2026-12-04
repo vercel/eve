@@ -3,6 +3,7 @@ import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
 import { slackRenderingHarness } from "#internal/testing/slack-rendering-harness.js";
 import {
   defineSlackRenderer,
+  postCompletedSlackReply,
   slackChannel,
   type SlackChannelConfig,
   type SlackChannelState,
@@ -275,6 +276,34 @@ describe("Slack reply streaming", () => {
       ["chat.startStream", expect.objectContaining({ markdown_text: redacted })],
       ["chat.stopStream", { channel: "C01", ts: STREAM_TS }],
     ]);
+  });
+
+  it("checks the thread root again after removing a streamed narration", async () => {
+    const { channel, complete, start, write } = harness();
+    await start();
+
+    await write(LONG);
+    expect(channel.state.postedInThread).toBe(true);
+    await complete(LONG, "narration");
+
+    expect(channel.state.postedInThread).toBe(false);
+  });
+
+  it("leaves a streaming part alone when a renderer posts some other reply", async () => {
+    const { channel, complete, start, write } = harness();
+    await start();
+
+    await write(LONG);
+    await postCompletedSlackReply(channel, "Something else.");
+    await complete(LONG);
+
+    expect(operations()).toEqual([
+      "chat.getPermalink",
+      "chat.startStream",
+      "chat.postMessage",
+      "chat.stopStream",
+    ]);
+    expect(calls().at(-1)).toEqual(["chat.stopStream", { channel: "C01", ts: STREAM_TS }]);
   });
 
   it("removes a part its model run never completed", async () => {
