@@ -162,6 +162,7 @@ export function createAhpChannelInternal(
         });
         current.summaryChanged(sessionRecord);
       }
+      current.establishChat(namespace, chatId, sessionRecord.id);
       await chat.tracker.ready;
       const principal = auth == null ? undefined : current.principalFor(auth);
       const blocked = openInteractions(chat.tracker.view).some((interaction) => {

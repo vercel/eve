@@ -1478,6 +1478,11 @@ test("a cold host hydrates a non-default chat on subscribe and reconnect", async
   const client = await connect(cold, runtime);
   try {
     await client.client.initialize({ clientId: "extra-cold", protocolVersions: ["1.1.0"] });
+    const subscribed = await client.client.subscribe("ahp-chat:/extra");
+    const subscribedChat = subscribed.result.snapshot!.state as ChatState;
+    assert.equal(subscribedChat.turns.length, 1);
+    assert.equal(subscribedChat.turns[0]!.message.text, "Survive the extra chat");
+
     const reconnected = await client.client.reconnect({
       clientId: "extra-cold",
       lastSeenServerSeq: 10,
@@ -1493,10 +1498,8 @@ test("a cold host hydrates a non-default chat on subscribe and reconnect", async
     const session = mirror.sessions.get("ahp-session:/s")!;
     assert.ok(session.chats?.some((summary) => summary.resource === "ahp-chat:/extra"));
 
-    const subscribed = await client.client.subscribe("ahp-chat:/extra");
-    const subscribedChat = subscribed.result.snapshot!.state as ChatState;
-    assert.equal(subscribedChat.turns.length, 1);
-    assert.equal(subscribedChat.turns[0]!.message.text, "Survive the extra chat");
+    await client.client.request("disposeSession", { channel: "ahp-session:/s" });
+    assert.equal(runtime.sessions.get("ahp:anonymous:extra")?.ended, true);
   } finally {
     await client.close();
   }

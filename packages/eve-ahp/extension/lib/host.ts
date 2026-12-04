@@ -131,7 +131,10 @@ export class AhpHost {
 
   readonly sessions = new Map<string, AhpSessionRecord>();
   readonly connections = new Set<AhpConnection>();
-  readonly chatLocations = new Map<string, { readonly sessionId: string }>();
+  readonly chatLocations = new Map<
+    string,
+    { readonly sessionId: string; readonly provisional?: boolean }
+  >();
   private readonly principalsById = new Map<string, AhpPrincipal>();
   private readonly userStates = new Map<string, AhpUserState>();
   private readonly presenceEntries = new Map<string, Map<string, AhpPresenceEntry>>();
@@ -557,12 +560,46 @@ export class AhpHost {
     return undefined;
   }
 
+  establishChat(namespace: string, chatId: string, sessionId: string): void {
+    this.chatLocations.set(sessionKey(namespace, chatUri(chatId)), {
+      sessionId,
+      provisional: false,
+    });
+  }
+
   associateChat(namespace: string, chatId: string, sessionId: string): void {
     const uri = chatUri(chatId);
     const key = sessionKey(namespace, uri);
-    if (this.findChat(namespace, uri) !== undefined) return;
-    if (this.chatLocations.has(key)) return;
-    this.chatLocations.set(key, { sessionId });
+    const existing = this.chatLocations.get(key);
+    if (existing !== undefined && existing.provisional !== true) return;
+    const found = this.findChat(namespace, uri);
+    if (existing === undefined) {
+      if (found !== undefined) return;
+      this.chatLocations.set(key, { sessionId, provisional: false });
+      return;
+    }
+    if (existing.sessionId === sessionId) {
+      this.chatLocations.set(key, { sessionId, provisional: false });
+      return;
+    }
+    if (found === undefined) {
+      this.chatLocations.set(key, { sessionId, provisional: false });
+      return;
+    }
+    const target =
+      this.sessionRecord(namespace, sessionId) ?? this.ensureSession(namespace, { id: sessionId });
+    const provisional = found.session;
+    provisional.chats.delete(chatId);
+    found.chat.session = target;
+    target.chats.set(chatId, found.chat);
+    this.chatLocations.set(key, { sessionId, provisional: false });
+    if (
+      provisional.chats.size === 0 &&
+      provisional.id !== sessionId &&
+      this.sessionRecord(namespace, provisional.id) === provisional
+    ) {
+      this.sessions.delete(sessionKey(namespace, provisional.id));
+    }
   }
 
   clearSignIn(namespace: string, resource: string, interactionId?: string): void {
@@ -769,7 +806,10 @@ export class AhpHost {
     const chat = this.addChat(input.session, input.id, title, ops, runtime, {
       ...(input.parentCallId !== undefined && { parentCallId: input.parentCallId }),
     });
-    this.chatLocations.set(sessionKey(namespace, chat.uri), { sessionId: input.session.id });
+    this.chatLocations.set(sessionKey(namespace, chat.uri), {
+      sessionId: input.session.id,
+      provisional: false,
+    });
     this.broadcastAction(namespace, input.session.uri, {
       type: ActionType.SessionChatAdded,
       summary: chat.summary(),
@@ -892,7 +932,10 @@ export class AhpHost {
     });
     this.sessions.set(sessionKey(namespace, id), record);
     const chat = this.addChat(record, id, title, ops, runtime);
-    this.chatLocations.set(sessionKey(namespace, chatUri(id)), { sessionId: id });
+    this.chatLocations.set(sessionKey(namespace, chatUri(id)), {
+      sessionId: id,
+      provisional: false,
+    });
     void chat.start();
     this.broadcastNotification(namespace, "root/sessionAdded", {
       channel: ROOT_URI,
@@ -953,7 +996,10 @@ export class AhpHost {
       });
       this.sessions.set(sessionKey(namespace, id), record);
       const chat = this.addChat(record, id, this.name, ops, bound);
-      this.chatLocations.set(sessionKey(namespace, chat.uri), { sessionId: id });
+      this.chatLocations.set(sessionKey(namespace, chat.uri), {
+        sessionId: id,
+        provisional: false,
+      });
       void chat.start();
       await chat.tracker.ready;
       return record;
@@ -985,7 +1031,10 @@ export class AhpHost {
         this.sessionRecord(namespace, sessionId) ??
         this.ensureSession(namespace, { id: sessionId });
       const chat = this.addChat(session, chatId, "Chat", ops, bound);
-      this.chatLocations.set(sessionKey(namespace, chat.uri), { sessionId });
+      this.chatLocations.set(
+        sessionKey(namespace, chat.uri),
+        known ?? { sessionId, provisional: true },
+      );
       void chat.start();
       await chat.tracker.ready;
       return { session, chat };
@@ -1070,7 +1119,7 @@ export class AhpSessionRecord {
 }
 
 export class AhpChatRecord {
-  readonly session: AhpSessionRecord;
+  session: AhpSessionRecord;
   readonly id: string;
   readonly uri: URI;
   readonly ops: AhpSessionOps;
