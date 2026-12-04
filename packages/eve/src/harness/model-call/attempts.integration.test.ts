@@ -3,7 +3,11 @@ import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SandboxKey } from "#context/keys.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
+import { pngBytes } from "#internal/testing/media-fixtures.js";
+import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -502,5 +506,83 @@ describe("a failed model call", () => {
     expect(result.session.history).toContainEqual(
       expect.objectContaining({ content: message, role: "user" }),
     );
+  });
+});
+
+describe("image rejection recovery", () => {
+  it("strips history images once on a rejection so later turns don't resend them", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sandbox = mockSandbox();
+    const fileCounts: number[] = [];
+    const prompts: string[] = [];
+    const doStream = vi.fn<MockLanguageModelV3["doStream"]>(async (options) => {
+      prompts.push(JSON.stringify(options.prompt));
+      fileCounts.push(
+        options.prompt.flatMap((msg) =>
+          Array.isArray(msg.content) ? msg.content.filter((part) => part.type === "file") : [],
+        ).length,
+      );
+      if (fileCounts.length === 1) {
+        throw new APICallError({
+          isRetryable: false,
+          message: "Bad Request",
+          requestBodyValues: {},
+          responseBody: JSON.stringify({
+            error: {
+              message:
+                "messages.0.content.1.image: image dimensions exceed max allowed size for many-image requests: 3000 pixels",
+              type: "invalid_request_error",
+            },
+            type: "error",
+          }),
+          statusCode: 400,
+          url: "https://api.anthropic.com/v1/messages",
+        });
+      }
+      return streamOf(reply("Recovered."));
+    });
+
+    const ctx = new ContextContainer();
+    ctx.set(SandboxKey, sandbox.access);
+    const kernel = createTestKernel({
+      agent: { model: { id: "anthropic/claude-sonnet-4" } },
+      handleEvent: async () => {},
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      tools: new Map(),
+    });
+    const initial: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:image-recovery",
+      history: [],
+      sessionId: "image-recovery",
+    };
+
+    const first = await contextStorage.run(ctx, () =>
+      kernel(initial, {
+        message: [
+          { text: "Compare these screenshots.", type: "text" },
+          {
+            data: pngBytes(3456, 2234),
+            filename: "retina.png",
+            mediaType: "image/png",
+            type: "file",
+          },
+          { data: pngBytes(800, 600), filename: "thumb.png", mediaType: "image/png", type: "file" },
+        ],
+      }),
+    );
+    expect(fileCounts).toEqual([2, 0]);
+    expect(prompts[1]).toMatch(/Omitted image \/workspace\/\.eve\/attachments\/[^ ]+\/retina\.png/);
+    expect(JSON.stringify(first.session.history)).not.toContain('"type":"file"');
+
+    await contextStorage.run(ctx, () =>
+      kernel(first.session, {
+        message: [
+          { text: "And this one?", type: "text" },
+          { data: pngBytes(640, 480), filename: "new.png", mediaType: "image/png", type: "file" },
+        ],
+      }),
+    );
+    expect(fileCounts).toEqual([2, 0, 1]);
   });
 });

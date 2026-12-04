@@ -1,6 +1,7 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
 import { estimateTokens } from "#harness/token-estimate.js";
+import { stripInlineImages } from "#harness/strip-inline-images.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { AuthKey, ModelMaxOutputTokensKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
@@ -48,6 +49,7 @@ import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 import {
   isContextOverflowError,
+  isImageRejectionError,
   normalizeModelStreamError,
   rejectsCredential,
 } from "#harness/model-call/errors.js";
@@ -584,6 +586,7 @@ async function modelExecutor(
       providerOptions: reference?.providerOptions,
       session,
     }) as Parameters<typeof streamText>[0]["providerOptions"];
+    let strippedImages = false;
     for (;;) {
       const maxOutputTokens = resolveMaxOutputTokens(
         reference?.contextWindowTokens,
@@ -599,7 +602,7 @@ async function modelExecutor(
               ...rest,
               ...(maxOutputTokens !== undefined && { maxOutputTokens }),
               ...prepareNativeCompactionRequest(profile, {
-                messages: rest.messages,
+                messages: strippedImages ? stripInlineImages(rest.messages) : rest.messages,
                 providerOptions: mergeProviderOptions(callProviderOptions, providerOptions) as
                   | Record<string, JsonObject>
                   | undefined,
@@ -612,6 +615,14 @@ async function modelExecutor(
       } catch (error) {
         if (renew !== undefined && rejectsCredential(error)) {
           await renew(error);
+          continue;
+        }
+        if (!strippedImages && isImageRejectionError(error)) {
+          log.warn(
+            "compaction model rejected image input; retrying without inline images",
+            retryScope,
+          );
+          strippedImages = true;
           continue;
         }
         const adjustment = nextMaxOutputTokensOverride(

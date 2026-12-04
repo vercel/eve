@@ -1462,6 +1462,67 @@ describe("an authored compaction strategy", () => {
     expect(JSON.stringify(seen[0] ?? {})).not.toContain('"store"');
   });
 
+  it("retries a compaction call without inline images when the provider rejects one", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const prompts: string[] = [];
+    const model = new MockLanguageModelV3({
+      doStream: async ({ prompt }) => {
+        prompts.push(JSON.stringify(prompt));
+        if (prompts.length === 1) {
+          throw new APICallError({
+            isRetryable: false,
+            message: "messages.0.content.1.image: image exceeds 5 MB maximum",
+            requestBodyValues: {},
+            statusCode: 400,
+            url: "https://provider.example/v1/messages",
+          });
+        }
+        return summaryStream();
+      },
+    });
+    const strategy: CompactionStrategy = async (ctx) => {
+      const { history } = ctx;
+      if (!ctx.requested) return undefined;
+      const summary = await summarizeWith(ctx, history.slice(0, -1));
+      return [...checkpointOf(summary), ...history.slice(-1)];
+    };
+
+    const result = await createTestKernel({
+      agent: { compactionStrategy: strategy, model: { id: "summary-model" } },
+      compactOnly: true,
+      handleEvent: async () => {},
+      resolveModel: async () => model,
+      tools: new Map(),
+    })(
+      {
+        compaction: {},
+        continuationToken: "http:compaction-image-retry",
+        history: [
+          {
+            content: [
+              { text: "Please review this chart.", type: "text" },
+              { data: "iVBORw0KGgo=", filename: "chart.png", mediaType: "image/png", type: "file" },
+            ],
+            kind: "user",
+            role: "user",
+          },
+          { content: "I reviewed the chart.", role: "assistant" },
+          { content: "Thanks, keep going.", kind: "user", role: "user" },
+        ],
+        sessionId: "compaction-image-retry",
+      },
+      {},
+    );
+
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('"type":"file"');
+    expect(prompts[1]).not.toContain('"type":"file"');
+    expect(prompts[1]).toContain("Omitted image chart.png (image/png)");
+    expect(result.session.history).toContainEqual(
+      expect.objectContaining({ kind: "context.compaction", role: "user" }),
+    );
+  });
+
   it("retries with a lowered maxOutputTokens cap when the strategy passes its own model instance", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const caps: (number | undefined)[] = [];
