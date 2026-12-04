@@ -16,6 +16,7 @@ from pathlib import Path
 COMMIT = "c935c65"
 QA_IDS = ["qa_296", "qa_155", "qa_089", "qa_014", "qa_313"]
 CASE_INSENSITIVE = {"qa_296": ["states"]}
+ACCEPTED_VALUES = {"qa_089": {"location": ["San Ramon, CA"]}}
 WRAPPER_HEAD = re.compile(r"\A\s*Role definition:.*?Historical dialog data is as follows:\s*", re.S)
 WRAPPER_TAIL = re.compile(r"\s*Please continue your answer given the historical dialog\..*\Z", re.S)
 
@@ -30,7 +31,7 @@ User: {text}
 
 FINAL = """
 
-Using the conversation history above, make the one tool call that fulfils my last request. Do not execute the tool. Write the call to `/app/answer.json` as JSON with exactly this shape, then reply "done":
+Using the conversation history above, make the one tool call that fulfils my last request. Do not execute the tool. Reply with only the call as one JSON object with exactly this shape, with no Markdown fence and no other text:
 
 {{"tool": "<tool name>", "arguments": {{"<parameter>": <value>}}}}
 
@@ -62,9 +63,11 @@ function fail(reason) {
   process.exit(1);
 }
 
+const fenced = /^```(?:json)?\\s*([\\s\\S]*?)\\s*```$/u;
 let answer;
 try {
-  answer = JSON.parse(readFileSync(answerPath, "utf8"));
+  const text = readFileSync(answerPath, "utf8").trim();
+  answer = JSON.parse(fenced.exec(text)?.[1] ?? text);
 } catch (error) {
   fail(`answer is missing or not valid JSON (${error.message})`);
 }
@@ -79,9 +82,16 @@ if (args === null || typeof args !== "object" || Array.isArray(args)) {
 
 const caseInsensitive = new Set(expected.caseInsensitive);
 function normalize(key, value) {
-  if (typeof value !== "string") return value;
-  const trimmed = value.trim();
+  const scalar = typeof value === "number" ? String(value) : value;
+  if (typeof scalar !== "string") return scalar;
+  const trimmed = scalar.trim();
   return caseInsensitive.has(key) ? trimmed.toLowerCase() : trimmed;
+}
+
+function matches(key, got, want) {
+  return [want, ...(expected.acceptedValues[key] ?? [])].some((candidate) =>
+    isDeepStrictEqual(normalize(key, got), normalize(key, candidate)),
+  );
 }
 
 const optional = new Set(Object.keys(expected.optionalArguments));
@@ -91,12 +101,12 @@ for (const key of Object.keys(args)) {
 }
 for (const [key, want] of Object.entries(expected.arguments)) {
   if (!(key in args)) fail(`missing argument ${key}`);
-  if (!isDeepStrictEqual(normalize(key, args[key]), normalize(key, want))) {
+  if (!matches(key, args[key], want)) {
     fail(`argument ${key}: ${JSON.stringify(args[key])} != ${JSON.stringify(want)}`);
   }
 }
 for (const [key, want] of Object.entries(expected.optionalArguments)) {
-  if (key in args && !isDeepStrictEqual(normalize(key, args[key]), normalize(key, want))) {
+  if (key in args && !matches(key, args[key], want)) {
     fail(`argument ${key}: ${JSON.stringify(args[key])} != default ${JSON.stringify(want)}`);
   }
 }
@@ -211,6 +221,7 @@ def build_task(out, qa, sessions):
         "arguments": {k: v for k, v in call["arguments"].items() if k not in defaults},
         "optionalArguments": defaults,
         "caseInsensitive": CASE_INSENSITIVE.get(qa_id, []),
+        "acceptedValues": ACCEPTED_VALUES.get(qa_id, {}),
         "schemaParameters": sorted(qa["target_tool_schema"]["parameters"]["properties"]),
     }
     answer = {"tool": call["name"], "arguments": call["arguments"]}

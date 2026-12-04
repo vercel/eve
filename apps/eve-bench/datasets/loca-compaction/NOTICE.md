@@ -27,3 +27,11 @@ All three use the 64K setting from LOCA-bench's `task-configs/final_64k_set_conf
   which serves them over streamable HTTP and exposes LOCA-bench's evaluator as `/evaluate`.
 - The agent's own filesystem, shell and `claim_done` tools replace LOCA-bench's filesystem, python and
   `claim_done` MCP servers.
+
+## Trust boundary
+
+The agent container can reach the sidecar's `/evaluate` endpoint, which LOCA-bench's evaluator serves behind an `--eval-token` shared with `tests/test.sh`. The token is a fixed string in the sidecar image and in `tests/test.sh`, which the agent does not see during its run. A task that finds it can run the evaluator early and can write the files `/evaluate` reads (`record.csv`, `bad_student.csv`). The final score comes from `tests/test.sh` against the sidecar's state, and the agent already has write access to the workspace it is graded on. So this benchmark measures compaction strategies against each other under the same conditions. It is not a defense against an agent that tries to cheat.
+
+## Scope
+
+This is a starter slice: 3 LOCA tasks, dispatched manually. The 64K-token LOCA set is larger.

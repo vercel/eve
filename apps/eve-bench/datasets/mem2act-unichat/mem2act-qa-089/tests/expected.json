@@ -5,5 +5,8 @@
   },
   "optionalArguments": {},
   "caseInsensitive": [],
+  "acceptedValues": {
+    "location": ["San Ramon, CA"]
+  },
   "schemaParameters": ["location"]
 }

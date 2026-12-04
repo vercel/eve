@@ -29,6 +29,12 @@ export const BENCHMARK_DATASETS = {
   "mem2act-unichat": { reasoning: "low", attempts: "3" },
 };
 
+/**
+ * Datasets only some harnesses can run. mem2act-unichat's `turns.json` is replayed turn by
+ * turn only by eve's runner; every other harness sees the first message alone and scores 0.
+ */
+const DATASET_HARNESSES = { "mem2act-unichat": ["eve"] };
+
 /** Compaction strategies of eve's `--compaction`; src/core/harness.ts holds the same list. */
 export const COMPACTION_STRATEGIES = ["default", "text", "text-bottom", "reference", "native"];
 
@@ -116,6 +122,15 @@ function parseHarnesses(names) {
   return harnesses;
 }
 
+/** The harnesses a dataset runs: those named, else its own default, and never one that cannot run it. */
+function datasetHarnesses(dataset, named) {
+  const allowed = DATASET_HARNESSES[dataset];
+  if (!named?.length) return allowed ?? DEFAULT_HARNESSES;
+  if (allowed && named.some((harness) => !allowed.includes(harness)))
+    throw new Error(`${dataset} runs only on ${allowed.join(", ")}.`);
+  return named;
+}
+
 /** `[<dataset>] [model=<family>] [<harness>...]`, in any order; each part may be omitted. */
 function parseSelection(value) {
   const names = splitNames(value);
@@ -134,9 +149,10 @@ function parseSelection(value) {
     );
   }
   const harnesses = names.filter((name) => !datasets.includes(name) && !models.includes(name));
+  const dataset = datasets[0] ?? DEFAULT_DATASET;
   return {
-    dataset: datasets[0] ?? DEFAULT_DATASET,
-    harnesses: harnesses.length ? parseHarnesses(harnesses) : DEFAULT_HARNESSES,
+    dataset,
+    harnesses: datasetHarnesses(dataset, harnesses.length ? parseHarnesses(harnesses) : []),
     families: [family],
     compaction: NO_COMPACTION,
   };
@@ -192,7 +208,7 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
       username: payload.comment.user.login,
     });
     if (!["admin", "maintain", "write"].includes(data.permission)) return null;
-    const command = /^\/benchmark(?: +([a-z=-]+(?:[ ,]+[a-z=-]+)*))?$/u.exec(body);
+    const command = /^\/benchmark(?: +([a-z0-9=-]+(?:[ ,]+[a-z0-9=-]+)*))?$/u.exec(body);
     if (!command) {
       throw new Error("Use /benchmark [<dataset>] [model=<family>] [<harness>[,<harness>...]].");
     }
@@ -204,11 +220,13 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
     selection.families = [DEFAULT_MODEL_FAMILY];
   } else if (eventName === "workflow_dispatch") {
     const model = payload.inputs?.model || "all";
-    const harnesses = payload.inputs?.harness
-      ? parseHarnesses(splitNames(payload.inputs.harness))
-      : DEFAULT_HARNESSES;
+    const dataset = parseDataset(payload.inputs?.dataset || DEFAULT_DATASET);
+    const harnesses = datasetHarnesses(
+      dataset,
+      payload.inputs?.harness ? parseHarnesses(splitNames(payload.inputs.harness)) : [],
+    );
     selection = {
-      dataset: parseDataset(payload.inputs?.dataset || DEFAULT_DATASET),
+      dataset,
       harnesses,
       families: model === "all" ? BENCHMARK_MODEL_FAMILIES : [parseFamily(model)],
       compaction: parseCompaction(

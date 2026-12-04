@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -335,6 +335,74 @@ test("runner posts each follow-up from turns.json after the previous turn settle
   assert.equal(result.failure, null);
   assert.equal(result.eventCount, 10);
   assert.deepEqual(streamRequests.slice(0, 3), [0, 3, 5]);
+});
+
+test("a mem2act-unichat reply that is the bare tool call scores 1 through the runner's answer.json", async () => {
+  const root = fileURLToPath(new URL("../../../datasets/mem2act-unichat/", import.meta.url));
+  const tasks = (await readdir(root)).filter((name) => name.startsWith("mem2act-"));
+  assert.equal(tasks.length, 5);
+  for (const task of tasks) {
+    const tests = join(root, task, "tests");
+    const expected = JSON.parse(await readFile(join(tests, "expected.json"), "utf8"));
+    const reply = JSON.stringify({ tool: expected.tool, arguments: expected.arguments });
+    const lines = [commit({ type: "session.started", data: {} }), ...settledTurn("t0", reply)];
+    const { exitCode, answer } = await runRunner(lines, { wireVersion: 27 });
+    assert.equal(exitCode, 0);
+    assert.equal(answer, reply);
+    const dir = await mkdtemp(join(tmpdir(), "eve-mem2act-check-"));
+    try {
+      const scored = async (text: string) => {
+        await writeFile(join(dir, "answer.json"), text);
+        const child = spawn(
+          process.execPath,
+          [join(tests, "check.mjs"), join(dir, "answer.json"), join(tests, "expected.json")],
+          { stdio: "ignore" },
+        );
+        const [code] = await once(child, "exit");
+        return code;
+      };
+      assert.equal(await scored(answer ?? ""), 0, task);
+      assert.equal(await scored("done"), 1, task);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the mem2act-unichat verifier accepts a fenced reply, numeric ids and the city with its state", async () => {
+  const root = fileURLToPath(new URL("../../../datasets/mem2act-unichat/", import.meta.url));
+  const dir = await mkdtemp(join(tmpdir(), "eve-mem2act-check-"));
+  const score = async (task: string, text: string) => {
+    const tests = join(root, task, "tests");
+    await writeFile(join(dir, "answer.json"), text);
+    const child = spawn(
+      process.execPath,
+      [join(tests, "check.mjs"), join(dir, "answer.json"), join(tests, "expected.json")],
+      { stdio: "ignore" },
+    );
+    const [code] = await once(child, "exit");
+    return code;
+  };
+  try {
+    const call = (tool: string, args: object) => JSON.stringify({ tool, arguments: args });
+    assert.equal(
+      await score(
+        "mem2act-qa-089",
+        `\`\`\`json\n${call("findNearestGasStation", { location: "San Ramon, CA" })}\n\`\`\``,
+      ),
+      0,
+    );
+    assert.equal(
+      await score("mem2act-qa-014", call("Get Requesting User Teams", { user_id: 12345 })),
+      0,
+    );
+    assert.equal(
+      await score("mem2act-qa-089", call("findNearestGasStation", { location: "Oakland" })),
+      1,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("runner stops sending follow-ups when a turn does not settle completed", async () => {

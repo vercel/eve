@@ -5,5 +5,6 @@
   },
   "optionalArguments": {},
   "caseInsensitive": [],
+  "acceptedValues": {},
   "schemaParameters": ["user_id"]
 }

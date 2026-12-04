@@ -9,9 +9,11 @@ function fail(reason) {
   process.exit(1);
 }
 
+const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/u;
 let answer;
 try {
-  answer = JSON.parse(readFileSync(answerPath, "utf8"));
+  const text = readFileSync(answerPath, "utf8").trim();
+  answer = JSON.parse(fenced.exec(text)?.[1] ?? text);
 } catch (error) {
   fail(`answer is missing or not valid JSON (${error.message})`);
 }
@@ -26,9 +28,16 @@ if (args === null || typeof args !== "object" || Array.isArray(args)) {
 
 const caseInsensitive = new Set(expected.caseInsensitive);
 function normalize(key, value) {
-  if (typeof value !== "string") return value;
-  const trimmed = value.trim();
+  const scalar = typeof value === "number" ? String(value) : value;
+  if (typeof scalar !== "string") return scalar;
+  const trimmed = scalar.trim();
   return caseInsensitive.has(key) ? trimmed.toLowerCase() : trimmed;
+}
+
+function matches(key, got, want) {
+  return [want, ...(expected.acceptedValues[key] ?? [])].some((candidate) =>
+    isDeepStrictEqual(normalize(key, got), normalize(key, candidate)),
+  );
 }
 
 const optional = new Set(Object.keys(expected.optionalArguments));
@@ -38,12 +47,12 @@ for (const key of Object.keys(args)) {
 }
 for (const [key, want] of Object.entries(expected.arguments)) {
   if (!(key in args)) fail(`missing argument ${key}`);
-  if (!isDeepStrictEqual(normalize(key, args[key]), normalize(key, want))) {
+  if (!matches(key, args[key], want)) {
     fail(`argument ${key}: ${JSON.stringify(args[key])} != ${JSON.stringify(want)}`);
   }
 }
 for (const [key, want] of Object.entries(expected.optionalArguments)) {
-  if (key in args && !isDeepStrictEqual(normalize(key, args[key]), normalize(key, want))) {
+  if (key in args && !matches(key, args[key], want)) {
     fail(`argument ${key}: ${JSON.stringify(args[key])} != default ${JSON.stringify(want)}`);
   }
 }

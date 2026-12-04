@@ -229,12 +229,14 @@ jobs:
     name: Refresh docs benchmark results
     needs: [request, benchmark]
     # Refresh the docs snapshot after any weekly or manually dispatched deepswe-lean
-    # run on main, merging every model family that produced a report artifact.
+    # run on main, merging every model family that produced a report artifact. A run with
+    # a compaction override measures an experiment, never the public default.
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.request.outputs.dataset == 'deepswe-lean'
+      needs.request.outputs.dataset == 'deepswe-lean' &&
+      needs.request.outputs.compaction == ''
     concurrency:
       group: eve-docs-snapshot
       cancel-in-progress: false

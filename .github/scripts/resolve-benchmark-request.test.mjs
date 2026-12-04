@@ -365,6 +365,21 @@ test("manual dispatch runs the compaction datasets with their calibrated setting
   }
 });
 
+test("mem2act-unichat runs only on eve, which alone replays its turns", async () => {
+  const dispatched = fixture({ eventName: "workflow_dispatch" });
+  dispatched.context.payload.inputs = { dataset: "mem2act-unichat" };
+  assert.equal((await resolve(dispatched)).harness, "eve");
+  assert.equal((await resolve(fixture({ body: "/benchmark mem2act-unichat" }))).harness, "eve");
+  assert.equal((await resolve(fixture({ body: "/benchmark mem2act-unichat eve" }))).harness, "eve");
+  const rejected = fixture({ eventName: "workflow_dispatch" });
+  rejected.context.payload.inputs = { dataset: "mem2act-unichat", harness: "eve,pi" };
+  await assert.rejects(resolve(rejected), /mem2act-unichat runs only on eve/u);
+  await assert.rejects(
+    resolve(fixture({ body: "/benchmark mem2act-unichat opencode" })),
+    /mem2act-unichat runs only on eve/u,
+  );
+});
+
 test("manual dispatch passes compaction inputs to eve runs and rejects the combinations eve-bench rejects", async () => {
   const dispatch = async (inputs) => {
     const input = fixture({ eventName: "workflow_dispatch" });
@@ -394,6 +409,14 @@ test("manual dispatch passes compaction inputs to eve runs and rejects the combi
     [{ compaction: "text", harness: "pi,opencode" }, /compaction only applies to eve/u],
   ])
     await assert.rejects(dispatch(inputs), message, JSON.stringify(inputs));
+});
+
+test("the docs snapshot is never refreshed from a run with a compaction override", async () => {
+  const source = await workflow();
+  const job =
+    /\n {2}docs-snapshot:\n(?: {4}.*\n|\n)+?(?= {4}concurrency:)/u.exec(source)?.[0] ?? "";
+  assert.match(job, /needs\.request\.outputs\.dataset == 'deepswe-lean' &&/u);
+  assert.match(job, /needs\.request\.outputs\.compaction == ''/u);
 });
 
 test("manual dispatch offers the compaction inputs the request job forwards to the action", async () => {
