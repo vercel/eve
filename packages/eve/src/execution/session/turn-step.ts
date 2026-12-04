@@ -749,6 +749,7 @@ async function runSessionStepBody(
         compactOnly: input.input?.control === "compact",
         controlDelivery: input.input?.controlDelivery,
         createRuntime: host.createRuntime,
+        eagerToolExecution: agent.settings.eagerToolExecution === true,
         handleEvent,
         signInCompletions,
         typedAnswers: !hasDelegatedSessionContext(input.serializedContext),

@@ -58,6 +58,7 @@ export interface AgentSettingsFields {
   readonly compactionStrategy?: CompactionStrategy;
   readonly compactionModel?: RuntimeModelReference;
   readonly compactionThresholdPercent?: number;
+  readonly eagerToolExecution?: boolean;
   readonly sessionTimeoutMs?: number | false;
   readonly sessionUsage?: () => SessionUsageLimit | false | undefined;
   readonly modelCallsPerStep?: number;
@@ -76,6 +77,7 @@ export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
       model: fields.compactionModel,
       thresholdPercent: fields.compactionThresholdPercent,
     },
+    eagerToolExecution: fields.eagerToolExecution,
     limits: {
       sessionTimeoutMs: fields.sessionTimeoutMs,
       get sessionUsage() {

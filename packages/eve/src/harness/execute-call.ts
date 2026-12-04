@@ -51,9 +51,16 @@ export function toEntryStep<T extends ModelMessage>(
   return [entryStep, [...responseMessages]];
 }
 
+export interface RawModelToolCall {
+  readonly input: unknown;
+  readonly toolCallId: string;
+  readonly toolName: string;
+}
+
 export async function* toEntryStream(
   stream: AsyncIterable<TextStreamPart<ToolSet>>,
   resolve: CallResolver,
+  onRawToolCall?: (call: RawModelToolCall) => void,
 ): AsyncIterable<TextStreamPart<ToolSet>> {
   const executeInputs = new Set<string>();
   for await (const part of stream) {
@@ -66,6 +73,13 @@ export async function* toEntryStream(
     }
     if (part.type === "tool-input-delta" && executeInputs.has(part.id)) continue;
     if (part.type === "tool-input-end" && executeInputs.delete(part.id)) continue;
+    if (part.type === "tool-call" && part.providerExecuted !== true) {
+      onRawToolCall?.({
+        input: part.input,
+        toolCallId: part.toolCallId,
+        toolName: part.toolName,
+      });
+    }
     yield toEntryPart(part, resolve);
   }
 }

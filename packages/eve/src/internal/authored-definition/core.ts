@@ -260,7 +260,7 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["compaction", "workflow"], message);
+  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
 
   if (record.compaction !== undefined) {
@@ -272,6 +272,10 @@ function normalizeAgentExperimentalDefinition(
     } catch (error) {
       throw new Error(`${message} ${(error as Error).message}`, { cause: error });
     }
+  }
+
+  if (record.eagerToolExecution !== undefined) {
+    normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);
   }
 
   if (record.workflow !== undefined) {

@@ -26,9 +26,19 @@ import { failedCall, TOOL_EXECUTION_DENIED_MESSAGE } from "#harness/approval-out
 import { resolveToolCallInputObject } from "#harness/coordination.js";
 import { toolCallModelOutput } from "#harness/tool-call-io.js";
 import { isInvalidToolCall } from "#harness/tool-call-input-errors.js";
-import { decideApproval, invokeTool, isRunnableTool, type RunnableTool } from "#harness/tools.js";
+import {
+  decideApproval,
+  type GateDecision,
+  invokeTool,
+  isRunnableTool,
+  type RunnableTool,
+} from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
+import {
+  findSessionStreamWriteError,
+  SessionStreamWriteError,
+  throwIfSessionStreamDead,
+} from "#harness/session-stream-write-error.js";
 import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { callProgress } from "#harness/call-facts.js";
@@ -81,24 +91,26 @@ export interface CallOutcome {
   readonly signIn?: ToolSignIn;
 }
 
+interface ToolCallExecutionInput {
+  readonly abortSignal: AbortSignal | undefined;
+  readonly approvalMemory?: ApprovalMemory;
+  readonly definition: RunnableTool;
+  readonly messages: readonly ModelMessage[];
+  readonly publish: HandleEventFn;
+  readonly telemetry?: TelemetryOptions;
+  readonly modelCallId?: string;
+  readonly beforeExecute?: () => void;
+  readonly view?: () => Pick<SessionView, "projection">;
+  readonly responder?: SessionAuthContext;
+  readonly beforeResult?: (result: {
+    readonly failure: Error | string | undefined;
+    readonly invoked: boolean;
+  }) => Promise<void>;
+}
+
 export async function executeToolCall(
   call: { readonly callId: string; readonly input: unknown; readonly toolName: string },
-  input: {
-    readonly abortSignal: AbortSignal | undefined;
-    readonly approvalMemory?: ApprovalMemory;
-    readonly definition: RunnableTool;
-    readonly messages: readonly ModelMessage[];
-    readonly publish: HandleEventFn;
-    readonly telemetry?: TelemetryOptions;
-    readonly modelCallId?: string;
-    readonly beforeExecute?: () => void;
-    readonly view?: () => Pick<SessionView, "projection">;
-    readonly responder?: SessionAuthContext;
-    readonly beforeResult?: (result: {
-      readonly failure: Error | string | undefined;
-      readonly invoked: boolean;
-    }) => Promise<void>;
-  },
+  input: ToolCallExecutionInput,
   approval: CallApproval,
 ): Promise<CallOutcome> {
   const { callId, toolName } = call;
@@ -106,9 +118,6 @@ export async function executeToolCall(
   const { definition } = input;
   const settled: CallResult[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
-  let started = false;
-  let invoked = false;
-  let completed: CallResult | undefined;
   try {
     throwIfTurnAborted(input.abortSignal);
     const validation =
@@ -117,7 +126,7 @@ export async function executeToolCall(
         : undefined;
     if (validation?.success === false) {
       const message = `The approved input is no longer valid for tool "${toolName}". Request a new tool call and approval.`;
-      await input.beforeResult?.({ failure: message, invoked });
+      await input.beforeResult?.({ failure: message, invoked: false });
       await input.publish(
         settleCall(
           createRuntimeToolResultFromValue({ callId, isError: true, output: message, toolName }),
@@ -150,19 +159,14 @@ export async function executeToolCall(
         ? approvedClearance(input.view().projection.view, callId)
         : undefined;
     if (decision.awaitsPerson === true && approved === undefined) {
-      if (approval === "recheck") await input.beforeResult?.({ failure: undefined, invoked });
-      return {
-        awaitsApproval: true,
-        ...(decision.callerOnly === true && { callerOnly: true as const }),
-        remember: decision.remember,
-        settled,
-        toolResults,
-      };
+      if (approval === "recheck")
+        await input.beforeResult?.({ failure: undefined, invoked: false });
+      return awaitingApprovalOutcome(decision, settled, toolResults);
     }
     if (decision.denied) {
       await input.beforeResult?.({
         failure: decision.reason ?? TOOL_EXECUTION_DENIED_MESSAGE,
-        invoked,
+        invoked: false,
       });
       const denial = await publishDenial(
         { callId, input: args, toolName },
@@ -172,6 +176,37 @@ export async function executeToolCall(
     }
     const clearance = approved ?? decision.clearance;
     if (clearance === undefined) throw new Error(`Call "${callId}" has no clearance to run.`);
+    return await runClearedToolCall({ ...call, input: args }, input, approval, clearance);
+  } catch (error) {
+    throwIfSessionStreamDead(error);
+    if (input.abortSignal?.aborted === true) {
+      throwIfTurnAborted(input.abortSignal);
+      return { settled: [interruptedResult(callId, toolName)], toolResults };
+    }
+    const failure = toError(error);
+    logError(log, "tool call failed", error, { toolName, toolCallId: callId });
+    await input.beforeResult?.({ failure, invoked: false });
+    const failed = failedCall({ callId, toolName, message: failure });
+    await input.publish(settleCall(failed.result));
+    return { settled: [{ part: failed.part }], toolResults };
+  }
+}
+
+async function runClearedToolCall(
+  call: { readonly callId: string; readonly input: unknown; readonly toolName: string },
+  input: ToolCallExecutionInput & { readonly onStarted?: () => void },
+  approval: CallApproval,
+  clearance: Clearance,
+): Promise<CallOutcome> {
+  const { callId, toolName, input: args } = call;
+  const { definition } = input;
+  const settled: CallResult[] = [];
+  const toolResults: TypedToolResult<ToolSet>[] = [];
+  let started = false;
+  let invoked = false;
+  let completed: CallResult | undefined;
+  const abandon = approval === "evaluate" ? input.abortSignal : undefined;
+  try {
     let output: unknown;
     let failed = false;
     let failure = "";
@@ -182,6 +217,7 @@ export async function executeToolCall(
       toolCall: { input: args, toolCallId: callId, toolName, type: "tool-call" },
     });
     input.beforeExecute?.();
+    input.onStarted?.();
     await telemetry.started();
     let executionMs = 0;
     const executeOptions = {
@@ -199,7 +235,6 @@ export async function executeToolCall(
           const run = async () => {
             invoked = true;
             const executed = invokeTool(definition, args, executeOptions, clearance);
-            const abandon = approval === "evaluate" ? input.abortSignal : undefined;
             if (isAsyncIterable(executed)) {
               for await (const partial of untilAborted(executed, abandon)) {
                 output = partial;
@@ -216,7 +251,7 @@ export async function executeToolCall(
               output = await raceAbort(Promise.resolve(executed), abandon);
             }
           };
-          await withUsageCall(callId, () => withModelCall(run));
+          await withUsageCall(callId, () => withModelCall(run), input.publish);
         } finally {
           executionMs = performance.now() - startedAt;
         }
@@ -507,6 +542,277 @@ export const NO_INLINE_CALLS: InlineCallResults = {
   toolResults: [],
 };
 
+type EagerCallResolution =
+  | { readonly kind: "executed"; readonly outcome: CallOutcome }
+  | { readonly kind: "decided"; readonly decision: GateDecision }
+  | { readonly kind: "aborted" }
+  | { readonly kind: "error"; readonly error: unknown };
+
+export interface EagerInlineCallEntry {
+  readonly call: TypedToolCall<ToolSet>;
+  readonly promise: Promise<EagerCallResolution>;
+  readonly started: boolean;
+}
+
+export interface SettledEagerCall {
+  readonly call: TypedToolCall<ToolSet>;
+  readonly outcome: CallOutcome;
+}
+
+export interface SettledEagerWork {
+  readonly calls: readonly SettledEagerCall[];
+  readonly hasPromoted: boolean;
+  readonly hasSignIn: boolean;
+}
+
+export interface EagerInlineCalls {
+  observe(toolCall: TypedToolCall<ToolSet>, streamPublish: HandleEventFn): void;
+  take(callId: string): EagerInlineCallEntry | undefined;
+  hasStarted(): boolean;
+  settleStarted(fallbackPublish: HandleEventFn): Promise<SettledEagerWork>;
+  abort(reason: unknown): Promise<SessionStreamWriteError | undefined>;
+}
+
+function isEagerEligible(
+  definition: HarnessToolDefinition | undefined,
+): definition is RunnableTool {
+  return (
+    isRunnableTool(definition) &&
+    definition.promotesToTask !== true &&
+    (definition.endsTurn === undefined || definition.endsTurn === false)
+  );
+}
+
+function awaitingApprovalOutcome(
+  decision: { readonly callerOnly?: true; readonly remember?: CallOutcome["remember"] },
+  settled: CallResult[] = [],
+  toolResults: TypedToolResult<ToolSet>[] = [],
+): CallOutcome {
+  return {
+    awaitsApproval: true,
+    ...(decision.callerOnly === true && { callerOnly: true as const }),
+    remember: decision.remember,
+    settled,
+    toolResults,
+  };
+}
+
+export async function settleFailedCall(
+  action: { readonly callId: string; readonly toolName: string },
+  error: unknown,
+  publish: HandleEventFn,
+): Promise<CallOutcome> {
+  const failed = failedCall({ ...action, message: toError(error) });
+  await publish(settleCall(failed.result));
+  return { settled: [{ part: failed.part }], toolResults: [] };
+}
+
+export function createEagerInlineCalls(input: {
+  readonly abortSignal: AbortSignal | undefined;
+  readonly approvalMemory: ApprovalMemory;
+  readonly beforeExecute: () => void;
+  readonly messages: readonly ModelMessage[];
+  readonly modelCallId: () => string | undefined;
+  readonly telemetry?: TelemetryOptions;
+  readonly tools: HarnessToolLookup;
+}): EagerInlineCalls {
+  const entries = new Map<string, EagerInlineCallEntry>();
+  const attemptAbort = new AbortController();
+  const gateAbort = new AbortController();
+  const executionSignal =
+    input.abortSignal === undefined
+      ? attemptAbort.signal
+      : AbortSignal.any([input.abortSignal, attemptAbort.signal]);
+  const gateSignal = AbortSignal.any([executionSignal, gateAbort.signal]);
+  let abandoned = false;
+  let noNewStarts = false;
+  let deadStreamError: SessionStreamWriteError | undefined;
+
+  return {
+    observe(toolCall, streamPublish) {
+      if (abandoned || noNewStarts || executionSignal.aborted) return;
+      if (toolCall.providerExecuted === true || isInvalidToolCall(toolCall)) return;
+      if (entries.has(toolCall.toolCallId)) return;
+      const definition = input.tools.get(toolCall.toolName);
+      if (!isEagerEligible(definition)) return;
+
+      const guardedPublish: HandleEventFn = async (publication, publishedMessages) => {
+        if (deadStreamError !== undefined) throw deadStreamError;
+        if (abandoned) return;
+        try {
+          await streamPublish(publication, publishedMessages);
+        } catch (error) {
+          const dead = findSessionStreamWriteError(error);
+          if (dead !== undefined) {
+            deadStreamError ??= dead;
+            abandoned = true;
+            noNewStarts = true;
+            if (!gateAbort.signal.aborted) gateAbort.abort(dead);
+            if (!attemptAbort.signal.aborted) attemptAbort.abort(dead);
+          }
+          throw error;
+        }
+      };
+
+      const state = { started: false };
+      const promise = (async (): Promise<EagerCallResolution> => {
+        try {
+          if (deadStreamError !== undefined) throw deadStreamError;
+          if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
+          const decision = await raceAbort(
+            decideApproval(definition, {
+              abortSignal: gateSignal,
+              approvalMemory: input.approvalMemory,
+              callId: toolCall.toolCallId,
+              input: toolCall.input,
+            }),
+            gateSignal,
+          );
+          if (deadStreamError !== undefined) throw deadStreamError;
+          if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
+          if (decision.awaitsPerson === true || decision.denied) {
+            return { kind: "decided", decision };
+          }
+          if (decision.clearance === undefined) {
+            throw new Error(`Call "${toolCall.toolCallId}" has no clearance to run.`);
+          }
+          const outcome = await withTaskPromotionAllowed(true, () =>
+            runClearedToolCall(
+              { callId: toolCall.toolCallId, input: toolCall.input, toolName: toolCall.toolName },
+              {
+                abortSignal: executionSignal,
+                beforeExecute: input.beforeExecute,
+                definition,
+                messages: input.messages,
+                modelCallId: input.modelCallId(),
+                onStarted: () => {
+                  state.started = true;
+                },
+                publish: guardedPublish,
+                telemetry: input.telemetry,
+              },
+              "evaluate",
+              decision.clearance!,
+            ),
+          );
+          if (deadStreamError !== undefined) throw deadStreamError;
+          if (!state.started && (executionSignal.aborted || abandoned)) {
+            return { kind: "aborted" };
+          }
+          return { kind: "executed", outcome };
+        } catch (error) {
+          throwIfSessionStreamDead(error);
+          if (deadStreamError !== undefined) throw deadStreamError;
+          if ((state.started ? executionSignal.aborted : gateSignal.aborted) || abandoned) {
+            return { kind: "aborted" };
+          }
+          return { kind: "error", error };
+        }
+      })();
+      promise.catch(() => {});
+      entries.set(toolCall.toolCallId, {
+        call: toolCall,
+        promise,
+        get started() {
+          return state.started;
+        },
+      });
+    },
+
+    take(callId) {
+      const entry = entries.get(callId);
+      if (entry !== undefined) entries.delete(callId);
+      return entry;
+    },
+
+    hasStarted() {
+      for (const entry of entries.values()) {
+        if (entry.started) return true;
+      }
+      return false;
+    },
+
+    async settleStarted(fallbackPublish) {
+      noNewStarts = true;
+      if (!gateAbort.signal.aborted) gateAbort.abort(new Error("Model stream stopped."));
+      const remaining = [...entries.values()];
+      entries.clear();
+      if (remaining.length === 0) {
+        return { calls: [], hasPromoted: false, hasSignIn: false };
+      }
+      const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
+      const promoted = settled.flatMap((result) =>
+        result.status === "fulfilled" &&
+        result.value.kind === "executed" &&
+        result.value.outcome.promoted !== undefined
+          ? [result.value.outcome.promoted]
+          : [],
+      );
+      const calls: SettledEagerCall[] = [];
+      let hasSignIn = false;
+      try {
+        for (let i = 0; i < remaining.length; i++) {
+          const entry = remaining[i]!;
+          const result = settled[i]!;
+          const failure =
+            result.status === "rejected"
+              ? result.reason
+              : result.value.kind === "error"
+                ? result.value.error
+                : undefined;
+          if (failure !== undefined) {
+            throwIfSessionStreamDead(failure);
+            throwIfTurnAborted(input.abortSignal);
+            if (!entry.started) continue;
+            calls.push({
+              call: entry.call,
+              outcome: await settleFailedCall(
+                { callId: entry.call.toolCallId, toolName: entry.call.toolName },
+                failure,
+                fallbackPublish,
+              ),
+            });
+            continue;
+          }
+          const resolution = (result as PromiseFulfilledResult<EagerCallResolution>).value;
+          if (resolution.kind === "executed") {
+            if (resolution.outcome.signIn !== undefined) hasSignIn = true;
+            calls.push({ call: entry.call, outcome: resolution.outcome });
+          }
+        }
+        return { calls, hasPromoted: promoted.length > 0, hasSignIn };
+      } finally {
+        if (promoted.length > 0) await cancelPromotedTasks(promoted);
+      }
+    },
+
+    async abort(reason) {
+      abandoned = true;
+      noNewStarts = true;
+      const remaining = [...entries.values()];
+      entries.clear();
+      if (remaining.length === 0) return deadStreamError;
+      if (!gateAbort.signal.aborted) gateAbort.abort(reason);
+      if (!attemptAbort.signal.aborted) attemptAbort.abort(reason);
+      const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
+      const promoted: PromotedTaskCall[] = [];
+      let streamError = deadStreamError;
+      for (const result of settled) {
+        if (result.status === "rejected") {
+          streamError ??= findSessionStreamWriteError(result.reason);
+        } else if (
+          result.value.kind === "executed" &&
+          result.value.outcome.promoted !== undefined
+        ) {
+          promoted.push(result.value.outcome.promoted);
+        }
+      }
+      if (promoted.length > 0) await cancelPromotedTasks(promoted);
+      return streamError;
+    },
+  };
+}
+
 export async function executeInlineCalls(input: {
   readonly toolCalls: readonly TypedToolCall<ToolSet>[];
   readonly excludedCallIds: ReadonlySet<string>;
@@ -518,6 +824,7 @@ export async function executeInlineCalls(input: {
   readonly telemetry?: TelemetryOptions;
   readonly modelCallId?: string;
   readonly beforeExecute: () => void;
+  readonly eager?: EagerInlineCalls;
 }): Promise<InlineCallResults> {
   const calls = input.toolCalls.filter(
     (call) =>
@@ -538,10 +845,35 @@ export async function executeInlineCalls(input: {
         }> => {
           const definition = input.tools.get(call.toolName)!;
           const action = { callId: call.toolCallId, input: call.input, toolName: call.toolName };
+          const eagerEntry = input.eager?.take(call.toolCallId);
           try {
-            const executed = isRunnableTool(definition)
-              ? await executeToolCall(action, { ...input, definition }, "evaluate")
-              : await decideDeferredCall(action, definition, input);
+            let executed: CallOutcome;
+            if (eagerEntry !== undefined && isRunnableTool(definition)) {
+              const resolution = await eagerEntry.promise;
+              if (resolution.kind === "executed") {
+                executed = resolution.outcome;
+              } else if (resolution.kind === "decided") {
+                executed =
+                  resolution.decision.awaitsPerson === true
+                    ? awaitingApprovalOutcome(resolution.decision)
+                    : await publishDenial(action, {
+                        publish: input.publish,
+                        reason: resolution.decision.reason,
+                      });
+              } else if (resolution.kind === "error") {
+                throw resolution.error;
+              } else {
+                throwIfTurnAborted(input.abortSignal);
+                executed = {
+                  settled: [interruptedResult(call.toolCallId, call.toolName)],
+                  toolResults: [],
+                };
+              }
+            } else {
+              executed = isRunnableTool(definition)
+                ? await executeToolCall(action, { ...input, definition }, "evaluate")
+                : await decideDeferredCall(action, definition, input);
+            }
             const approval =
               executed.awaitsApproval === true
                 ? approvalAsk(call, definition, executed)
@@ -550,9 +882,7 @@ export async function executeInlineCalls(input: {
           } catch (error) {
             throwIfSessionStreamDead(error);
             throwIfTurnAborted(input.abortSignal);
-            const failed = failedCall({ ...action, message: toError(error) });
-            await input.publish(settleCall(failed.result));
-            return { call, executed: { settled: [{ part: failed.part }], toolResults: [] } };
+            return { call, executed: await settleFailedCall(action, error, input.publish) };
           }
         },
       ),
@@ -602,14 +932,7 @@ async function decideDeferredCall(
     callId: call.callId,
     input: call.input,
   });
-  if (decision.awaitsPerson === true)
-    return {
-      awaitsApproval: true,
-      ...(decision.callerOnly === true && { callerOnly: true as const }),
-      remember: decision.remember,
-      settled: [],
-      toolResults: [],
-    };
+  if (decision.awaitsPerson === true) return awaitingApprovalOutcome(decision);
   if (!decision.denied)
     return {
       settled: [],
