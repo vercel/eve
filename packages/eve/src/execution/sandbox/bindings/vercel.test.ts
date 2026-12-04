@@ -1485,6 +1485,127 @@ describe("createVercelSandbox", () => {
       expect(error).toBe(original);
       expect(SandboxSessionGoneError.is(error)).toBe(false);
     });
+
+    it("caches running prepared sandboxes in-process across consecutive resumes and evicts on TTL, near-expiry, stop, lifecycle hooks, and errors", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+        const prepared = { snapshotId: "prepared-snapshot" };
+        const currentSandbox = Object.assign(
+          createMockSandbox({
+            name: "session-warm",
+            sourceSnapshotId: "prepared-snapshot",
+            status: "running",
+          }),
+          { expiresAt: new Date("2026-12-01T00:30:00.000Z") },
+        );
+        const get = vi.fn(async () => currentSandbox);
+        const create = vi.fn(async () => currentSandbox);
+        const provider = createVercelImplementation({
+          createSandbox: async ({ createOptions, sandboxModule }) =>
+            await sandboxModule.Sandbox.create(createOptions),
+          loadSandboxModule: async () => ({ Sandbox: { create, get } }) as never,
+        });
+        const sessionCtx = {
+          kind: "session" as const,
+          resolveProjectPath: (p: string) => p,
+          session: {
+            auth: { current: null, initiator: null },
+            id: "session_warm",
+            turn: { id: "turn_0", sequence: 0 },
+          },
+          storagePath: "/tmp",
+        };
+
+        const started = await provider.start(sessionCtx, undefined, prepared);
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(get).toHaveBeenCalledTimes(0);
+
+        const resumed1 = await provider.resume(sessionCtx, prepared, started.state);
+        expect(resumed1.extensions?.name).toBe("session-warm");
+        expect(get).toHaveBeenCalledTimes(0);
+
+        vi.advanceTimersByTime(60_000);
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(1);
+
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(1);
+
+        currentSandbox.expiresAt = new Date(Date.now() + 30_000);
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(2);
+
+        currentSandbox.expiresAt = new Date(Date.now() + 30 * 60_000);
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(2);
+
+        const abort = new AbortController();
+        abort.abort(new Error("caller-aborted"));
+        const abortedConn = await provider.resume(sessionCtx, prepared, started.state);
+        await expect(
+          abortedConn.removePath({ path: "/tmp/x", signal: abort.signal }),
+        ).rejects.toThrow(/caller-aborted/u);
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(2);
+
+        currentSandbox.fs.rm.mockRejectedValueOnce(new Error("sandbox gone"));
+        const failingConn = await provider.resume(sessionCtx, prepared, started.state);
+        await expect(failingConn.removePath({ path: "/tmp/x" })).rejects.toThrow("sandbox gone");
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(3);
+
+        const toStop = await provider.resume(sessionCtx, prepared, started.state);
+        await toStop.stop?.();
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(4);
+
+        await provider.onSessionIdle?.(sessionCtx, started.state, {
+          signal: new AbortController().signal,
+        });
+        expect(get).toHaveBeenCalledTimes(5);
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(6);
+
+        await provider.onSessionEnd?.(sessionCtx, started.state, {
+          reason: "completed",
+          signal: new AbortController().signal,
+        });
+        expect(get).toHaveBeenCalledTimes(7);
+        await provider.resume(sessionCtx, prepared, started.state);
+        expect(get).toHaveBeenCalledTimes(8);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not cache sandboxes that require base-runtime setup on resume", async () => {
+      const running = createMockSandbox({
+        name: "session-custom",
+        sourceSnapshotId: "different-snapshot",
+        status: "running",
+      });
+      const get = vi.fn(async () => running);
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () => ({ Sandbox: { create: vi.fn(), get } }) as never,
+      });
+
+      const state = { sandboxName: "session-custom", version: 3 as const };
+      const prepared = { snapshotId: "prepared-snapshot" };
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: state,
+        prepared,
+        sandboxName: "session_custom",
+      });
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: state,
+        prepared,
+        sandboxName: "session_custom",
+      });
+      expect(get).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("shared templates", () => {

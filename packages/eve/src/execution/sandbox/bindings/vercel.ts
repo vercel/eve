@@ -124,32 +124,96 @@ export function createVercelSandbox(
   const usesEveBase =
     createOptions.source === undefined &&
     (image === VERCEL_EVE_SANDBOX_IMAGE || image === VERCEL_EVE_GIT_SANDBOX_IMAGE);
+  const warmSandboxes = new Map<string, WarmVercelSandboxEntry>();
+  const canSkipBaseSetup = (
+    sandbox: VercelSandbox,
+    prepared: VercelSandboxPreparedArtifact,
+  ): boolean =>
+    sandbox.status === "running" &&
+    usesEveBase &&
+    prepared.snapshotId !== undefined &&
+    sandbox.sourceSnapshotId === prepared.snapshotId &&
+    mountsDoNotShadowBaseRuntime(sandbox.mounts) &&
+    mountsDoNotShadowBaseRuntime(createOptions.mounts);
+  const forgetWarmSandbox = (sandboxName: string, sandbox?: VercelSandbox): void => {
+    if (sandbox === undefined || warmSandboxes.get(sandboxName)?.sandbox === sandbox) {
+      warmSandboxes.delete(sandboxName);
+    }
+  };
+  const rememberWarmSandbox = (
+    sandboxName: string,
+    sandbox: VercelSandbox,
+    prepared: VercelSandboxPreparedArtifact,
+  ): void => {
+    if (!canSkipBaseSetup(sandbox, prepared)) {
+      forgetWarmSandbox(sandboxName, sandbox);
+      return;
+    }
+    warmSandboxes.delete(sandboxName);
+    warmSandboxes.set(sandboxName, { cachedAtMs: Date.now(), sandbox });
+    while (warmSandboxes.size > MAX_WARM_SANDBOXES) {
+      const oldest = warmSandboxes.keys().next().value;
+      if (oldest === undefined) break;
+      warmSandboxes.delete(oldest);
+    }
+  };
+  const takeWarmSandbox = (
+    sandboxName: string,
+    prepared: VercelSandboxPreparedArtifact,
+  ): VercelSandbox | undefined => {
+    const entry = warmSandboxes.get(sandboxName);
+    if (entry === undefined) return undefined;
+    const now = Date.now();
+    const expiredByTtl = now - entry.cachedAtMs >= WARM_SANDBOX_TTL_MS;
+    const nearExpiry =
+      entry.sandbox.expiresAt !== undefined &&
+      entry.sandbox.expiresAt.getTime() - now <= WARM_SANDBOX_EXPIRY_MARGIN_MS;
+    if (expiredByTtl || nearExpiry || !canSkipBaseSetup(entry.sandbox, prepared)) {
+      warmSandboxes.delete(sandboxName);
+      return undefined;
+    }
+    warmSandboxes.delete(sandboxName);
+    warmSandboxes.set(sandboxName, entry);
+    return entry.sandbox;
+  };
+  const connectSandbox = (sandboxName: string, sandbox: VercelSandbox) =>
+    createVercelConnection(sandbox, {
+      onEvict: () => forgetWarmSandbox(sandboxName, sandbox),
+    });
 
   return {
     async onSessionEnd(context, state, { signal }) {
+      const sandboxName = state?.sandboxName ?? vercelSessionName(context.session.id);
+      forgetWarmSandbox(sandboxName);
       try {
         await deleteNamedVercelSandbox({
           createOptions,
           sandboxModule: await loadSandboxModule(),
-          sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
+          sandboxName,
           signal,
         });
       } catch (error) {
         throw toVercelRateLimitRetryableError(error) ?? error;
+      } finally {
+        forgetWarmSandbox(sandboxName);
       }
     },
     async onSessionIdle(context, state, { signal }) {
+      const sandboxName = state?.sandboxName ?? vercelSessionName(context.session.id);
+      forgetWarmSandbox(sandboxName);
       try {
         const sandbox = await getNamedVercelSandbox({
           createOptions: signal === undefined ? createOptions : { ...createOptions, signal },
           sandboxModule: await loadSandboxModule(),
-          sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
+          sandboxName,
         });
         if (sandbox === null) return;
         await stopVercelSandbox(sandbox, signal);
       } catch (error) {
         if (isVercelSandboxMissingError(error)) return;
         throw toVercelRateLimitRetryableError(error) ?? error;
+      } finally {
+        forgetWarmSandbox(sandboxName);
       }
     },
     async prepare(context) {
@@ -180,6 +244,10 @@ export function createVercelSandbox(
     async resume(_context, artifact, stateValue) {
       const prepared = requirePreparedVercelTemplate(artifact);
       const state = requireVercelSessionState(stateValue);
+      const warm = takeWarmSandbox(state.sandboxName, prepared);
+      if (warm !== undefined) {
+        return connectSandbox(state.sandboxName, warm);
+      }
       try {
         const sandboxModule = await loadSandboxModule();
         const sandbox = await getNamedVercelSandbox({
@@ -188,23 +256,19 @@ export function createVercelSandbox(
           sandboxName: state.sandboxName,
         });
         if (sandbox === null) {
+          forgetWarmSandbox(state.sandboxName);
           throw new SandboxSessionGoneError(
             `Vercel sandbox session "${state.sandboxName}" no longer exists.`,
           );
         }
-        const canSkipBaseSetup =
-          sandbox.status === "running" &&
-          usesEveBase &&
-          prepared.snapshotId !== undefined &&
-          sandbox.sourceSnapshotId === prepared.snapshotId &&
-          mountsDoNotShadowBaseRuntime(sandbox.mounts) &&
-          mountsDoNotShadowBaseRuntime(createOptions.mounts);
-        if (!canSkipBaseSetup) {
+        if (!canSkipBaseSetup(sandbox, prepared)) {
           await ensureVercelSandboxBaseRuntime(sandbox);
         }
-        return createVercelConnection(sandbox);
+        rememberWarmSandbox(state.sandboxName, sandbox, prepared);
+        return connectSandbox(state.sandboxName, sandbox);
       } catch (error) {
         if (isVercelSnapshotNotFoundError(error)) {
+          forgetWarmSandbox(state.sandboxName);
           throw new SandboxSessionGoneError(
             `Vercel sandbox session "${state.sandboxName}" can no longer resume: its snapshot expired or was deleted.`,
           );
@@ -213,9 +277,14 @@ export function createVercelSandbox(
       }
     },
     async start(context, options, artifact) {
+      const prepared = requirePreparedVercelTemplate(artifact);
       const sandboxName = vercelSessionName(context.session.id);
       const sandbox = await openSession(context, options, artifact, sandboxName);
-      return { connection: createVercelConnection(sandbox), state: { sandboxName, version: 3 } };
+      rememberWarmSandbox(sandboxName, sandbox, prepared);
+      return {
+        connection: connectSandbox(sandboxName, sandbox),
+        state: { sandboxName, version: 3 },
+      };
     },
     toolSessions: true,
   };
@@ -585,12 +654,37 @@ function createSessionCreateParams(
   };
 }
 
+interface WarmVercelSandboxEntry {
+  readonly cachedAtMs: number;
+  readonly sandbox: VercelSandbox;
+}
+
+const WARM_SANDBOX_TTL_MS = 60_000;
+const WARM_SANDBOX_EXPIRY_MARGIN_MS = 60_000;
+const MAX_WARM_SANDBOXES = 64;
+
+interface VercelConnectionLifecycle {
+  readonly onEvict?: () => void;
+}
+
 function createVercelConnection(
   sandbox: VercelSandbox,
+  lifecycle?: VercelConnectionLifecycle,
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
   let closing: Promise<void> | undefined;
+  const evictOnFailure = async <T>(
+    operation: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!signal?.aborted) lifecycle?.onEvict?.();
+      throw error;
+    }
+  };
   const activeTimeout = async () => {
     while (closing !== undefined) await closing;
     if (disposed)
@@ -600,6 +694,7 @@ function createVercelConnection(
     return (timeout ??= createVercelTimeout(sandbox));
   };
   const close = (stop = false): Promise<void> => {
+    if (stop) lifecycle?.onEvict?.();
     const next = Promise.resolve(closing)
       .catch(() => undefined)
       .then(async () => {
@@ -619,7 +714,7 @@ function createVercelConnection(
     extensions: {
       name: sandbox.name,
       setNetworkPolicy: async (policy, options) =>
-        (await activeTimeout()).run(() => setNetworkPolicy(policy, options)),
+        (await activeTimeout()).run(() => evictOnFailure(() => setNetworkPolicy(policy, options))),
     },
     async readFile(options) {
       const release = await (await activeTimeout()).acquire(options.signal);
@@ -629,6 +724,7 @@ function createVercelConnection(
           release,
         );
       } catch (error) {
+        if (!options.signal?.aborted) lifecycle?.onEvict?.();
         release();
         throw error;
       }
@@ -638,11 +734,15 @@ function createVercelConnection(
         await activeTimeout()
       ).run(
         () =>
-          sandbox.fs.rm(options.path, {
-            force: options.force,
-            recursive: options.recursive,
-            signal: options.signal,
-          }),
+          evictOnFailure(
+            () =>
+              sandbox.fs.rm(options.path, {
+                force: options.force,
+                recursive: options.recursive,
+                signal: options.signal,
+              }),
+            options.signal,
+          ),
         options.signal,
       );
     },
@@ -659,7 +759,10 @@ function createVercelConnection(
           stdin: options.stdin,
         });
         const finished = command.wait({ signal: options.signal });
-        void finished.then(release, release);
+        void finished.then(release, () => {
+          if (!options.signal?.aborted) lifecycle?.onEvict?.();
+          release();
+        });
         return adaptMultiplexedCommandToSandboxProcess({
           abortSignal: options.signal,
           command: {
@@ -674,6 +777,7 @@ function createVercelConnection(
           stdin: options.stdin === true ? command : undefined,
         });
       } catch (error) {
+        if (!options.signal?.aborted) lifecycle?.onEvict?.();
         release();
         throw error;
       }
@@ -683,12 +787,16 @@ function createVercelConnection(
       if (options.files.length === 0) return;
       await (
         await activeTimeout()
-      ).run(async () => {
-        await sandbox.writeFiles(
-          await resolveVercelWriteFiles(sandbox, options.files, options.signal),
-          { signal: options.signal },
-        );
-      }, options.signal);
+      ).run(
+        () =>
+          evictOnFailure(async () => {
+            await sandbox.writeFiles(
+              await resolveVercelWriteFiles(sandbox, options.files, options.signal),
+              { signal: options.signal },
+            );
+          }, options.signal),
+        options.signal,
+      );
     },
   };
   const runSingleRequest = async (args: string[], options: ConnectionCommandOptions) => {
@@ -724,6 +832,7 @@ function createVercelConnection(
       }
       done = true;
       if (options.signal?.aborted) throw options.signal.reason;
+      lifecycle?.onEvict?.();
       throw error;
     } finally {
       options.signal?.removeEventListener("abort", killOnAbort);
@@ -741,19 +850,24 @@ function createVercelConnection(
           abortSignal: options.signal,
           onRelease: release,
           start: ({ onStart, stderr, stdout }) =>
-            sandbox.runCommand({
-              args: ["-lc", options.command],
-              cmd: "bash",
-              cwd: options.workingDirectory,
-              detached: false,
-              env: options.env,
-              onStart,
-              signal: options.signal,
-              stderr,
-              stdout,
-            }),
+            evictOnFailure(
+              () =>
+                sandbox.runCommand({
+                  args: ["-lc", options.command],
+                  cmd: "bash",
+                  cwd: options.workingDirectory,
+                  detached: false,
+                  env: options.env,
+                  onStart,
+                  signal: options.signal,
+                  stderr,
+                  stdout,
+                }),
+              options.signal,
+            ),
         });
       } catch (error) {
+        if (!options.signal?.aborted) lifecycle?.onEvict?.();
         release();
         throw error;
       }
