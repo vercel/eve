@@ -118,7 +118,7 @@ try {
   const pendingInputRequests = pendingQuestions(events);
   const failure = pendingInputRequests.length
     ? { type: "input.unanswered", message: "Agent paused waiting for user input" }
-    : failureFromStatus(status);
+    : (failureFromStatus(status) ?? incompleteReplayFailure(events, followUps.length));
   const message = v27FinalMessage(events);
   if (typeof message !== "string" && !failure) {
     throw new Error("session completed without terminal assistant text");
@@ -146,7 +146,7 @@ try {
   );
   timing("result.written");
   wroteResult = true;
-  await writeAnswer(message ?? "");
+  await writeAnswer(failure?.type === "replay.incomplete" ? "" : (message ?? ""));
   if (summary.failure) throw new Error(summary.failure.message);
 } catch (error) {
   await writeFile(answerPath, "", { flag: "wx" }).catch(() => undefined);
@@ -480,6 +480,16 @@ function modelIds(events) {
         .filter((id) => typeof id === "string"),
     ),
   ];
+}
+
+function incompleteReplayFailure(events, followUpCount) {
+  if (followUpCount === 0) return null;
+  const settled = events.filter((event) => event.type === "turn.settled").length;
+  if (settled > followUpCount) return null;
+  return {
+    type: "replay.incomplete",
+    message: `turns.json replay settled ${settled} of ${followUpCount + 1} turns before the session paused or ended`,
+  };
 }
 
 function failureFromStatus(status) {
