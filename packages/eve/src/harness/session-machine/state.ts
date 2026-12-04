@@ -53,6 +53,7 @@ export interface TurnState {
   readonly suspended: readonly SuspendedStep[];
   readonly remembered: Readonly<Record<string, RememberedApproval>>;
   readonly continuations?: readonly ToolContinuation[];
+  readonly missingFinalOutputRetries?: { readonly count: number; readonly turnId: string };
 }
 
 export const EMPTY_TURN_STATE: TurnState = { remembered: {}, suspended: [] };
@@ -91,6 +92,7 @@ export function writeTurnState<T extends { readonly state?: SessionStateMap }>(
     turn.suspended.length === 0 &&
     turn.queued === undefined &&
     (turn.continuations?.length ?? 0) === 0 &&
+    turn.missingFinalOutputRetries === undefined &&
     Object.keys(turn.remembered).length === 0
   ) {
     delete state[TURN_STATE_KEY];

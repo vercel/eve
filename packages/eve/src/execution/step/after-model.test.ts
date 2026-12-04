@@ -1,7 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { ContextContainer } from "#context/container.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
-import { callsEndTurn, type EndingCall } from "#execution/step/after-model.js";
+import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
+import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
+import { eventsOf } from "#harness/publication.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { readTurnState } from "#harness/session-machine/state.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
+import type { HarnessSession, StepResult } from "#harness/types.js";
+import { withPublished } from "#internal/testing/session-machine.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 
 function call(toolName: string, overrides: Partial<EndingCall> = {}): EndingCall {
   return {
@@ -68,5 +79,149 @@ describe("callsEndTurn", () => {
     ]);
 
     expect(await callsEndTurn([call("post_table"), call("post_chart")], functions)).toBe(false);
+  });
+});
+
+describe("handleStepResult missing outputSchema retries", () => {
+  function openTurnSession(turnId: string): HarnessSession {
+    const base: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:output-schema-retry",
+      history: [],
+      outputSchema: {
+        properties: { answer: { type: "string" } },
+        required: ["answer"],
+        type: "object",
+      },
+      sessionId: "output-schema-retry",
+    };
+    return withPublished(base, [
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: `d_${turnId}` }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: `d_${turnId}` }, follows: null, turnId },
+        type: "turn.started",
+      },
+    ]);
+  }
+
+  function runProseStep(initial: HarnessSession) {
+    let current = initial;
+    const emitted: SessionEvent[] = [];
+    const nextStep = async (session: HarnessSession): Promise<StepResult> => ({
+      next: null,
+      session,
+    });
+    const ctx = new ContextContainer();
+    enterSessionProjection(ctx, initial.state);
+    const runtime: StepRuntime = {
+      config: {
+        resolveModel: async () => {
+          throw new Error("unused");
+        },
+        tools: new Map(),
+      },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx,
+      emit: async (publication) => {
+        emitted.push(...eventsOf(publication));
+      },
+      endsTurn: false,
+      finalReplyOnly: false,
+      hasDelegatedCaller: false,
+      instrumentation: undefined,
+      isFrameworkTool: () => false,
+      runStep: nextStep,
+      setFrameworkTools: () => {},
+    };
+    const store: SessionStore = {
+      apply: async (change) => {
+        if ("events" in change) {
+          emitted.push(...change.events);
+          current = withPublished(saveTransition(current, change), change.events);
+        } else {
+          const events = eventsOf(change);
+          emitted.push(...events);
+          current = withPublished(current, events);
+        }
+      },
+      position: () => turnPosition(store.view().projection),
+      publish: async (publication) => {
+        emitted.push(...eventsOf(publication));
+        current = withPublished(current, eventsOf(publication));
+      },
+      session: () => current,
+      setSession: (next) => {
+        current = next;
+      },
+      view: () => sessionView(storedProjection(current.state), current.state),
+    };
+    const prose = {
+      catalog: { entries: new Map(), tools: {} },
+      endsTurnTools: new Map(),
+      modelId: "m",
+      profile: {
+        provider: "openai",
+        supportsNativeCompaction: false,
+        supportsProviderTools: false,
+      },
+      promptMessages: initial.history,
+      result: {
+        finishReason: "stop" as const,
+        response: {
+          messages: [
+            {
+              content: [{ text: "Here is prose.", type: "text" as const }],
+              role: "assistant" as const,
+            },
+          ],
+        },
+        text: "Here is prose.",
+        toolCalls: [],
+        toolResults: [],
+      },
+    };
+    return handleStepResult(runtime, store, prose as never).then((step) => ({
+      emitted,
+      nextStep,
+      step,
+    }));
+  }
+
+  it("retries up to 2 times across compaction, fails with OUTPUT_SCHEMA_NOT_FULFILLED on the 3rd, and resets on a new turn", async () => {
+    const first = await runProseStep(openTurnSession("turn_0"));
+    expect(first.step.next).toBe(first.nextStep);
+    expect(readTurnState(first.step.session.state).missingFinalOutputRetries).toEqual({
+      count: 1,
+      turnId: "turn_0",
+    });
+    expect(JSON.stringify(first.step.session.history)).toContain(FINAL_OUTPUT_MISSING);
+
+    const afterCompaction: HarnessSession = { ...first.step.session, history: [] };
+    const second = await runProseStep(afterCompaction);
+    expect(second.step.next).toBe(second.nextStep);
+    expect(readTurnState(second.step.session.state).missingFinalOutputRetries).toEqual({
+      count: 2,
+      turnId: "turn_0",
+    });
+
+    const third = await runProseStep(second.step.session);
+    expect(third.step.next).toBeNull();
+    expect(third.emitted).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          error: expect.objectContaining({ code: "OUTPUT_SCHEMA_NOT_FULFILLED" }),
+          outcome: "failed",
+        }),
+        type: "turn.settled",
+      }),
+    );
+
+    const nextTurn = await runProseStep(openTurnSession("turn_1"));
+    expect(nextTurn.step.next).toBe(nextTurn.nextStep);
+    expect(readTurnState(nextTurn.step.session.state).missingFinalOutputRetries).toEqual({
+      count: 1,
+      turnId: "turn_1",
+    });
   });
 });

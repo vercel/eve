@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   decideAfterModel,
   MAX_LENGTH_CONTINUATIONS,
+  MAX_MISSING_FINAL_OUTPUT_RETRIES,
   type AfterModelDecisionInput,
 } from "#kernel/after-model.js";
 
@@ -11,9 +12,11 @@ function base(overrides: Partial<AfterModelDecisionInput> = {}): AfterModelDecis
     calledFinalOutput: false,
     endsTurn: false,
     finishReason: "stop",
+    hasOutputSchema: false,
     hasQueuedTurnInput: false,
     hasSuspendedWork: false,
     lastResponseRoleIsTool: false,
+    missingFinalOutputRetries: 0,
     outcomeEndsResponse: false,
     trailingLengthContinuations: 0,
     workingTaskIds: [],
@@ -28,12 +31,10 @@ describe("decideAfterModel", () => {
 
   it("continues when a tool result arrived without endsTurn, or queued input is waiting", () => {
     expect(decideAfterModel(base({ lastResponseRoleIsTool: true }))).toEqual({
-      appendLengthRetry: false,
       kind: "continue",
       rejectFinalOutput: false,
     });
     expect(decideAfterModel(base({ hasQueuedTurnInput: true }))).toEqual({
-      appendLengthRetry: false,
       kind: "continue",
       rejectFinalOutput: false,
     });
@@ -49,7 +50,6 @@ describe("decideAfterModel", () => {
         }),
       ),
     ).toEqual({
-      appendLengthRetry: false,
       kind: "continue",
       rejectFinalOutput: true,
     });
@@ -68,13 +68,17 @@ describe("decideAfterModel", () => {
         base({ finishReason: "length", trailingLengthContinuations: MAX_LENGTH_CONTINUATIONS - 1 }),
       ),
     ).toEqual({
-      appendLengthRetry: true,
       kind: "continue",
       rejectFinalOutput: false,
+      retry: "length",
     });
     expect(
       decideAfterModel(
-        base({ finishReason: "length", trailingLengthContinuations: MAX_LENGTH_CONTINUATIONS }),
+        base({
+          finishReason: "length",
+          hasOutputSchema: true,
+          trailingLengthContinuations: MAX_LENGTH_CONTINUATIONS,
+        }),
       ),
     ).toEqual({
       deliverFinalOutput: false,
@@ -82,8 +86,38 @@ describe("decideAfterModel", () => {
     });
   });
 
+  it("retries outputSchema turns in prose up to MAX_MISSING_FINAL_OUTPUT_RETRIES, then settles", () => {
+    expect(
+      decideAfterModel(
+        base({
+          hasOutputSchema: true,
+          missingFinalOutputRetries: MAX_MISSING_FINAL_OUTPUT_RETRIES - 1,
+        }),
+      ),
+    ).toEqual({
+      kind: "continue",
+      rejectFinalOutput: false,
+      retry: "missing_final_output",
+    });
+    expect(
+      decideAfterModel(
+        base({
+          hasOutputSchema: true,
+          missingFinalOutputRetries: MAX_MISSING_FINAL_OUTPUT_RETRIES,
+        }),
+      ),
+    ).toEqual({
+      deliverFinalOutput: false,
+      kind: "settle_turn",
+    });
+    expect(decideAfterModel(base({ endsTurn: true, hasOutputSchema: true }))).toEqual({
+      deliverFinalOutput: false,
+      kind: "settle_turn",
+    });
+  });
+
   it("settles and delivers final output when no tasks are working", () => {
-    expect(decideAfterModel(base({ calledFinalOutput: true }))).toEqual({
+    expect(decideAfterModel(base({ calledFinalOutput: true, hasOutputSchema: true }))).toEqual({
       deliverFinalOutput: true,
       kind: "settle_turn",
     });

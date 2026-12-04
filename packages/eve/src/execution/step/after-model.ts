@@ -6,7 +6,13 @@ import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { createFrameworkUserMessage, resolveAssistantStepText } from "#harness/messages.js";
+import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
+import {
+  anchorToTurn,
+  createFrameworkUserMessage,
+  resolveAssistantStepText,
+} from "#harness/messages.js";
+import { activeTurnId } from "#harness/session-machine/view.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import {
   appendMissingToolResultMessages,
@@ -25,6 +31,7 @@ import {
 import {
   complete,
   fail,
+  recordMissingFinalOutputRetry,
   saveContinuations,
   suspendStep,
 } from "#harness/session-machine/transitions.js";
@@ -209,13 +216,18 @@ export async function handleStepResult(
   const responseTail: readonly ModelMessage[] = rejectOutput
     ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
+  const hasOutputSchema = store.session().outputSchema !== undefined;
+  const turnId = activeTurnId(store.position());
+  const retryRecord = store.view().turn.missingFinalOutputRetries;
   const decision = decideAfterModel({
     calledFinalOutput,
     endsTurn,
     finishReason: result.finishReason,
+    hasOutputSchema,
     hasQueuedTurnInput: hasQueuedTurnInput(store.view()),
     hasSuspendedWork: false,
     lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
+    missingFinalOutputRetries: retryRecord?.turnId === turnId ? retryRecord.count : 0,
     outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
     trailingLengthContinuations: countTrailingLengthContinuations([
       ...promptMessages,
@@ -230,13 +242,25 @@ export async function handleStepResult(
   store.setSession(changeHistory(store.session(), { extend: [...promptMessages, ...historyTail] }));
 
   if (decision.kind === "continue") {
-    if (decision.appendLengthRetry) {
+    if (decision.retry === "length") {
       const updated = store.session();
       store.setSession(
         changeHistory(updated, {
           extend: [
             ...updated.history,
             createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
+          ],
+        }),
+      );
+    } else if (decision.retry === "missing_final_output") {
+      await store.apply(recordMissingFinalOutputRetry(store.view(), turnId));
+      store.setSession(
+        changeHistory(store.session(), {
+          append: [
+            anchorToTurn(
+              createFrameworkUserMessage("execution.retry", FINAL_OUTPUT_MISSING),
+              turnId,
+            ),
           ],
         }),
       );
