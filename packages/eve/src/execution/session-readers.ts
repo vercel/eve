@@ -12,6 +12,16 @@ const NO_READERS = "-";
 
 type ReaderAuth = SessionAuthContext | null | undefined;
 
+/**
+ * Principals that read every session without being recorded: local development, and the
+ * deployment's own runtime identity, which schedules, operator tooling, and eval drivers use
+ * and which can already act as the agent. Sessions started with no principal are readable only
+ * by these.
+ */
+function readsEverySession(auth: SessionAuthContext): boolean {
+  return auth.principalType === "local-dev" || auth.principalType === "runtime";
+}
+
 interface RecordedReaders {
   readonly creators: readonly string[];
   joined(): Promise<readonly string[]>;
@@ -29,7 +39,7 @@ export async function canReadSession(
   sessionId: string,
   caller: SessionAuthContext,
 ): Promise<boolean> {
-  if (caller.principalType === "local-dev") return true;
+  if (readsEverySession(caller)) return true;
   const readers = await recordedReaders(sessionId);
   if (readers === undefined) return true;
   const key = invocationOwnerKey(caller);
@@ -40,7 +50,7 @@ export async function admitSessionReaders(
   sessionId: string,
   auths: readonly ReaderAuth[],
 ): Promise<boolean> {
-  const keys = readerKeys(auths.filter((auth) => auth?.principalType !== "local-dev"));
+  const keys = readerKeys(auths.filter((auth) => auth == null || !readsEverySession(auth)));
   if (keys.length === 0) return true;
   const readers = await recordedReaders(sessionId);
   if (readers === undefined) return true;

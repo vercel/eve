@@ -66,6 +66,14 @@ const router: SessionAuthContext = {
   principalType: "service",
 };
 
+const deployment: SessionAuthContext = {
+  attributes: {},
+  authenticator: "oidc",
+  issuer: "https://oidc.vercel.com/acme",
+  principalId: "owner:acme:project:agent:environment:production",
+  principalType: "runtime",
+};
+
 const STREAM = EVE_SESSION_STREAM_ROUTE_PATTERN;
 const DESCENDANTS = EVE_DESCENDANT_STREAM_ROUTE_PATTERN;
 const SUBAGENT = EVE_SUBAGENT_STREAM_ROUTE_PATTERN;
@@ -141,7 +149,19 @@ describe("session stream access", () => {
   it("refuses every remote caller for a session recorded with no principal", async () => {
     runRecordedFor({ auth: null });
     expect((await read(alice, STREAM)).response.status).toBe(404);
+    expect((await read(router, STREAM)).response.status).toBe(404);
   });
+
+  it.each([STREAM, DESCENDANTS, SUBAGENT])(
+    "lets the deployment's own runtime principal read %s of any session",
+    async (path) => {
+      runRecordedFor({ auth: alice, audienceAuth: alice });
+      expect((await read(deployment, path)).attached.length).toBeGreaterThan(0);
+      expect((await read(router, path)).response.status).toBe(404);
+      runRecordedFor({ auth: null });
+      expect((await read(deployment, path)).attached.length).toBeGreaterThan(0);
+    },
+  );
 
   it("keeps sessions started before readers were recorded readable", async () => {
     world.get.mockResolvedValue({ attributes: {} });
@@ -190,6 +210,12 @@ describe("principals who join a session", () => {
     await send(bob);
     expect(world.writes).toBe(1);
     expect(joinedReaders()).toHaveLength(1);
+  });
+
+  it("does not record the deployment's own runtime principal when it sends", async () => {
+    runRecordedFor({ auth: alice, audienceAuth: alice });
+    await send(deployment);
+    expect(world.writes).toBe(0);
   });
 
   it("lets the forwarder and the forwarded principal read after a forwarded send", async () => {
