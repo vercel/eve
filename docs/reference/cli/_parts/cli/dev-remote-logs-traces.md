@@ -53,9 +53,9 @@ kill "$pid"
 
 A second interactive `eve dev` for the same app root reconnects to the running server when it is on loopback and healthy. Each terminal UI gets a fresh client session on the shared server. Passing `--host`, `--port`, or a `PORT` value skips reconnection and reports the running server instead.
 
-`eve dev` runs the agent in-process and reloads changed files under `agent/` and local `.env` files on edit. Active turns finish on the version they started with, and new turns use the latest reload. The terminal UI keeps its session across reloads, so the next turn continues the conversation. `/new` ends that session and clears the transcript; the next prompt starts a fresh session with a new sandbox.
+`eve dev` runs the agent in-process and reloads changed files under `agent/` and local `.env` files on edit. In-flight steps finish on the version they started with, and the next step or turn uses the latest reload. The terminal UI keeps its session across reloads, so the next turn continues the conversation. `/new` ends that session and clears the transcript; the next prompt starts a fresh session with a new sandbox.
 
-Sessions live in memory for the lifetime of the `eve dev` process and end when the server stops. To clear cached local sandbox templates manually, stop `eve dev` before deleting `.eve/sandbox-cache/local/templates/`.
+Sessions live in memory for the lifetime of the `eve dev` process and end when the server stops. To clear cached local sandbox templates manually, stop `eve dev` before deleting `.eve/sandbox-cache/`.
 
 Local dev records traces under `.eve/traces/`, bounded by age, size, and a keep-newest floor. Configure the store with `EVE_TRACES*` in `.env.local`, or disable it with `agent/instrumentation/local.ts`; see [`eve traces`](#retention).
 
@@ -104,13 +104,13 @@ eve logs --dump     # prepend the log's environment dump
 eve logs --events   # interleave session events from the local workflow store
 ```
 
-Each interactive `eve dev` process writes a private JSON Lines diagnostic log under `.eve/logs/`, whatever the transcript shows. It captures stderr, stdout (including sandbox and rebuild lines), tool failures, workflow errors, and eve framework log records. Each line is one JSON record with `at` and `source` fields.
+Each interactive `eve dev` process writes a private JSON Lines diagnostic log under `.eve/logs/`, whatever the transcript shows. It captures stderr, stdout (including sandbox and reload lines), tool failures, workflow errors, and eve framework log records. Each line is one JSON record with `at` and `source` fields.
 
 A log id is the file name without `.log`, such as `dev-2026-07-15T12-00-00.000Z-123`. `eve logs show <logid>` also accepts the file name or the `.eve/logs/...` path printed in the dev transcript. It also accepts an unambiguous id prefix with or without `dev-`, so `eve logs 2026-07-15` works when one log matches. An ambiguous prefix fails and lists the candidates.
 
 `eve logs` prints only records, with no path banner on either stream, so `eve logs 2>&1 | jq -c .` always parses. Find ids and paths with `eve logs list`; `--json` emits an array with `id`, `path`, `startedAt`, and `sizeBytes`.
 
-`eve logs --events` reads session events (`session.started`, `turn.settled`, content deltas, …) from the local workflow store. It interleaves them by timestamp as `source: "event"` records. It selects events by the log's time window (its start through the next log's start), so events from concurrent `eve dev` processes can appear.
+`eve logs --events` reads session events (`session.started`, `turn.settled`, content deltas, …) from the local workflow store (`.eve/.workflow-data`). It interleaves them by timestamp as `source: "event"` records by the log's time window (its start through the next log's start); in-memory `eve dev` sessions are not written to that store.
 
 Each log has a `.dump` sibling with environment diagnostics and session stats as one JSON document. `eve logs --dump` prepends it to the log body, producing a JSON value stream (`eve logs --dump | jq -c .`) to attach to an issue. When a log has no dump, the flag does nothing.
 
