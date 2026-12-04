@@ -14,6 +14,8 @@ Configure `github` to get GitHub tokens through Vercel Connect instead. The exte
 
 `gh-signed-commit` adds non-executable regular files, edits regular files without changing their mode, and deletes tracked entries. It rejects new executable files, symlinks, submodules, and file-mode changes before contacting GitHub. Your staged changes remain intact. For those changes, use native `git commit -S` with a configured signing key, then `git push` through the authenticated tool.
 
+`gh-signed-commit` also creates signed merge commits. Pass `--merge <ref>` to merge `<ref>` into `--branch` on GitHub without cloning or unshallowing when there are no conflicts. When a merge has conflicts, run `git merge <ref>` locally, resolve and stage the files with `git add`, and run `gh-signed-commit --repo owner/name --branch <branch>`: with `"app"` tokens it creates one verified two-parent merge commit through GitHub's Git Data API (preserving modes and symlinks); with `"user"` tokens it prepares only the overlapping paths, runs GitHub's server-side merge, and applies the resolved files so every commit stays GitHub-verified.
+
 | Option                 | Required      | Effect                                                                                     |
 | ---------------------- | ------------- | ------------------------------------------------------------------------------------------ |
 | `github.connector`     | With `github` | Connector that mints a GitHub token                                                        |

@@ -1520,3 +1520,67 @@ test("validateRepositoryRoot resolves workspace, root, and git top-level in one 
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("executeGitHubShell passes principalType to gh-signed-commit and permits --merge outside a git checkout", async () => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const sandbox = fakeSandbox(runs, ({ command }) => {
+    if (command.includes("rev-parse --show-toplevel")) {
+      return { exitCode: 24, stdout: "/workspace\0/workspace\0", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "ok\n", stderr: "" };
+  });
+  const baseDeps = {
+    sessionId: "principal-env",
+    getConnectToken: async () => "token",
+    getSandbox: async () => sandbox,
+  };
+
+  await executeGitHubShell(
+    {
+      command: "gh-signed-commit --repo vercel/internal-agents --branch feat --merge main",
+      description: "Merge main into feat",
+      repository: "vercel/internal-agents",
+    },
+    CONFIG,
+    baseDeps,
+  );
+  const appRun = runs.find((entry) => entry.command.includes("gh-signed-commit"));
+  assert.equal(appRun?.env?.EVE_GITHUB_PRINCIPAL_TYPE, "app");
+
+  runs.length = 0;
+  await executeGitHubShell(
+    {
+      command: "gh-signed-commit --repo vercel/internal-agents --branch feat --merge main",
+      description: "Merge main into feat as user",
+      repository: "vercel/internal-agents",
+    },
+    {
+      connector: CONFIG.connector,
+      broker: CONFIG.broker,
+      principalType: "user",
+      authorize: () => true,
+    },
+    {
+      ...baseDeps,
+      getToken: async () => ({ token: "user-token" }),
+      requireAuth: () => {
+        throw new Error("unexpected requireAuth");
+      },
+    },
+  );
+  const userRun = runs.find((entry) => entry.command.includes("gh-signed-commit"));
+  assert.equal(userRun?.env?.EVE_GITHUB_PRINCIPAL_TYPE, "user");
+
+  await assert.rejects(
+    executeGitHubShell(
+      {
+        command: "gh-signed-commit --repo vercel/internal-agents --branch feat -m fix",
+        description: "Commit outside a repo",
+        repository: "vercel/internal-agents",
+      },
+      CONFIG,
+      baseDeps,
+    ),
+    (error) => isGitHubCommandInputError(error),
+  );
+});

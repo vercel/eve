@@ -227,8 +227,16 @@ export async function executeGitHubShell(
     let dir = resolveWorkingDirectory(opened, input.workingDirectory);
     if (argv[0] === "gh-signed-commit") {
       const repositoryRoot = await validateRepositoryRoot(opened, dir);
-      if ("refused" in repositoryRoot) throw new GitHubCommandInputError(repositoryRoot.refused);
-      dir = repositoryRoot.root;
+      if ("refused" in repositoryRoot) {
+        if (
+          !argv.includes("--merge") ||
+          !repositoryRoot.refused.startsWith("root is not a git work tree root:")
+        ) {
+          throw new GitHubCommandInputError(repositoryRoot.refused);
+        }
+      } else {
+        dir = repositoryRoot.root;
+      }
     }
     return { sandbox: opened, workingDirectory: dir };
   })();
@@ -317,6 +325,7 @@ export async function executeGitHubShell(
           GH_PROMPT_DISABLED: "1",
         };
         if (argv[0] !== "git") env.GH_TOKEN = placeholder;
+        if (argv[0] === "gh-signed-commit") env.EVE_GITHUB_PRINCIPAL_TYPE = config.principalType;
         const gitConfig: [string, string][] = [
           ["http.https://github.com/.extraheader", `Authorization: ${placeholderAuthorization}`],
           ["url.https://github.com/.insteadOf", "git@github.com:"],
