@@ -33,6 +33,7 @@ export interface TelegramHitlState {
   pendingFreeformReplies?: Record<string, string>;
   /** @internal Posted prompts with inline keyboards, keyed by requestId, until eve resolves them. */
   hitlPrompts?: Record<string, TelegramHitlPrompt>;
+  /** @internal Message id of each recently settled prompt, keyed by requestId, so late presses on it still resolve. */
   settledHitlMessageIds?: Record<string, string>;
 }
 
