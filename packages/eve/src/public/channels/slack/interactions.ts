@@ -24,13 +24,16 @@ import { dispatchSignInCancel } from "#public/channels/slack/sign-in-cancel.js";
 import {
   answerLabelOf,
   buildFreeformModalView,
+  buildToolInputModalView,
   decodeFreeformHitlActionId,
   decodeHitlResponse,
+  decodeViewInputActionId,
   HITL_FREEFORM_MODAL_ACTION_ID,
   HITL_FREEFORM_MODAL_BLOCK_ID,
   HITL_FREEFORM_MODAL_CALLBACK_ID,
   isFreeformAction,
   isHitlAction,
+  isViewInputAction,
   type HitlFreeformModalMetadata,
   type SlackHitlRoute,
 } from "#public/channels/slack/hitl.js";
@@ -48,6 +51,7 @@ import type {
   SlackShortcutContext,
 } from "#public/channels/slack/slackChannel.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
+import { findRecentInteraction } from "#channel/pending-authorization.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
@@ -301,6 +305,18 @@ export async function handleInteractionPost(
   const freeformAction = interaction.actions.find((a) => isFreeformAction(a.actionId));
   if (freeformAction) {
     await openFreeformModal({ payload: payload.raw, interaction, freeformAction, deps });
+    return ack;
+  }
+
+  const viewInputAction = interaction.actions.find((a) => isViewInputAction(a.actionId));
+  if (viewInputAction) {
+    await openToolInputModal({
+      payload: payload.raw,
+      interaction,
+      action: viewInputAction,
+      ctx,
+      deps,
+    });
     return ack;
   }
 
@@ -655,6 +671,66 @@ async function openFreeformModal(input: {
     if (!isSlackResponseError(error)) throw error;
     log.error("Slack views.open failed", { error });
   }
+}
+
+async function openToolInputModal(input: {
+  readonly payload: Record<string, unknown>;
+  readonly interaction: ParsedBlockActionsPayload;
+  readonly action: SlackInteractionAction;
+  readonly ctx: {
+    readonly resolveSession: ChannelResolveSession;
+    readonly waitUntil: (task: Promise<unknown>) => void;
+  };
+  readonly deps: InteractionHandlerDeps;
+}): Promise<void> {
+  const triggerId = (input.payload as { trigger_id?: unknown }).trigger_id;
+  const decoded = decodeViewInputActionId(input.action.actionId);
+  if (typeof triggerId !== "string" || triggerId.length === 0 || decoded === null) {
+    log.warn("view input button click missing trigger_id or carrying invalid metadata");
+    return;
+  }
+  const target = decoded.route ?? {
+    channelId: input.interaction.channelId,
+    threadTs: input.interaction.threadTs,
+  };
+  const token = await resolveSlackBotToken(input.deps.config.credentials?.botToken, {
+    teamId: input.interaction.installationTeamId,
+  });
+  const call = (operation: string, body: unknown) =>
+    callSlackApi({ api: input.deps.api, botToken: token, operation, body });
+
+  let viewId: unknown;
+  try {
+    const opened = await call("views.open", {
+      trigger_id: triggerId,
+      view: buildToolInputModalView(null),
+    });
+    viewId = (opened as { view?: { id?: unknown } }).view?.id;
+  } catch (error) {
+    if (!isSlackResponseError(error)) throw error;
+    log.error("Slack views.open failed", { error });
+    return;
+  }
+  if (typeof viewId !== "string") return;
+
+  input.ctx.waitUntil(
+    (async () => {
+      let request;
+      try {
+        const session = await input.ctx.resolveSession(slackSessionToken(target));
+        const found = session && (await findRecentInteraction(session, decoded.requestId));
+        request = found?.request.kind === "approval" ? found : undefined;
+      } catch (error) {
+        log.error("tool input lookup failed", { error });
+      }
+      try {
+        await call("views.update", { view_id: viewId, view: buildToolInputModalView(request) });
+      } catch (error) {
+        if (!isSlackResponseError(error)) throw error;
+        log.error("Slack views.update failed", { error });
+      }
+    })(),
+  );
 }
 
 async function handleViewSubmission(
