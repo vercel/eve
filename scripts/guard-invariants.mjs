@@ -113,10 +113,10 @@
  *             same tool. Files that predate the rule are baselined and may
  *             only leave the baseline.
  *   rule 46 — Running work owns its record, and tasks their words. Only
- *             `execution/running-work.ts` names the session's one record of
+ *             `harness/running-work.ts` names the session's one record of
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
- *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
+ *             `harness/workflow-tool-runs.ts` for the runs a turn waits on.
  *             `execution/session/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
@@ -378,6 +378,8 @@ function isTsLike(relPath) {
  *   rule63: Violation[];
  *   rule64: Violation[];
  *   rule66: Violation[];
+ *   rule70: Violation[];
+ *   rule71: Violation[];
  *   symlinks: string[];
  * }} state
  */
@@ -469,6 +471,8 @@ async function scanRepo(state) {
     checkRule63(posix, lines, state.rule63);
     checkRule64(posix, lines, state.rule64);
     checkRule66(posix, lines, state.rule66);
+    checkRule70(posix, lines, state.rule70);
+    checkRule71(posix, lines, state.rule71);
   }
 }
 
@@ -1229,6 +1233,45 @@ function checkRule63(posix, lines, violations) {
       file: posix,
       line: index + 1,
       message: `imports ${specifier}, which the kernel doesn't offer definitions. Use a module rule 63 lists, or add one there deliberately.`,
+    });
+  }
+}
+
+// ---------- Rule 70: packages/eve/src/kernel/ allowlist-only imports ----------
+
+const KERNEL_ALLOWED_IMPORT_RE = /^(?:#kernel\/|#protocol\/|#shared\/|\.\/)/;
+const KERNEL_ANY_IMPORT_RE = /(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']/;
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule70(posix, lines, violations) {
+  if (!posix.startsWith("packages/eve/src/kernel/") || posix.endsWith(".test.ts")) return;
+  for (const [index, line] of lines.entries()) {
+    const specifier = KERNEL_ANY_IMPORT_RE.exec(line)?.[1];
+    if (!specifier || KERNEL_ALLOWED_IMPORT_RE.test(specifier)) continue;
+    violations.push({
+      rule: 70,
+      file: posix,
+      line: index + 1,
+      message: `imports ${specifier} inside \`packages/eve/src/kernel/\`. The kernel is allowlist-sealed to \`#kernel/*\`, \`#protocol/*\`, \`#shared/*\`, and local \`./\` imports; implement I/O and product features as effect handlers in \`execution/\`.`,
+    });
+  }
+}
+
+// ---------- Rule 71: packages/eve/src/kernel/advance.ts stays synchronous ----------
+
+const ASYNC_OR_PROMISE_RE = /\b(?:async\s+|Promise\b)/;
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule71(posix, lines, violations) {
+  if (posix !== "packages/eve/src/kernel/advance.ts") return;
+  for (const [index, line] of lines.entries()) {
+    if (!ASYNC_OR_PROMISE_RE.test(line)) continue;
+    violations.push({
+      rule: 71,
+      file: posix,
+      line: index + 1,
+      message:
+        "`packages/eve/src/kernel/advance.ts` must remain a pure synchronous state machine (no `async` or `Promise`). Return a `KernelEffect` and execute I/O in `execution/kernel-host.ts`.",
     });
   }
 }
@@ -2421,6 +2464,8 @@ async function main() {
     rule63: /** @type {Violation[]} */ ([]),
     rule64: /** @type {Violation[]} */ ([]),
     rule66: /** @type {Violation[]} */ ([]),
+    rule70: /** @type {Violation[]} */ ([]),
+    rule71: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2556,6 +2601,8 @@ async function main() {
   violations.push(...state.rule64);
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
+  violations.push(...state.rule70);
+  violations.push(...state.rule71);
 
   for (const issue of await checkPublicExports()) {
     violations.push({ rule: 55, ...issue });
