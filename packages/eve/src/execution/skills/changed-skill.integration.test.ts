@@ -6,7 +6,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import {
   textStreamResult,
@@ -100,7 +100,7 @@ async function conversation(
   fn: (say: (text: string) => Promise<{ readonly sessionId: string }>, runtime: Runtime) => unknown,
 ): Promise<void> {
   await first.run(async () => {
-    const runtime = createWorkflowRuntime({
+    const runtime = createTestInProcessRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     const address = createChannelAddress({

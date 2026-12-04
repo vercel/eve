@@ -8,7 +8,6 @@ import {
   routesToOwnerDeployment,
   type OwnerRun,
 } from "#execution/session-inbox/runnable-owner.js";
-import { DevelopmentRunUnavailableError } from "#internal/workflow/development-run-unavailable-error.js";
 import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
 import { getHookByToken, getWorld, resumeHook, type Hook } from "#internal/workflow/runtime.js";
 
@@ -91,23 +90,12 @@ export async function assertRunnableSessionOwner(holder: {
 
 export async function findSessionHookHolder(
   token: string,
-): Promise<{ readonly runId: string; readonly hook?: Hook } | undefined> {
+): Promise<{ readonly runId: string; readonly hook: Hook } | undefined> {
   try {
     const hook = await getHookByToken(token);
     return { hook, runId: hook.runId };
   } catch (error) {
     if (HookNotFoundError.is(error)) return undefined;
-    if (DevelopmentRunUnavailableError.is(error)) return { runId: error.runId };
-    throw error;
-  }
-}
-
-export async function lookupSessionOwnerHook(token: string): Promise<Hook> {
-  try {
-    return await getHookByToken(token);
-  } catch (error) {
-    if (!DevelopmentRunUnavailableError.is(error)) throw error;
-    await assertRunnableOwner(await getWorld(), error.runId);
     throw error;
   }
 }
