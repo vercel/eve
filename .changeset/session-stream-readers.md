@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-Limit session, descendant, and subagent stream reads to the principals that created or were forwarded into the session.
+Limit session, descendant, and subagent stream reads to the principals that started the session or were forwarded into it.
