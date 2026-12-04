@@ -163,7 +163,7 @@ describe("a skill a new deployment changed", () => {
     expect(notices(reloaded!)).toBe(1);
     expect(notices(after!.prompt)).toBe(1);
     for (const { prompt } of prompts) expect(prompt).not.toContain("Skill `bar` changed");
-  }, 90_000);
+  });
 
   it("notices updates from the same source and hides old notices when that source goes away", async () => {
     const names = ["guide", "review", "report"];
@@ -217,7 +217,7 @@ describe("a skill a new deployment changed", () => {
     expect(after!.prompt).toContain("Skill `review` changed");
     expect(after!.prompt).not.toContain("Skill `guide` changed");
     expect(after!.prompt).not.toContain("Skill `report` changed");
-  }, 90_000);
+  });
 
   it("says nothing about a skill the new deployment removed", async () => {
     const { model, prompts } = recordingModel((input) =>
@@ -234,7 +234,7 @@ describe("a skill a new deployment changed", () => {
 
     expect(prompts.at(-1)!.input).toBe("What next?");
     for (const { prompt } of prompts) expect(notices(prompt)).toBe(0);
-  }, 90_000);
+  });
 
   it("says nothing about a load that compaction already summarized", async () => {
     const { model, prompts } = recordingModel((input) =>
@@ -258,5 +258,5 @@ describe("a skill a new deployment changed", () => {
     expect(last.input).toBe("What next?");
     expect(last.prompt).not.toContain("Foo procedure v1.");
     expect(notices(last.prompt)).toBe(0);
-  }, 90_000);
+  });
 });
