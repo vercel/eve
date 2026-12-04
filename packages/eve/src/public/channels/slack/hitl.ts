@@ -519,10 +519,6 @@ function renderToolInputPreviewBlock(request: Interaction): BlockKitBlock | unde
   return richText([{ type: "rich_text_section", elements: lines }]);
 }
 
-/**
- * Largest per-value length that fits `budget`, so short values show in full
- * and only the longest ones are shortened, each to the same length.
- */
 function fairShareCap(lengths: readonly number[], budget: number): number {
   const sorted = lengths.toSorted((a, b) => a - b);
   let remaining = budget;
