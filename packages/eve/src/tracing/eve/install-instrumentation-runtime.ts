@@ -81,14 +81,14 @@ export function installInstrumentationRuntime(input: {
 
   const allProviders = [...serialBefore, ...input.providers, ...serialAfter];
   const flushOperations: Array<() => void | PromiseLike<void>> = [];
-  const shutdownOperations: Array<() => void | PromiseLike<void>> = [];
+  const providerShutdownOperations: Array<() => void | PromiseLike<void>> = [];
   for (const provider of allProviders) {
     if (provider.flush !== undefined) flushOperations.push(() => provider.flush?.());
-    if (provider.shutdown !== undefined) shutdownOperations.push(() => provider.shutdown?.());
+    if (provider.shutdown !== undefined)
+      providerShutdownOperations.push(() => provider.shutdown?.());
   }
   if (otelRuntime !== undefined) {
     flushOperations.push(otelRuntime.forceFlush);
-    shutdownOperations.push(otelRuntime.shutdown);
   }
   let shutdown: Promise<void> | undefined;
   return registerInstrumentationRuntime({
@@ -110,7 +110,10 @@ export function installInstrumentationRuntime(input: {
     runInContext,
     samplesTrace: otelRuntime?.samplesTrace,
     shutdown: () => {
-      shutdown ??= settleAll(shutdownOperations);
+      shutdown ??= (async () => {
+        await settleAll(providerShutdownOperations);
+        if (otelRuntime !== undefined) await settleAll([otelRuntime.shutdown]);
+      })();
       return shutdown;
     },
   });

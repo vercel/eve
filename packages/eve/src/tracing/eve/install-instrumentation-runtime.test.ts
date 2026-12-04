@@ -78,7 +78,7 @@ describe("installInstrumentationRuntime", () => {
     expect(providerShutdown).toHaveBeenCalledOnce();
   });
 
-  it("flushes and shuts down providers and OTel concurrently", async () => {
+  it("flushes providers and OTel concurrently and shuts down providers before OTel", async () => {
     const providerFlushGate = Promise.withResolvers<void>();
     const otelFlushGate = Promise.withResolvers<undefined>();
     const providerShutdownGate = Promise.withResolvers<void>();
@@ -113,9 +113,11 @@ describe("installInstrumentationRuntime", () => {
       shutdownSettled = true;
     });
     expect(providerShutdown).toHaveBeenCalledOnce();
-    expect(shutdown).toHaveBeenCalledOnce();
+    expect(shutdown).not.toHaveBeenCalled();
     providerShutdownGate.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(shutdown).toHaveBeenCalledOnce();
+    });
     expect(shutdownSettled).toBe(false);
     otelShutdownGate.resolve(undefined);
     await shutdownPromise;
