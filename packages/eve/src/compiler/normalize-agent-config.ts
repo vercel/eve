@@ -375,7 +375,7 @@ async function withCompiledRuntimeModelLimits(
     readonly modelCatalog: ManifestCompileContext["modelCatalog"];
     readonly purpose: string;
     readonly contextWindowTokens?: number;
-    readonly source?: ModuleSourceRef;
+    readonly sourcePath?: string;
   },
 ): Promise<CompiledRuntimeModelReference> {
   if (input.contextWindowTokens !== undefined) {
@@ -393,8 +393,9 @@ async function withCompiledRuntimeModelLimits(
   });
 
   if (limits === null) {
+    const location = input.sourcePath === undefined ? "" : ` in "${input.sourcePath}"`;
     throw new Error(
-      `Cannot compile agent compaction because ${input.purpose} "${model.id}" does not have known AI Gateway context window metadata.`,
+      `No AI Gateway context window metadata was found for model "${model.id}"${location}, so eve can't size compaction for ${input.purpose}. Check the model ID for typos, or set modelContextWindowTokens if the model is unlisted.`,
     );
   }
 

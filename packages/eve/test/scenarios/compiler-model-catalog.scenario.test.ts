@@ -488,7 +488,7 @@ describe("compiler model catalog", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
 
     await expect(compileAgent({ startPath: appRoot })).rejects.toThrow(
-      'Cannot compile agent compaction because the primary compaction trigger model "example/missing-model" does not have known AI Gateway context window metadata.',
+      /model "example\/missing-model" in "agent\.ts".*set modelContextWindowTokens/,
     );
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
@@ -516,7 +516,7 @@ describe("compiler model catalog", () => {
         startPath: appRoot,
       }),
     ).rejects.toThrow(
-      'Cannot compile agent compaction because the primary compaction trigger model "example/missing-model" does not have known AI Gateway context window metadata.',
+      'No AI Gateway context window metadata was found for model "example/missing-model" in "agent.ts"',
     );
   });
 

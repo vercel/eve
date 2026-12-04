@@ -185,6 +185,35 @@ describe("runCli", () => {
     expect(output).toContain("0 errors, 0 warnings");
   });
 
+  it("exits 1 and reports an actionable JSON diagnostic when an authored tool cannot load", async () => {
+    const appRoot = await createMinimalAppRoot("eve-cli-info-invalid-tool-");
+    await mkdir(join(appRoot, "agent", "tools"), { recursive: true });
+    await writeFile(join(appRoot, "agent", "tools", "report.mjs"), "export const report = {};\n");
+
+    const failure = await promisify(execFile)(process.execPath, [EVE_BIN_PATH, "info", "--json"], {
+      cwd: appRoot,
+      env: { ...process.env, EVE_TELEMETRY_DISABLED: "1" },
+    }).catch((error: { code: number; stdout: string }) => error);
+
+    expect(failure).toMatchObject({ code: 1 });
+    expect(JSON.parse(failure.stdout)).toMatchObject({
+      status: "failed",
+      diagnostics: {
+        errors: 1,
+        items: [
+          {
+            code: "compile/failed",
+            message: expect.stringContaining(
+              '"tools/report.mjs" has no default export; it exports "report"',
+            ),
+            severity: "error",
+            source: null,
+          },
+        ],
+      },
+    });
+  }, 60_000);
+
   it("writes all of a large `eve info --json` document before the bin exits", async () => {
     const appRoot = await createMinimalAppRoot("eve-cli-info-json-pipe-");
     const descriptionLength = 1024 * 1024;
