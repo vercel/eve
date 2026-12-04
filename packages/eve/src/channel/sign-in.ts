@@ -95,14 +95,19 @@ export async function showSignIn(
     posted = await surface.postChallenge(signIn);
   } else {
     const delivered = (await surface.deliverPrivately?.(signIn)) === true;
-    posted =
-      surface.postStatus === undefined
-        ? await surface.post(
-            delivered
-              ? `Authorization required for ${signIn.displayName}. I sent you the sign-in details privately.`
-              : `Authorization required for ${signIn.displayName}. Continue in a direct message with this agent.`,
-          )
-        : await surface.postStatus(signIn, delivered);
+    try {
+      posted =
+        surface.postStatus === undefined
+          ? await surface.post(
+              delivered
+                ? `Authorization required for ${signIn.displayName}. I sent you the sign-in details privately.`
+                : `Authorization required for ${signIn.displayName}. Continue in a direct message with this agent.`,
+            )
+          : await surface.postStatus(signIn, delivered);
+    } catch (error) {
+      if (delivered) surface.posted.set(signIn.name, "");
+      throw error;
+    }
   }
   surface.posted.set(signIn.name, posted ?? "");
 }

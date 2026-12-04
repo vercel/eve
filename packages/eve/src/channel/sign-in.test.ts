@@ -125,6 +125,38 @@ describe("a sign-in on a channel", () => {
     );
   });
 
+  it("ends the private challenge even when the shared status message could not be posted", async () => {
+    const view = waitingOnGitHub();
+    const statusError = new Error("channel_not_found");
+    const endPrivately = vi.fn(async () => {});
+    const base = surface({ delivers: true, private: false });
+    const group = {
+      ...base.surface,
+      postStatus: vi.fn().mockRejectedValue(statusError),
+      endPrivately,
+    };
+
+    await expect(showSignIn(view, "sign-in-1", group)).rejects.toBe(statusError);
+    await settleSignIn(view, { interactionId: "sign-in-1", outcome: "accepted" }, group);
+
+    expect(base.posts).toEqual(["Github connected."]);
+    expect(endPrivately).toHaveBeenCalledWith(
+      expect.objectContaining({ interactionId: "sign-in-1" }),
+      "Github connected.",
+    );
+  });
+
+  it("does not record a sign-in whose status failed before anything was sent privately", async () => {
+    const view = waitingOnGitHub();
+    const statusError = new Error("channel_not_found");
+    const base = surface({ delivers: false, private: false });
+    const group = { ...base.surface, postStatus: vi.fn().mockRejectedValue(statusError) };
+
+    await expect(showSignIn(view, "sign-in-1", group)).rejects.toBe(statusError);
+
+    expect(base.state.pendingSignIns).toBeUndefined();
+  });
+
   it("reports a sign-in the runtime withdrew as cancelled, without its reason code", async () => {
     const view = waitingOnGitHub();
     const posting = surface({ private: true });
