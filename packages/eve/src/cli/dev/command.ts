@@ -93,6 +93,14 @@ function hasInteractiveTerminal(): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
 
+function parseSessionIdOption(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new InvalidArgumentError("Expected a non-empty session ID.");
+  }
+  return trimmed;
+}
+
 function addTerminalDisplayOptions(command: Command): Command {
   return command
     .option(
@@ -180,6 +188,7 @@ export function registerRemoteCommands(input: {
       )
       .option("--name <name>", "Title shown in the terminal UI")
       .option("--input <text>", "Pre-fill the prompt input")
+      .option("--session <id>", "Attach to an existing session ID", parseSessionIdOption)
       .option("--print", "Send a prompt, print the final assistant text, and exit"),
   ).action(
     async (
@@ -191,6 +200,11 @@ export function registerRemoteCommands(input: {
         if (options.input !== undefined) {
           throw new InvalidArgumentError(
             "--input pre-fills the terminal UI and cannot be used with --print.",
+          );
+        }
+        if (options.session !== undefined) {
+          throw new InvalidArgumentError(
+            "--session attaches the terminal UI and cannot be used with --print.",
           );
         }
         if (prompt === undefined || prompt.trim().length === 0) {
@@ -265,7 +279,6 @@ export function registerDevelopmentCommand(input: {
       .option("--host <host>", "Host interface to bind")
       .option("--port <port>", "Port to listen on (defaults to $PORT, then 2000)", parsePortOption)
       .option("--no-ui", "Start the server without an interactive UI")
-      .option("--resume", "Attempt recovery of retained runs from previous local dev invocations")
       .option("--no-default-extensions", "Do not mount default development extensions")
       .option("--name <name>", "Title shown in the terminal UI (defaults to the app folder name)")
       .option("--input <text>", "Pre-fill the prompt input")
@@ -343,7 +356,6 @@ export function registerDevelopmentCommand(input: {
       server = startHost(applicationContext.root, {
         ...(developmentExtensions !== undefined && { developmentExtensions }),
         ...(useInProcessSession && { interactiveClient: true }),
-        resume: options.resume,
         existing: mode === "tui" ? "attach-if-unconfigured" : "reject",
         host: options.host,
         onBootProgress,

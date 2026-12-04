@@ -17,7 +17,11 @@ export function createMemoryLineStore(): MemoryLineStore {
   const streams = new Map<string, MemoryStream>();
   const streamOf = (sessionId: string): MemoryStream => {
     const stream = streams.get(sessionId);
-    if (stream === undefined) throw new Error(`Session "${sessionId}" has no stream here.`);
+    if (stream === undefined) {
+      throw Object.assign(new Error(`Session "${sessionId}" has no stream here.`), {
+        name: "WorkflowRunNotFoundError",
+      });
+    }
     if (stream.expired) {
       throw Object.assign(new Error(`Session "${sessionId}" has expired.`), {
         name: "StreamExpiredError",
