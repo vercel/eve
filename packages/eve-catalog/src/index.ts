@@ -690,6 +690,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "inkbox",
+    name: "Inkbox",
+    kind: "connection",
+    tagline: "Connect an eve agent to Inkbox email, phone, SMS, iMessage, and WhatsApp.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
+      mcp: { url: "https://inkbox.ai/mcp/vercel" },
+    },
+  },
+  {
     slug: "local-falcon",
     name: "Local Falcon",
     kind: "connection",
