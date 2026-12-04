@@ -35,7 +35,81 @@ const LOCAL_DEV_IDENTITY: SessionAuthContext = {
   principalType: "local-dev",
 };
 
+const DEFAULT_DEVELOPMENT_SERVER_PORT = 2000;
+const MAX_DEVELOPMENT_SERVER_PORT_ATTEMPTS = 10;
+const MAX_ALLOWED_DEVELOPMENT_SERVER_PORT = 65_535;
+
 const log = createLogger("cli.dev.in-process");
+
+function isAllowedPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 0 && port <= MAX_ALLOWED_DEVELOPMENT_SERVER_PORT;
+}
+
+function readEnvironmentPort(): number | undefined {
+  const raw = process.env.PORT;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  if (!isAllowedPort(parsed)) {
+    throw new Error(
+      `Invalid PORT environment variable "${raw}". Expected an integer between 0 and ${MAX_ALLOWED_DEVELOPMENT_SERVER_PORT}.`,
+    );
+  }
+  return parsed;
+}
+
+function resolveCandidateDevelopmentPorts(
+  port: number | undefined,
+): readonly [number, ...number[]] {
+  if (port !== undefined) {
+    if (!isAllowedPort(port)) {
+      throw new Error(
+        `Invalid development server port "${String(port)}". Expected an integer between 0 and ${MAX_ALLOWED_DEVELOPMENT_SERVER_PORT}.`,
+      );
+    }
+    return [port];
+  }
+  const ports: [number, ...number[]] = [DEFAULT_DEVELOPMENT_SERVER_PORT];
+  for (let offset = 1; offset < MAX_DEVELOPMENT_SERVER_PORT_ATTEMPTS; offset += 1) {
+    ports.push(DEFAULT_DEVELOPMENT_SERVER_PORT + offset);
+  }
+  return ports;
+}
+
+function isAddressInUseError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "EADDRINUSE"
+  );
+}
+
+async function listenOnFirstAvailablePort(
+  ports: readonly [number, ...number[]],
+  host: string,
+): Promise<Server> {
+  let lastError: unknown;
+  for (let index = 0; index < ports.length; index += 1) {
+    const port = ports[index]!;
+    const server = createServer();
+    try {
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once("error", rejectListen);
+        server.listen(port, host, () => {
+          server.off("error", rejectListen);
+          resolveListen();
+        });
+      });
+      return server;
+    } catch (error) {
+      lastError = error;
+      if (!isAddressInUseError(error) || index === ports.length - 1) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
 
 export interface InProcessDevHandle {
   readonly watched: WatchedAgent;
@@ -289,6 +363,7 @@ export function createInProcessDevelopmentServer(
 
   return {
     async start(): Promise<DevelopmentServerHandle> {
+      const environmentPort = options.port === undefined ? readEnvironmentPort() : undefined;
       const existing = await serverState.read();
       assertOpen();
       if (existing !== undefined) {
@@ -309,6 +384,7 @@ export function createInProcessDevelopmentServer(
           if (
             options.existing === "attach-if-unconfigured" &&
             options.port === undefined &&
+            environmentPort === undefined &&
             options.host === undefined
           ) {
             return { appRoot, kind: "existing", url: existing.url };
@@ -321,16 +397,9 @@ export function createInProcessDevelopmentServer(
       }
 
       const bindHost = options.host ?? "127.0.0.1";
-      const requestedPort = options.port ?? 0;
+      const candidatePorts = resolveCandidateDevelopmentPorts(options.port ?? environmentPort);
       try {
-        const preboundServer = createServer();
-        await new Promise<void>((resolveListen, rejectListen) => {
-          preboundServer.once("error", rejectListen);
-          preboundServer.listen(requestedPort, bindHost, () => {
-            preboundServer.off("error", rejectListen);
-            resolveListen();
-          });
-        });
+        const preboundServer = await listenOnFirstAvailablePort(candidatePorts, bindHost);
         activePreboundServer = preboundServer;
         assertOpen();
 

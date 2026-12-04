@@ -1,11 +1,12 @@
 // @linux-only: exercises HostSandbox write_file and POSIX file watching
 import { writeFile } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createInProcessDevelopmentServer, startInProcessDev } from "#cli/dev/in-process-dev.js";
 import {
@@ -33,11 +34,13 @@ export default defineAgent({
 describe("in-process eve dev + SessionHandle TUI", () => {
   const createAppRoot = useTemporaryAppRoots();
 
-  afterAll(() => {
+  const resetOtel = () => {
     trace.disable();
     propagation.disable();
     context.disable();
-  });
+  };
+
+  afterEach(resetOtel);
 
   it("drives EveTUIRunner over an in-process SessionHandle and hot-reloads edits without Nitro", async () => {
     const app = await createAppRoot("eve-in-process-dev-", {
@@ -227,7 +230,10 @@ export default defineTool({
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const server = createInProcessDevelopmentServer(app.appRoot, { interactiveClient: true });
+    const server = createInProcessDevelopmentServer(app.appRoot, {
+      interactiveClient: true,
+      port: 0,
+    });
     const handle = await server.start();
     expect(handle.kind).toBe("started");
     expect(server.ready).toBeDefined();
@@ -287,7 +293,10 @@ export default defineTool({
       },
     });
 
-    const server = createInProcessDevelopmentServer(app.appRoot, { interactiveClient: true });
+    const server = createInProcessDevelopmentServer(app.appRoot, {
+      interactiveClient: true,
+      port: 0,
+    });
     try {
       const handle = await server.start();
       expect(handle.kind).toBe("started");
@@ -295,6 +304,81 @@ export default defineTool({
       await expect(server.ready).rejects.toThrow();
     } finally {
       await server.close();
+    }
+  });
+
+  it("defaults to port 2000 (advancing on EADDRINUSE) and honors PORT env", async () => {
+    const app = await createAppRoot("eve-in-process-dev-port-", {
+      files: {
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "Port test instructions.\n",
+      },
+    });
+
+    const probe = createNetServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const address = probe.address();
+    const freeEnvPort = typeof address === "object" && address !== null ? address.port : 0;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    vi.stubEnv("PORT", "not-a-port");
+    try {
+      const invalidServer = createInProcessDevelopmentServer(app.appRoot, {
+        interactiveClient: true,
+      });
+      await expect(invalidServer.start()).rejects.toThrow(
+        'Invalid PORT environment variable "not-a-port"',
+      );
+      await invalidServer.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    vi.stubEnv("PORT", String(freeEnvPort));
+    const envServer = createInProcessDevelopmentServer(app.appRoot, {
+      existing: "attach-if-unconfigured",
+      interactiveClient: true,
+    });
+    try {
+      const envHandle = await envServer.start();
+      expect(envHandle.kind).toBe("started");
+      expect(new URL(envHandle.url).port).toBe(String(freeEnvPort));
+      await envServer.ready;
+
+      const secondWithEnvPort = createInProcessDevelopmentServer(app.appRoot, {
+        existing: "attach-if-unconfigured",
+        interactiveClient: true,
+      });
+      await expect(secondWithEnvPort.start()).rejects.toThrow(
+        /A dev server is already running for this app/,
+      );
+      await secondWithEnvPort.close();
+    } finally {
+      await envServer.close();
+      vi.unstubAllEnvs();
+      resetOtel();
+    }
+
+    const holder = createNetServer();
+    const heldPort2000 = await new Promise<boolean>((resolve) => {
+      holder.once("error", () => resolve(false));
+      holder.listen(2000, "127.0.0.1", () => resolve(true));
+    });
+    vi.stubEnv("PORT", "");
+    const defaultServer = createInProcessDevelopmentServer(app.appRoot, {
+      interactiveClient: true,
+    });
+    try {
+      const defaultHandle = await defaultServer.start();
+      const boundPort = Number(new URL(defaultHandle.url).port);
+      expect(boundPort).toBeGreaterThanOrEqual(heldPort2000 ? 2001 : 2000);
+      expect(boundPort).toBeLessThan(2010);
+    } finally {
+      await defaultServer.close();
+      vi.unstubAllEnvs();
+      if (heldPort2000) {
+        await new Promise<void>((resolve) => holder.close(() => resolve()));
+      }
     }
   });
 });

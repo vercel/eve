@@ -246,6 +246,7 @@ type TuiStartup = {
 export type EveTUIRunnerOptions = TuiDisplayOptions & {
   probeMcpConnection?: McpConnectionProbe;
   client?: Client;
+  initialSessionId?: string;
   session?: SessionHandle;
   createSession?: () => Promise<SessionHandle>;
   readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
@@ -311,6 +312,7 @@ export class EveTUIRunner {
   readonly #serverUrl?: string;
   readonly #appRoot?: string;
   readonly #initialInput?: string;
+  readonly #initialSessionId?: string;
   readonly #startup?: TuiStartup;
   readonly #onboard: boolean;
   readonly #startupOnboarding: StartupOnboardingResult | undefined;
@@ -371,7 +373,11 @@ export class EveTUIRunner {
         : new SessionStore({
             client: options.client,
             followAgents: true,
+            ...(options.initialSessionId !== undefined && {
+              initialSession: { sessionId: options.initialSessionId, streamIndex: 0 },
+            }),
           });
+    if (options.initialSessionId !== undefined) this.#initialSessionId = options.initialSessionId;
     this.#store.setCallbacks({
       onEvent: (event) => this.#recordDiagnostics(event),
       onSessionChange: (session) => {
@@ -607,6 +613,35 @@ export class EveTUIRunner {
       });
       initialDraft = completed.initialDraft;
       prompt = completed.prompt;
+      if (
+        this.#initialSessionId !== undefined &&
+        !startupOutcome?.cancelled &&
+        !startupOutcome?.failed
+      ) {
+        this.#renderer.setSessionId?.(this.#initialSessionId);
+        try {
+          if (this.#client !== undefined) {
+            const probeController = new AbortController();
+            const probe = this.#client.sessions.attach(this.#initialSessionId).stream({
+              follow: false,
+              reconnect: false,
+              signal: probeController.signal,
+              startIndex: 0,
+            });
+            const iterator = probe[Symbol.asyncIterator]();
+            try {
+              await iterator.next();
+            } finally {
+              probeController.abort();
+              await iterator.return?.().catch(() => undefined);
+            }
+          }
+          await this.#store.resume();
+        } catch (error) {
+          this.#renderer.renderError?.("Session unavailable", this.#formatTransportError(error));
+          this.#resetConversation();
+        }
+      }
     }
 
     while (this.#lifecycle?.signal.aborted !== true && this.#renderer.exitRequested?.() !== true) {
