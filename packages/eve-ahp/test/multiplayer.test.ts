@@ -1294,7 +1294,7 @@ test("a cold host keeps hydrated approvals scoped to their requester", async () 
   const history = new FakeSession("s-cold-approval", "ahp:acme:cold-approval");
   history.emit("delivery.admitted", {
     deliveryId: "d-cold-approval",
-    principal: { id: "alice", type: "user" },
+    principal: { id: "alice", type: "user", issuer: "https://id.test" },
     source: { channel: "web" },
   });
   history.emit("delivery.consumed", {
@@ -1597,4 +1597,140 @@ test("a cold cross-channel send waits for hydration before checking open interac
     /allowed to answer/,
   );
   assert.equal(history.sent.length, 0);
+});
+
+test("createChat rejects aliasing a durable chat on a cold host", async () => {
+  const { host, runtime } = makeHost({ allowedPrincipals: () => ["admin"] });
+  const aliceSocket = await connect(host, runtime, alice);
+  try {
+    await initialize(aliceSocket.client, "victim-owner");
+    await aliceSocket.client.request("createSession", { channel: "ahp-session:/victim" });
+    await aliceSocket.client.subscribe("ahp-chat:/victim");
+    aliceSocket.client.dispatch("ahp-chat:/victim", {
+      type: "chat/turnStarted",
+      turnId: "victim-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "approve", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink).find(
+          (envelope) => envelope.action.type === "chat/toolCallReady",
+        ),
+      "victim approval",
+    );
+  } finally {
+    await aliceSocket.close();
+  }
+
+  const victim = runtime.sessions.get("ahp:acme:victim")!;
+  const sentBefore = victim.sent.length;
+  const cold = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+    allowedPrincipals: () => ["admin"],
+  });
+  const socket = await connect(cold, runtime, alice);
+  try {
+    await initialize(socket.client, "decoy-owner");
+    await socket.client.request("createSession", { channel: "ahp-session:/decoy" });
+    await assert.rejects(
+      socket.client.request("createChat", {
+        channel: "ahp-session:/decoy",
+        chat: "ahp-chat:/victim",
+        initialMessage: { text: "approve", origin: { kind: "user" } },
+      } as never),
+      (error: unknown) => error instanceof RpcError && error.code === -32602,
+    );
+    assert.equal(victim.sent.length, sentBefore);
+  } finally {
+    await socket.close();
+  }
+});
+
+test("an issuer-less durable delivery never matches an issuer-bearing principal", async () => {
+  const runtime = new FakeRuntime();
+  const history = new FakeSession("s-issuerless", "ahp:acme:issuerless");
+  history.emit("delivery.admitted", {
+    deliveryId: "d-issuerless",
+    principal: { id: "dup", type: "user" },
+    source: { channel: "web" },
+  });
+  history.emit("delivery.consumed", {
+    deliveryId: "d-issuerless",
+    turnId: "turn-issuerless",
+    parts: [{ kind: "text", text: "approve" }],
+  });
+  history.emit("turn.started", { turnId: "turn-issuerless", cause: { kind: "delivery" } });
+  history.emit("model.requested", { runId: "r-issuerless", owner: { turnId: "turn-issuerless" } });
+  history.emit("call.requested", {
+    callId: "call-issuerless",
+    owner: { runId: "r-issuerless" },
+    capability: { kind: "tool", name: "write_file", label: "Write file" },
+    input: { path: "a.txt" },
+  });
+  history.emit("interaction.opened", {
+    interactionId: "int-issuerless-approval",
+    subject: { callId: "call-issuerless" },
+    request: {
+      kind: "approval",
+      prompt: "Allow writing a.txt?",
+      title: "Write file",
+      options: [
+        { id: "approve", label: "Allow", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
+      ],
+    },
+  });
+  history.emit("interaction.opened", {
+    interactionId: "int-issuerless-question",
+    subject: { turnId: "turn-issuerless" },
+    request: {
+      kind: "question",
+      prompt: "Which environment?",
+      options: [
+        { id: "staging", label: "Staging" },
+        { id: "production", label: "Production" },
+      ],
+    },
+  });
+  runtime.sessions.set(history.address, history);
+
+  const cold = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+  });
+  const dupB = await connect(cold, runtime, authFromIssuer("https://issuer-b.example"));
+  try {
+    await initialize(dupB.client, "issuerless-b");
+    await dupB.client.subscribe("ahp-chat:/issuerless");
+    dupB.client.dispatch(
+      "ahp-chat:/issuerless",
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "turn-issuerless",
+        toolCallId: "call-issuerless",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      1,
+    );
+    dupB.client.dispatch(
+      "ahp-chat:/issuerless",
+      {
+        type: "chat/inputCompleted",
+        requestId: "int-issuerless-question",
+        response: "accept",
+      } as never,
+      2,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(history.answers.length, 0);
+  } finally {
+    await dupB.close();
+  }
 });

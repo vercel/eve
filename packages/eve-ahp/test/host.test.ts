@@ -851,7 +851,7 @@ test("the channel exposes a configurable WS() route that serves AHP frames", asy
   });
   const args = {
     from: (address: string) => sourceOf(address),
-    resolveSession: async (address: string) => runtime.session(address),
+    resolveSession: async (address: string) => runtime.resolve(address),
     attachSession: (id: string) => runtime.attach(id),
   };
   const request = new Request("http://agent.test/custom/ahp");
@@ -1408,6 +1408,36 @@ test("dispatchAction rejects forged host-only actions without advancing seq or r
   }
 });
 
+test("reconnect never reparents an existing chat into another session", async () => {
+  const { host, runtime } = makeHost();
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "reparent", protocolVersions: ["1.1.0"] });
+    await client.client.request("createSession", { channel: "ahp-session:/s1" });
+    await client.client.request("createChat", {
+      channel: "ahp-session:/s1",
+      chat: "ahp-chat:/c1",
+      title: "Owned by s1",
+    });
+    await client.client.request("createSession", { channel: "ahp-session:/s2" });
+
+    const reconnected = await client.client.reconnect({
+      clientId: "reparent",
+      lastSeenServerSeq: 10,
+      subscriptions: ["ahp-session:/s2", "ahp-chat:/c1"],
+    });
+    assert.equal(reconnected.type, "snapshot");
+    const found = host.findChat(ANONYMOUS_PRINCIPAL, "ahp-chat:/c1");
+    assert.equal(found?.session.id, "s1");
+
+    await client.client.request("disposeSession", { channel: "ahp-session:/s2" });
+    assert.equal(host.findChat(ANONYMOUS_PRINCIPAL, "ahp-chat:/c1")?.session.id, "s1");
+    assert.equal(runtime.sessions.get("ahp:anonymous:c1")?.ended, false);
+  } finally {
+    await client.close();
+  }
+});
+
 test("a cold host hydrates a non-default chat on subscribe and reconnect", async () => {
   const runtime = new FakeRuntime();
   const { host } = makeHost(runtime);
@@ -1448,11 +1478,6 @@ test("a cold host hydrates a non-default chat on subscribe and reconnect", async
   const client = await connect(cold, runtime);
   try {
     await client.client.initialize({ clientId: "extra-cold", protocolVersions: ["1.1.0"] });
-    const subscribed = await client.client.subscribe("ahp-chat:/extra");
-    const subscribedChat = subscribed.result.snapshot!.state as ChatState;
-    assert.equal(subscribedChat.turns.length, 1);
-    assert.equal(subscribedChat.turns[0]!.message.text, "Survive the extra chat");
-
     const reconnected = await client.client.reconnect({
       clientId: "extra-cold",
       lastSeenServerSeq: 10,
@@ -1467,6 +1492,11 @@ test("a cold host hydrates a non-default chat on subscribe and reconnect", async
     assert.equal(chat.turns[0]!.message.text, "Survive the extra chat");
     const session = mirror.sessions.get("ahp-session:/s")!;
     assert.ok(session.chats?.some((summary) => summary.resource === "ahp-chat:/extra"));
+
+    const subscribed = await client.client.subscribe("ahp-chat:/extra");
+    const subscribedChat = subscribed.result.snapshot!.state as ChatState;
+    assert.equal(subscribedChat.turns.length, 1);
+    assert.equal(subscribedChat.turns[0]!.message.text, "Survive the extra chat");
   } finally {
     await client.close();
   }

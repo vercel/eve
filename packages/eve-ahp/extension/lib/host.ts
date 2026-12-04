@@ -276,7 +276,7 @@ export class AhpHost {
           (connection) =>
             connection.namespace === namespace &&
             connection.principal.id === principalId &&
-            (issuer === undefined || connection.auth?.issuer === issuer),
+            connection.auth?.issuer === issuer,
         )
         .map((connection) => connection.principalKey),
     );
@@ -559,14 +559,10 @@ export class AhpHost {
 
   associateChat(namespace: string, chatId: string, sessionId: string): void {
     const uri = chatUri(chatId);
-    this.chatLocations.set(sessionKey(namespace, uri), { sessionId });
-    const found = this.findChat(namespace, uri);
-    if (found === undefined || found.session.id === sessionId) return;
-    found.session.chats.delete(chatId);
-    const target =
-      this.sessionRecord(namespace, sessionId) ?? this.ensureSession(namespace, { id: sessionId });
-    found.chat.session = target;
-    target.chats.set(chatId, found.chat);
+    const key = sessionKey(namespace, uri);
+    if (this.findChat(namespace, uri) !== undefined) return;
+    if (this.chatLocations.has(key)) return;
+    this.chatLocations.set(key, { sessionId });
   }
 
   clearSignIn(namespace: string, resource: string, interactionId?: string): void {
@@ -717,12 +713,24 @@ export class AhpHost {
     const id = input.id;
     const title = input.title ?? this.name;
     const createdAt = now();
-    const ops = await runtime.create(
-      channelAddress(input.namespace, id),
-      { ahpSession: sessionUri(id), ahpChat: chatUri(id), title },
-      title,
-      input.auth,
-    );
+    const address = channelAddress(input.namespace, id);
+    if ((await runtime.resolve(address)) !== undefined) {
+      throw new AhpRequestError(-32003, "Session already exists");
+    }
+    let ops: AhpSessionOps;
+    try {
+      ops = await runtime.create(
+        address,
+        { ahpSession: sessionUri(id), ahpChat: chatUri(id), title },
+        title,
+        input.auth,
+      );
+    } catch (error) {
+      if (error instanceof AhpRequestError && error.code === -32602) {
+        throw new AhpRequestError(-32003, "Session already exists");
+      }
+      throw error;
+    }
     return this.addSession(input.namespace, id, title, createdAt, ops, runtime);
   }
 
@@ -743,8 +751,12 @@ export class AhpHost {
       throw new AhpRequestError(-32602, "Chat already exists");
     }
     const title = input.title ?? "Chat";
+    const address = channelAddress(namespace, input.id);
+    if ((await runtime.resolve(address)) !== undefined) {
+      throw new AhpRequestError(-32602, "Chat URI already exists");
+    }
     const ops = await runtime.create(
-      channelAddress(namespace, input.id),
+      address,
       {
         ahpSession: input.session.uri,
         ahpChat: chatUri(input.id),
@@ -1058,7 +1070,7 @@ export class AhpSessionRecord {
 }
 
 export class AhpChatRecord {
-  session: AhpSessionRecord;
+  readonly session: AhpSessionRecord;
   readonly id: string;
   readonly uri: URI;
   readonly ops: AhpSessionOps;

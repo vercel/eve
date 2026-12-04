@@ -3,6 +3,7 @@ import type { ChannelFrom, ChannelResolveSession } from "eve/channels";
 import type { Answer } from "eve/events";
 import type { Session } from "eve/sessions";
 
+import { AhpRequestError } from "./host.ts";
 import type { AhpChannelState, AhpRuntime, AhpSessionOps, AhpStreamOptions } from "./runtime.ts";
 
 type RouteArgs = {
@@ -76,6 +77,9 @@ export function createRouteRuntime(args: RouteArgs): AhpRuntime {
         state: channelState(state),
         title,
       });
+      if (created.created === false) {
+        throw new AhpRequestError(-32602, "Chat URI already exists");
+      }
       return opsOf(args.attachSession(created.session.id));
     },
     async resolve(address) {
@@ -96,6 +100,9 @@ export function createReceiveRuntime(args: ReceiveArgs): AhpRuntime {
         state: channelState(state),
         title,
       });
+      if (created.created === false) {
+        throw new AhpRequestError(-32602, "Chat URI already exists");
+      }
       const session = await args.resolveSession(address);
       return session === undefined ? opsOf(created.session) : opsOf(session, created.session.id);
     },

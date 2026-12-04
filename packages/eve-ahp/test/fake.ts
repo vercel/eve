@@ -295,6 +295,9 @@ export class FakeRuntime implements AhpRuntime {
     _title: string,
   ): Promise<AhpSessionOps> {
     void state;
+    if (this.sessions.has(address)) {
+      throw new Error("AHP channel address already exists");
+    }
     return this.session(address);
   }
 

@@ -44,7 +44,7 @@ function routeArgs(runtime: FakeRuntime) {
       skills: [],
     }),
     from: (address: string) => sourceOf(address),
-    resolveSession: async (address: string) => runtime.session(address),
+    resolveSession: async (address: string) => runtime.resolve(address),
     attachSession: (id: string) => runtime.attach(id),
     params: {},
     requestIp: null,
