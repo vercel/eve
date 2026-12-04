@@ -3219,6 +3219,38 @@
       }
     },
     {
+      "name": "channel/chat-sdk-xchat",
+      "type": "registry:item",
+      "title": "XChat",
+      "description": "Encrypted XChat DMs and group chats on X via the Chat SDK.",
+      "dependencies": [
+        "chat",
+        "@chat-adapter/x",
+        "@chat-adapter/state-memory",
+        "@xdevplatform/chat-xdk@^0.4.3",
+        "@xdevplatform/xdk@^0.6.6",
+        "juicebox-sdk@^0.3.6"
+      ],
+      "files": [
+        {
+          "path": "registry/channels/chat-sdk-xchat.ts",
+          "type": "registry:file",
+          "target": "agent/channels/xchat.ts"
+        }
+      ],
+      "envVars": {
+        "X_CONSUMER_SECRET": "",
+        "XCHAT_BOT_TOKEN": "",
+        "XCHAT_PIN": ""
+      },
+      "meta": {
+        "eve": {
+          "docs": "/integrations/chat-sdk-xchat#configure",
+          "implementation": "chat-sdk"
+        }
+      }
+    },
+    {
       "name": "channel/chat-sdk-messenger",
       "type": "registry:item",
       "title": "Messenger",

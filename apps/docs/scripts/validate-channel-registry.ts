@@ -59,6 +59,7 @@ const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
   "chat-sdk-gchat": "@chat-adapter/gchat",
   "chat-sdk-whatsapp": "@chat-adapter/whatsapp",
   "chat-sdk-x": "@chat-adapter/x",
+  "chat-sdk-xchat": "@chat-adapter/x",
   "chat-sdk-messenger": "@chat-adapter/messenger",
   "chat-sdk-zernio": "@zernio/chat-sdk-adapter",
   "chat-sdk-velt": "@veltdev/chat-sdk-adapter",
@@ -78,6 +79,7 @@ const targetSlugsByCatalogSlug: Readonly<Record<string, string>> = {
   "chat-sdk-gchat": "gchat",
   "chat-sdk-whatsapp": "whatsapp",
   "chat-sdk-x": "x",
+  "chat-sdk-xchat": "xchat",
   "chat-sdk-messenger": "messenger",
   "chat-sdk-zernio": "zernio",
   "chat-sdk-velt": "velt",
@@ -104,6 +106,7 @@ const nonStreamingCatalogSlugs = new Set([
   "chat-sdk-sendblue",
   "chat-sdk-whatsapp",
   "chat-sdk-x",
+  "chat-sdk-xchat",
   "chat-sdk-zernio",
 ]);
 
