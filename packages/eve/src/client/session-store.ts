@@ -33,6 +33,7 @@ import { waitWithSignal } from "#shared/wait-with-signal.js";
 import type { ClientSessionState, SendTurnPayload } from "#client/types.js";
 
 export type {
+  CustomDataEvent,
   SessionStoreCallbacks,
   SessionStoreInit,
   SessionStoreSnapshot,
@@ -572,6 +573,16 @@ export class SessionStore {
     this.#events = [...this.#events, event];
     this.#callbacks.onEvent?.(event);
     if (lifetime !== this.#controller) return;
+    if (!historical && (event.type === "data.emitted" || event.type === "data.progress")) {
+      this.#callbacks.onData?.({
+        ...(event.data.id !== undefined && { id: event.data.id }),
+        kind: event.data.kind,
+        ...(event.scope !== undefined && { scope: event.scope }),
+        transient: event.type === "data.progress",
+        value: event.data.value,
+      });
+      if (lifetime !== this.#controller) return;
+    }
     if (event.type === "turn.started" && !historical) this.#error = undefined;
     if (event.type === "turn.settled" || event.type === "session.ended")
       this.#endings.push({ event, historical });

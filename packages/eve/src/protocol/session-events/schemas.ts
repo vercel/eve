@@ -5,6 +5,7 @@ import { callProgressSchemas, callSchemas } from "./families/call.js";
 import { childSchemas } from "./families/child.js";
 import { contentProgressSchemas, contentSchemas } from "./families/content.js";
 import { contextSchemas } from "./families/context.js";
+import { dataProgressSchemas, dataSchemas } from "./families/data.js";
 import { deliverySchemas } from "./families/delivery.js";
 import { interactionSchemas } from "./families/interaction.js";
 import { modelSchemas } from "./families/model.js";
@@ -26,12 +27,14 @@ export const FACT_SCHEMAS = {
   ...responseSchemas,
   ...childSchemas,
   ...contextSchemas,
+  ...dataSchemas,
   ...usageSchemas,
 } satisfies { readonly [TType in FactType]: z.ZodType };
 
 export const PROGRESS_SCHEMAS = {
   ...contentProgressSchemas,
   ...callProgressSchemas,
+  ...dataProgressSchemas,
 } satisfies { readonly [TType in ProgressType]: z.ZodType };
 
 export function schemaViolation(record: unknown, kind: "fact" | "progress"): string | undefined {

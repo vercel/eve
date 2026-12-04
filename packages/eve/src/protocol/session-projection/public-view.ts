@@ -12,7 +12,7 @@ import {
 } from "#protocol/session-projection/reader.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
 import type { InteractionSubject } from "#protocol/session-events/families/interaction.js";
-import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import type { ErrorInfo, JsonValue } from "#protocol/session-events/envelope.js";
 import { sessionTables, snapshotOf, snapshotState, type SessionView } from "./session-view.js";
 import type {
   CallFilter,
@@ -28,6 +28,7 @@ import type {
   CallPreviewObservation,
   ContentPreviewObservation,
   Activity,
+  ObservationTiming,
   Waiting,
 } from "./observations.js";
 export type { SessionView } from "./session-view.js";
@@ -452,4 +453,86 @@ export function contentPreviews(
       .filter((row) => filter.runId === undefined || row.runId === filter.runId)
       .map(({ partId, runId, kind, text }) => ({ partId, runId, kind, text })),
   );
+}
+
+/** Map of custom data kinds to their JSON-serializable payload types. */
+export type AppDataMap = Readonly<Record<string, JsonValue>>;
+
+/** One durable custom data entry projected from `data.emitted`. */
+export interface DataObservation<
+  TKind extends string = string,
+  TValue extends JsonValue = JsonValue,
+> {
+  readonly kind: TKind;
+  readonly id?: string;
+  readonly value: TValue;
+  readonly turnId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly changeId?: string;
+  readonly timing: ObservationTiming;
+}
+
+function toDataObservation<TKind extends string, TValue extends JsonValue>(
+  row: import("./tables.js").DataRow,
+): DataObservation<TKind, TValue> {
+  return frozen({
+    ...(row.id !== undefined && { id: row.id }),
+    kind: row.kind as TKind,
+    ...(row.turnId !== undefined && { turnId: row.turnId }),
+    ...(row.taskId !== undefined && { taskId: row.taskId }),
+    ...(row.runId !== undefined && { runId: row.runId }),
+    ...(row.changeId !== undefined && { changeId: row.changeId }),
+    timing: {
+      introducedAt: row.introducedAt,
+      startedAt: row.startedAt,
+      closedAt: row.updatedAt,
+      endedAt: row.updatedAtTime,
+    },
+    value: row.value as TValue,
+  });
+}
+
+/** Durable custom data recorded on the session, optionally filtered by `kind`. */
+export function sessionData<
+  TData extends AppDataMap = AppDataMap,
+  TKind extends keyof TData & string = keyof TData & string,
+>(view: SessionView, kind?: TKind): readonly DataObservation<TKind, TData[TKind]>[] {
+  const rows = sessionTables(view).data;
+  return frozen(
+    rows
+      .filter((row) => kind === undefined || row.kind === kind)
+      .map((row) => toDataObservation<TKind, TData[TKind]>(row)),
+  );
+}
+
+/** Durable custom data scoped to one turn, optionally filtered by `kind`. */
+export function turnData<
+  TData extends AppDataMap = AppDataMap,
+  TKind extends keyof TData & string = keyof TData & string,
+>(
+  view: SessionView,
+  turnId: string,
+  kind?: TKind,
+): readonly DataObservation<TKind, TData[TKind]>[] {
+  const rows = sessionTables(view).data;
+  return frozen(
+    rows
+      .filter((row) => row.turnId === turnId && (kind === undefined || row.kind === kind))
+      .map((row) => toDataObservation<TKind, TData[TKind]>(row)),
+  );
+}
+
+/** Latest durable custom data value for `kind`, across the session. */
+export function latestData<
+  TData extends AppDataMap = AppDataMap,
+  TKind extends keyof TData & string = keyof TData & string,
+>(view: SessionView, kind: TKind): TData[TKind] | undefined {
+  const rows = sessionTables(view).data;
+  let latest: import("./tables.js").DataRow | undefined;
+  for (const row of rows) {
+    if (row.kind !== kind) continue;
+    if (latest === undefined || row.updatedAt >= latest.updatedAt) latest = row;
+  }
+  return latest === undefined ? undefined : frozen(latest.value as TData[TKind]);
 }

@@ -29,7 +29,7 @@ The `events` map keys each handler by event type, and `*` matches every event. A
 
 `session.ended` reaches hooks only when a turn fails in a way that ends the session: a model call fails terminally, model selection fails, or a session that can't prompt for input reaches its [usage limit](/docs/agent-config#runtime-limits). When a hook calls [`ctx.end()`](#end-the-session-from-a-hook), or the session expires, is reset or closed, or its workflow fails, eve records `session.ended` on the stream and, when it can restore the session, delivers it to channel handlers and [instrumentation](../observability/instrumentation), but hooks don't run: the ending session may not restore, and no turn remains to run your code in. Ending a [stranded session](../concepts/execution-model-and-durability#stranded-sessions) runs none of your code, so only the stream records its `session.ended`. Recording `session.ended` on either path is best effort. To observe every session end, read the session stream.
 
-Handlers can call external services, [cancel the running turn](#cancel-the-running-turn-from-a-hook), [continue a finished turn](#continue-a-turn-from-a-hook), and [end the session](#end-the-session-from-a-hook). They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
+Handlers can call external services, [cancel the running turn](#cancel-the-running-turn-from-a-hook), [continue a finished turn](#continue-a-turn-from-a-hook), [end the session](#end-the-session-from-a-hook), and [emit custom data events](#emit-custom-data-events). They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
 
 Import the SDK clients that a handler calls inside the handler, not at the top of the file. See [Keep the bundle small](/docs/guides/deployment#keep-the-bundle-small).
 
@@ -58,6 +58,7 @@ interface HookBaseContext extends SessionContext {
   readonly memo: Memo;
   cancel(reason?: string): void;
   end(reason?: string): void;
+  emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 }
 ```
 
@@ -211,6 +212,27 @@ A subagent's approvals, questions, and sign-ins appear on the parent stream as t
 - `origin` names the child session and request, and `origin.call` names the child's call.
 
 While the parent's turn waits on that child, the relayed request makes it wait for the person too. When the child's request ends, the parent stream records `interaction.settled`.
+
+## Emit custom data events
+
+Call `ctx.emitData(kind, value, options?)` from a hook or tool — or `session.emitData(kind, value, options?)` / `sessions.emitData(sessionId, kind, value, options?)` from `eve/server` — to append app-defined structured data onto the session stream:
+
+```ts title="agent/hooks/title.ts"
+import { defineHook } from "eve/hooks";
+
+export default defineHook({
+  events: {
+    "delivery.consumed"(_event, ctx) {
+      ctx.emitData("session-title", { title: "Billing investigation" }, { id: "current" });
+    },
+  },
+});
+```
+
+- Pass `{ id }` to reconcile durable updates in place by `(scope, kind, id)` so reconnecting clients read the latest value from `latestData(view, kind)`, `sessionData(view, kind?)`, or `turnData(view, turnId, kind?)`.
+- Pass `{ transient: true }` to emit a live-only `data.progress` record delivered to `useEveAgent({ onData })` without folding into `SessionView` or `messages`.
+- Delivery/session hooks and server session handles default to session scope; tools and in-turn hooks default to turn scope and project durable items inline into `EveMessage.parts` as `{ type: "data", kind, id?, value }`. Pass `{ scope: "session" | "turn" }` to override.
+- Custom data events never trigger authored hooks, including `*` handlers.
 
 ## Hook vs tool vs provider
 

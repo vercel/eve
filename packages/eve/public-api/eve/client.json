@@ -23,6 +23,7 @@
   "AgentInfoTools",
   "AgentObservation",
   "AgentObservationReason",
+  "AppDataMap",
   "AskedCall",
   "Client",
   "ClientAgentSession",
@@ -40,6 +41,8 @@
   "CreateSessionOptions",
   "CreatedClientSession",
   "CreatedIdleClientSession",
+  "CustomDataEvent",
+  "DataObservation",
   "EveError",
   "EveInteractionPart",
   "EveMessage",
@@ -83,7 +86,10 @@
   "conversationOf",
   "endsTurn",
   "isAnswer",
+  "latestData",
   "parseAnswer",
   "parseAnswers",
-  "transcriptOf"
+  "sessionData",
+  "transcriptOf",
+  "turnData"
 ]

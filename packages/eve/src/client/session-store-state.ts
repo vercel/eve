@@ -1,6 +1,8 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { Scope } from "#protocol/session-events/envelope.js";
 import type { Client } from "#client/client.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import type { ConversationState, FollowAgents } from "#client/conversation-state.js";
 import type { ClientSession } from "#client/session.js";
 import type {
@@ -39,11 +41,24 @@ export interface SessionStoreSnapshot extends ConversationState {
   readonly status: SessionStoreStatus;
 }
 
+/** One live app-defined custom data event delivered to `onData`. */
+export type CustomDataEvent<TData extends AppDataMap = AppDataMap> = {
+  [TKind in keyof TData & string]: {
+    readonly kind: TKind;
+    readonly id?: string;
+    readonly value: TData[TKind];
+    readonly scope?: Scope;
+    readonly transient: boolean;
+  };
+}[keyof TData & string];
+
 /**
  * Hooks invoked during session creation and turn processing. The observation callbacks
  * do not alter execution; `prepareSend` may replace the outbound turn payload.
  */
-export interface SessionStoreCallbacks {
+export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
+  /** Observes live app-defined custom data events (`data.emitted` and `data.progress`), never catch-up replay. */
+  readonly onData?: (data: CustomDataEvent<TData>) => void;
   /** Reports live failures and transport errors; recorded historical failures only update `error`. */
   readonly onError?: (error: Error) => void;
   /** Observes newly read events, including catch-up events. */

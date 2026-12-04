@@ -46,12 +46,20 @@ export type {
 } from "#client/sessions.js";
 
 export type {
+  CustomDataEvent,
   SessionStoreCallbacks,
   SessionStoreInit,
   SessionStoreSnapshot,
   SessionStoreStatus,
   PrepareSend,
 } from "#client/session-store.js";
+export {
+  latestData,
+  sessionData,
+  turnData,
+  type AppDataMap,
+  type DataObservation,
+} from "#protocol/session-projection/public-view.js";
 
 export type {
   AgentInfoEntry,

@@ -426,6 +426,9 @@ export function createStreamChecker(
         }
         return;
       }
+      case "data.progress": {
+        return;
+      }
     }
   }
 }

@@ -1,4 +1,5 @@
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
+import { emitDataStep } from "#execution/session/emit-data-step.js";
 import { settleDuplicateDeliveryStep } from "#execution/session/settle-duplicate-delivery-step.js";
 
 import type {
@@ -67,6 +68,9 @@ export async function admitSessionInboxPayload(
     case "session-prewarm":
       if (command.expectedOwnerRunId === input.inbox.ownerRunId())
         input.queue.prepareOnDeployment(command.targetDeploymentId);
+      return { kind: "consumed" };
+    case "emit-data":
+      await input.cursor.advance((state) => emitDataStep({ ...state, data: command }));
       return { kind: "consumed" };
     case "deliver": {
       const admission = input.queue.enqueueDelivery(command);

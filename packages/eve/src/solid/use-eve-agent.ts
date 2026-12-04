@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { createMemo, createSignal, getOwner, onCleanup, onSettled, type Accessor } from "solid-js";
 import type { MessageContent } from "#shared/message-content.js";
 
@@ -108,7 +109,9 @@ export interface UseEveAgentReturn {
  * remounting, pass function values to `auth` or `headers`, which the client
  * resolves before each HTTP request.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Named agent mounted by a framework integration such as `withEve({ agents })`.
    *
@@ -172,7 +175,9 @@ export interface UseEveAgentOptions extends SessionStoreCallbacks {
  * connects once the component settles and disconnects when its owner is disposed. During server
  * rendering the accessors return the initial state and nothing connects.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn {
   if (options.resume && options.initialSession === undefined && options.session === undefined) {
     throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
   }
@@ -195,6 +200,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
   });
 
   store.setCallbacks({
+    onData: options.onData as SessionStoreCallbacks["onData"],
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,

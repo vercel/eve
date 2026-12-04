@@ -2,6 +2,7 @@ import {
   activeTurn,
   idle,
   delivery,
+  latestData,
   openInteractions,
   turn,
   position,
@@ -1737,5 +1738,55 @@ describe("SessionStore with a follow predicate", () => {
     await current.resume();
     expect(current.snapshot.status).toBe("busy");
     expect(server.reads[0]?.signal?.aborted).toBe(true);
+  });
+
+  it("delivers live durable and transient data to onData while skipping catch-up replay", async () => {
+    const server = agent();
+    server.append([
+      { type: "session.started", data: {} },
+      {
+        type: "data.emitted",
+        data: { id: "current", kind: "session-title", value: { title: "Historical title" } },
+      },
+      {
+        type: "data.progress",
+        data: { kind: "status", value: { phase: "old-transient" } },
+      },
+    ]);
+    const observed: unknown[] = [];
+    const current = store({ initialSession });
+    current.setCallbacks({ onData: (data) => observed.push(data) });
+    await current.resume();
+
+    expect(observed).toEqual([]);
+    expect(latestData(current.snapshot.view, "session-title")).toEqual({
+      title: "Historical title",
+    });
+
+    server.append([
+      {
+        type: "data.progress",
+        data: { kind: "status", value: { phase: "live-scanning" } },
+      },
+      {
+        type: "data.emitted",
+        data: { id: "current", kind: "session-title", value: { title: "Updated title" } },
+      },
+    ]);
+
+    await vi.waitFor(() =>
+      expect(latestData(current.snapshot.view, "session-title")).toEqual({
+        title: "Updated title",
+      }),
+    );
+    expect(observed).toEqual([
+      { kind: "status", transient: true, value: { phase: "live-scanning" } },
+      {
+        id: "current",
+        kind: "session-title",
+        transient: false,
+        value: { title: "Updated title" },
+      },
+    ]);
   });
 });

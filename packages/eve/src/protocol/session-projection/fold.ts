@@ -49,6 +49,7 @@ export function emptySessionView(): SessionView {
     calls: dictionary(),
     changes: dictionary(),
     children: dictionary(),
+    data: [],
     deliveries: dictionary(),
     interactions: dictionary(),
     parts: dictionary(),
@@ -157,6 +158,7 @@ export function copyView(view: SessionView): SessionView {
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
+    data: [...view.data],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -241,6 +243,51 @@ function foldFact(
         ...child,
         deliveries: [...(child.deliveries ?? []), { callId, deliveryId }],
       };
+      return;
+    }
+    case "data.emitted": {
+      const { id, kind, value } = fact.data;
+      if (typeof kind !== "string" || kind.length === 0) return;
+      const scope = fact.scope;
+      const turnId = scope?.turnId;
+      const taskId = scope?.taskId;
+      const runId = scope?.runId;
+      const changeId = scope?.changeId;
+      if (id !== undefined) {
+        const existingIndex = view.data.findIndex(
+          (row) => row.kind === kind && row.id === id && row.turnId === turnId,
+        );
+        if (existingIndex !== -1) {
+          const existing = view.data[existingIndex]!;
+          const next = [...view.data];
+          next[existingIndex] = {
+            ...existing,
+            ...(taskId !== undefined && { taskId }),
+            ...(runId !== undefined && { runId }),
+            ...(changeId !== undefined && { changeId }),
+            updatedAt: at.position,
+            updatedAtTime: at.at,
+            value,
+          };
+          view.data = next;
+          return;
+        }
+      }
+      view.data = [
+        ...view.data,
+        {
+          ...introduced,
+          ...(id !== undefined && { id }),
+          kind,
+          ...(turnId !== undefined && { turnId }),
+          ...(taskId !== undefined && { taskId }),
+          ...(runId !== undefined && { runId }),
+          ...(changeId !== undefined && { changeId }),
+          updatedAt: at.position,
+          updatedAtTime: at.at,
+          value,
+        },
+      ];
       return;
     }
     case "usage.recorded": {

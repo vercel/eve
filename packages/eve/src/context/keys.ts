@@ -22,6 +22,8 @@ import {
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
+import type { JsonValue, Scope } from "#protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
@@ -184,4 +186,15 @@ export interface DurableDynamicSkillMetadata {
 
 export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.dynamicSkillSandbox",
+);
+
+export interface PendingDataIntent {
+  readonly kind: string;
+  readonly value: JsonValue;
+  readonly options?: EmitDataOptions;
+  readonly scope?: Scope;
+}
+
+export const PendingDataPublicationsKey = new ContextKey<PendingDataIntent[]>(
+  "eve.pendingDataPublications",
 );
