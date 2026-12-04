@@ -650,7 +650,35 @@ describe("collectInboundFileParts", () => {
 
     expect(parts.map((part) => part.filename)).toEqual(["kept.png"]);
     expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        fields: expect.objectContaining({ fileId: "FBAD00000" }),
+        level: "warn",
+        message: "slack file lookup failed for attachment",
+      }),
+    );
+    expect(logs.records).toContainEqual(
       expect.objectContaining({ level: "warn", message: "dropped attachment — no url available" }),
+    );
+  });
+
+  it("skips a stub that files.info resolves to a remote file", async () => {
+    const logs = captureLogRecords();
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      slackFile(fileId, { is_external: true, mode: "external", name: "doc.gdoc" }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: { attachments: [stubAttachment("FREMOTE00")], threadTs: "1.0", ts: "9.0" },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(fetchFileInfo).toHaveBeenCalledTimes(1);
+    expect(parts).toEqual([]);
+    expect(logs.records).not.toContainEqual(
+      expect.objectContaining({ message: "dropped attachment — no url available" }),
     );
   });
 

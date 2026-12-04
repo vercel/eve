@@ -76,19 +76,19 @@ async function resolveStubAttachments(
   fetchFileInfo: ((fileId: string) => Promise<Record<string, unknown> | undefined>) | undefined,
 ): Promise<readonly SlackAttachment[]> {
   if (fetchFileInfo === undefined || isUploadsDisabled(policy)) return attachments;
-  return await Promise.all(
-    attachments.map(async (attachment) => {
-      if (attachment.id === "" || attachment.url) return attachment;
+  const resolved = await Promise.all(
+    attachments.map(async (attachment): Promise<readonly SlackAttachment[]> => {
+      if (attachment.id === "" || attachment.url) return [attachment];
       try {
         const file = await fetchFileInfo(attachment.id);
-        const [resolved] = file === undefined ? [] : parseAttachments([file]);
-        return resolved?.url ? resolved : attachment;
+        return file === undefined ? [attachment] : parseAttachments([file]);
       } catch (error) {
-        log.warn("slack file lookup failed for attachment", { error });
-        return attachment;
+        log.warn("slack file lookup failed for attachment", { error, fileId: attachment.id });
+        return [attachment];
       }
     }),
   );
+  return resolved.flat();
 }
 
 export async function collectInboundFileParts(input: {
