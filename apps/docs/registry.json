@@ -3847,18 +3847,28 @@
       "name": "instrumentation/raindrop",
       "type": "registry:item",
       "title": "Raindrop",
-      "description": "Send agent traces to Raindrop to detect and debug AI product issues.",
+      "description": "Send agent turns and traces to Raindrop to detect and debug AI product issues.",
       "dependencies": [
-        "@vercel/otel"
+        "@raindrop-ai/eve@^0.2.0"
       ],
       "envVars": {
         "RAINDROP_WRITE_KEY": ""
+      },
+      "meta": {
+        "eve": {
+          "requires": ">=1.0.0"
+        }
       },
       "files": [
         {
           "path": "registry/instrumentation/raindrop.ts",
           "type": "registry:file",
           "target": "agent/instrumentation/raindrop.ts"
+        },
+        {
+          "path": "registry/instrumentation/raindrop-lifecycle.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/raindrop-lifecycle.ts"
         }
       ]
     },

@@ -69,6 +69,7 @@
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/exporter-trace-otlp-http": "0.223.2",
     "@posthog/ai": "8.23.2",
+    "@raindrop-ai/eve": "0.2.5",
     "@sanity/context-eve": "0.2.1",
     "@stripe/link-integrations-eve": "^0.6.0",
     "@supermemory/eve": "0.2.1",
