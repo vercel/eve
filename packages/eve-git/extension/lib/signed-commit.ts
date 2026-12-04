@@ -151,27 +151,48 @@ async function publishLocalMerge(mergeHead) {
   stagedChanges(expectedTree);
 
   let prepOid = null;
-  if (restore.length > 0) {
-    const trailers = (options.body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
-    prepOid = await createCommitOnBranch(head, commitMessage("Prepare merge of " + label + " into " + options.branch, trailers), prep);
-  }
-  let mergeOid;
+  let oid;
   try {
-    mergeOid = await mergeBranchOnGitHub(mergeHead, options.body ? headline + "\n\n" + options.body : headline);
+    if (restore.length > 0) {
+      const trailers = (options.body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
+      prepOid = await createCommitOnBranch(head, commitMessage("Prepare merge of " + label + " into " + options.branch, trailers), prep);
+    }
+    const mergeOid = await mergeBranchOnGitHub(mergeHead, options.body ? headline + "\n\n" + options.body : headline);
     if (mergeOid === null) throw new Error("GitHub reported " + options.branch + " already contains " + label);
+    git("fetch", "origin", options.branch);
+    const fetched = git("rev-parse", "FETCH_HEAD", "FETCH_HEAD^1", "FETCH_HEAD^{tree}").toString().trim().split("\n");
+    if (fetched[0] !== mergeOid || fetched[1] !== (prepOid || head) || fetched[2] !== expectedTree) {
+      throw new Error("GitHub's merge " + mergeOid + " is not the expected merge of " + (prepOid || head));
+    }
+    const resolve = stagedChanges("FETCH_HEAD");
+    const resolved = resolve.additions.length > 0 || resolve.deletions.length > 0;
+    oid = resolved ? await createCommitOnBranch(mergeOid, commitMessage(prepOid ? headline + " (resolve conflicts)" : headline, options.body), resolve) : mergeOid;
   } catch (error) {
-    if (prepOid === null) throw error;
-    throw new Error(error.message + ". " + options.branch + " now ends at prep commit " + prepOid + ", which restores the overlapping paths to the merge base. Run git fetch origin " + options.branch + " and git update-ref HEAD FETCH_HEAD, then rerun this command to finish the merge.");
+    throw new Error(afterPartialMerge(error, head, prepOid, mergeHead, headline));
   }
-  git("fetch", "origin", options.branch);
-  if (git("rev-parse", "FETCH_HEAD").toString().trim() !== mergeOid) {
-    throw new Error("remote branch " + options.branch + " moved after merge commit " + mergeOid + "; inspect the remote branch before continuing");
-  }
-  const resolve = stagedChanges("FETCH_HEAD");
-  const resolved = resolve.additions.length > 0 || resolve.deletions.length > 0;
-  const oid = resolved ? await createCommitOnBranch(mergeOid, commitMessage(prepOid ? headline + " (resolve conflicts)" : headline, options.body), resolve) : mergeOid;
   syncStagedCheckout(oid, stagedTree, true);
   process.stdout.write(oid + "\n");
+}
+
+function afterPartialMerge(error, head, prepOid, mergeHead, headline) {
+  const reason = error instanceof Error ? error.message : String(error);
+  let tip;
+  try {
+    git("fetch", "origin", options.branch);
+    tip = git("rev-parse", "FETCH_HEAD").toString().trim();
+  } catch {
+    return reason + ". Could not read " + options.branch + " afterwards; inspect it before continuing.";
+  }
+  const sync = "Run git fetch origin " + options.branch + " and git update-ref HEAD FETCH_HEAD";
+  if (tip === head) return reason;
+  if (tip === prepOid) {
+    return reason + ". " + options.branch + " now ends at prep commit " + prepOid + ", which restores the overlapping paths to the merge base. " + sync + ", then rerun this command to finish the merge.";
+  }
+  const parents = tryRevParse(tip + "^1") + " " + tryRevParse(tip + "^2");
+  if (parents === (prepOid || head) + " " + mergeHead) {
+    return reason + ". " + options.branch + " now ends at merge " + tip + " without your resolution. " + sync + " and git merge --quit, then rerun gh-signed-commit --repo " + options.repo + " --branch " + options.branch + " -m " + JSON.stringify(headline) + " to publish the staged resolution.";
+  }
+  return reason + ". " + options.branch + " now ends at " + tip + ", which includes commits this command did not write. Fetch it and redo the resolution on top of it; do not publish the staged resolution as is.";
 }
 
 async function mergeBranchOnGitHub(head, commitMessage) {
@@ -187,7 +208,7 @@ async function mergeBranchOnGitHub(head, commitMessage) {
   if (response.status === 409) {
     throw new Error("merge conflict merging " + head + " into " + options.branch + "; resolve locally with git merge " + head + ", stage resolved files with git add, and run gh-signed-commit --repo " + options.repo + " --branch " + options.branch);
   }
-  if (!response.ok) throw new Error("GitHub merge failed: " + (payload.message || response.status));
+  if (!response.ok) throw new Error("GitHub merge failed: " + (payload.message || response.status) + "; --merge takes a branch name or commit SHA that exists on GitHub, such as main rather than origin/main");
   if (!payload.sha) throw new Error("GitHub merge returned no sha");
   if (payload.commit?.verification && payload.commit.verification.verified !== true) {
     throw new Error("GitHub did not verify merge commit " + payload.sha + " (" + (payload.commit.verification.reason || "unverified") + ")");

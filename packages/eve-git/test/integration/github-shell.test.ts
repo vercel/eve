@@ -1523,14 +1523,19 @@ test("validateRepositoryRoot resolves workspace, root, and git top-level in one 
 
 test("gh-signed-commit --merge may run outside any git work tree, and nothing else skips the root check", async () => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
-  const sandbox = (rootCheck: { exitCode: number; stdout: string }) =>
+  const sandbox = (rootCheck: { exitCode: number; stdout: string; stderr: string }) =>
     fakeSandbox(runs, ({ command }) =>
       command.includes("rev-parse --show-toplevel")
-        ? { ...rootCheck, stderr: "" }
+        ? rootCheck
         : { exitCode: 0, stdout: "ok\n", stderr: "" },
     );
-  const outside = { exitCode: 24, stdout: "/workspace\0/workspace\0" };
-  const subdirectory = { exitCode: 0, stdout: "/workspace\0/workspace\0/\n" };
+  const outside = {
+    exitCode: 24,
+    stdout: "/workspace\0/workspace\0",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git",
+  };
+  const subdirectory = { exitCode: 0, stdout: "/workspace\0/workspace\0/\n", stderr: "" };
+  const unreadable = { ...outside, stderr: "fatal: detected dubious ownership in repository" };
   const runIn = (command: string, rootCheck: typeof outside) =>
     executeGitHubShell(
       { command, description: "Merge main into feat", repository: "vercel/internal-agents" },
@@ -1549,6 +1554,7 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
     ["gh-signed-commit --repo vercel/internal-agents --branch feat -m fix", outside],
     ["gh-signed-commit --repo vercel/internal-agents --branch feat -m --merge", outside],
     ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", subdirectory],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", unreadable],
   ] as const) {
     await assert.rejects(
       runIn(command, rootCheck),

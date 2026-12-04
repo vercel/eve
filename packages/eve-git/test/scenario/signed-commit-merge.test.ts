@@ -282,6 +282,43 @@ for (const [name, setup, error] of [
   });
 }
 
+test("a resolution commit that fails after the merge prints recovery steps that finish the merge", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  const expectedTree = await git(work, "write-tree");
+  const args = ["--repo", "owner/repo", "--branch", "feature", "-m", "Merge main"];
+  await assert.rejects(
+    run(args, work, { FAKE_FAIL_RESOLVE: "1" }),
+    stderrMatches(/now ends at merge \w+ without your resolution.*git merge --quit/u),
+  );
+  await git(work, "fetch", "--quiet", "origin", "feature");
+  await git(work, "update-ref", "HEAD", "FETCH_HEAD");
+  await git(work, "merge", "--quit");
+  await run(args);
+  assert.equal(await git(remote, "rev-parse", "feature^{tree}"), expectedTree);
+});
+
+for (const [name, env, error] of [
+  ["an unverified merge", { FAKE_VERIFIED: "false" }, /did not verify merge.*now ends at merge/u],
+  [
+    "a push that lands during the merge",
+    { FAKE_PUSH_BEFORE_MERGE: "1" },
+    /includes commits this command did not write.*do not publish the staged resolution/u,
+  ],
+] as const) {
+  test(`stops after ${name} without publishing the resolution`, async () => {
+    await conflictOnShared();
+    await resolve({ "shared.txt": "resolved\n" });
+    await assert.rejects(
+      run(["--repo", "owner/repo", "--branch", "feature"], work, env),
+      stderrMatches(error),
+    );
+    assert.equal((await git(remote, "show", "-s", "--format=%P", "feature")).split(" ").length, 2);
+    if ("FAKE_PUSH_BEFORE_MERGE" in env)
+      assert.equal(await git(remote, "show", "feature:bob.txt"), "bob");
+  });
+}
+
 async function commitOn(branch: string, files: Record<string, string | null>) {
   const exists = await git(work, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(
     () => "",
@@ -331,10 +368,11 @@ async function readRequests(): Promise<LoggedRequest[]> {
     .map((line) => JSON.parse(line) as LoggedRequest);
 }
 
-function run(args: string[], cwd = work) {
+function run(args: string[], cwd = work, extra: Record<string, string> = {}) {
   return execFileAsync(process.execPath, [script, ...args], {
     cwd,
     env: {
+      ...extra,
       ...ENV,
       GH_TOKEN: "not-used",
       NODE_OPTIONS: `--require=${preload}`,

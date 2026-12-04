@@ -60,6 +60,13 @@ globalThis.fetch = async (url, init = {}) => {
 
   if (pathname.endsWith("/merges") && method === "POST") {
     const baseRef = "refs/heads/" + body.base;
+    if (process.env.FAKE_PUSH_BEFORE_MERGE && exists(baseRef)) {
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "push-index") };
+      git(["read-tree", baseRef], { env });
+      const blob = git(["hash-object", "-w", "--stdin"], { input: "bob\n" });
+      git(["update-index", "--add", "--cacheinfo", "100644," + blob + ",bob.txt"], { env });
+      git(["update-ref", baseRef, git(["commit-tree", git(["write-tree"], { env }), "-p", baseRef, "-m", "bob"])]);
+    }
     const baseSha = exists(baseRef);
     const headSha = exists(body.head);
     if (!baseSha || !headSha) return Response.json({ message: "Head does not exist" }, { status: 404 });
@@ -82,6 +89,9 @@ globalThis.fetch = async (url, init = {}) => {
 
   if (pathname === "/graphql") {
     const { input } = body.variables;
+    if (process.env.FAKE_FAIL_RESOLVE && exists(input.expectedHeadOid + "^2")) {
+      return Response.json({ errors: [{ message: "Something went wrong" }] });
+    }
     const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "api-index") };
     git(["read-tree", input.expectedHeadOid], { env });
     for (const { path: file } of input.fileChanges.deletions) {

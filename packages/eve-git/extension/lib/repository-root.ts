@@ -50,7 +50,7 @@ export async function validateRepositoryRoot(
   if (result.exitCode !== 0 || topRaw.trim() !== resolved) {
     return {
       refused: `root is not a git work tree root: ${root}`,
-      outsideWorkTree: result.exitCode === 24,
+      outsideWorkTree: result.exitCode === 24 && /not a git repository/u.test(result.stderr),
     };
   }
   return { root: resolved };
