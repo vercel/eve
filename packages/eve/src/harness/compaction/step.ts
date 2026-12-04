@@ -600,6 +600,9 @@ async function modelExecutor(
             streamCompactionCall({
               ...call,
               ...rest,
+              ...(profile.nativeCompaction?.isTrigger(providerOptions) !== true && {
+                reasoning: "none" as const,
+              }),
               ...(maxOutputTokens !== undefined && { maxOutputTokens }),
               ...prepareNativeCompactionRequest(profile, {
                 messages: strippedImages ? stripInlineImages(rest.messages) : rest.messages,
@@ -694,6 +697,7 @@ async function streamCompactionCall(
       | "model"
       | "onLanguageModelCallEnd"
       | "providerOptions"
+      | "reasoning"
       | "telemetry"
     > & { readonly maxOutputTokens?: number },
 ): Promise<{
