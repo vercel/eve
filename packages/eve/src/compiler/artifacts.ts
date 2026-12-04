@@ -25,6 +25,8 @@ import { compileAgentManifestWithModuleGraph } from "#compiler/normalize-manifes
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
+import { diagnoseAuthoredSources } from "#compiler/authored-checks.js";
+import { diagnoseProject } from "#compiler/project-checks.js";
 import { materializeWorkspaceResources } from "#compiler/workspace-resources.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
@@ -201,6 +203,10 @@ export async function writeCompilerArtifacts(
       { cause: error },
     );
   });
+  diagnostics.push(
+    ...(await diagnoseAuthoredSources(compiled.manifest)),
+    ...(await diagnoseProject(compiled.manifest)),
+  );
   const shouldMaterialize =
     input.writeToDisk !== false || hasMaterializableWorkspaceResources(compiled.manifest);
   const compiledManifest = shouldMaterialize

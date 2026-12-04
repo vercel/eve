@@ -66,13 +66,15 @@ export function createChannelRouteShadowedDiagnostic(input: {
   };
 }
 
+export const COMPILE_TOOL_INPUT_SCHEMA_INVALID = "compile/tool-input-schema-invalid";
+
 export function createToolInputSchemaInvalidDiagnostic(input: {
   readonly nodeId: string;
   readonly problem: string;
   readonly source: AgentSourceDescriptor;
 }): CompilerDiagnostic {
   return {
-    code: "compile/tool-input-schema-invalid",
+    code: COMPILE_TOOL_INPUT_SCHEMA_INVALID,
     message: `Tool "${input.source.logicalPath}" has an invalid inputSchema: ${input.problem}, so eve can't validate the tool's input.`,
     severity: "error",
     sources: [toDiagnosticSource(input.nodeId, input.source)],
