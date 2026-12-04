@@ -2,6 +2,8 @@
 
 A channel-agnostic customer support agent built with [eve](https://eve.dev). It runs out of the box locally with `eve dev` and plugs into any messaging channel — iMessage/SMS, email, Telegram, or web chat — with a single `eve add channel/<name>` command.
 
+![Three Fieldmade support threads in iMessage: the agent texts a delivery update it subscribed to, cancels and returns orders that qualify under store policy, and hands a damaged-item ticket to a human specialist whose reply goes out verbatim](.github/imessage.png)
+
 ## What this template demonstrates
 
 - **Session-bound verification (`defineState`):** `lookup_order` verifies order ownership with order number + email (or trusts verified channel auth attributes when present) and binds the verified customer and active order to durable session state so follow-up turns never need re-verification.
@@ -24,6 +26,18 @@ pnpm dev
 ```
 
 Open `http://localhost:2000/dashboard` (or your `eve dev` port) to manipulate orders and answer escalations while chatting with the agent.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/dashboard-dark.png">
+  <img alt="Store Ops Dashboard listing the Fieldmade demo orders with cancel and return eligibility, shipping status, linked support chats, and the escalation queue" src=".github/dashboard-light.png">
+</picture>
+
+Click an escalation to read the customer's conversation and reply as a specialist. Replying turns on **Take over support**, so the agent stops answering on its own until the ticket is resolved.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/takeover-dark.png">
+  <img alt="Escalation SUP-1049 open in the dashboard drawer, showing the customer, eve agent, and specialist messages with Take over support switched on" src=".github/takeover-light.png">
+</picture>
 
 Or run evals:
 
