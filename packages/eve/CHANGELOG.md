@@ -1,5 +1,15 @@
 # eve
 
+## 1.9.0
+
+Released 2026-12-04 · [Compare with 1.8.0](https://github.com/vercel/eve/compare/eve%401.8.0...eve%401.9.0)
+
+### Features
+
+- `gh-signed-commit` in `eve/extensions/git` can now merge branches with verified commits, through GitHub with `--merge <ref>` or by publishing a merge you resolved locally.
+  `--merge <ref>` merges on GitHub, even without a clone or in a shallow one. After `git merge` and conflict resolution, `gh-signed-commit` publishes a real two-parent merge for app and user tokens alike, and moves the branch only to the finished, verified resolution. ([#7279](https://github.com/vercel/eve/pull/7279))
+- Cold starts no longer load the Vercel CLI credential reader that the bundled OIDC client only needs when refreshing a local development token. ([#6710](https://github.com/vercel/eve/pull/6710))
+
 ## 1.8.0
 
 Released 2026-12-03 · [Compare with 1.7.0](https://github.com/vercel/eve/compare/eve%401.7.0...eve%401.8.0)
