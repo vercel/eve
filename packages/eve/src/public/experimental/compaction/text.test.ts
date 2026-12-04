@@ -227,6 +227,7 @@ describe("textCompaction({ placement })", () => {
       kept.filter((message) => message.role === "user" && message.content === "Now."),
     ).toHaveLength(1);
     expect(JSON.stringify(requests[0]!.messages)).toContain("First.");
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("Second.");
     expect(kept).toContainEqual(user("Second."));
     expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");
   });
@@ -253,6 +254,38 @@ describe("textCompaction({ placement })", () => {
     );
     expect(next.slice(-3)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
     expect(JSON.stringify(second.requests[0]!.messages)).not.toContain("Now.");
+  });
+
+  it("escalates to the summary alone with the live user turn when the tail does not fit", async () => {
+    const strategy = textCompaction({ placement: "bottom" });
+    const recent = [
+      user("Old notes."),
+      answer(filler),
+      user("Read it."),
+      ...toolTurn("a"),
+      answer("Done."),
+      user("Now."),
+    ];
+    const first = [...(await strategy(withHistory(context("automatic").ctx, recent)))!];
+    const second = [...(await strategy(withHistory(context("automatic", true).ctx, first)))!];
+    const third = [...(await strategy(withHistory(context("automatic", true).ctx, second)))!];
+
+    expect(first.some((message) => message.role === "tool")).toBe(true);
+    expect(second.some((message) => message.role === "tool")).toBe(false);
+    expect(third).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+  });
+
+  it("keeps the live turn and its tool loop verbatim and puts the summary after them mid-turn", async () => {
+    const { ctx, requests } = context("automatic");
+    const midTurn = [user("First."), answer(filler), user("Now."), ...toolTurn("live")];
+
+    const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, midTurn)))!];
+
+    expect(kept.slice(1, 4)).toEqual([user("Now."), ...toolTurn("live")]);
+    expect(kept.slice(4, 6)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.at(-1)).toMatchObject({ kind: "execution.continuation" });
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("live");
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");
   });
 
   it("rejects a placement other than top or bottom", () => {

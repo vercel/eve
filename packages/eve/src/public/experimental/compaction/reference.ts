@@ -4,7 +4,11 @@ import { createLogger } from "#internal/logging.js";
 import { type CompactionContext, deriveCompactionContext } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { MAX_SAVED_BYTES, sandboxFileStore } from "#tools/sandbox-file-store.js";
+import {
+  MAX_SAVED_BYTES,
+  type SandboxFileStore,
+  sandboxFileStore,
+} from "#tools/sandbox-file-store.js";
 
 import {
   clipMiddleUtf16Safe,
@@ -65,21 +69,16 @@ export function referenceCompaction(
 
   return async (ctx: CompactionContext) => {
     const history = ctx.history as StoredHistoryMessage[];
-    const sandbox = await openSandbox(ctx, ensureSandbox);
     const earlier = earlierReferences(history, prefix);
-    const present = sandbox === undefined ? undefined : await listPaths(store, sandbox, ctx);
-    const paths = earlier.lines.filter(
-      (line) => present === undefined || present.has(pathOf(line) ?? ""),
-    );
-    const sequence = nextSequence(
-      [...earlier.lines.map((line) => pathOf(line) ?? ""), ...(present ?? [])],
-      prefix,
-      ctx.session.id,
-    );
-    const path = `${prefix}${safeName(ctx.session.id)}-${sequence}.md`;
     const reserved = ctx.estimate([
       {
-        content: referencesBlock([...paths, savedLine(path, MAX_COUNT_PLACEHOLDER)]),
+        content: referencesBlock([
+          ...earlier.lines,
+          savedLine(
+            `${prefix}${safeName(ctx.session.id)}-${MAX_COUNT_PLACEHOLDER}.md`,
+            MAX_COUNT_PLACEHOLDER,
+          ),
+        ]),
         role: "assistant",
       },
     ]);
@@ -102,13 +101,29 @@ export function referenceCompaction(
           !keptSet.has(message) && index !== earlier.at && index !== earlier.at + 1,
       ),
     );
-    const saved =
-      compacted.length > 0 &&
-      (await save(store, sandbox, ctx, warnedSessions, {
-        path,
-        text: boundedTranscript(compacted, `${ctx.session.id} part ${sequence}`),
-      }));
-    const references = [...paths, ...(saved ? [savedLine(path, compacted.length)] : [])];
+    const sandbox = await openSandbox(ctx, ensureSandbox && compacted.length > 0);
+    const present = sandbox === undefined ? undefined : await listPaths(store, sandbox, ctx);
+    let paths = earlier.lines.filter(
+      (line) => present === undefined || present.has(pathOf(line) ?? ""),
+    );
+    const sequence = nextSequence(
+      [...earlier.lines.map((line) => pathOf(line) ?? ""), ...(present ?? [])],
+      prefix,
+      ctx.session.id,
+    );
+    const path = `${prefix}${safeName(ctx.session.id)}-${sequence}.md`;
+    const evicted =
+      compacted.length > 0
+        ? await save(store, sandbox, ctx, warnedSessions, {
+            path,
+            text: boundedTranscript(compacted, `${ctx.session.id} part ${sequence}`),
+          })
+        : undefined;
+    paths = paths.filter((line) => !evicted?.has(pathOf(line) ?? ""));
+    const references = [
+      ...paths,
+      ...(evicted === undefined ? [] : [savedLine(path, compacted.length)]),
+    ];
     const content = [
       summary,
       ...(references.length === 0 ? [] : [referencesBlock(references)]),
@@ -145,7 +160,7 @@ async function openSandbox(
 }
 
 async function listPaths(
-  store: ReturnType<typeof sandboxFileStore>,
+  store: SandboxFileStore,
   sandbox: SandboxSession,
   ctx: CompactionContext,
 ): Promise<Set<string> | undefined> {
@@ -161,12 +176,12 @@ async function listPaths(
 }
 
 async function save(
-  store: ReturnType<typeof sandboxFileStore>,
+  store: SandboxFileStore,
   sandbox: SandboxSession | undefined,
   ctx: CompactionContext,
   warnedSessions: Set<string>,
   file: { readonly path: string; readonly text: string },
-): Promise<boolean> {
+): Promise<ReadonlySet<string> | undefined> {
   if (sandbox === undefined) {
     if (!warnedSessions.has(ctx.session.id)) {
       warnedSessions.add(ctx.session.id);
@@ -175,11 +190,10 @@ async function save(
         { path: file.path, sessionId: ctx.session.id },
       );
     }
-    return false;
+    return undefined;
   }
   try {
-    await store.save(sandbox, file);
-    return true;
+    return new Set(await store.save(sandbox, file));
   } catch (error) {
     log.warn(
       "The compacted messages could not be saved to the sandbox, so the summary stands alone",
@@ -189,7 +203,7 @@ async function save(
         sessionId: ctx.session.id,
       },
     );
-    return false;
+    return undefined;
   }
 }
 

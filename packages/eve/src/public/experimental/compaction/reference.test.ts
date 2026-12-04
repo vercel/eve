@@ -27,6 +27,8 @@ function context(options: {
   readonly getSandbox?: CompactionContext["getSandbox"];
   readonly history: readonly StoredHistoryMessage[];
   readonly recompacting?: boolean;
+  readonly requested?: boolean;
+  readonly tokens?: number;
   readonly summary?: string;
   readonly window?: number;
 }) {
@@ -48,9 +50,9 @@ function context(options: {
         provider: "openai.responses",
       },
       overflow: false,
-      requested: true,
+      requested: options.requested ?? true,
       session: { id: "session/1" },
-      tokens: options.window ?? 100_000,
+      tokens: options.tokens ?? options.window ?? 100_000,
     },
     { recompacting: options.recompacting ?? false },
   );
@@ -359,5 +361,43 @@ describe("referenceCompaction()", () => {
     expect(files.size).toBe(100);
     expect(files.has("/tmp/.eve/compaction/session_1-1.md")).toBe(true);
     expect(files.has("/tmp/.eve/compaction/other-0.md")).toBe(false);
+  });
+
+  it("does not list or start a sandbox when the compaction is not due", async () => {
+    const { getSandbox } = sandbox();
+
+    const kept = await referenceCompaction({ ensureSandbox: true })(
+      context({ getSandbox, history, requested: false, tokens: 10 }),
+    );
+
+    expect(kept).toBeUndefined();
+    expect(getSandbox).not.toHaveBeenCalled();
+  });
+
+  it("leaves a path out of the summary when saving evicted its file", async () => {
+    const { box, files, getSandbox } = sandbox();
+    const strategy = referenceCompaction();
+    const first = await strategy(context({ getSandbox, history }));
+    for (let index = 0; index < 99; index += 1) {
+      await box.session.writeTextFile({
+        content: "old",
+        path: `/tmp/.eve/compaction/other-${index}.md`,
+      });
+    }
+
+    const second = await strategy(
+      context({
+        getSandbox,
+        history: [...first!, answer(filler), user("Later.")],
+        recompacting: true,
+      }),
+    );
+
+    const summary = second!.find(
+      (message) => message.role === "assistant" && typeof message.content === "string",
+    ) as { content: string };
+    expect(files.has("/tmp/.eve/compaction/session_1-1.md")).toBe(false);
+    expect(summary.content).not.toContain("session_1-1.md");
+    expect(summary.content).toContain("session_1-2.md");
   });
 });

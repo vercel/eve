@@ -77,10 +77,9 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
       const exists = files.has(target) || fileBytes.has(target);
       return { exitCode: exists ? 0 : 1, stderr: "", stdout: "" };
     }
-    const find =
-      /^\(find ('(?:[^']|'\\'')*'|\S+) -maxdepth 1 -type f -printf .* \| head -c (\d+)$/.exec(
-        options.command,
-      );
+    const find = /^\[ -d ('(?:[^']|'\\'')*'|\S+) \] \|\| exit 0; \(find .* \| head -c (\d+)$/.exec(
+      options.command,
+    );
     if (find !== null) {
       const directory = find[1]!.startsWith("'")
         ? find[1]!.slice(1, -1).replaceAll("'\\''", "'")

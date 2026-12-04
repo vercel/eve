@@ -171,11 +171,6 @@ async function fixedTailHeuristic({
     });
   };
 
-  // A top summary covers the whole conversation, so every stage shares it. A bottom summary sits
-  // after the turns eve keeps verbatim, so the first stage summarizes only the turns it removes,
-  // and a stage that drops more of the kept turns summarizes the whole conversation instead. When
-  // the conversation ends on the live user turn, that turn stays verbatim after the summary, and
-  // only the middle that was cut from it is summarized.
   let everything: readonly ModelMessage[] =
     fit === undefined
       ? cappedConversation

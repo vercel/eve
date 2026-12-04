@@ -121,7 +121,6 @@ export interface SandboxAccess {
   delete?(options?: SandboxDeleteOptions): Promise<void>;
   get(): Promise<SandboxSession | null>;
   open(): Promise<SandboxSession | null>;
-  /** The session's sandbox if it is already open, without starting it. */
   peek?(): SandboxSession | null;
   prepare(work?: SandboxPreparation): void;
   stop(): Promise<void>;
