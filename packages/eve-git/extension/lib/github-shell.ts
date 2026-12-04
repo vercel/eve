@@ -151,19 +151,19 @@ interface GitHubShellDependencies {
 const MAX_OUTPUT_BYTES = 100_000;
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const COALESCIBLE_GH_TOP_LEVEL = new Set(["api", "search", "status"]);
-const COALESCIBLE_GH_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
-  gist: new Set(["list", "view"]),
-  issue: new Set(["comment", "list", "status", "view"]),
-  label: new Set(["list"]),
-  org: new Set(["list"]),
-  pr: new Set(["checks", "comment", "diff", "list", "review", "status", "view"]),
-  project: new Set(["field-list", "item-list", "list", "view"]),
-  release: new Set(["list", "view"]),
-  repo: new Set(["list", "view"]),
-  ruleset: new Set(["check", "list", "view"]),
-  run: new Set(["list", "view"]),
-  workflow: new Set(["list", "view"]),
-};
+const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["gist", new Set(["list", "view"])],
+  ["issue", new Set(["comment", "list", "status", "view"])],
+  ["label", new Set(["list"])],
+  ["org", new Set(["list"])],
+  ["pr", new Set(["checks", "comment", "diff", "list", "review", "status", "view"])],
+  ["project", new Set(["field-list", "item-list", "list", "view"])],
+  ["release", new Set(["list", "view"])],
+  ["repo", new Set(["list", "view"])],
+  ["ruleset", new Set(["check", "list", "view"])],
+  ["run", new Set(["list", "view"])],
+  ["workflow", new Set(["list", "view"])],
+]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
 const GITHUB_USERNAME_UNAVAILABLE =
   /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
@@ -315,21 +315,19 @@ export async function executeGitHubShell(
     placeholderAuthorization,
     token,
   });
-  const scopeKey = leaseScopeKey(commandArgv, config, owner, repository);
+  const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
   const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
-  let cleanupDelegated = false;
+  let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
   try {
     result = await withSessionGitHubLease({
       abortSignal: dependencies.abortSignal,
       broker: config.broker,
       cleanupPaths,
-      onCleanupDelegated: () => {
-        cleanupDelegated = true;
-      },
       owner: placeholder,
       rules,
       run: () => {
+        ranCommand = true;
         const env: Record<string, string> = {
           GH_CONFIG_DIR: githubConfig,
           GH_PROMPT_DISABLED: "1",
@@ -357,7 +355,7 @@ export async function executeGitHubShell(
       sessionId: dependencies.sessionId,
     });
   } finally {
-    if (!cleanupDelegated && wroteBodyFile) {
+    if (!ranCommand && wroteBodyFile) {
       await sandbox.removePath({ path: bodyFile, force: true });
     }
   }
@@ -404,18 +402,31 @@ function isCoalescibleCommand(argv: readonly string[]): boolean {
   if (COALESCIBLE_GH_TOP_LEVEL.has(subcommand)) return true;
   const action = argv[2];
   if (!action || action.startsWith("-")) return false;
-  return COALESCIBLE_GH_SUBCOMMANDS[subcommand]?.has(action) ?? false;
+  return COALESCIBLE_GH_SUBCOMMANDS.get(subcommand)?.has(action) ?? false;
 }
 
 function leaseScopeKey(
   argv: readonly string[],
   config: GitHubConfig,
+  auth: SessionAuthContext | null,
   owner: string | null,
   repository: string | null,
 ): string | undefined {
   if (!isCoalescibleCommand(argv)) return undefined;
   if (config.principalType === "user") {
-    return JSON.stringify(["user", config.connector]);
+    return JSON.stringify([
+      "user",
+      config.connector,
+      auth
+        ? [
+            auth.authenticator,
+            auth.principalType,
+            auth.principalId,
+            auth.issuer ?? null,
+            auth.subject ?? null,
+          ]
+        : null,
+    ]);
   }
   const permissions = config.permissions ? [...config.permissions].sort() : null;
   return JSON.stringify([

@@ -22,7 +22,11 @@ import {
   type GitHubLeaseRule,
   type GitHubShellInput,
 } from "../../extension/lib/github-shell.ts";
-import { LEASE_LOCK_PATH, withSandboxLeaseLock } from "../../extension/lib/sandbox-lease-lock.ts";
+import {
+  acquireSandboxLeaseLock,
+  LEASE_LOCK_PATH,
+  releaseSandboxLeaseLock,
+} from "../../extension/lib/sandbox-lease-lock.ts";
 import { validateRepositoryRoot } from "../../extension/lib/repository-root.ts";
 
 type NetworkPolicy = Parameters<NetworkPolicySandboxSession["setNetworkPolicy"]>[0];
@@ -979,16 +983,11 @@ test("a lease does not release a lock another command holds", async () => {
       },
     };
     let cleaned = false;
-    await withSandboxLeaseLock(
-      sandboxFake as SandboxSession,
-      "stale-holder",
-      async () => undefined,
-      {
-        cleanup: async () => {
-          cleaned = true;
-        },
+    await withLock(sandboxFake as SandboxSession, "stale-holder", async () => undefined, {
+      cleanup: async () => {
+        cleaned = true;
       },
-    );
+    });
     assert.equal(cleaned, false);
     assert.equal(execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" }), "successor");
     assert.equal(execFileSync("ls", ["-A", lockRoot], { encoding: "utf8" }), "lease.lock\n");
@@ -1009,7 +1008,7 @@ test("a lease breaks a lock whose holder stopped", async () => {
     };
     let owner = "";
     let cleanedWhileHeld = "";
-    await withSandboxLeaseLock(
+    await withLock(
       sandboxFake as SandboxSession,
       "next",
       async () => {
@@ -1058,7 +1057,7 @@ test("a lease waits on the host and stops when its call is cancelled", async () 
       },
     };
     let ran = false;
-    waiting = withSandboxLeaseLock(
+    waiting = withLock(
       sandboxFake as SandboxSession,
       "waiter",
       async () => {
@@ -1089,7 +1088,7 @@ test("a stale lock's release that can't take the guard leaves the policy to the 
     execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
     execFileSync("touch", ["-t", "200001010000", lockPath]);
     let cleaned = false;
-    await withSandboxLeaseLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
+    await withLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
       cleanup: async () => {
         cleaned = true;
       },
@@ -1112,7 +1111,7 @@ test("a fresh lock's release cleans up even when the guard is busy", async () =>
     execFileSync("mkdir", [lockPath, `${lockPath}.guard`]);
     execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
     let cleaned = false;
-    await withSandboxLeaseLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
+    await withLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
       cleanup: async () => {
         cleaned = true;
       },
@@ -1132,7 +1131,7 @@ test("a release breaks a guard a stopped sandbox left behind", async () => {
     execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
     execFileSync("touch", ["-t", "200001010000", `${lockPath}.guard`]);
     let cleanedWhileHeld = "";
-    await withSandboxLeaseLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
+    await withLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
       cleanup: async () => {
         cleanedWhileHeld = execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" });
       },
@@ -1143,6 +1142,20 @@ test("a release breaks a guard a stopped sandbox left behind", async () => {
     rmSync(lockRoot, { recursive: true, force: true });
   }
 });
+
+async function withLock<T>(
+  sandbox: SandboxSession,
+  owner: string,
+  run: () => PromiseLike<T>,
+  options: { readonly cleanup?: () => PromiseLike<void>; readonly signal?: AbortSignal } = {},
+): Promise<T> {
+  await acquireSandboxLeaseLock(sandbox, owner, options.signal);
+  try {
+    return await run();
+  } finally {
+    await releaseSandboxLeaseLock(sandbox, owner, options.cleanup);
+  }
+}
 
 function heldLockSandbox(lockPath: string): SandboxSession {
   let calls = 0;
@@ -1564,6 +1577,23 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
   }
 });
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function runWorkDirLock(command: string, workDir: string, lockPath: string) {
+  return runLockCommand(
+    command
+      .replaceAll(LEASE_LOCK_PATH, lockPath)
+      .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`),
+    lockPath,
+  );
+}
+
 test("runs concurrent git__gh calls in the same session in parallel with one merged lease", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "eve-git-parallel-"));
   const lockPath = join(workDir, "lease.lock");
@@ -1572,15 +1602,17 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
   const brokerCalls: Array<Readonly<Record<string, readonly GitHubLeaseRule[]>> | null> = [];
   const removePaths: string[] = [];
   const started: string[] = [];
-  let releaseAll!: () => void;
-  const allRunning = new Promise<void>((resolve) => {
-    releaseAll = resolve;
-  });
+  const allRunning = deferred();
   const configDirs: string[] = [];
-  const sharedBroker: typeof CONFIG.broker = async (_sandbox, rules) => {
-    brokerCalls.push(rules);
+  const parallelConfig = {
+    ...CONFIG,
+    broker: async (
+      _sandbox: SandboxSession,
+      rules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null,
+    ) => {
+      brokerCalls.push(rules);
+    },
   };
-  const parallelConfig = { ...CONFIG, broker: sharedBroker };
 
   try {
     const createSandboxHandle = (): SandboxSession & { readonly name: string } => ({
@@ -1590,10 +1622,7 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
         if (input.command.includes(LEASE_LOCK_PATH)) {
           if (input.command.includes("/owner; exit 0")) acquireCount += 1;
           if (input.command.includes("rm -rf -- ")) releaseFinishCount += 1;
-          const rewritten = input.command
-            .replaceAll(LEASE_LOCK_PATH, lockPath)
-            .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`);
-          return await runLockCommand(rewritten, lockPath);
+          return await runWorkDirLock(input.command, workDir, lockPath);
         }
         const configDir = input.env?.GH_CONFIG_DIR;
         assert.ok(configDir);
@@ -1602,8 +1631,8 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
         writeFileSync(join(localDir, "hosts.yml"), "placeholder");
         configDirs.push(localDir);
         started.push(input.command);
-        if (started.length === 3) releaseAll();
-        await allRunning;
+        if (started.length === 3) allRunning.resolve();
+        await allRunning.promise;
         return { exitCode: 0, stdout: `ok:${started.length}`, stderr: "" };
       },
       async removePath(options) {
@@ -1618,12 +1647,8 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
           parallelConfig,
           {
             sessionId: "session-parallel-batch",
-            async getConnectToken() {
-              return "shared-token";
-            },
-            async getSandbox() {
-              return createSandboxHandle();
-            },
+            getConnectToken: async () => "shared-token",
+            getSandbox: async () => createSandboxHandle(),
           },
         ),
       ),
@@ -1638,9 +1663,7 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
     assert.equal(brokerCalls[1], null);
     assert.deepEqual(removePaths, []);
     assert.equal(configDirs.length, 3);
-    for (const dir of configDirs) {
-      assert.equal(existsSync(dir), false);
-    }
+    for (const dir of configDirs) assert.equal(existsSync(dir), false);
     assert.equal(existsSync(lockPath), false);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
@@ -1650,29 +1673,13 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
 test("handles creator abort during acquisition and mid-lease without cancelling siblings or wedging the lock", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "eve-git-creator-abort-"));
   const lockPath = join(workDir, "lease.lock");
-  let holderEntered!: () => void;
-  const holderReady = new Promise<void>((resolve) => {
-    holderEntered = resolve;
-  });
-  let releaseHolder!: () => void;
-  const holderGate = new Promise<void>((resolve) => {
-    releaseHolder = resolve;
-  });
-  let busyEntered!: () => void;
-  const waiterBusy = new Promise<void>((resolve) => {
-    busyEntered = resolve;
-  });
-  let bothMidLeaseStarted!: () => void;
-  const bothMidLeaseReady = new Promise<void>((resolve) => {
-    bothMidLeaseStarted = resolve;
-  });
-  let releaseMidLeaseB!: () => void;
-  const midLeaseBGate = new Promise<void>((resolve) => {
-    releaseMidLeaseB = resolve;
-  });
+  const holderReady = deferred();
+  const holderGate = deferred();
+  const waiterBusy = deferred();
+  const bothMidLeaseReady = deferred();
+  const midLeaseBGate = deferred();
   const midLeaseStarted: string[] = [];
-  const sharedBroker: typeof CONFIG.broker = async () => {};
-  const cfg = { ...CONFIG, broker: sharedBroker };
+  const cfg = { ...CONFIG, broker: async () => {} };
 
   const boundSandbox = (
     name: string,
@@ -1684,20 +1691,17 @@ test("handles creator abort during acquisition and mid-lease without cancelling 
       callerSignal?.throwIfAborted();
       input.signal?.throwIfAborted();
       if (input.command.includes(LEASE_LOCK_PATH)) {
-        const rewritten = input.command
-          .replaceAll(LEASE_LOCK_PATH, lockPath)
-          .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`);
-        const res = await runLockCommand(rewritten, lockPath);
-        if (res.exitCode === 75) busyEntered();
+        const res = await runWorkDirLock(input.command, workDir, lockPath);
+        if (res.exitCode === 75) waiterBusy.resolve();
         return res;
       }
       if (input.command.includes("'1'")) {
-        holderEntered();
-        await holderGate;
+        holderReady.resolve();
+        await holderGate.promise;
       }
       if (input.command.includes("'4'") || input.command.includes("'5'")) {
         midLeaseStarted.push(input.command);
-        if (midLeaseStarted.length === 2) bothMidLeaseStarted();
+        if (midLeaseStarted.length === 2) bothMidLeaseReady.resolve();
         if (input.command.includes("'4'")) {
           await new Promise<void>((_resolve, reject) => {
             callerSignal?.addEventListener("abort", () => reject(callerSignal.reason), {
@@ -1705,7 +1709,7 @@ test("handles creator abort during acquisition and mid-lease without cancelling 
             });
           });
         }
-        await midLeaseBGate;
+        await midLeaseBGate.promise;
       }
       return { exitCode: 0, stdout: input.command, stderr: "" };
     },
@@ -1724,7 +1728,7 @@ test("handles creator abort during acquisition and mid-lease without cancelling 
         getSandbox: async () => boundSandbox("sbx-abort-test"),
       },
     );
-    await holderReady;
+    await holderReady.promise;
 
     const abortA = new AbortController();
     const abortB = new AbortController();
@@ -1749,14 +1753,13 @@ test("handles creator abort during acquisition and mid-lease without cancelling 
       },
     );
 
-    await waiterBusy;
+    await waiterBusy.promise;
     abortA.abort(new Error("caller-a-cancelled"));
     await assert.rejects(callA, /caller-a-cancelled/u);
 
-    releaseHolder();
+    holderGate.resolve();
     await otherSession;
-    const outB = await callB;
-    assert.equal(outB.exitCode, 0);
+    assert.equal((await callB).exitCode, 0);
     assert.equal(existsSync(lockPath), false);
 
     const abortMidA = new AbortController();
@@ -1782,40 +1785,35 @@ test("handles creator abort during acquisition and mid-lease without cancelling 
       },
     );
 
-    await bothMidLeaseReady;
+    await bothMidLeaseReady.promise;
     abortMidA.abort(new Error("creator-mid-lease-cancelled"));
     await assert.rejects(midA, /creator-mid-lease-cancelled/u);
 
-    releaseMidLeaseB();
-    const midOutB = await midB;
-    assert.equal(midOutB.exitCode, 0);
+    midLeaseBGate.resolve();
+    assert.equal((await midB).exitCode, 0);
     assert.equal(existsSync(lockPath), false);
   } finally {
-    releaseHolder();
-    releaseMidLeaseB();
+    holderGate.resolve();
+    midLeaseBGate.resolve();
     rmSync(workDir, { recursive: true, force: true });
   }
 });
 
-test("revokes a waiter's rule if it aborts while the initial broker install is in flight", async () => {
+test("revokes aborted waiters during install and waits for cleanup before rejecting a sole caller", async () => {
   const brokerCalls: Array<Readonly<Record<string, readonly GitHubLeaseRule[]>> | null> = [];
-  let installStarted!: () => void;
-  const installInFlight = new Promise<void>((resolve) => {
-    installStarted = resolve;
-  });
-  let finishInstall!: () => void;
-  const installGate = new Promise<void>((resolve) => {
-    finishInstall = resolve;
-  });
+  let installInFlight = deferred();
+  let installGate = deferred();
   let commandRanWithRules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null = null;
   let lastRules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null = null;
+  let pauseFirstInstall = true;
 
   const broker: typeof CONFIG.broker = async (_sandbox, rules) => {
     brokerCalls.push(rules);
     lastRules = rules;
-    if (brokerCalls.length === 1) {
-      installStarted();
-      await installGate;
+    if (pauseFirstInstall && rules !== null) {
+      pauseFirstInstall = false;
+      installInFlight.resolve();
+      await installGate.promise;
     }
   };
   const cfg = { ...CONFIG, broker };
@@ -1852,19 +1850,46 @@ test("revokes a waiter's rule if it aborts while the initial broker install is i
     },
   );
 
-  await installInFlight;
+  await installInFlight.promise;
   abortB.abort(new Error("waiter-b-cancelled"));
   await assert.rejects(callB, /waiter-b-cancelled/u);
-  finishInstall();
+  installGate.resolve();
 
-  const outA = await callA;
-  assert.equal(outA.stdout, "ok");
+  assert.equal((await callA).stdout, "ok");
   assert.equal(brokerCalls.length, 3);
   assert.equal(brokerCalls[0]?.["api.github.com"]?.length, 2);
   assert.equal(brokerCalls[1]?.["api.github.com"]?.length, 1);
   assert.match(JSON.stringify(commandRanWithRules), /token-a/u);
   assert.doesNotMatch(JSON.stringify(commandRanWithRules), /token-b/u);
   assert.equal(brokerCalls[2], null);
+
+  brokerCalls.length = 0;
+  installInFlight = deferred();
+  installGate = deferred();
+  pauseFirstInstall = true;
+  let disposed = false;
+  const soleBroker: typeof CONFIG.broker = async (sbx, rules) => {
+    if (disposed) throw new Error("sandbox disposed");
+    await broker(sbx, rules);
+  };
+  const abortSole = new AbortController();
+  const soleCall = executeGitHubShell(
+    { ...READ, command: "git fetch origin" },
+    { ...CONFIG, broker: soleBroker },
+    {
+      abortSignal: abortSole.signal,
+      sessionId: "session-sole-install-abort",
+      getConnectToken: async () => "token-sole",
+      getSandbox: async () => sandbox,
+    },
+  );
+  await installInFlight.promise;
+  abortSole.abort(new Error("sole-cancelled"));
+  installGate.resolve();
+  await assert.rejects(soleCall, /sole-cancelled/u);
+  disposed = true;
+  assert.equal(brokerCalls.length, 2);
+  assert.equal(brokerCalls[1], null);
 });
 
 test("rejects coalesced callers cleanly when both initial broker install and cleanup broker fail", async () => {
@@ -1917,23 +1942,23 @@ test("rejects coalesced callers cleanly when both initial broker install and cle
   }
 });
 
-test("does not wedge the lock when a driver aborts after mkdir succeeds", async () => {
+test("does not wedge the lock when a driver aborts after mkdir succeeds", async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), "eve-git-abort-after-mkdir-"));
   const lockPath = join(workDir, "lease.lock");
-  let mkdirDone!: () => void;
-  const mkdirCreated = new Promise<void>((resolve) => {
-    mkdirDone = resolve;
-  });
-  let finishMkdirAbort!: () => void;
-  const mkdirAbortGate = new Promise<void>((resolve) => {
-    finishMkdirAbort = resolve;
-  });
-  const sharedBroker: typeof CONFIG.broker = async () => {};
-  const cfg = { ...CONFIG, broker: sharedBroker };
-  const makeSandbox = (
+  const cfg = { ...CONFIG, broker: async () => {} };
+  const gatesToRelease: Array<() => void> = [];
+
+  const makeAbortingMkdirSandbox = (
     name: string,
     callerSignal: AbortSignal,
-    pauseAfterMkdir: boolean,
+    pause?: {
+      readonly created: ReturnType<typeof deferred>;
+      readonly gate: ReturnType<typeof deferred>;
+    },
+    failAcquireOnce?: {
+      triggered: boolean;
+      result: { exitCode: number; stdout: string; stderr: string };
+    },
   ): SandboxSession & { readonly name: string } => ({
     ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
     name,
@@ -1941,13 +1966,18 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
       callerSignal.throwIfAborted();
       input.signal?.throwIfAborted();
       if (input.command.includes(LEASE_LOCK_PATH)) {
-        const rewritten = input.command
-          .replaceAll(LEASE_LOCK_PATH, lockPath)
-          .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`);
-        const res = await runLockCommand(rewritten, lockPath);
-        if (pauseAfterMkdir && input.command.includes("/owner; exit 0") && res.exitCode === 0) {
-          mkdirDone();
-          await mkdirAbortGate;
+        if (
+          failAcquireOnce &&
+          !failAcquireOnce.triggered &&
+          input.command.includes("/owner; exit 0")
+        ) {
+          failAcquireOnce.triggered = true;
+          return failAcquireOnce.result;
+        }
+        const res = await runWorkDirLock(input.command, workDir, lockPath);
+        if (pause && input.command.includes("/owner; exit 0") && res.exitCode === 0) {
+          pause.created.resolve();
+          await pause.gate.promise;
           callerSignal.throwIfAborted();
         }
         return res;
@@ -1957,6 +1987,8 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
   });
 
   try {
+    const mkdir1 = { created: deferred(), gate: deferred() };
+    gatesToRelease.push(mkdir1.gate.resolve);
     const abortA = new AbortController();
     const abortB = new AbortController();
     const callA = executeGitHubShell(
@@ -1966,7 +1998,8 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
         abortSignal: abortA.signal,
         sessionId: "session-abort-after-mkdir",
         getConnectToken: async () => "tok-a",
-        getSandbox: async () => makeSandbox("sbx-abort-after-mkdir", abortA.signal, true),
+        getSandbox: async () =>
+          makeAbortingMkdirSandbox("sbx-abort-after-mkdir", abortA.signal, mkdir1),
       },
     );
     const callB = executeGitHubShell(
@@ -1976,68 +2009,22 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
         abortSignal: abortB.signal,
         sessionId: "session-abort-after-mkdir",
         getConnectToken: async () => "tok-b",
-        getSandbox: async () => makeSandbox("sbx-abort-after-mkdir", abortB.signal, false),
+        getSandbox: async () => makeAbortingMkdirSandbox("sbx-abort-after-mkdir", abortB.signal),
       },
     );
 
-    await mkdirCreated;
+    await mkdir1.created.promise;
     assert.equal(existsSync(lockPath), true);
     abortA.abort(new Error("aborted-after-mkdir"));
-    finishMkdirAbort();
-
+    mkdir1.gate.resolve();
     await assert.rejects(callA, /aborted-after-mkdir/u);
-    const outB = await callB;
-    assert.equal(outB.exitCode, 0);
+    assert.equal((await callB).exitCode, 0);
     assert.equal(existsSync(lockPath), false);
 
-    let mkdirDone2!: () => void;
-    const mkdirCreated2 = new Promise<void>((resolve) => {
-      mkdirDone2 = resolve;
-    });
-    let finishMkdirAbort2!: () => void;
-    const mkdirAbortGate2 = new Promise<void>((resolve) => {
-      finishMkdirAbort2 = resolve;
-    });
+    const mkdir2 = { created: deferred(), gate: deferred() };
+    gatesToRelease.push(mkdir2.gate.resolve);
     const abortC = new AbortController();
     const abortD = new AbortController();
-    let dAttempts = 0;
-    const failingTakeoverSandbox: SandboxSession & { readonly name: string } = {
-      ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
-      name: "sbx-abort-after-mkdir-fail",
-      async run(input) {
-        if (input.command.includes(LEASE_LOCK_PATH)) {
-          if (input.command.includes("/owner; exit 0") && dAttempts === 0) {
-            dAttempts += 1;
-            return { exitCode: 1, stdout: "", stderr: "transient sandbox error" };
-          }
-          const rewritten = input.command
-            .replaceAll(LEASE_LOCK_PATH, lockPath)
-            .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`);
-          return await runLockCommand(rewritten, lockPath);
-        }
-        return { exitCode: 0, stdout: "", stderr: "" };
-      },
-    };
-    const abortingDriverSandbox: SandboxSession & { readonly name: string } = {
-      ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
-      name: "sbx-abort-after-mkdir-fail",
-      async run(input) {
-        abortC.signal.throwIfAborted();
-        if (input.command.includes(LEASE_LOCK_PATH)) {
-          const rewritten = input.command
-            .replaceAll(LEASE_LOCK_PATH, lockPath)
-            .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`);
-          const res = await runLockCommand(rewritten, lockPath);
-          if (input.command.includes("/owner; exit 0") && res.exitCode === 0) {
-            mkdirDone2();
-            await mkdirAbortGate2;
-            abortC.signal.throwIfAborted();
-          }
-          return res;
-        }
-        return { exitCode: 0, stdout: "", stderr: "" };
-      },
-    };
     const callC = executeGitHubShell(
       { ...READ, command: "gh pr view 3 --repo vercel/internal-agents" },
       cfg,
@@ -2045,7 +2032,8 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
         abortSignal: abortC.signal,
         sessionId: "session-abort-after-mkdir-fail",
         getConnectToken: async () => "tok-c",
-        getSandbox: async () => abortingDriverSandbox,
+        getSandbox: async () =>
+          makeAbortingMkdirSandbox("sbx-abort-after-mkdir-fail", abortC.signal, mkdir2),
       },
     );
     const callD = executeGitHubShell(
@@ -2055,23 +2043,79 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
         abortSignal: abortD.signal,
         sessionId: "session-abort-after-mkdir-fail",
         getConnectToken: async () => "tok-d",
-        getSandbox: async () => failingTakeoverSandbox,
+        getSandbox: async () =>
+          makeAbortingMkdirSandbox("sbx-abort-after-mkdir-fail", abortD.signal, undefined, {
+            triggered: false,
+            result: { exitCode: 1, stdout: "", stderr: "transient sandbox error" },
+          }),
       },
     );
-    await mkdirCreated2;
+    await mkdir2.created.promise;
     assert.equal(existsSync(lockPath), true);
     abortC.abort(new Error("aborted-after-mkdir-fail"));
-    finishMkdirAbort2();
+    mkdir2.gate.resolve();
     await assert.rejects(callC, /aborted-after-mkdir-fail/u);
     await assert.rejects(callD, /transient sandbox error/u);
     assert.equal(existsSync(lockPath), false);
+
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const mkdir3 = { created: deferred(), gate: deferred() };
+    gatesToRelease.push(mkdir3.gate.resolve);
+    const abortE = new AbortController();
+    const abortF = new AbortController();
+    const busySandbox: SandboxSession & { readonly name: string } = {
+      ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+      name: "sbx-abort-then-timeout",
+      async run(input) {
+        if (input.command.includes(LEASE_LOCK_PATH)) {
+          if (input.command.includes("/owner; exit 0")) {
+            return { exitCode: 75, stdout: "", stderr: "" };
+          }
+          return await runWorkDirLock(input.command, workDir, lockPath);
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const callE = executeGitHubShell(
+      { ...READ, command: "gh pr view 5 --repo vercel/internal-agents" },
+      cfg,
+      {
+        abortSignal: abortE.signal,
+        sessionId: "session-abort-then-timeout",
+        getConnectToken: async () => "tok-e",
+        getSandbox: async () =>
+          makeAbortingMkdirSandbox("sbx-abort-then-timeout", abortE.signal, mkdir3),
+      },
+    );
+    const callF = executeGitHubShell(
+      { ...READ, command: "gh pr view 6 --repo vercel/internal-agents" },
+      cfg,
+      {
+        abortSignal: abortF.signal,
+        sessionId: "session-abort-then-timeout",
+        getConnectToken: async () => "tok-f",
+        getSandbox: async () => busySandbox,
+      },
+    );
+    const callFRejection = assert.rejects(callF, /still using its credentials/u);
+    await mkdir3.created.promise;
+    assert.equal(existsSync(lockPath), true);
+    abortE.abort(new Error("aborted-before-timeout"));
+    mkdir3.gate.resolve();
+    await assert.rejects(callE, /aborted-before-timeout/u);
+    for (let i = 0; i < 245; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(250);
+    }
+    await callFRejection;
+    assert.equal(existsSync(lockPath), false);
   } finally {
-    finishMkdirAbort();
+    for (const release of gatesToRelease) release();
     rmSync(workDir, { recursive: true, force: true });
   }
 });
 
-test("isolates different scopes, mutating commands, unnamed sandboxes, and active-batch arrivals", async () => {
+test("isolates different scopes, mutating commands, unnamed sandboxes, prototype names, and active-batch arrivals", async () => {
   const brokerSandboxes: SandboxSession[] = [];
   const brokerRules: Array<Readonly<Record<string, readonly GitHubLeaseRule[]>> | null> = [];
   const sharedBroker: typeof CONFIG.broker = async (sandbox, rules) => {
@@ -2079,105 +2123,119 @@ test("isolates different scopes, mutating commands, unnamed sandboxes, and activ
     brokerRules.push(rules);
   };
   const cfg = { ...CONFIG, broker: sharedBroker };
-
   const unnamedA = fakeSandbox([], { exitCode: 0, stdout: "1 1 1", stderr: "" });
   const unnamedB = fakeSandbox([], { exitCode: 0, stdout: "1 1 1", stderr: "" });
-  await Promise.all([
-    executeGitHubShell({ ...READ, command: "gh pr view 1 --repo vercel/internal-agents" }, cfg, {
-      sessionId: "session-unnamed-sandboxes",
-      getConnectToken: async () => "tok-a",
-      getSandbox: async () => unnamedA,
-    }),
-    executeGitHubShell({ ...READ, command: "gh pr view 2 --repo vercel/internal-agents" }, cfg, {
-      sessionId: "session-unnamed-sandboxes",
-      getConnectToken: async () => "tok-b",
-      getSandbox: async () => unnamedB,
-    }),
-  ]);
-  assert.equal(brokerRules.length, 4);
-  assert.equal(brokerSandboxes[0], unnamedA);
-  assert.equal(brokerRules[1], null);
-  assert.equal(brokerSandboxes[2], unnamedB);
-  assert.equal(brokerRules[3], null);
-
-  brokerRules.length = 0;
   const scopedSandbox: SandboxSession & { readonly name: string } = {
     ...fakeSandbox([], { exitCode: 0, stdout: "1 1 1", stderr: "" }),
     name: "sbx-scope-isolation",
   };
-  await Promise.all([
-    executeGitHubShell({ ...READ, command: "gh pr view 1 --repo vercel/internal-agents" }, cfg, {
+
+  for (const row of [
+    {
+      sessionId: "session-unnamed-sandboxes",
+      first: { ...READ, command: "gh pr view 1 --repo vercel/internal-agents" },
+      second: { ...READ, command: "gh pr view 2 --repo vercel/internal-agents" },
+      sandboxA: unnamedA,
+      sandboxB: unnamedB,
+    },
+    {
       sessionId: "session-diff-scopes",
-      getConnectToken: async () => "tok-a",
-      getSandbox: async () => scopedSandbox,
-    }),
-    executeGitHubShell(
-      { ...READ, command: "gh pr view 2 --repo vercel/eve", repository: "vercel/eve" },
-      cfg,
-      {
-        sessionId: "session-diff-scopes",
-        getConnectToken: async () => "tok-b",
-        getSandbox: async () => scopedSandbox,
-      },
-    ),
-  ]);
-  assert.equal(brokerRules.length, 4);
-  assert.equal(brokerRules[0]?.["api.github.com"]?.length, 1);
-  assert.equal(brokerRules[1], null);
-  assert.equal(brokerRules[2]?.["api.github.com"]?.length, 1);
-  assert.equal(brokerRules[3], null);
-
-  brokerRules.length = 0;
-  await Promise.all([
-    executeGitHubShell({ ...READ, command: "git fetch origin" }, cfg, {
+      first: { ...READ, command: "gh pr view 1 --repo vercel/internal-agents" },
+      second: { ...READ, command: "gh pr view 2 --repo vercel/eve", repository: "vercel/eve" },
+      sandboxA: scopedSandbox,
+      sandboxB: scopedSandbox,
+    },
+    {
       sessionId: "session-mutating-git",
-      getConnectToken: async () => "tok-a",
-      getSandbox: async () => scopedSandbox,
-    }),
-    executeGitHubShell({ ...READ, command: "git fetch origin" }, cfg, {
-      sessionId: "session-mutating-git",
-      getConnectToken: async () => "tok-b",
-      getSandbox: async () => scopedSandbox,
-    }),
-  ]);
-  assert.equal(brokerRules.length, 4);
-  assert.equal(brokerRules[1], null);
-  assert.equal(brokerRules[3], null);
-
-  brokerRules.length = 0;
-  await Promise.all([
-    executeGitHubShell(
-      { ...READ, command: "gh pr checkout 1 --repo vercel/internal-agents" },
-      cfg,
-      {
-        sessionId: "session-mutating-gh",
-        getConnectToken: async () => "tok-a",
-        getSandbox: async () => scopedSandbox,
-      },
-    ),
-    executeGitHubShell({ ...READ, command: "gh pr view 1 --repo vercel/internal-agents" }, cfg, {
+      first: { ...READ, command: "git fetch origin" },
+      second: { ...READ, command: "git fetch origin" },
+      sandboxA: scopedSandbox,
+      sandboxB: scopedSandbox,
+    },
+    {
       sessionId: "session-mutating-gh",
-      getConnectToken: async () => "tok-b",
-      getSandbox: async () => scopedSandbox,
-    }),
+      first: { ...READ, command: "gh pr checkout 1 --repo vercel/internal-agents" },
+      second: { ...READ, command: "gh pr view 1 --repo vercel/internal-agents" },
+      sandboxA: scopedSandbox,
+      sandboxB: scopedSandbox,
+    },
+    {
+      sessionId: "session-prototype-subcommand",
+      first: { ...READ, command: "gh constructor view" },
+      second: { ...READ, command: "gh pr view 1 --repo vercel/internal-agents" },
+      sandboxA: scopedSandbox,
+      sandboxB: scopedSandbox,
+    },
+  ]) {
+    brokerRules.length = 0;
+    brokerSandboxes.length = 0;
+    await Promise.all([
+      executeGitHubShell(row.first, cfg, {
+        sessionId: row.sessionId,
+        getConnectToken: async () => "tok-a",
+        getSandbox: async () => row.sandboxA,
+      }),
+      executeGitHubShell(row.second, cfg, {
+        sessionId: row.sessionId,
+        getConnectToken: async () => "tok-b",
+        getSandbox: async () => row.sandboxB,
+      }),
+    ]);
+    assert.equal(brokerRules.length, 4, row.sessionId);
+    assert.equal(brokerSandboxes[0], row.sandboxA, row.sessionId);
+    assert.equal(brokerRules[1], null, row.sessionId);
+    assert.equal(brokerSandboxes[2], row.sandboxB, row.sessionId);
+    assert.equal(brokerRules[3], null, row.sessionId);
+  }
+
+  brokerRules.length = 0;
+  const userCfg = {
+    connector: "github/citron-compass",
+    principalType: "user" as const,
+    authorize: () => true,
+    broker: sharedBroker,
+  };
+  await Promise.all([
+    executeGitHubShell(
+      { ...READ, command: "gh pr view 1 --repo vercel/internal-agents" },
+      userCfg,
+      {
+        auth: {
+          authenticator: "slack",
+          principalType: "user",
+          principalId: "alice",
+          attributes: {},
+        },
+        sessionId: "session-user-diff-auth",
+        getToken: async () => ({ token: "user-tok-a" }),
+        requireAuth: () => {
+          throw new Error("unexpected");
+        },
+        getSandbox: async () => scopedSandbox,
+      },
+    ),
+    executeGitHubShell(
+      { ...READ, command: "gh pr view 2 --repo vercel/internal-agents" },
+      userCfg,
+      {
+        auth: { authenticator: "slack", principalType: "user", principalId: "bob", attributes: {} },
+        sessionId: "session-user-diff-auth",
+        getToken: async () => ({ token: "user-tok-b" }),
+        requireAuth: () => {
+          throw new Error("unexpected");
+        },
+        getSandbox: async () => scopedSandbox,
+      },
+    ),
   ]);
   assert.equal(brokerRules.length, 4);
   assert.equal(brokerRules[1], null);
   assert.equal(brokerRules[3], null);
 
   brokerRules.length = 0;
-  let firstStarted!: () => void;
-  const firstEntered = new Promise<void>((resolve) => {
-    firstStarted = resolve;
-  });
-  let finishFirst!: () => void;
-  const firstGate = new Promise<void>((resolve) => {
-    finishFirst = resolve;
-  });
-  let secondGotSandbox!: () => void;
-  const secondSandboxReady = new Promise<void>((resolve) => {
-    secondGotSandbox = resolve;
-  });
+  const firstEntered = deferred();
+  const firstGate = deferred();
+  const secondSandboxReady = deferred();
   const events: string[] = [];
   const namedSandbox: SandboxSession & { readonly name: string } = {
     ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
@@ -2188,8 +2246,8 @@ test("isolates different scopes, mutating commands, unnamed sandboxes, and activ
       }
       if (input.command.includes("'1'")) {
         events.push("start:1");
-        firstStarted();
-        await firstGate;
+        firstEntered.resolve();
+        await firstGate.promise;
         events.push("end:1");
         return { exitCode: 0, stdout: "first", stderr: "" };
       }
@@ -2207,7 +2265,7 @@ test("isolates different scopes, mutating commands, unnamed sandboxes, and activ
       getSandbox: async () => namedSandbox,
     },
   );
-  await firstEntered;
+  await firstEntered.promise;
 
   const second = executeGitHubShell(
     { ...READ, command: "gh pr view 2 --repo vercel/internal-agents" },
@@ -2216,17 +2274,17 @@ test("isolates different scopes, mutating commands, unnamed sandboxes, and activ
       sessionId: "session-active-queue",
       getConnectToken: async () => "tok-2",
       getSandbox: async () => {
-        secondGotSandbox();
+        secondSandboxReady.resolve();
         return namedSandbox;
       },
     },
   );
-  await secondSandboxReady;
+  await secondSandboxReady.promise;
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(events, ["start:1"]);
   assert.equal(brokerRules.length, 1);
 
-  finishFirst();
+  firstGate.resolve();
   const [firstOut, secondOut] = await Promise.all([first, second]);
   assert.equal(firstOut.stdout, "first");
   assert.equal(secondOut.stdout, "second");
@@ -2238,22 +2296,11 @@ test("isolates different scopes, mutating commands, unnamed sandboxes, and activ
 
 test("gives each coalesced waiter its own lock wait budget and does not charge time queued behind an earlier batch", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  const sharedBroker: typeof CONFIG.broker = async () => {};
-  const cfg = { ...CONFIG, broker: sharedBroker };
-
+  const cfg = { ...CONFIG, broker: async () => {} };
   let lockBusy = false;
-  let firstBatchStarted!: () => void;
-  const firstBatchEntered = new Promise<void>((resolve) => {
-    firstBatchStarted = resolve;
-  });
-  let finishFirstBatch!: () => void;
-  const firstBatchGate = new Promise<void>((resolve) => {
-    finishFirstBatch = resolve;
-  });
-  let queuedGotSandbox!: () => void;
-  const queuedSandboxReady = new Promise<void>((resolve) => {
-    queuedGotSandbox = resolve;
-  });
+  const firstBatchEntered = deferred();
+  const firstBatchGate = deferred();
+  const queuedSandboxReady = deferred();
   const sandbox: SandboxSession & { readonly name: string } = {
     ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
     name: "sbx-wait-budget",
@@ -2267,8 +2314,8 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
         return { exitCode: 0, stdout: "1 1 1", stderr: "" };
       }
       if (input.command.includes("'1'")) {
-        firstBatchStarted();
-        await firstBatchGate;
+        firstBatchEntered.resolve();
+        await firstBatchGate.promise;
         return { exitCode: 0, stdout: "batch-1", stderr: "" };
       }
       return { exitCode: 0, stdout: input.command, stderr: "" };
@@ -2284,7 +2331,7 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
       getSandbox: async () => sandbox,
     },
   );
-  await firstBatchEntered;
+  await firstBatchEntered.promise;
 
   const queued = executeGitHubShell(
     { ...READ, command: "gh pr view 2 --repo vercel/internal-agents" },
@@ -2293,17 +2340,17 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
       sessionId: "session-wait-budget",
       getConnectToken: async () => "tok-2",
       getSandbox: async () => {
-        queuedGotSandbox();
+        queuedSandboxReady.resolve();
         return sandbox;
       },
     },
   );
-  await queuedSandboxReady;
+  await queuedSandboxReady.promise;
   await new Promise<void>((resolve) => setImmediate(resolve));
 
   t.mock.timers.tick(70_000);
   lockBusy = true;
-  finishFirstBatch();
+  firstBatchGate.resolve();
   await batch1;
 
   for (let i = 0; i < 4; i++) {
@@ -2313,8 +2360,7 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
   lockBusy = false;
   await new Promise<void>((resolve) => setImmediate(resolve));
   t.mock.timers.tick(250);
-  const queuedOut = await queued;
-  assert.equal(queuedOut.exitCode, 0);
+  assert.equal((await queued).exitCode, 0);
 
   lockBusy = true;
   const callA = executeGitHubShell(
@@ -2350,6 +2396,5 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
   lockBusy = false;
   await new Promise<void>((resolve) => setImmediate(resolve));
   t.mock.timers.tick(250);
-  const outB = await callB;
-  assert.equal(outB.exitCode, 0);
+  assert.equal((await callB).exitCode, 0);
 });

@@ -12,7 +12,7 @@ export type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
 
 interface LeaseEntry {
   readonly abortSignal: AbortSignal | undefined;
-  deadlineMs: number;
+  readonly deadlineMs: number;
   readonly ready: Promise<void>;
   readonly rejectReady: (error: unknown) => void;
   readonly resolveReady: () => void;
@@ -21,14 +21,13 @@ interface LeaseEntry {
 }
 
 interface SessionLeaseGroup {
-  attemptAbort: AbortController;
+  attemptAbort?: AbortController;
   readonly broker: GitHubConfig["broker"];
   readonly cleanupPaths: string[];
   readonly done: Promise<void>;
   driver: LeaseEntry;
   readonly entries: Set<LeaseEntry>;
-  readonly initialSandbox: SandboxSession;
-  lastLiveSandbox: SandboxSession;
+  lastLiveEntry: LeaseEntry;
   readonly owner: string;
   phase: "acquiring" | "installing" | "active" | "releasing";
   readonly resolveDone: () => void;
@@ -52,7 +51,7 @@ function isSameSandbox(
   if (existing.sandboxName !== undefined && sandboxName !== undefined) {
     return existing.sandboxName === sandboxName;
   }
-  return existing.initialSandbox === sandbox;
+  return existing.lastLiveEntry.sandbox === sandbox;
 }
 
 function createEntry(
@@ -69,7 +68,7 @@ function createEntry(
   void ready.catch(() => {});
   return {
     abortSignal,
-    deadlineMs: 0,
+    deadlineMs: Date.now() + LEASE_WAIT_MS,
     ready,
     rejectReady,
     resolveReady,
@@ -88,22 +87,17 @@ function pickLiveEntry(group: SessionLeaseGroup): LeaseEntry | undefined {
 function pickLiveSandbox(group: SessionLeaseGroup): SandboxSession {
   const live = pickLiveEntry(group);
   if (live !== undefined) {
-    group.lastLiveSandbox = live.sandbox;
+    group.lastLiveEntry = live;
     return live.sandbox;
   }
-  return group.lastLiveSandbox;
+  return group.lastLiveEntry.sandbox;
 }
 
 function mergeLeaseRules(entries: Iterable<LeaseEntry>): LeaseRules {
   const merged: Record<string, GitHubLeaseRule[]> = {};
   for (const entry of entries) {
     for (const [host, hostRules] of Object.entries(entry.rules)) {
-      let list = merged[host];
-      if (!list) {
-        list = [];
-        merged[host] = list;
-      }
-      list.push(...hostRules);
+      (merged[host] ??= []).push(...hostRules);
     }
   }
   return merged;
@@ -128,54 +122,11 @@ function awaitWithAbort<T>(work: Promise<T>, signal: AbortSignal | undefined): P
   });
 }
 
-async function acquireGroupLock(
-  group: SessionLeaseGroup,
-  onAttemptAborted: () => void,
-): Promise<void> {
-  for (;;) {
-    const driver = group.driver;
-    if (driver.abortSignal?.aborted) {
-      group.entries.delete(driver);
-      driver.rejectReady(driver.abortSignal.reason);
-      const nextDriver = pickLiveEntry(group);
-      if (nextDriver !== undefined) {
-        group.driver = nextDriver;
-        continue;
-      }
-      throw driver.abortSignal.reason;
-    }
-    const attemptAbort = new AbortController();
-    group.attemptAbort = attemptAbort;
-    const remainingMs = Math.max(0, driver.deadlineMs - Date.now());
-    try {
-      await acquireSandboxLeaseLock(driver.sandbox, group.owner, attemptAbort.signal, remainingMs);
-      return;
-    } catch (error) {
-      const driverAborted = driver.abortSignal?.aborted || attemptAbort.signal.aborted;
-      if (driverAborted) {
-        onAttemptAborted();
-        group.entries.delete(driver);
-        driver.rejectReady(driver.abortSignal?.aborted ? driver.abortSignal.reason : error);
-        const nextDriver = pickLiveEntry(group);
-        if (nextDriver !== undefined) {
-          group.driver = nextDriver;
-          continue;
-        }
-        throw error;
-      }
-      if (error instanceof SandboxLeaseTimeoutError) {
-        group.entries.delete(driver);
-        driver.rejectReady(error);
-        const nextDriver = pickLiveEntry(group);
-        if (nextDriver !== undefined) {
-          group.driver = nextDriver;
-          continue;
-        }
-        throw error;
-      }
-      throw error;
-    }
+function closeGroup(group: SessionLeaseGroup): void {
+  if (activeGroups.get(group.sessionId) === group) {
+    activeGroups.delete(group.sessionId);
   }
+  group.resolveDone();
 }
 
 function createGroup(
@@ -192,14 +143,12 @@ function createGroup(
   });
 
   const group: SessionLeaseGroup = {
-    attemptAbort: new AbortController(),
     broker,
     cleanupPaths: [],
     done,
     driver: initialEntry,
     entries: new Set([initialEntry]),
-    initialSandbox: initialEntry.sandbox,
-    lastLiveSandbox: initialEntry.sandbox,
+    lastLiveEntry: initialEntry,
     owner,
     phase: "acquiring",
     resolveDone,
@@ -212,20 +161,49 @@ function createGroup(
   void (async () => {
     let lockAcquired = false;
     let maybeOrphanedLock = false;
-    let released = false;
     try {
-      await acquireGroupLock(group, () => {
-        maybeOrphanedLock = true;
-      });
-      lockAcquired = true;
-      for (const item of group.entries) {
-        if (item.abortSignal?.aborted) group.entries.delete(item);
-      }
-      if (group.entries.size === 0) {
-        group.phase = "releasing";
-        released = true;
-        await finishGroupRelease(group, false, pickLiveSandbox(group));
-        return;
+      for (;;) {
+        const driver = group.driver;
+        const attemptAbort = new AbortController();
+        group.attemptAbort = attemptAbort;
+        const remainingMs = Math.max(0, driver.deadlineMs - Date.now());
+        try {
+          await acquireSandboxLeaseLock(
+            driver.sandbox,
+            group.owner,
+            attemptAbort.signal,
+            remainingMs,
+          );
+          lockAcquired = true;
+          break;
+        } catch (error) {
+          const driverAborted = driver.abortSignal?.aborted || attemptAbort.signal.aborted;
+          if (!driverAborted && !(error instanceof SandboxLeaseTimeoutError)) throw error;
+          if (driverAborted) maybeOrphanedLock = true;
+          if (!driverAborted) {
+            const now = Date.now();
+            for (const item of group.entries) {
+              if (item !== driver && item.deadlineMs <= now) {
+                if (!item.abortSignal?.aborted) group.lastLiveEntry = item;
+                group.entries.delete(item);
+                item.rejectReady(error);
+              }
+            }
+          }
+          group.entries.delete(driver);
+          const nextDriver = pickLiveEntry(group);
+          if (nextDriver !== undefined) {
+            driver.rejectReady(driver.abortSignal?.aborted ? driver.abortSignal.reason : error);
+            group.driver = nextDriver;
+            group.lastLiveEntry = nextDriver;
+            continue;
+          }
+          if (!driver.abortSignal?.aborted) {
+            group.lastLiveEntry = driver;
+          }
+          group.entries.add(driver);
+          throw driver.abortSignal?.aborted ? driver.abortSignal.reason : error;
+        }
       }
       group.phase = "installing";
       let installed = false;
@@ -234,18 +212,24 @@ function createGroup(
           if (item.abortSignal?.aborted) group.entries.delete(item);
         }
         const snapshot = [...group.entries];
-        if (snapshot.length === 0) {
+        const installEntry = snapshot[0];
+        if (installEntry === undefined) {
           group.phase = "releasing";
-          released = true;
-          await finishGroupRelease(group, installed, pickLiveSandbox(group));
+          await finishGroupRelease(group, installed, pickLiveSandbox(group)).catch(() => {});
           return;
         }
-        await broker(pickLiveSandbox(group), mergeLeaseRules(snapshot));
-        installed = true;
-        const unchanged =
-          snapshot.length === group.entries.size &&
-          snapshot.every((item) => group.entries.has(item));
-        if (unchanged) break;
+        group.lastLiveEntry = installEntry;
+        try {
+          await broker(installEntry.sandbox, mergeLeaseRules(snapshot));
+          installed = true;
+        } catch (error) {
+          if (installEntry.abortSignal?.aborted && pickLiveEntry(group) !== undefined) {
+            installed = true;
+            continue;
+          }
+          throw error;
+        }
+        if (group.entries.size === snapshot.length) break;
       }
       group.phase = "active";
       for (const item of group.entries) {
@@ -256,14 +240,10 @@ function createGroup(
       const remaining = [...group.entries];
       group.entries.clear();
       group.phase = "releasing";
-      if (!released) {
-        released = true;
-        if (lockAcquired || maybeOrphanedLock) {
-          await finishGroupRelease(group, lockAcquired, releaseSandbox).catch(() => {});
-        } else {
-          if (activeGroups.get(sessionId) === group) activeGroups.delete(sessionId);
-          group.resolveDone();
-        }
+      if (lockAcquired || maybeOrphanedLock) {
+        await finishGroupRelease(group, lockAcquired, releaseSandbox).catch(() => {});
+      } else {
+        closeGroup(group);
       }
       for (const item of remaining) {
         item.rejectReady(error);
@@ -278,29 +258,33 @@ async function finishGroupRelease(
   group: SessionLeaseGroup,
   clearPolicy: boolean,
   sandbox: SandboxSession,
+  fallbackPolicySandbox?: SandboxSession,
 ): Promise<void> {
   const paths = [...new Set(group.cleanupPaths)];
   let removed = false;
+  const clear = clearPolicy
+    ? async () => {
+        try {
+          await group.broker(sandbox, null);
+        } catch (error) {
+          if (fallbackPolicySandbox === undefined || fallbackPolicySandbox === sandbox) {
+            throw error;
+          }
+          await group.broker(fallbackPolicySandbox, null);
+        }
+      }
+    : undefined;
   try {
-    await releaseSandboxLeaseLock(
-      sandbox,
-      group.owner,
-      clearPolicy ? () => group.broker(sandbox, null) : undefined,
-      paths,
-      () => {
-        removed = true;
-      },
-    );
+    await releaseSandboxLeaseLock(sandbox, group.owner, clear, paths, () => {
+      removed = true;
+    });
   } finally {
     if (!removed && paths.length > 0) {
       await Promise.allSettled(
         paths.map((path) => sandbox.removePath({ path, recursive: true, force: true })),
       );
     }
-    if (activeGroups.get(group.sessionId) === group) {
-      activeGroups.delete(group.sessionId);
-    }
-    group.resolveDone();
+    closeGroup(group);
   }
 }
 
@@ -311,20 +295,23 @@ async function leaveGroup(
 ): Promise<void> {
   if (!group.entries.delete(entry)) return;
   if (!entry.abortSignal?.aborted) {
-    group.lastLiveSandbox = entry.sandbox;
+    group.lastLiveEntry = entry;
   }
   for (const path of cleanupPaths) group.cleanupPaths.push(path);
-  if (group.phase === "releasing" || group.entries.size > 0) return;
+  if (group.entries.size > 0) return;
   group.phase = "releasing";
-  const releaseSandbox = entry.abortSignal?.aborted ? group.lastLiveSandbox : entry.sandbox;
-  await finishGroupRelease(group, true, releaseSandbox);
+  const releaseSandbox = !entry.abortSignal?.aborted
+    ? entry.sandbox
+    : !group.lastLiveEntry.abortSignal?.aborted
+      ? group.lastLiveEntry.sandbox
+      : entry.sandbox;
+  await finishGroupRelease(group, true, releaseSandbox, entry.sandbox);
 }
 
 export async function withSessionGitHubLease<T>(input: {
   readonly abortSignal?: AbortSignal;
   readonly broker: GitHubConfig["broker"];
   readonly cleanupPaths: readonly string[];
-  readonly onCleanupDelegated: () => void;
   readonly owner: string;
   readonly rules: LeaseRules;
   readonly run: () => PromiseLike<T>;
@@ -334,14 +321,14 @@ export async function withSessionGitHubLease<T>(input: {
 }): Promise<T> {
   const { abortSignal, broker, owner, rules, run, sandbox, scopeKey, sessionId } = input;
   const sandboxName = readSandboxName(sandbox);
-  const entry = createEntry(sandbox, rules, abortSignal);
 
+  let entry: LeaseEntry;
   let group: SessionLeaseGroup;
   for (;;) {
     abortSignal?.throwIfAborted();
     const existing = activeGroups.get(sessionId);
     if (existing === undefined) {
-      entry.deadlineMs = Date.now() + LEASE_WAIT_MS;
+      entry = createEntry(sandbox, rules, abortSignal);
       group = createGroup(sessionId, sandboxName, scopeKey, owner, broker, entry);
       break;
     }
@@ -349,10 +336,11 @@ export async function withSessionGitHubLease<T>(input: {
       scopeKey !== undefined &&
       existing.scopeKey === scopeKey &&
       existing.phase === "acquiring" &&
+      existing.entries.size > 0 &&
       existing.broker === broker &&
       isSameSandbox(existing, sandbox, sandboxName)
     ) {
-      entry.deadlineMs = Date.now() + LEASE_WAIT_MS;
+      entry = createEntry(sandbox, rules, abortSignal);
       existing.entries.add(entry);
       group = existing;
       break;
@@ -363,22 +351,23 @@ export async function withSessionGitHubLease<T>(input: {
   const cancelPendingWaiter = () => {
     if (group.phase === "acquiring") {
       group.entries.delete(entry);
-      if (group.driver === entry || group.entries.size === 0) {
-        group.attemptAbort.abort(abortSignal?.reason);
+      if (group.driver === entry) {
+        group.attemptAbort?.abort(abortSignal?.reason);
       }
     } else if (group.phase === "installing") {
       group.entries.delete(entry);
     }
+    entry.rejectReady(abortSignal?.reason);
   };
   abortSignal?.addEventListener("abort", cancelPendingWaiter, { once: true });
   try {
-    await awaitWithAbort(entry.ready, abortSignal);
+    await entry.ready;
     abortSignal?.throwIfAborted();
   } catch (error) {
-    if (group.phase === "acquiring" || group.phase === "installing") {
-      cancelPendingWaiter();
-    } else if (group.entries.has(entry)) {
+    if (group.phase === "active") {
       await leaveGroup(group, entry, []);
+    } else if (group.entries.size === 0) {
+      await group.done;
     }
     throw error;
   } finally {
@@ -388,7 +377,6 @@ export async function withSessionGitHubLease<T>(input: {
   try {
     return await run();
   } finally {
-    input.onCleanupDelegated();
     await leaveGroup(group, entry, input.cleanupPaths);
   }
 }
