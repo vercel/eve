@@ -28,6 +28,8 @@ For one process, use the default local world. It needs no configuration and stor
 
 See [Workflow worlds](/docs/guides/deployment/workflow-worlds) to compare and configure the available worlds.
 
+To keep sessions in your own key-value store instead of a Workflow world, see [experimental session hosts](/docs/experimental/platform).
+
 ## Build and start the server
 
 If your agent uses sandbox tools or file attachments, make Docker available during the build and at runtime, or [select a sandbox provider explicitly](#run-the-sandbox). For Dockerfile builds, see [Build inside a container image](#build-inside-a-container-image) below.
