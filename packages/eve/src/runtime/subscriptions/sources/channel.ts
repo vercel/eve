@@ -74,9 +74,14 @@ export const channelSource: SubscriptionSourceRuntime = {
       throw new Error(
         `The "${source.name}" channel's onEvent must return a message or null, not ${decision === "" ? "an empty string" : typeof decision}.`,
       );
+    const runtime = installedInProcessRuntime();
+    if (runtime === undefined && bundle.compiledArtifactsSource.kind === "memory") {
+      throw new Error(
+        `Channel subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
+      );
+    }
     const attach = createAttachSessionFn(
-      installedInProcessRuntime() ??
-        createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+      runtime ?? createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
       {
         turnPolicy: "queue",
         channelKind: SUBSCRIPTION_CHANNEL_KIND,

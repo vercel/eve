@@ -1,126 +1,135 @@
+// @linux-only: in-process A2A HTTP channel protocol behavior is OS-independent
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { buildAgentGraph } from "#agent-graph/build.js";
 import {
-  materializeScenarioApp,
-  type ScenarioAppDescriptor,
-} from "#internal/testing/scenario-app.js";
-import { startEveDev, type RunningEveDev } from "#internal/testing/dev-server-harness.js";
+  startInProcessHttpServer,
+  type InProcessHttpServerHandle,
+} from "#cli/dev/in-process-http.js";
+import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { mockModel } from "#evals/mock-model.js";
 import { encodeTaskId } from "#internal/a2a/ids.js";
 import { requiredRecord, requiredString } from "#internal/testing/scenario-values.js";
+import { a2aChannel } from "#public/channels/a2a.js";
+import { withAuthChallenges } from "#public/channels/auth.js";
+import { askQuestion } from "#public/tools/ask-question.js";
+import { defineTool } from "#public/tools/index.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { always } from "#tools/approval/policies.js";
 
-const SCENARIO_ENV = { EVE_MOCK_AUTHORED_MODELS: "", NODE_ENV: "production" };
-
-const SETUP_TIMEOUT_MS = 360_000;
 const TEST_TIMEOUT_MS = 60_000;
 const OPERATION_TIMEOUT_MS = 30_000;
-const A2A_AGENT_DESCRIPTOR: ScenarioAppDescriptor = {
-  files: {
-    "agent/agent.ts": `import { defineAgent } from "eve";
-import { mockModel } from "eve/evals";
 
-const model = mockModel(async (request) => {
-  const last = request.lastUserMessage ?? "";
-  if (last.includes("A2A-SLOW")) {
-    // A long one keeps its task working well past a loaded runner's slowest follow-up.
-    await new Promise((resolve) => setTimeout(resolve, last.includes("A2A-SLOW-LONG") ? 8_000 : 2_000));
-    return "A2A-SLOW-DONE";
-  }
-  if (last.startsWith("A2A-ECHO")) return \`ECHO:\${last}\`;
-  if (last.includes("A2A-APPROVE")) {
-    return request.toolResults.some((result) => result.name === "guarded")
-      ? "A2A-APPROVED"
-      : { toolCalls: [{ id: "guard-1", input: {}, name: "guarded" }] };
-  }
-  const prompt = JSON.stringify(request.messages);
-  if (prompt.includes("A2A-CUSTOM-FAILURE")) {
-    throw new Error("A2A-CUSTOM-FAILURE: token sk-live-123 rejected.");
-  }
-  if (prompt.includes("A2A-FAILURE-PROBE")) {
-    throw new Error(
-      "A2A-FAILURE-PROBE: provider rejected the request.\\n<!DOCTYPE html><html><body>edge-internal-7f</body></html>",
-    );
-  }
-  const answered = request.toolResults.some((result) => result.name === "ask_question");
-  if (prompt.includes("A2A-ASK") && !answered) {
-    return {
-      toolCalls: [{
-        id: "question-1",
-        input: {
-          options: [
-            { description: "Continue the delegated work.", label: "Yes" },
-            { description: "Stop before the delegated work.", label: "No" },
-          ],
-          question: "Proceed with the delegated work?",
-        },
-        name: "ask_question",
-      }],
-    };
-  }
-  return answered ? "A2A-LIFECYCLE-COMPLETE" : "A2A-QUICK-REPLY";
-});
-
-export default defineAgent({
-  description: "Exercises the A2A task lifecycle.",
-  model,
-  modelContextWindowTokens: 32_000,
-});
-`,
-    "agent/channels/a2a.ts": `import { withAuthChallenges } from "eve/channels/auth";
-import { a2aChannel } from "eve/channels/a2a";
-
-export default a2aChannel({
-  auth: withAuthChallenges((request) => {
-    const principalId = request.headers.get("x-test-principal");
-    if (principalId === null) return null;
-    // The principal none() gives every unauthenticated caller.
-    if (principalId === "anonymous") {
-      return { attributes: {}, authenticator: "none", principalId, principalType: "anonymous" };
-    }
-    return { attributes: {}, authenticator: "scenario", principalId, principalType: "user" };
-  }, [{ scheme: "Bearer" }]),
-  // Rewrites one failure; an empty string leaves the rest to the default.
-  failureText: (failure) =>
-    failure.message.startsWith("A2A-CUSTOM-FAILURE") ? \`Delegation failed (\${failure.id ?? "no id"}).\` : "",
-  maxBlockingMs: 10_000,
-  uploadPolicy: { allowedMediaTypes: ["image/*"] },
-});
-`,
-    "agent/instructions.md": "Follow the deterministic mock-model lifecycle.\n",
-    "agent/tools/guarded.ts": `import { defineTool } from "eve/tools";
-import { always } from "eve/tools/approval";
-
-export default defineTool({
-  approval: always(),
-  description: "A guarded action that needs a person's approval.",
-  execute: () => ({ ok: true }),
-  inputSchema: { properties: {}, type: "object" },
-});
-`,
-    "agent/tools/ask_question.ts":
-      'import { askQuestion } from "eve/tools/ask_question";\n\nexport default askQuestion;\n',
-  },
-  dependencies: { "just-bash": "3.4.2" },
-  installDependencies: true,
-  name: "a2a-agent-channel",
-};
-
-let app: Awaited<ReturnType<typeof materializeScenarioApp>> | undefined;
-let server: RunningEveDev | undefined;
+let server: InProcessHttpServerHandle | undefined;
 
 function url(): string {
-  if (server === undefined) throw new Error("eve dev is not running.");
+  if (server === undefined) throw new Error("in-process server is not running.");
   return server.url;
 }
 
 describe("A2A channel", () => {
   beforeAll(async () => {
-    app = await materializeScenarioApp(A2A_AGENT_DESCRIPTOR);
-    server = await startEveDev(app.appRoot, { env: SCENARIO_ENV });
-  }, SETUP_TIMEOUT_MS);
+    const model = mockModel(async (request) => {
+      const last = request.lastUserMessage ?? "";
+      if (last.includes("A2A-SLOW")) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, last.includes("A2A-SLOW-LONG") ? 8_000 : 2_000),
+        );
+        return "A2A-SLOW-DONE";
+      }
+      if (last.startsWith("A2A-ECHO")) return `ECHO:${last}`;
+      if (last.includes("A2A-APPROVE")) {
+        return request.toolResults.some((result) => result.name === "guarded")
+          ? "A2A-APPROVED"
+          : { toolCalls: [{ id: "guard-1", input: {}, name: "guarded" }] };
+      }
+      const prompt = JSON.stringify(request.messages);
+      if (prompt.includes("A2A-CUSTOM-FAILURE")) {
+        throw new Error("A2A-CUSTOM-FAILURE: token sk-live-123 rejected.");
+      }
+      if (prompt.includes("A2A-FAILURE-PROBE")) {
+        throw new Error(
+          "A2A-FAILURE-PROBE: provider rejected the request.\n<!DOCTYPE html><html><body>edge-internal-7f</body></html>",
+        );
+      }
+      const answered = request.toolResults.some((result) => result.name === "ask_question");
+      if (prompt.includes("A2A-ASK") && !answered) {
+        return {
+          toolCalls: [
+            {
+              id: "question-1",
+              input: {
+                options: [
+                  { description: "Continue the delegated work.", label: "Yes" },
+                  { description: "Stop before the delegated work.", label: "No" },
+                ],
+                question: "Proceed with the delegated work?",
+              },
+              name: "ask_question",
+            },
+          ],
+        };
+      }
+      return answered ? "A2A-LIFECYCLE-COMPLETE" : "A2A-QUICK-REPLY";
+    });
+
+    const agent = fromAgentGraph(
+      await buildAgentGraph({
+        root: {
+          channels: {
+            a2a: a2aChannel({
+              auth: withAuthChallenges(
+                (request) => {
+                  const principalId = request.headers.get("x-test-principal");
+                  if (principalId === null) return null;
+                  if (principalId === "anonymous") {
+                    return {
+                      attributes: {},
+                      authenticator: "none",
+                      principalId,
+                      principalType: "anonymous",
+                    };
+                  }
+                  return {
+                    attributes: {},
+                    authenticator: "scenario",
+                    principalId,
+                    principalType: "user",
+                  };
+                },
+                [{ scheme: "Bearer" }],
+              ),
+              failureText: (failure) =>
+                failure.message.startsWith("A2A-CUSTOM-FAILURE")
+                  ? `Delegation failed (${failure.id ?? "no id"}).`
+                  : "",
+              maxBlockingMs: 10_000,
+              uploadPolicy: { allowedMediaTypes: ["image/*"] },
+            }),
+          },
+          description: "Exercises the A2A task lifecycle.",
+          instructions: "Follow the deterministic mock-model lifecycle.\n",
+          model,
+          modelContextWindowTokens: 32_000,
+          name: "a2a-agent-channel",
+          sandbox: JustBashSandbox.environment(),
+          tools: {
+            ask_question: askQuestion,
+            guarded: defineTool({
+              approval: always(),
+              description: "A guarded action that needs a person's approval.",
+              execute: () => ({ ok: true }),
+              inputSchema: { properties: {}, type: "object" },
+            }),
+          },
+        },
+      }),
+    );
+    server = await startInProcessHttpServer({ agent });
+  });
 
   afterAll(async () => {
-    await server?.stop();
-    await app?.cleanup().catch(() => {});
+    await server?.close();
   });
 
   it(

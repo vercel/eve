@@ -1,34 +1,25 @@
 import type { z } from "#compiled/zod/index.js";
-
-import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import type {
-  CompiledDynamicSubagentDefinition,
-  CompiledRemoteAgentNode,
-} from "#compiler/remote-agent-node.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import type { InternalInstructionsDefinition } from "#shared/instructions-definition.js";
-import type { JsonObject } from "#shared/json.js";
-import type { Node } from "#shared/node.js";
-import type {
-  MarkdownSourceRef,
-  ModuleSourceRef,
-  SkillPackageSourceRef,
-} from "#shared/source-ref.js";
-import type { NamedSkillDefinition } from "#shared/skill-definition.js";
-import type {
-  InternalAgentDefinition,
-  InternalAgentModelDefinition,
-  InternalAgentCompactionDefinition,
-  AgentBuildDefinition,
-  ModelRouting,
-} from "#shared/agent-definition.js";
-import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
-import type { InternalToolDefinition } from "#tools/definition.js";
-import type { CompiledToolBehavior } from "#tools/behavior.js";
+  compiledAgentManifestSchema,
+  compiledAgentNodeManifestSchema,
+  compiledAgentResourcesSchema,
+  compiledChannelDefinitionSchema,
+  compiledChannelPreflightDefinitionSchema,
+  compiledChannelRoutePlanSchema,
+  compiledConnectionDefinitionSchema,
+  compiledDefinitionSchema,
+  compiledExtensionMountSchema,
+  compiledRemoteAgentNodeSchema,
+  compiledSandboxDefinitionSchema,
+  compiledSandboxWorkspaceSchema,
+  compiledScheduleCollectionDefinitionSchema,
+  compiledScheduleDefinitionSchema,
+  compiledShadowedChannelRouteSchema,
+  compiledToolDefinitionSchema,
+  compiledWorkspaceResourceRootSchema,
+} from "#compiler/manifest-schema.js";
 import type {
   AgentSourceComposition,
-  AgentSourceDescriptor,
   AgentSourceOwner,
   CompiledModuleBinding,
 } from "#compiler/source-graph.js";
@@ -36,67 +27,40 @@ import {
   validateCompiledAgentManifest,
   validateCompiledAgentResources,
 } from "#compiler/validate-artifact.js";
+import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import type {
-  compiledScheduleDefinitionSchema,
-  compiledScheduleCollectionDefinitionSchema,
-  compiledSandboxDefinitionSchema,
-  compiledSandboxWorkspaceSchema,
-  compiledWorkspaceResourceRootSchema,
-  compiledConnectionDefinitionSchema,
-  compiledAgentResourcesSchema,
-  compiledAgentNodeManifestSchema,
-  compiledAgentManifestSchema,
-} from "#compiler/manifest-schema.js";
+  AgentBuildDefinition,
+  InternalAgentCompactionDefinition,
+  InternalAgentDefinition,
+  InternalAgentModelDefinition,
+  ModelRouting,
+} from "#shared/agent-definition.js";
+import type { InternalInstructionsDefinition } from "#shared/instructions-definition.js";
+import type { NamedSkillDefinition } from "#shared/skill-definition.js";
+import type {
+  MarkdownSourceRef,
+  ModuleSourceRef,
+  SkillPackageSourceRef,
+} from "#shared/source-ref.js";
 
 export const COMPILED_AGENT_MANIFEST_KIND = "eve-agent-compiled-manifest";
-
 export const ROOT_COMPILED_AGENT_NODE_ID = "__root__";
-
 export const COMPILED_AGENT_MANIFEST_VERSION = 57;
 
-export interface CompiledChannelDefinition {
-  readonly kind: "channel";
-  readonly name: string;
-  readonly logicalPath: string;
-  readonly method: ChannelRouteMethod;
-  readonly urlPath: string;
-  readonly sourceId: string;
-  readonly sourceKind: "module";
-  readonly exportName?: string;
-  readonly adapterKind?: string;
-  readonly cors?: NormalizedChannelCorsOptions;
-  readonly manifest?: JsonObject;
-  readonly vercelConnect?: VercelConnectMetadata;
-}
-
-export interface CompiledChannelPreflightDefinition {
-  readonly cors: NormalizedChannelCorsOptions;
-  readonly method: "OPTIONS";
-  readonly sourceIds: readonly string[];
-  readonly urlPath: string;
-}
-
-export interface CompiledShadowedChannelRoute {
-  readonly method: ChannelRouteMethod;
-  readonly source: AgentSourceDescriptor;
-  readonly urlPath: string;
-  readonly winnerSourceId: string;
-}
-
-export interface CompiledChannelRoutePlan {
-  readonly effective: readonly CompiledChannelDefinition[];
-  readonly preflight: readonly CompiledChannelPreflightDefinition[];
-  readonly shadowed: readonly CompiledShadowedChannelRoute[];
-}
+export type CompiledChannelDefinition = Readonly<z.infer<typeof compiledChannelDefinitionSchema>>;
+export type CompiledChannelPreflightDefinition = Readonly<
+  z.infer<typeof compiledChannelPreflightDefinitionSchema>
+>;
+export type CompiledShadowedChannelRoute = Readonly<
+  z.infer<typeof compiledShadowedChannelRouteSchema>
+>;
+export type CompiledChannelRoutePlan = Readonly<z.infer<typeof compiledChannelRoutePlanSchema>>;
 
 export type CompiledRuntimeModelReference = InternalAgentModelDefinition & {
   routing: ModelRouting;
 };
-
 export type CompiledDynamicModelDefinition = ModuleSourceRef;
-
 export type CompiledAgentBuildDefinition = AgentBuildDefinition;
-
 export type CompiledAgentCompactionDefinition = Omit<InternalAgentCompactionDefinition, "model"> & {
   model?: CompiledRuntimeModelReference;
 };
@@ -108,29 +72,19 @@ type CompiledAgentDefinitionBase = Omit<InternalAgentDefinition, "model" | "comp
 
 export type CompiledAgentDefinition = CompiledAgentDefinitionBase &
   (
-    | {
-        readonly model: CompiledRuntimeModelReference;
-        readonly dynamicModel?: never;
-      }
-    | {
-        readonly model?: never;
-        readonly dynamicModel: CompiledDynamicModelDefinition;
-      }
+    | { readonly model: CompiledRuntimeModelReference; readonly dynamicModel?: never }
+    | { readonly model?: never; readonly dynamicModel: CompiledDynamicModelDefinition }
   );
 
 export type CompiledInstructionsDefinition = InternalInstructionsDefinition &
   (
-    | (Omit<MarkdownSourceRef<undefined>, "definition"> & {
-        readonly owner: AgentSourceOwner;
-      })
+    | (Omit<MarkdownSourceRef<undefined>, "definition"> & { readonly owner: AgentSourceOwner })
     | Omit<ModuleSourceRef, "exportName">
   );
 
 export type CompiledSkillDefinition = NamedSkillDefinition &
   (
-    | (Omit<MarkdownSourceRef<undefined>, "definition"> & {
-        readonly owner: AgentSourceOwner;
-      })
+    | (Omit<MarkdownSourceRef<undefined>, "definition"> & { readonly owner: AgentSourceOwner })
     | ModuleSourceRef
     | (SkillPackageSourceRef & { readonly owner: AgentSourceOwner })
   );
@@ -139,70 +93,35 @@ export type CompiledScheduleDefinition = z.infer<typeof compiledScheduleDefiniti
 export type CompiledScheduleCollectionDefinition = z.infer<
   typeof compiledScheduleCollectionDefinitionSchema
 >;
-
 export type CompiledSandboxDefinition = z.infer<typeof compiledSandboxDefinitionSchema>;
-
 type CompiledSandboxWorkspace = z.infer<typeof compiledSandboxWorkspaceSchema>;
-
 export type CompiledWorkspaceResourceRoot = z.infer<typeof compiledWorkspaceResourceRootSchema>;
-
 export type CompiledConnectionDefinition = z.infer<typeof compiledConnectionDefinitionSchema>;
-
-export type CompiledToolDefinition = InternalToolDefinition &
-  ModuleSourceRef & {
-    readonly behavior?: CompiledToolBehavior;
-    readonly hasExecute: boolean;
-    readonly hasModelOutputProjection: boolean;
-    readonly modelInputSchema?: JsonObject;
-    readonly requiresApproval: boolean;
-    readonly workflowProgram?: {
-      readonly maxSubagents: number;
-      readonly tools?: true;
-    };
-  };
-
-export type CompiledDefinitionKind =
-  | "connection"
-  | "hook"
-  | "instructions"
-  | "memory"
-  | "skill"
-  | "tool";
-
-export interface CompiledDefinition extends ModuleSourceRef {
-  readonly kind: CompiledDefinitionKind;
-  readonly slug: string;
-  readonly extensionNamespace?: string;
-  readonly eventNames?: readonly string[];
-  readonly description?: string;
-}
-
-export function compiledOf(
-  node: { readonly definitions: readonly CompiledDefinition[] },
-  kind: CompiledDefinitionKind,
-): readonly CompiledDefinition[] {
-  return node.definitions.filter((definition) => definition.kind === kind);
-}
-
-export type CompiledAgentNodeManifest = z.infer<typeof compiledAgentNodeManifestSchema>;
-
+export type CompiledToolDefinition = Readonly<z.infer<typeof compiledToolDefinitionSchema>>;
+export type CompiledDefinition = Readonly<z.infer<typeof compiledDefinitionSchema>>;
+export type CompiledDefinitionKind = CompiledDefinition["kind"];
+export type CompiledExtensionMount = Readonly<z.infer<typeof compiledExtensionMountSchema>>;
+export type CompiledDynamicSubagentDefinition = Readonly<ModuleSourceRef>;
+export type CompiledRemoteAgentNode = Readonly<z.infer<typeof compiledRemoteAgentNodeSchema>>;
 export type CompiledAgentResources = z.infer<typeof compiledAgentResourcesSchema>;
-
+export type CompiledAgentNodeManifest = z.infer<typeof compiledAgentNodeManifestSchema>;
 export type CompiledSubagentNode = Readonly<
-  ModuleSourceRef &
-    Node & {
-      backing: { readonly kind: "resource"; readonly sourcePath: string };
-      entryPath: string;
-      name: string;
-      owner: AgentSourceOwner;
-      parentNodeId: string;
-      rootPath: string;
-    } & (
-      | {
-          agent: CompiledAgentNodeManifest;
-          configResolver?: never;
-          description: string;
-        }
+  Pick<
+    CompiledRemoteAgentNode,
+    | "backing"
+    | "entryPath"
+    | "exportName"
+    | "logicalPath"
+    | "name"
+    | "nodeId"
+    | "owner"
+    | "parentNodeId"
+    | "rootPath"
+    | "sourceId"
+    | "sourceKind"
+  > &
+    (
+      | { agent: CompiledAgentNodeManifest; configResolver?: never; description: string }
       | {
           agent: CompiledAgentResources;
           configResolver: CompiledDynamicSubagentDefinition;
@@ -210,26 +129,13 @@ export type CompiledSubagentNode = Readonly<
         }
     )
 >;
-
-export type { CompiledRemoteAgentNode } from "#compiler/remote-agent-node.js";
-
 export type CompiledAgentManifest = z.infer<typeof compiledAgentManifestSchema>;
 
-export interface CompiledExtensionMount {
-  readonly externalDependencies: readonly string[];
-  readonly namespace: string;
-  readonly packageName: string;
-  readonly specifier: string;
-  readonly mountId: string;
-  readonly sourceRoot: string;
-  readonly mountSourceId: string;
-  readonly mountSourcePath: string;
-  readonly mountLogicalPath: string;
-  readonly programmaticImport?: {
-    readonly specifier: string;
-    readonly entryPath: string;
-    readonly config: JsonObject;
-  };
+export function compiledOf(
+  node: { readonly definitions: readonly CompiledDefinition[] },
+  kind: CompiledDefinitionKind,
+): readonly CompiledDefinition[] {
+  return node.definitions.filter((definition) => definition.kind === kind);
 }
 
 export interface CreateCompiledAgentResourcesInput {
@@ -296,20 +202,13 @@ export function createCompiledAgentNodeManifest(
   return manifest;
 }
 
-export function deriveResourceRootEntries(
+export const deriveResourceRootEntries = (
   sandboxWorkspaces: readonly CompiledSandboxWorkspace[],
-): readonly string[] {
-  const rootEntries = new Set(sandboxWorkspaces.flatMap((workspace) => workspace.rootEntries));
-  return [...rootEntries].sort((left, right) => left.localeCompare(right));
-}
+): readonly string[] =>
+  [...new Set(sandboxWorkspaces.flatMap((w) => w.rootEntries))].sort((a, b) => a.localeCompare(b));
 
-export function createCompiledSubagentNodeId(parentNodeId: string, sourceId: string): string {
-  if (parentNodeId === ROOT_COMPILED_AGENT_NODE_ID) {
-    return sourceId;
-  }
-
-  return `${parentNodeId}::${sourceId}`;
-}
+export const createCompiledSubagentNodeId = (parentNodeId: string, sourceId: string): string =>
+  parentNodeId === ROOT_COMPILED_AGENT_NODE_ID ? sourceId : `${parentNodeId}::${sourceId}`;
 
 export function createCompiledAgentManifest(
   input: CreateCompiledAgentResourcesInput & {
@@ -319,8 +218,8 @@ export function createCompiledAgentManifest(
 ): CompiledAgentManifest {
   const manifest: CompiledAgentManifest = {
     ...createCompiledAgentNodeManifest(input),
-    kind: COMPILED_AGENT_MANIFEST_KIND,
     extensionMounts: [...(input.extensionMounts ?? [])],
+    kind: COMPILED_AGENT_MANIFEST_KIND,
     subagents: [...(input.subagents ?? [])],
     version: COMPILED_AGENT_MANIFEST_VERSION,
   };

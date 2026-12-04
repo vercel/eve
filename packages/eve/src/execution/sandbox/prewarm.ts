@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 
 import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
@@ -42,6 +43,8 @@ import { toErrorMessage } from "#shared/errors.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import { resolveSandboxSkillRoot } from "#shared/skill-paths.js";
+import { normalizeSkillPackage, skillPackageRevision } from "#shared/skill-package.js";
+import type { ResolvedSkillDefinition } from "#runtime/types.js";
 
 export interface SandboxPreparedArtifactStore {
   write(input: {
@@ -206,6 +209,7 @@ async function collectPrewarmTargets(input: {
       const provider = getSandboxEnvironmentRuntime(definition.environment);
       const resources = await loadSandboxProviderResources({
         compileDirectoryPath: input.compileDirectoryPath,
+        skills: agent.skills,
         workspaceResourceRoot,
       });
       targets.push({
@@ -224,12 +228,28 @@ async function collectPrewarmTargets(input: {
 
 async function loadSandboxProviderResources(input: {
   readonly compileDirectoryPath: string;
+  readonly skills: readonly ResolvedSkillDefinition[] | undefined;
   readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
 }): Promise<SandboxTemplateResources> {
   const { contentHash, logicalPath } = input.workspaceResourceRoot;
-  if (contentHash === undefined) return {};
-  const path = `${input.compileDirectoryPath}/${logicalPath}`;
-  return { key: contentHash, path, ...(await materializeWorkspaceDirectory(path)) };
+  if (contentHash !== undefined) {
+    const path = `${input.compileDirectoryPath}/${logicalPath}`;
+    return { key: contentHash, path, ...(await materializeWorkspaceDirectory(path)) };
+  }
+  if (input.skills === undefined || input.skills.length === 0) return {};
+  const hash = createHash("sha256").update("eve-inline-skills-v1\0");
+  const skills: SandboxProviderResourceFile[] = [];
+  for (const skill of [...input.skills].sort((a, b) => a.name.localeCompare(b.name))) {
+    const pkg = normalizeSkillPackage(skill);
+    hash.update(pkg.name).update("\0").update(skillPackageRevision(pkg)).update("\0");
+    for (const file of pkg.files) {
+      skills.push({
+        content: file.content,
+        relativePath: `${pkg.name}/${file.relativePath}`,
+      });
+    }
+  }
+  return { key: hash.digest("hex"), skills };
 }
 
 export interface SandboxTemplateResources {

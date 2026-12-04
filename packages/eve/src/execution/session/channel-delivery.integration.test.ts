@@ -6,7 +6,7 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
+import type { SpecExtraModule as ProgrammaticAgentModule } from "#compiler/normalize-manifest.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#internal/testing/events.js";

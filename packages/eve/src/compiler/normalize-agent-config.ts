@@ -1,36 +1,32 @@
 import { relative, resolve } from "node:path";
 
-import type { AgentSourceManifest } from "#discover/manifest.js";
-import { normalizeLogicalPath } from "#discover/filesystem.js";
-import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
-import { isDefinedAgent } from "#public/definitions/agent.js";
-import { isDynamicSentinel } from "#dynamic/definition.js";
-import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
-import { classifyModelRouting } from "#internal/classify-model-routing.js";
-import { isMockModel } from "#internal/mock-model-identity.js";
-import { isDefinedModel } from "#models/definition.js";
-import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
-import { toErrorMessage } from "#shared/errors.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import type { ModuleSourceRef } from "#shared/source-ref.js";
-import {
-  isDynamicModelDefinition,
-  type AgentExperimentalDefinition,
-  type AgentPromptCacheDefinition,
-  type AgentToolExposure,
-  type ModelRouting,
-  type PublicAgentTurnModelDefinition,
-} from "#shared/agent-definition.js";
+import { createCompiledBindingNamespaceLoader } from "#compiler/load-binding-namespace.js";
 import type { CompiledAgentDefinition, CompiledRuntimeModelReference } from "#compiler/manifest.js";
 import {
   loadModuleBackedDefinition,
   type ManifestCompileContext,
 } from "#compiler/normalize-helpers.js";
 import type { AgentModuleBinding } from "#compiler/source-graph.js";
-import { createCompiledBindingNamespaceLoader } from "#compiler/load-binding-namespace.js";
+import { normalizeLogicalPath } from "#discover/filesystem.js";
+import type { AgentSourceManifest } from "#discover/manifest.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
+import { classifyModelRouting } from "#internal/classify-model-routing.js";
+import { isMockModel } from "#internal/mock-model-identity.js";
+import { formatLanguageModelGatewayId, isRuntimeLanguageModel } from "#internal/runtime-model.js";
+import { isDefinedModel } from "#models/definition.js";
+import { isDefinedAgent } from "#public/definitions/agent.js";
+import {
+  isDynamicModelDefinition,
+  type AgentPromptCacheDefinition,
+  type ModelRouting,
+  type PublicAgentTurnModelDefinition,
+} from "#shared/agent-definition.js";
+import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
+import { toErrorMessage } from "#shared/errors.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
-
-type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+import type { ModuleSourceRef } from "#shared/source-ref.js";
 
 export async function compileAgentConfig(
   manifest: AgentSourceManifest,
@@ -41,8 +37,8 @@ export async function compileAgentConfig(
     readonly source: ModuleSourceRef;
   },
 ): Promise<CompiledAgentDefinition> {
-  const configModule = options.source;
-  const configModulePath = formatAgentConfigModulePath(manifest, configModule, options.binding);
+  const { source } = options;
+  const configModulePath = formatAgentConfigModulePath(manifest, source, options.binding);
   const authored = Object.hasOwn(options, "definition")
     ? options.definition
     : await loadModuleBackedDefinition({
@@ -51,284 +47,198 @@ export async function compileAgentConfig(
         kind: "agent config",
         loadNamespace: createCompiledBindingNamespaceLoader({
           appRoot: manifest.appRoot,
-          bindings: { [configModule.sourceId]: options.binding },
-          registries: context.registries,
+          bindings: { [source.sourceId]: options.binding },
         }),
-        source: configModule,
+        source,
       });
   if (!isDefinedAgent(authored) && !isDynamicSentinel(authored)) {
     throw new Error(`Export defineAgent({...}) from "${configModulePath}".`);
   }
   const definition = normalizeAgentDefinition(
     authored,
-    `Expected the agent config export "${configModule.exportName ?? "default"}" from "${configModulePath}" to match the public eve shape.`,
+    `Expected the agent config export "${source.exportName ?? "default"}" from "${configModulePath}" to match the public eve shape.`,
   );
-  const dynamicModelDefinition = isDynamicModelDefinition(definition.model)
-    ? definition.model
-    : undefined;
-  const model =
-    dynamicModelDefinition === undefined
-      ? await normalizeAuthoredModelReference({
-          modelCatalog: context.modelCatalog,
-          purpose: "the primary compaction trigger model",
-          contextWindowTokens: definition.modelContextWindowTokens,
-          promptCache: definition.modelOptions?.promptCache,
-          providerOptions: definition.modelOptions?.providerOptions,
-          source: configModule,
-          sourcePath: configModulePath,
-          value: definition.model as PublicAgentTurnModelDefinition,
-        })
-      : undefined;
-  const compaction: {
-    model?: CompiledRuntimeModelReference;
-    thresholdPercent?: number;
-  } = {};
-
-  const compiledConfig: {
-    approval?: boolean;
-    build?: CompiledAgentDefinition["build"];
-    compaction: {
-      model?: CompiledRuntimeModelReference;
-      thresholdPercent?: number;
-    };
-    defaultTools?: boolean;
-    description?: string;
-    experimental?: CompiledAgentDefinition["experimental"];
-    name: string;
-    reasoning?: CompiledAgentDefinition["reasoning"];
-    source: ModuleSourceRef;
-    tool?: AgentToolExposure;
-    limits?: CompiledAgentDefinition["limits"];
-  } = {
-    compaction,
-    name: manifest.agentId,
-    source: { ...configModule },
-  };
-
-  if (definition.defaultTools !== undefined) {
-    compiledConfig.defaultTools = definition.defaultTools;
-  }
-
-  if (definition.description !== undefined) {
-    compiledConfig.description = definition.description;
-  }
-
-  if (definition.approval !== undefined) {
-    compiledConfig.approval = true;
-  }
-
-  let dynamicModel: CompiledAgentDefinition["dynamicModel"] | undefined;
-  if (dynamicModelDefinition !== undefined) {
-    dynamicModel = {
-      exportName: configModule.exportName,
-      sourceKind: "module",
-      logicalPath: configModule.logicalPath,
-      sourceId: configModule.sourceId,
-    };
-  }
-
-  const experimental = normalizeExperimentalDefinition(definition.experimental);
-  if (experimental !== undefined) {
-    compiledConfig.experimental = experimental;
-  }
-
-  if (definition.build !== undefined) {
-    compiledConfig.build = {
-      externalDependencies:
-        definition.build.externalDependencies === undefined
-          ? undefined
-          : [...definition.build.externalDependencies],
-    };
-  }
-
-  if (definition.reasoning !== undefined) {
-    compiledConfig.reasoning = definition.reasoning;
-  }
-
-  if (definition.tool !== undefined) {
-    compiledConfig.tool = definition.tool;
-  }
-
-  if (definition.limits !== undefined) {
-    compiledConfig.limits = {
-      sessionTimeoutMs: definition.limits.sessionTimeoutMs,
-      sessionUsage:
-        typeof definition.limits.sessionUsage === "function"
-          ? true
-          : definition.limits.sessionUsage,
-    };
-  }
-
+  const isDynamic = isDynamicModelDefinition(definition.model);
+  const model = isDynamic
+    ? undefined
+    : await normalizeAuthoredModelReference({
+        contextWindowTokens: definition.modelContextWindowTokens,
+        modelCatalog: context.modelCatalog,
+        promptCache: definition.modelOptions?.promptCache,
+        providerOptions: definition.modelOptions?.providerOptions,
+        purpose: "the primary compaction trigger model",
+        source,
+        sourcePath: configModulePath,
+        value: definition.model as PublicAgentTurnModelDefinition,
+      });
+  const compaction: { model?: CompiledRuntimeModelReference; thresholdPercent?: number } = {};
   if (definition.compaction?.model !== undefined) {
     compaction.model = await normalizeAuthoredModelReference({
-      modelCatalog: context.modelCatalog,
-      purpose: "the compaction summary model",
       contextWindowTokens: definition.compaction.modelContextWindowTokens,
+      modelCatalog: context.modelCatalog,
       providerOptions: definition.modelOptions?.providerOptions,
-      source: configModule,
+      purpose: "the compaction summary model",
+      source,
       sourceField: "compaction.model",
       sourcePath: configModulePath,
       value: definition.compaction.model,
     });
   }
-
   if (definition.compaction?.threshold !== undefined) {
     compaction.thresholdPercent = definition.compaction.threshold;
   }
 
-  if (dynamicModel !== undefined) {
-    return { ...compiledConfig, dynamicModel };
-  }
+  const exp = definition.experimental;
+  const base = {
+    ...(definition.approval !== undefined && { approval: true }),
+    ...(definition.build !== undefined && {
+      build: {
+        externalDependencies:
+          definition.build.externalDependencies === undefined
+            ? undefined
+            : [...definition.build.externalDependencies],
+      },
+    }),
+    compaction,
+    ...(definition.defaultTools !== undefined && { defaultTools: definition.defaultTools }),
+    ...(definition.description !== undefined && { description: definition.description }),
+    ...(exp !== undefined && {
+      experimental: {
+        ...(exp.compaction !== undefined && { compaction: true as const }),
+        ...(exp.workflow !== undefined && {
+          workflow: {
+            modelCallsPerStep: exp.workflow.modelCallsPerStep,
+            retention: exp.workflow.retention,
+            world: exp.workflow.world,
+          },
+        }),
+      },
+    }),
+    ...(definition.limits !== undefined && {
+      limits: {
+        sessionTimeoutMs: definition.limits.sessionTimeoutMs,
+        sessionUsage:
+          typeof definition.limits.sessionUsage === "function"
+            ? true
+            : definition.limits.sessionUsage,
+      },
+    }),
+    name: manifest.agentId,
+    ...(definition.reasoning !== undefined && { reasoning: definition.reasoning }),
+    source: { ...source },
+    ...(definition.tool !== undefined && { tool: definition.tool }),
+  };
 
+  if (isDynamic) {
+    return {
+      ...base,
+      dynamicModel: {
+        exportName: source.exportName,
+        logicalPath: source.logicalPath,
+        sourceId: source.sourceId,
+        sourceKind: "module",
+      },
+    };
+  }
   if (model === undefined) {
     throw new Error("Expected a static agent model to compile to a concrete model reference.");
   }
-
-  return { ...compiledConfig, model };
-}
-
-function normalizeExperimentalDefinition(
-  experimental: AgentExperimentalDefinition | undefined,
-): CompiledAgentDefinition["experimental"] | undefined {
-  if (experimental === undefined) {
-    return undefined;
-  }
-
-  const compiledExperimental: Mutable<NonNullable<CompiledAgentDefinition["experimental"]>> = {};
-
-  if (experimental.compaction !== undefined) {
-    compiledExperimental.compaction = true;
-  }
-
-  if (experimental.workflow !== undefined) {
-    compiledExperimental.workflow = {
-      modelCallsPerStep: experimental.workflow.modelCallsPerStep,
-      retention: experimental.workflow.retention,
-      world: experimental.workflow.world,
-    };
-  }
-
-  return compiledExperimental;
+  return { ...base, model };
 }
 
 async function normalizeAuthoredModelReference(input: {
-  readonly modelCatalog: ManifestCompileContext["modelCatalog"];
-  readonly purpose: string;
   readonly contextWindowTokens?: number;
+  readonly modelCatalog: ManifestCompileContext["modelCatalog"];
   readonly promptCache?: AgentPromptCacheDefinition;
   readonly providerOptions?: Record<string, JsonObject>;
+  readonly purpose: string;
   readonly source?: ModuleSourceRef;
   readonly sourceField?: CompiledRuntimeModelReference["sourceField"];
   readonly sourcePath?: string;
   readonly value: PublicAgentTurnModelDefinition;
 }): Promise<CompiledRuntimeModelReference> {
+  const providerOptions =
+    input.providerOptions === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(input.providerOptions).map(([k, v]) => [k, parseJsonObject(v)]),
+        );
+
   if (typeof input.value === "string") {
     const routing = classifyModelRouting(input.value, input.providerOptions);
     rejectGatewayPromptCache(input, routing);
-    const reference: CompiledRuntimeModelReference = {
-      id: formatLanguageModelGatewayId(input.value),
-      providerOptions: parseProviderOptionsRecord(input.providerOptions),
-      routing,
-    };
-    if (input.promptCache !== undefined) reference.promptCache = input.promptCache;
-    return await withCompiledRuntimeModelLimits(reference, input);
+    return await withCompiledRuntimeModelLimits(
+      {
+        id: formatLanguageModelGatewayId(input.value),
+        ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
+        providerOptions,
+        routing,
+      },
+      input,
+    );
   }
 
   const source = input.source;
-
   if (source === undefined) {
     throw new Error(
       `Expected ${input.purpose} to provide a valid AI SDK language model reference.`,
     );
   }
-
   const sourceRef = {
     exportName: source.exportName,
-    sourceKind: "module" as const,
     logicalPath: source.logicalPath,
     sourceId: source.sourceId,
+    sourceKind: "module" as const,
+  };
+  const sharedExtras = {
+    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
+    providerOptions,
+    source: sourceRef,
+    ...(input.sourceField !== undefined && { sourceField: input.sourceField }),
   };
 
   if (isDefinedModel(input.value)) {
-    const reference: CompiledRuntimeModelReference = {
-      id: input.value.id,
-      source: sourceRef,
-      providerOptions: parseProviderOptionsRecord(input.providerOptions),
-      routing: classifyModelRouting(input.value, input.providerOptions),
-    };
-    if (input.sourceField !== undefined) reference.sourceField = input.sourceField;
-    if (input.promptCache !== undefined) reference.promptCache = input.promptCache;
-    return await withCompiledRuntimeModelLimits(reference, input);
+    return await withCompiledRuntimeModelLimits(
+      {
+        ...sharedExtras,
+        id: input.value.id,
+        routing: classifyModelRouting(input.value, input.providerOptions),
+      },
+      input,
+    );
   }
 
-  const languageModel = input.value;
-  const specificationVersion = languageModel.specificationVersion;
-
-  if (
-    specificationVersion !== "v2" &&
-    specificationVersion !== "v3" &&
-    specificationVersion !== "v4"
-  ) {
+  if (!isRuntimeLanguageModel(input.value)) {
     throw new Error(
       `Expected the authored agent config export "${source.exportName ?? "default"}" from "${input.sourcePath ?? source.logicalPath}" to provide a valid AI SDK language model.`,
     );
   }
-
-  if (
-    typeof languageModel.provider !== "string" ||
-    typeof languageModel.modelId !== "string" ||
-    typeof languageModel.doGenerate !== "function" ||
-    typeof languageModel.doStream !== "function"
-  ) {
-    throw new Error(
-      `Expected the authored agent config export "${source.exportName ?? "default"}" from "${input.sourcePath ?? source.logicalPath}" to provide a valid AI SDK language model.`,
-    );
-  }
-
-  const routing = classifyModelRouting(languageModel, input.providerOptions);
+  const routing = classifyModelRouting(input.value, input.providerOptions);
   rejectGatewayPromptCache(input, routing);
-  const sourceBackedModel: CompiledRuntimeModelReference = {
-    id: formatLanguageModelGatewayId(languageModel),
-    source: sourceRef,
-    providerOptions: parseProviderOptionsRecord(input.providerOptions),
+  const ref: CompiledRuntimeModelReference = {
+    ...sharedExtras,
+    id: formatLanguageModelGatewayId(input.value),
     routing,
   };
-  if (input.sourceField !== undefined) sourceBackedModel.sourceField = input.sourceField;
-  if (input.promptCache !== undefined) sourceBackedModel.promptCache = input.promptCache;
-
   if (input.contextWindowTokens === undefined) {
-    if (isChatGptModelRouting(sourceBackedModel.routing)) {
-      return {
-        ...sourceBackedModel,
-        contextWindowTokens: 200_000,
-      };
-    }
-
-    if (isMockModel(languageModel)) {
-      return {
-        ...sourceBackedModel,
-        contextWindowTokens: 1_000_000,
-      };
-    }
-
+    if (isChatGptModelRouting(routing)) return { ...ref, contextWindowTokens: 200_000 };
+    if (isMockModel(input.value)) return { ...ref, contextWindowTokens: 1_000_000 };
     try {
-      const providerResult = await input.modelCatalog.getByProviderModelId(
-        languageModel.provider,
-        languageModel.modelId,
+      const hit = await input.modelCatalog.getByProviderModelId(
+        input.value.provider,
+        input.value.modelId,
       );
-
-      if (providerResult) {
+      if (hit) {
         return {
-          ...sourceBackedModel,
-          id: providerResult.slug,
-          contextWindowTokens: providerResult.contextWindowTokens,
-          maxOutputTokens: providerResult.maxOutputTokens,
+          ...ref,
+          contextWindowTokens: hit.contextWindowTokens,
+          id: hit.slug,
+          maxOutputTokens: hit.maxOutputTokens,
         };
       }
     } catch {}
   }
-
-  return await withCompiledRuntimeModelLimits(sourceBackedModel, input);
+  return await withCompiledRuntimeModelLimits(ref, input);
 }
 
 function rejectGatewayPromptCache(
@@ -339,8 +249,13 @@ function rejectGatewayPromptCache(
   },
   routing: ModelRouting,
 ): void {
-  if (input.promptCache === undefined || routing.kind !== "gateway") return;
-  if (routing.target === "anthropic") return;
+  if (
+    input.promptCache === undefined ||
+    routing.kind !== "gateway" ||
+    routing.target === "anthropic"
+  ) {
+    return;
+  }
   throw new Error(
     `${input.sourcePath ?? "agent.ts"}: modelOptions.promptCache applies to Anthropic models and to models eve calls directly, but "${formatLanguageModelGatewayId(input.value)}" routes through AI Gateway, which manages its own prompt caching. Remove promptCache, or configure Gateway caching with providerOptions.gateway.caching.`,
   );
@@ -352,71 +267,39 @@ function formatAgentConfigModulePath(
   binding: AgentModuleBinding,
 ): string {
   if (binding.backing.kind === "programmatic") return configModule.logicalPath;
-  return normalizeLogicalPath(
-    relative(resolveTopLevelAgentRoot(manifest), binding.backing.sourcePath),
-  );
-}
-
-function resolveTopLevelAgentRoot(manifest: AgentSourceManifest): string {
   const appRoot = resolve(manifest.appRoot);
   const nestedAgentRoot = resolve(appRoot, "agent");
-  const agentRoot = resolve(manifest.agentRoot);
-
-  if (isPathInsideOrEqual(agentRoot, nestedAgentRoot)) {
-    return nestedAgentRoot;
-  }
-
-  return appRoot;
+  const topLevel = isPathInsideOrEqual(resolve(manifest.agentRoot), nestedAgentRoot)
+    ? nestedAgentRoot
+    : appRoot;
+  return normalizeLogicalPath(relative(topLevel, binding.backing.sourcePath));
 }
 
 async function withCompiledRuntimeModelLimits(
   model: CompiledRuntimeModelReference,
   input: {
+    readonly contextWindowTokens?: number;
     readonly modelCatalog: ManifestCompileContext["modelCatalog"];
     readonly purpose: string;
-    readonly contextWindowTokens?: number;
-    readonly source?: ModuleSourceRef;
   },
 ): Promise<CompiledRuntimeModelReference> {
   if (input.contextWindowTokens !== undefined) {
-    return {
-      ...model,
-      contextWindowTokens: input.contextWindowTokens,
-    };
+    return { ...model, contextWindowTokens: input.contextWindowTokens };
   }
-
   const limits = await input.modelCatalog.getModelLimits(model.id).catch((error: unknown) => {
     throw new Error(
       `Failed to load AI Gateway model metadata for ${input.purpose} "${model.id}". ${toErrorMessage(error)}`,
       { cause: error },
     );
   });
-
   if (limits === null) {
     throw new Error(
       `Cannot compile agent compaction because ${input.purpose} "${model.id}" does not have known AI Gateway context window metadata.`,
     );
   }
-
   return {
     ...model,
     contextWindowTokens: limits.contextWindowTokens,
     maxOutputTokens: limits.maxOutputTokens,
   };
-}
-
-function parseProviderOptionsRecord(
-  value: Record<string, JsonObject> | undefined,
-): Record<string, JsonObject> | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  const normalized: Record<string, JsonObject> = {};
-
-  for (const [provider, entry] of Object.entries(value)) {
-    normalized[provider] = parseJsonObject(entry);
-  }
-
-  return normalized;
 }

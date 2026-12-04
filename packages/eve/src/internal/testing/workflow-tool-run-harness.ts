@@ -1,4 +1,4 @@
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
+import type { SpecExtraModule } from "#compiler/normalize-manifest.js";
 import { type TestRuntime, createTestRuntime } from "#internal/testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
@@ -42,7 +42,7 @@ export async function createWorkflowToolRuntime(input: {
   readonly endsTurn?: WorkflowExecuteToolDefinition["endsTurn"];
   readonly execute: (...args: never[]) => unknown;
   readonly inputSchema?: ResolvedToolDefinition["inputSchema"];
-  readonly modules?: readonly ProgrammaticAgentModule[];
+  readonly modules?: readonly SpecExtraModule[];
   readonly toolName: string;
 }): Promise<TestRuntime> {
   return await createTestRuntime({

@@ -1,4 +1,9 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import {
+  attachExtensionSourceRoot,
+  attachMountedExtensionConfig,
+  readExtensionSourceRoot,
+} from "#shared/extension-source.js";
 
 /** Marker carried by the object an extension handle produces when called. */
 const MOUNTED_EXTENSION = Symbol.for("eve.mounted-extension");
@@ -100,9 +105,18 @@ export function defineExtension(options?: {
   let bound: Record<string, unknown> | undefined;
   const handle = ((values?: unknown): MountedExtension => {
     bound = validateConfig(schema, values);
-    return { [MOUNTED_EXTENSION]: true };
+    const mounted: MountedExtension = { [MOUNTED_EXTENSION]: true };
+    attachExtensionSourceRoot(mounted, readExtensionSourceRoot(handle));
+    attachMountedExtensionConfig(mounted, bound);
+    return mounted;
   }) as ExtensionHandle & NoConfigExtensionHandle;
 
+  Object.defineProperty(handle, Symbol.for("eve.extension-bind-validated"), {
+    enumerable: false,
+    value(validated: Record<string, unknown>) {
+      bound = validated;
+    },
+  });
   Object.defineProperty(handle, "schema", { value: schema, enumerable: true });
   Object.defineProperty(handle, "config", {
     enumerable: true,
