@@ -19,6 +19,7 @@ import {
 } from "#internal/nitro/development-generation.js";
 import { prepareProductionApplicationHost } from "#internal/nitro/host/prepare-application-host.js";
 import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { processPlatform } from "#platform/process.js";
 
 describe("authored runtime artifacts", () => {
   const scenarioApp = useScenarioApp();
@@ -177,6 +178,40 @@ describe("authored runtime artifacts", () => {
       if (developmentGeneration !== undefined) {
         await discardDevelopmentGeneration(developmentGeneration);
       }
+      await removeApplicationBuildWorkspace(workspace);
+    }
+  });
+
+  it("selects agent/platform.ts as the process platform before the server starts", async () => {
+    const app = await scenarioApp({
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+        "agent/instructions.md": "Answer Alice's questions.\n",
+        "agent/platform.ts": [
+          'import { definePlatform } from "eve/experimental/platform";',
+          "export default definePlatform({",
+          "  deployment: () => ({",
+          '    environment: () => "production",',
+          '    deploymentId: () => "self-hosted-42",',
+          '    host: () => "agent.example.com",',
+          "    scope: () => undefined,",
+          "  }),",
+          "});",
+          "",
+        ].join("\n"),
+      },
+      installDependencies: true,
+      name: "platform-module-selection",
+    });
+    const workspace = await createApplicationBuildWorkspace(app.appRoot);
+    try {
+      const productionHost = await prepareProductionApplicationHost(workspace);
+      const pluginPath = productionHost.compiledArtifacts.instrumentationPluginPath!;
+      await import(pathToFileURL(pluginPath).href);
+
+      expect((await processPlatform()).deployment.deploymentId()).toBe("self-hosted-42");
+    } finally {
       await removeApplicationBuildWorkspace(workspace);
     }
   });

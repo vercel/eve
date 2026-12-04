@@ -345,9 +345,6 @@ function projectManifest(input: {
       canonicalSourceSlot(logicalPath) === "agent" ? undefined : "agent.ts",
     );
   }
-  if (input.manifest.platformModule !== undefined) {
-    pushModule(input.manifest.platformModule);
-  }
   const resolvedNamespaces = new Set(
     input.manifest.resolvedExtensions.map((mount) => mount.namespace),
   );

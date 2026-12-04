@@ -7,6 +7,10 @@ import {
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { matchesSupportedModuleBaseName } from "#discover/filesystem.js";
 
 interface PreparedAuthoredRuntimeInstrumentation {
   readonly kind: "directory";
@@ -16,6 +20,7 @@ interface PreparedAuthoredRuntimeInstrumentation {
 export interface PreparedAuthoredRuntimeModules {
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
   readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
+  readonly platformModuleCode?: string;
   readonly moduleMapCode: string;
   readonly hostBundledPackageRoots: readonly string[];
   readonly sourceModules: readonly string[];
@@ -57,13 +62,26 @@ export async function prepareAuthoredRuntimeModules(input: {
     ]),
   );
   const instrumentation = { kind: "directory", moduleCodeBySlot } as const;
+  const platformModulePath = findPlatformModule(input.manifest.agentRoot);
+  const platformModuleCode =
+    platformModulePath === undefined
+      ? undefined
+      : await bundleInstrumentationModule(platformModulePath);
 
   return {
     authoredWorkflowModules,
     hostBundledPackageRoots: [...(hostBundle?.externalPackageRoots ?? [])].sort(),
     instrumentation,
+    ...(platformModuleCode !== undefined && { platformModuleCode }),
     moduleMapCode,
     sourceModules,
     workflowSourceFingerprint,
   };
+}
+
+function findPlatformModule(agentRoot: string): string | undefined {
+  const name = readdirSync(agentRoot).find((entry) =>
+    matchesSupportedModuleBaseName(entry, "platform"),
+  );
+  return name === undefined ? undefined : join(agentRoot, name);
 }
