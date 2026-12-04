@@ -5,6 +5,7 @@ import { readProjectLink, type VercelProjectReference } from "#setup/project-res
 import { captureVercel, runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
 
 export type ConnectPrincipalType = "app" | "user";
+export type ConnectCredentialsMode = "oauth";
 
 export interface SetupConnectionConnectorOptions {
   log: ChannelSetupLog;
@@ -14,6 +15,7 @@ export interface SetupConnectionConnectorOptions {
   service: string;
   creationType?: string;
   connectionMethod?: "mcp" | "oauth";
+  credentials?: ConnectCredentialsMode;
   principalType?: ConnectPrincipalType;
   canonicalConnectorName: string;
   project: VercelProjectReference;
@@ -290,27 +292,47 @@ async function resolveFallbackConnector(
       transcript.push(line.text);
       onOutput(line);
     };
-    const created = await withPhase(
-      options.log,
-      "Waiting for you to complete setup in the browser…",
-      () =>
-        runVercelCaptureStdout(
-          [
-            "connect",
-            "create",
-            options.creationType ?? options.service,
-            "--name",
-            name,
-            ...(options.connectionMethod === undefined
-              ? []
-              : ["--connection-method", options.connectionMethod]),
-            "-F",
-            "json",
-            "--scope",
-            project.orgId,
-          ],
-          { cwd: options.projectRoot, onOutput: createOutput, signal: options.signal },
-        ),
+    const createArgs = [
+      "connect",
+      "create",
+      options.creationType ?? options.service,
+      "--name",
+      name,
+    ];
+    if (options.connectionMethod !== undefined) {
+      createArgs.push("--connection-method", options.connectionMethod);
+    }
+    let stdin: string | undefined;
+    if (options.credentials === "oauth") {
+      const clientId = (
+        await options.prompter.text({
+          message: "OAuth client ID",
+          validate: (value) => (value.trim().length === 0 ? "A client ID is required." : undefined),
+        })
+      ).trim();
+      const clientSecret = (
+        await options.prompter.password({
+          message: "OAuth client secret (leave blank if public client)",
+        })
+      ).trim();
+      const payload: { clientId: string; clientSecret?: string } = { clientId };
+      if (clientSecret.length > 0) payload.clientSecret = clientSecret;
+      stdin = JSON.stringify(payload);
+      createArgs.push("--data", "@-");
+    }
+    createArgs.push("-F", "json", "--scope", project.orgId);
+    const phaseLabel =
+      stdin !== undefined
+        ? "Creating connector…"
+        : "Waiting for you to complete setup in the browser…";
+    const created = await withPhase(options.log, phaseLabel, () =>
+      runVercelCaptureStdout(createArgs, {
+        cwd: options.projectRoot,
+        nonInteractive: stdin !== undefined,
+        onOutput: createOutput,
+        signal: options.signal,
+        stdin,
+      }),
     );
     const raw = parseConnectorRef(parseJson(created.stdout));
     const ownedId = raw?.id ?? CREATED_CONNECTOR.exec(transcript.join("\n"))?.[1];
