@@ -10,7 +10,7 @@ const authenticate: EveAuthFn = (request) => {
   if (named === null && request.method === "GET") {
     return {
       allowAgentInfo: true,
-      attributes: { fixture: "authorized-response" },
+      attributes: { fixture: "authorized-response", flag: "none", model: "default" },
       authenticator: "e2e-fixture",
       principalId: "e2e-eval-driver",
       principalType: "runtime",

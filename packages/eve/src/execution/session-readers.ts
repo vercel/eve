@@ -12,12 +12,6 @@ const NO_READERS = "-";
 
 type ReaderAuth = SessionAuthContext | null | undefined;
 
-/**
- * Principals that read every session without being recorded: local development, and the
- * deployment's own runtime identity, which schedules, operator tooling, and eval drivers use
- * and which can already act as the agent. Sessions started with no principal are readable only
- * by these.
- */
 function readsEverySession(auth: SessionAuthContext): boolean {
   return auth.principalType === "local-dev" || auth.principalType === "runtime";
 }

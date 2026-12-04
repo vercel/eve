@@ -561,7 +561,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           dispatchAuth = messageResult.auth;
         }
 
-        // Only a message that passed `onMessage` makes its sender a reader; answers alone don't.
         if (body.message !== undefined) {
           const admission = await admitSenders(sessionId, [
             sessionAuthFromResult(authResult),
