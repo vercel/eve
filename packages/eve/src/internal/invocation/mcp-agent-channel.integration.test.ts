@@ -1,9 +1,8 @@
 // @linux-only: in-process MCP agent channel protocol behavior is OS-independent
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { requiredRecord, requiredString } from "#internal/testing/scenario-values.js";
 import { mcpChannel } from "#public/channels/mcp.js";
@@ -41,36 +40,32 @@ describe("MCP agent channel", () => {
       return "MCP-LIFECYCLE-COMPLETE";
     });
 
-    const agent = fromAgentGraph(
-      await buildAgentGraph({
-        root: {
-          channels: {
-            mcp: mcpChannel({
-              auth: (request) => {
-                const principalId = request.headers.get("x-test-principal");
-                return principalId === null
-                  ? null
-                  : {
-                      attributes: {},
-                      authenticator: "scenario",
-                      principalId,
-                      principalType: "user",
-                    };
-              },
-            }),
+    const agent = await createAgent({
+      channels: {
+        mcp: mcpChannel({
+          auth: (request) => {
+            const principalId = request.headers.get("x-test-principal");
+            return principalId === null
+              ? null
+              : {
+                  attributes: {},
+                  authenticator: "scenario",
+                  principalId,
+                  principalType: "user",
+                };
           },
-          description: "Exercises the durable MCP invocation lifecycle.",
-          instructions: "Follow the deterministic mock-model lifecycle.\n",
-          model,
-          modelContextWindowTokens: 32_000,
-          name: "mcp-agent-channel",
-          sandbox: JustBashSandbox.environment(),
-          tools: {
-            ask_question: askQuestion,
-          },
-        },
-      }),
-    );
+        }),
+      },
+      description: "Exercises the durable MCP invocation lifecycle.",
+      instructions: "Follow the deterministic mock-model lifecycle.\n",
+      model,
+      modelContextWindowTokens: 32_000,
+      name: "mcp-agent-channel",
+      sandbox: JustBashSandbox.environment(),
+      tools: {
+        ask_question: askQuestion,
+      },
+    });
     const server = await startInProcessHttpServer({ agent });
 
     try {

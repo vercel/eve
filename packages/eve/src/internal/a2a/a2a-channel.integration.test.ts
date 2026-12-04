@@ -1,12 +1,11 @@
 // @linux-only: in-process A2A HTTP channel protocol behavior is OS-independent
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
 import {
   startInProcessHttpServer,
   type InProcessHttpServerHandle,
 } from "#cli/dev/in-process-http.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { encodeTaskId } from "#internal/a2a/ids.js";
 import { requiredRecord, requiredString } from "#internal/testing/scenario-values.js";
@@ -73,58 +72,54 @@ describe("A2A channel", () => {
       return answered ? "A2A-LIFECYCLE-COMPLETE" : "A2A-QUICK-REPLY";
     });
 
-    const agent = fromAgentGraph(
-      await buildAgentGraph({
-        root: {
-          channels: {
-            a2a: a2aChannel({
-              auth: withAuthChallenges(
-                (request) => {
-                  const principalId = request.headers.get("x-test-principal");
-                  if (principalId === null) return null;
-                  if (principalId === "anonymous") {
-                    return {
-                      attributes: {},
-                      authenticator: "none",
-                      principalId,
-                      principalType: "anonymous",
-                    };
-                  }
-                  return {
-                    attributes: {},
-                    authenticator: "scenario",
-                    principalId,
-                    principalType: "user",
-                  };
-                },
-                [{ scheme: "Bearer" }],
-              ),
-              failureText: (failure) =>
-                failure.message.startsWith("A2A-CUSTOM-FAILURE")
-                  ? `Delegation failed (${failure.id ?? "no id"}).`
-                  : "",
-              maxBlockingMs: 10_000,
-              uploadPolicy: { allowedMediaTypes: ["image/*"] },
-            }),
-          },
-          description: "Exercises the A2A task lifecycle.",
-          instructions: "Follow the deterministic mock-model lifecycle.\n",
-          model,
-          modelContextWindowTokens: 32_000,
-          name: "a2a-agent-channel",
-          sandbox: JustBashSandbox.environment(),
-          tools: {
-            ask_question: askQuestion,
-            guarded: defineTool({
-              approval: always(),
-              description: "A guarded action that needs a person's approval.",
-              execute: () => ({ ok: true }),
-              inputSchema: { properties: {}, type: "object" },
-            }),
-          },
-        },
-      }),
-    );
+    const agent = await createAgent({
+      channels: {
+        a2a: a2aChannel({
+          auth: withAuthChallenges(
+            (request) => {
+              const principalId = request.headers.get("x-test-principal");
+              if (principalId === null) return null;
+              if (principalId === "anonymous") {
+                return {
+                  attributes: {},
+                  authenticator: "none",
+                  principalId,
+                  principalType: "anonymous",
+                };
+              }
+              return {
+                attributes: {},
+                authenticator: "scenario",
+                principalId,
+                principalType: "user",
+              };
+            },
+            [{ scheme: "Bearer" }],
+          ),
+          failureText: (failure) =>
+            failure.message.startsWith("A2A-CUSTOM-FAILURE")
+              ? `Delegation failed (${failure.id ?? "no id"}).`
+              : "",
+          maxBlockingMs: 10_000,
+          uploadPolicy: { allowedMediaTypes: ["image/*"] },
+        }),
+      },
+      description: "Exercises the A2A task lifecycle.",
+      instructions: "Follow the deterministic mock-model lifecycle.\n",
+      model,
+      modelContextWindowTokens: 32_000,
+      name: "a2a-agent-channel",
+      sandbox: JustBashSandbox.environment(),
+      tools: {
+        ask_question: askQuestion,
+        guarded: defineTool({
+          approval: always(),
+          description: "A guarded action that needs a person's approval.",
+          execute: () => ({ ok: true }),
+          inputSchema: { properties: {}, type: "object" },
+        }),
+      },
+    });
     server = await startInProcessHttpServer({ agent });
   });
 
