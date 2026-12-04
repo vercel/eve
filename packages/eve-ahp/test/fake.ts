@@ -140,6 +140,24 @@ export class FakeSession implements AhpSessionOps {
       });
       return;
     }
+    if (text.includes("issuer-auth")) {
+      this.emit("interaction.opened", {
+        interactionId: "int-issuer-auth",
+        subject: { turnId },
+        request: {
+          kind: "sign-in",
+          prompt: "Sign in to the issuer",
+          signIn: {
+            name: "issuer",
+            displayName: "Issuer",
+            grant: "https://api.issuer.example",
+            url: "https://issuer.example/login",
+            principal: { id: "dup", issuer: "https://issuer-a.example" },
+          },
+        },
+      });
+      return;
+    }
     if (text.includes("auth")) {
       this.emit("interaction.opened", {
         interactionId: "int-auth",

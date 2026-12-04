@@ -59,6 +59,8 @@ interface PendingTurn {
   readonly text: string;
   readonly origin?: ActionOrigin;
   readonly principal?: AhpPrincipal;
+  readonly principalKey?: string;
+  readonly issuer?: string;
 }
 
 const MAX_CLIENT_TURNS = 32;
@@ -89,6 +91,8 @@ export class ChatTracker {
   readonly clientCancellations = new Set<string>();
   readonly deliveryAuthors = new Map<string, AhpPrincipal>();
   readonly turnAuthors = new Map<string, AhpPrincipal>();
+  readonly turnAuthorKeys = new Map<string, string>();
+  readonly turnAuthorIssuers = new Map<string, string>();
   readonly interactionPrincipals = new Map<string, readonly string[]>();
   expectedAuthor: AhpPrincipal | undefined;
 
@@ -148,6 +152,8 @@ export class ChatTracker {
   }
 
   authorOfDelivery(delivery: {
+    readonly deliveryId: string;
+    readonly turnId?: string;
     readonly principal?: { readonly id: string; readonly type: string };
     readonly source?: {
       readonly channel?: string;
@@ -155,17 +161,23 @@ export class ChatTracker {
       readonly callback?: string;
     };
   }): AhpPrincipal | undefined {
-    const known = this.host.principalForDelivery(
+    const recorded =
+      this.deliveryAuthors.get(delivery.deliveryId) ??
+      (delivery.turnId === undefined ? undefined : this.turnAuthors.get(delivery.turnId));
+    if (recorded !== undefined) return recorded;
+    return this.host.principalForDelivery(
       this.chat.session.namespace,
       delivery.principal,
       delivery.source,
     );
-    if (known !== undefined) return known;
-    return this.expectedAuthor;
   }
 
   authorOfTurn(turnId: string): AhpPrincipal | undefined {
     return this.turnAuthors.get(turnId);
+  }
+
+  authorKeyOfTurn(turnId: string): string | undefined {
+    return this.turnAuthorKeys.get(turnId);
   }
 
   setNextAuthor(principal: AhpPrincipal | undefined): void {
@@ -188,12 +200,16 @@ export class ChatTracker {
     text: string,
     origin?: ActionOrigin,
     principal?: AhpPrincipal,
+    principalKey?: string,
+    issuer?: string,
   ): void {
     this.pendingTurns.push({
       clientTurnId: turnId,
       text,
       ...(origin !== undefined && { origin }),
       ...(principal !== undefined && { principal }),
+      ...(principalKey !== undefined && { principalKey }),
+      ...(issuer !== undefined && { issuer }),
     });
     if (this.pendingTurns.length > MAX_CLIENT_TURNS) this.pendingTurns.shift();
   }
@@ -281,7 +297,38 @@ export class ChatTracker {
         interaction.request.signIn?.url ??
         `https://eve.local/auth/${interaction.interactionId}`;
       this.signIns.set(interaction.interactionId, resource);
+      const target = this.signInIdentity(interaction);
+      this.host.registerSignIn({
+        namespace: this.sessionRecord.namespace,
+        sessionId: this.sessionRecord.id,
+        resource,
+        interactionId: interaction.interactionId,
+        ...(target?.principalKey !== undefined && { principalKey: target.principalKey }),
+        ...(target?.principal.id !== undefined && { principalId: target.principal.id }),
+        ...(target?.issuer !== undefined && { issuer: target.issuer }),
+      });
     }
+  }
+
+  private signInIdentity(
+    interaction: Interaction,
+  ):
+    | { readonly principal: AhpPrincipal; readonly principalKey?: string; readonly issuer?: string }
+    | undefined {
+    const challenge = interaction.request.signIn?.principal;
+    const resolved = this.host.principalForSignIn(challenge, this.sessionRecord.namespace);
+    if (resolved !== undefined) {
+      return { ...resolved, ...(challenge?.issuer !== undefined && { issuer: challenge.issuer }) };
+    }
+    const author = this.authorOfTurn(interaction.turnId);
+    if (author === undefined) return undefined;
+    const principalKey = this.turnAuthorKeys.get(interaction.turnId);
+    const issuer = this.turnAuthorIssuers.get(interaction.turnId);
+    return {
+      principal: author,
+      ...(principalKey !== undefined && { principalKey }),
+      ...(issuer !== undefined && { issuer }),
+    };
   }
 
   stop(): void {
@@ -451,6 +498,15 @@ export class ChatTracker {
     const resolved =
       this.turnAuthors.get(eveTurnId) ?? author ?? pending?.principal ?? this.expectedAuthor;
     if (resolved !== undefined) this.turnAuthors.set(eveTurnId, resolved);
+    const resolvedKey =
+      this.turnAuthorKeys.get(eveTurnId) ??
+      pending?.principalKey ??
+      (resolved === undefined
+        ? undefined
+        : this.host.principalKeyFor(this.chat.session.namespace, resolved.id));
+    if (resolvedKey !== undefined) this.turnAuthorKeys.set(eveTurnId, resolvedKey);
+    const resolvedIssuer = pending?.issuer;
+    if (resolvedIssuer !== undefined) this.turnAuthorIssuers.set(eveTurnId, resolvedIssuer);
     this.expectedAuthor = undefined;
     this.turnIds.set(eveTurnId, clientTurnId);
     this.startedTurns.add(eveTurnId);
@@ -721,19 +777,15 @@ export class ChatTracker {
         interaction.request.signIn?.url ??
         `https://eve.local/auth/${interaction.interactionId}`;
       this.signIns.set(interaction.interactionId, resource);
-      const target =
-        this.host.principalForSignIn(
-          interaction.request.signIn?.principal,
-          this.sessionRecord.namespace,
-        ) ??
-        this.authorOfTurn(interaction.turnId) ??
-        this.expectedAuthor;
+      const target = this.signInIdentity(interaction);
       this.host.registerSignIn({
         namespace: this.sessionRecord.namespace,
         sessionId: this.sessionRecord.id,
         resource,
         interactionId: interaction.interactionId,
-        ...(target !== undefined && { principal: target }),
+        ...(target?.principalKey !== undefined && { principalKey: target.principalKey }),
+        ...(target?.principal.id !== undefined && { principalId: target.principal.id }),
+        ...(target?.issuer !== undefined && { issuer: target.issuer }),
       });
       this.host.authRequired(
         this.sessionRecord,
@@ -766,6 +818,10 @@ export class ChatTracker {
 
   private onInteractionSettled(data: { interactionId: string; outcome: string }): void {
     this.emitSession({ type: ActionType.SessionInputNeededRemoved, id: data.interactionId });
+    const signInResource = this.signIns.get(data.interactionId);
+    if (signInResource !== undefined) {
+      this.host.clearSignIn(this.sessionRecord.namespace, signInResource, data.interactionId);
+    }
     const interaction = interactions(this.view).find(
       (row) => row.interactionId === data.interactionId,
     );

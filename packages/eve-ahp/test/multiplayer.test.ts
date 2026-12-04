@@ -866,3 +866,234 @@ test("vanilla AHP 1.1.0 reducers accept the shared stream and default isolation 
     await isolatedBob.close();
   }
 });
+
+function authFromIssuer(issuer: string): AuthResult {
+  return { ...authOf("dup", { workspace: "acme" }), issuer };
+}
+
+test("same local principal id from different issuers cannot hijack sign-ins or approvals", async () => {
+  const captured: { resource: string; token: string; principal?: string }[] = [];
+  const { host, runtime } = makeHost({
+    onAuthenticate: (input) => {
+      captured.push({
+        resource: input.resource,
+        token: input.token,
+        ...(input.principal !== undefined && { principal: input.principal.id }),
+      });
+    },
+  });
+  const issuerA = authFromIssuer("https://issuer-a.example");
+  const issuerB = authFromIssuer("https://issuer-b.example");
+  const socketA = await connect(host, runtime, issuerA);
+  const socketB = await connect(host, runtime, issuerB);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, socketA);
+    const sessionUri = `ahp-session:/${session}`;
+    const chatUri = `ahp-chat:/${chat}`;
+    await socketA.client.subscribe(sessionUri);
+    await socketB.client.subscribe(chatUri);
+    await socketB.client.subscribe(sessionUri);
+
+    socketA.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "issuer-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "issuer-auth please", origin: { kind: "user" } } as never,
+    } as never);
+
+    await waitFor(
+      () => notifications(socketA.sink, "auth/required").at(-1),
+      "issuer auth/required",
+    );
+    assert.equal(notifications(socketB.sink, "auth/required").length, 0);
+    await assert.rejects(
+      socketB.client.request("authenticate", {
+        channel: "ahp-root://",
+        resource: "https://api.issuer.example",
+        token: "b-token",
+      } as never),
+      (error: unknown) => error instanceof RpcError && error.code === -32007,
+    );
+    assert.equal(captured.length, 0);
+    await socketA.client.request("authenticate", {
+      channel: "ahp-root://",
+      resource: "https://api.issuer.example",
+      token: "a-token",
+    } as never);
+    assert.deepEqual(captured, [
+      { resource: "https://api.issuer.example", token: "a-token", principal: "dup" },
+    ]);
+
+    await socketA.client.request("createChat", {
+      channel: sessionUri,
+      chat: "ahp-chat:/approvals",
+      title: "Approvals",
+    });
+    await socketA.client.subscribe("ahp-chat:/approvals");
+    await socketB.client.subscribe("ahp-chat:/approvals");
+    const approvalUri = "ahp-chat:/approvals";
+    socketA.client.dispatch(approvalUri, {
+      type: "chat/turnStarted",
+      turnId: "approval-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "approve this", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () =>
+        actionFrames(socketA.sink).find(
+          (envelope) => envelope.action.type === "chat/toolCallReady",
+        ),
+      "approval ready",
+    );
+    const fake = runtime.sessions.get(`ahp:acme:${session}:approvals`)!;
+    const answersBefore = fake.answers.length;
+    socketB.client.dispatch(
+      approvalUri,
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "approval-turn",
+        toolCallId: "call-1",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      1,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(fake.answers.length, answersBefore);
+    assert.equal(
+      actionFrames(socketB.sink).filter(
+        (envelope) => envelope.action.type === "chat/toolCallConfirmed",
+      ).length,
+      0,
+    );
+
+    socketA.client.dispatch(
+      approvalUri,
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "approval-turn",
+        toolCallId: "call-1",
+        approved: true,
+        confirmed: "user-action",
+      } as never,
+      2,
+    );
+    await waitFor(
+      () => (fake.answers.length > answersBefore ? true : undefined),
+      "approval answer",
+    );
+    const confirmed = actionFrames(socketA.sink).find(
+      (envelope) => envelope.action.type === "chat/toolCallConfirmed",
+    )!;
+    assert.deepEqual((confirmed.action as { _meta?: Record<string, unknown> })._meta?.["x-actor"], {
+      id: "dup",
+      kind: "user",
+      handle: "@dup",
+      displayName: "DUP",
+      via: "web",
+    });
+  } finally {
+    await socketA.close();
+    await socketB.close();
+  }
+});
+
+test("authenticate rejects unknown and already-settled resources", async () => {
+  const captured: string[] = [];
+  const { host, runtime } = makeHost({
+    onAuthenticate: (input) => {
+      captured.push(input.resource);
+    },
+  });
+  const socket = await connect(host, runtime, alice);
+  try {
+    const { chat } = await createSharedChat(host, runtime, socket);
+    await socket.client.subscribe(`ahp-chat:/${chat}`);
+    await socket.client.subscribe("ahp-session:/shared");
+    socket.client.dispatch(`ahp-chat:/${chat}`, {
+      type: "chat/turnStarted",
+      turnId: "auth-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "please authenticate", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(() => notifications(socket.sink, "auth/required").at(-1), "auth/required");
+
+    await assert.rejects(
+      socket.client.request("authenticate", {
+        channel: "ahp-root://",
+        resource: "https://unknown.example",
+        token: "t",
+      } as never),
+      (error: unknown) => error instanceof RpcError && error.code === -32007,
+    );
+
+    await socket.client.request("authenticate", {
+      channel: "ahp-root://",
+      resource: "https://api.github.com",
+      token: "t",
+    } as never);
+    assert.deepEqual(captured, ["https://api.github.com"]);
+
+    const fake = runtime.sessions.get("ahp:acme:shared:shared")!;
+    fake.emit("interaction.settled", { interactionId: "int-auth", outcome: "accepted" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await assert.rejects(
+      socket.client.request("authenticate", {
+        channel: "ahp-root://",
+        resource: "https://api.github.com",
+        token: "t2",
+      } as never),
+      (error: unknown) => error instanceof RpcError && error.code === -32007,
+    );
+    assert.equal(captured.length, 1);
+  } finally {
+    await socket.close();
+  }
+});
+
+test("read watermarks ignore chats that belong to another session", async () => {
+  const { host, runtime } = makeHost();
+  const socket = await connect(host, runtime, alice);
+  try {
+    await createSharedChat(host, runtime, socket, "one", "one");
+    await socket.client.request("createSession", { channel: "ahp-session:/two" });
+    const stateUri = "x-user-state:/one";
+    await socket.client.subscribe(stateUri);
+
+    socket.client.dispatch(stateUri, {
+      type: "x-chat/readWatermarkChanged",
+      chat: "ahp-chat:/two",
+      watermark: 5,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const empty = await socket.client.subscribe(stateUri);
+    const emptyState = (empty.result.snapshot!.state ?? {}) as {
+      readonly readWatermarks?: Record<string, unknown>;
+    };
+    assert.deepEqual(emptyState.readWatermarks ?? {}, {});
+
+    socket.client.dispatch(stateUri, {
+      type: "x-chat/readWatermarkChanged",
+      chat: "ahp-chat:/one",
+      watermark: 7,
+    } as never);
+    await waitFor(
+      () =>
+        notifications(socket.sink, "action").find(
+          (frame) =>
+            (frame.params as ActionEnvelope).channel === stateUri &&
+            ((frame.params as ActionEnvelope).action.type as string) ===
+              "x-chat/readWatermarkChanged",
+        ),
+      "valid watermark",
+    );
+    const updated = await socket.client.subscribe(stateUri);
+    const updatedState = (updated.result.snapshot!.state ?? {}) as {
+      readonly readWatermarks?: Record<string, unknown>;
+    };
+    assert.equal(updatedState.readWatermarks?.["ahp-chat:/one"], 7);
+    assert.equal(updatedState.readWatermarks?.["ahp-chat:/two"], undefined);
+  } finally {
+    await socket.close();
+  }
+});

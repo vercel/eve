@@ -113,7 +113,9 @@ interface ReplayEntry {
 interface SignInTarget {
   readonly sessionId: string;
   readonly interactionId: string;
+  readonly principalKey?: string;
   readonly principalId?: string;
+  readonly issuer?: string;
 }
 
 export class AhpHost {
@@ -219,22 +221,22 @@ export class AhpHost {
       | { readonly id?: string; readonly type?: string; readonly issuer?: string }
       | undefined,
     namespace: string,
-  ): AhpPrincipal | undefined {
-    if (principal === undefined) return undefined;
-    const known =
-      principal.id === undefined
-        ? undefined
-        : this.principalsById.get(`${namespace}\u0000${principal.id}`);
-    if (known !== undefined) return known;
-    if (principal.issuer !== undefined) {
-      for (const connection of this.connections) {
-        if (connection.namespace === namespace && connection.auth?.issuer === principal.issuer) {
-          return connection.principal;
-        }
-      }
+  ): { readonly principal: AhpPrincipal; readonly principalKey?: string } | undefined {
+    if (principal?.id === undefined) return undefined;
+    const matches = [...this.connections].filter(
+      (connection) =>
+        connection.namespace === namespace &&
+        connection.principal.id === principal.id &&
+        (principal.issuer === undefined || connection.auth?.issuer === principal.issuer),
+    );
+    const keys = new Set(matches.map((connection) => connection.principalKey));
+    if (principal.issuer === undefined && keys.size > 1) return undefined;
+    const connection = matches[0];
+    if (connection !== undefined) {
+      return { principal: connection.principal, principalKey: connection.principalKey };
     }
-    if (principal.id === undefined) return undefined;
-    return { id: principal.id, kind: principal.type ?? "user" };
+    const known = this.principalsById.get(`${namespace}\u0000${principal.id}`);
+    return { principal: known ?? { id: principal.id, kind: principal.type ?? "user" } };
   }
 
   connect(
@@ -265,6 +267,18 @@ export class AhpHost {
   disconnect(connection: AhpConnection): void {
     this.removePresence(connection);
     this.connections.delete(connection);
+  }
+
+  principalKeyFor(namespace: string, principalId: string): string | undefined {
+    const keys = new Set(
+      [...this.connections]
+        .filter(
+          (connection) =>
+            connection.namespace === namespace && connection.principal.id === principalId,
+        )
+        .map((connection) => connection.principalKey),
+    );
+    return keys.size === 1 ? [...keys][0] : undefined;
   }
 
   sessionsOf(namespace: string): AhpSessionRecord[] {
@@ -444,9 +458,15 @@ export class AhpHost {
     runtime?: AhpRuntime,
   ): Promise<Snapshot> {
     await this.hydrateSession(namespace, sessionId, runtime);
+    const state = this.userState(namespace, principalKey, sessionId);
+    const snapshot: AhpUserState = {
+      ...state,
+      readWatermarks: { ...state.readWatermarks },
+      drafts: { ...state.drafts },
+    };
     return {
       resource: userStateUri(sessionId),
-      state: this.userState(namespace, principalKey, sessionId) as Snapshot["state"],
+      state: snapshot as Snapshot["state"],
       fromSeq: this.seq,
     };
   }
@@ -474,12 +494,16 @@ export class AhpHost {
     readonly sessionId: string;
     readonly resource: string;
     readonly interactionId: string;
-    readonly principal?: AhpPrincipal;
+    readonly principalKey?: string;
+    readonly principalId?: string;
+    readonly issuer?: string;
   }): void {
     this.signInTargets.set(`${input.namespace}\u0000${input.resource}`, {
       sessionId: input.sessionId,
       interactionId: input.interactionId,
-      ...(input.principal !== undefined && { principalId: input.principal.id }),
+      ...(input.principalKey !== undefined && { principalKey: input.principalKey }),
+      ...(input.principalId !== undefined && { principalId: input.principalId }),
+      ...(input.issuer !== undefined && { issuer: input.issuer }),
     });
   }
 
@@ -487,11 +511,25 @@ export class AhpHost {
     return this.signInTargets.get(`${namespace}\u0000${resource}`);
   }
 
+  clearSignIn(namespace: string, resource: string, interactionId?: string): void {
+    const key = `${namespace}\u0000${resource}`;
+    const current = this.signInTargets.get(key);
+    if (current === undefined) return;
+    if (interactionId !== undefined && current.interactionId !== interactionId) return;
+    this.signInTargets.delete(key);
+  }
+
   authRequired(
     session: AhpSessionRecord,
     resource: string,
     detail: { readonly resource_name?: string },
-    target: AhpPrincipal | undefined,
+    target:
+      | {
+          readonly principal: AhpPrincipal;
+          readonly principalKey?: string;
+          readonly issuer?: string;
+        }
+      | undefined,
   ): void {
     const params = {
       channel: session.uri,
@@ -505,7 +543,12 @@ export class AhpHost {
     }
     for (const connection of this.connections) {
       if (connection.namespace !== session.namespace) continue;
-      if (connection.principal.id !== target.id) continue;
+      if (target.principalKey !== undefined) {
+        if (connection.principalKey !== target.principalKey) continue;
+      } else {
+        if (connection.principal.id !== target.principal.id) continue;
+        if (target.issuer !== undefined && connection.auth?.issuer !== target.issuer) continue;
+      }
       if (connection.subscribed(session.uri)) {
         connection.sendNotification("auth/required", params);
       }

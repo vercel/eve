@@ -26,6 +26,7 @@ import type { AhpChatRecord, AhpHost, AhpPeer, AhpSessionRecord } from "./host.t
 import { AhpRequestError } from "./host.ts";
 import type { AhpRuntime } from "./runtime.ts";
 import {
+  ALLOWED_PRINCIPALS_META,
   AUTHOR_META,
   ACTOR_META,
   MULTIPLAYER_META,
@@ -329,18 +330,12 @@ export class AhpConnection {
   }
   private typing(params: Record<string, unknown>): void {
     if (typeof params.channel !== "string") return;
-    const chatId = parseChatUri(params.channel);
-    if (chatId === undefined) return;
     const found = this.host.findChat(this.namespace, params.channel);
-    const sessionId = found?.session.id ?? chatId;
-    if (this.host.sessionRecord(this.namespace, sessionId) === undefined) return;
-    if (
-      found === undefined &&
-      parseSessionUri(params.channel) === undefined &&
-      chatId !== sessionId
-    )
+    if (found === undefined) return;
+    if (!this.subscriptions.has(found.chat.uri) && !this.subscriptions.has(found.session.uri)) {
       return;
-    this.host.setTyping(this, sessionId, params.channel, params.typing !== false);
+    }
+    this.host.setTyping(this, found.session.id, params.channel, params.typing !== false);
   }
 
   private async createSession(params: Record<string, unknown>): Promise<null> {
@@ -449,14 +444,26 @@ export class AhpConnection {
         { resources: [{ resource: params.resource }] },
       );
     }
-    if (pending.principalId !== undefined && pending.principalId !== this.principal.id) {
-      throw new AhpRequestError(
-        AhpErrorCodes.AuthRequired,
-        "This sign-in belongs to another principal",
-        { resources: [{ resource: params.resource }] },
-      );
-    }
-    if (pending.principalId === undefined && this.host.sessionNamespace !== undefined) {
+    if (pending.principalKey !== undefined) {
+      if (pending.principalKey !== this.principalKey) {
+        throw new AhpRequestError(
+          AhpErrorCodes.AuthRequired,
+          "This sign-in belongs to another principal",
+          { resources: [{ resource: params.resource }] },
+        );
+      }
+    } else if (pending.principalId !== undefined) {
+      if (
+        pending.principalId !== this.principal.id ||
+        (pending.issuer !== undefined && this.auth?.issuer !== pending.issuer)
+      ) {
+        throw new AhpRequestError(
+          AhpErrorCodes.AuthRequired,
+          "This sign-in belongs to another principal",
+          { resources: [{ resource: params.resource }] },
+        );
+      }
+    } else if (this.host.sessionNamespace !== undefined) {
       throw new AhpRequestError(
         AhpErrorCodes.AuthRequired,
         "This sign-in has no single target principal",
@@ -491,16 +498,20 @@ export class AhpConnection {
     | {
         readonly interactionId: string;
         readonly name?: string;
+        readonly principalKey?: string;
         readonly principalId?: string;
+        readonly issuer?: string;
       }
     | undefined {
     const target = this.host.signInTarget(this.namespace, resource);
-    const name =
-      target === undefined ? undefined : this.signInNameFor(target.sessionId, target.interactionId);
+    if (target === undefined) return undefined;
+    const name = this.signInNameFor(target.sessionId, target.interactionId);
     return {
-      interactionId: target?.interactionId ?? "",
+      interactionId: target.interactionId,
       ...(name !== undefined && { name }),
-      ...(target?.principalId !== undefined && { principalId: target.principalId }),
+      ...(target.principalKey !== undefined && { principalKey: target.principalKey }),
+      ...(target.principalId !== undefined && { principalId: target.principalId }),
+      ...(target.issuer !== undefined && { issuer: target.issuer }),
     };
   }
 
@@ -618,7 +629,15 @@ export class AhpConnection {
     );
     if (interaction === undefined) return true;
     const allowed = chat.tracker.allowedFor(interaction) ?? [];
-    return allowed.length === 0 || allowed.includes(this.principal.id);
+    if (this.host.allowedPrincipals === undefined) {
+      const authorKey = chat.tracker.authorKeyOfTurn(interaction.turnId);
+      return authorKey === undefined || authorKey === this.principalKey;
+    }
+    return (
+      allowed.length === 0 ||
+      allowed.includes(this.principalKey) ||
+      allowed.includes(this.principal.id)
+    );
   }
 
   private async dispatchChat(
@@ -629,7 +648,14 @@ export class AhpConnection {
   ): Promise<void> {
     switch (action.type) {
       case ActionType.ChatTurnStarted: {
-        chat.tracker.registerTurn(action.turnId, action.message.text, origin, this.principal);
+        chat.tracker.registerTurn(
+          action.turnId,
+          action.message.text,
+          origin,
+          this.principal,
+          this.principalKey,
+          this.auth?.issuer,
+        );
         try {
           await chat.send(
             action.message.text,
@@ -807,7 +833,7 @@ export class AhpConnection {
     const chat = Reflect.get(action, "chat");
     if (typeof chat !== "string") return;
     const found = this.host.findChat(this.namespace, chat);
-    if (found === undefined) return;
+    if (found === undefined || found.session.id !== session.id) return;
     const watermark =
       Reflect.get(action, "watermark") ??
       Reflect.get(action, "lastReadSeq") ??
@@ -863,12 +889,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function stripAttribution(action: StateAction): StateAction {
-  const current = Reflect.get(action, "_meta");
-  if (!isRecord(current)) return action;
-  const meta = { ...current };
+  const next = { ...action };
+  const meta = stripMeta(Reflect.get(action, "_meta"));
+  if (meta !== undefined) Reflect.set(next, "_meta", meta);
+  const message = Reflect.get(action, "message");
+  if (isRecord(message)) {
+    const messageMeta = stripMeta(Reflect.get(message, "_meta"));
+    if (messageMeta !== undefined) Reflect.set(next, "message", { ...message, _meta: messageMeta });
+  }
+  return next;
+}
+
+function stripMeta(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined;
+  const meta = { ...value };
   delete meta[AUTHOR_META];
   delete meta[ACTOR_META];
-  return { ...action, _meta: meta } as StateAction;
+  delete meta[ALLOWED_PRINCIPALS_META];
+  return meta;
 }
 
 function isClientChatAction(action: StateAction): boolean {
