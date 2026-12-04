@@ -1398,6 +1398,7 @@ test("dispatchAction rejects forged host-only actions without advancing seq or r
         0,
         ["ahp-chat:/forge", "ahp-session:/forge", "ahp-root://"],
         ANONYMOUS_PRINCIPAL,
+        ANONYMOUS_PRINCIPAL,
       ),
       [],
     );

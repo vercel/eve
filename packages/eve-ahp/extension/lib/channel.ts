@@ -22,3 +22,11 @@ export type {
   AhpChannelMetadata,
   AhpReceiveTarget,
 } from "./create.ts";
+export type {
+  AhpAllowedPrincipalsInput,
+  AhpAllowedPrincipalsPolicy,
+  AhpPresenceEntry,
+  AhpPrincipal,
+  AhpPrincipalProfile,
+  AhpUserState,
+} from "./multiplayer.ts";

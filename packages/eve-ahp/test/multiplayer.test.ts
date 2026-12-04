@@ -1,0 +1,868 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { AhpClient, InMemoryTransport, RpcError } from "@microsoft/agent-host-protocol/client";
+import type { ActionEnvelope, ChatState, SessionState } from "@microsoft/agent-host-protocol";
+
+import { AhpHost } from "../extension/lib/host.ts";
+import { principalKeyOf } from "../extension/lib/multiplayer.ts";
+import type { AuthResult } from "eve/channels/auth";
+import { ClientMirror } from "./mirror.ts";
+import { FakeRuntime, FakeSession, eventFrame } from "./fake.ts";
+
+interface Frame {
+  readonly jsonrpc: string;
+  readonly id?: number;
+  readonly method?: string;
+  readonly params?: unknown;
+  readonly result?: unknown;
+  readonly error?: unknown;
+}
+
+interface Connected {
+  readonly client: AhpClient;
+  readonly connection: ReturnType<AhpHost["connect"]>;
+  readonly sink: Frame[];
+  close(): Promise<void>;
+}
+
+function authOf(principalId: string, attributes: Record<string, string> = {}): AuthResult {
+  return {
+    attributes: { displayName: principalId.toUpperCase(), via: "web", ...attributes },
+    authenticator: "jwt-hmac",
+    issuer: "https://id.test",
+    principalId,
+    principalType: "user",
+    subject: `subject-${principalId}`,
+  };
+}
+
+const alice = authOf("alice", { workspace: "acme", avatar: "https://img/alice.png" });
+const bob = authOf("bob", { workspace: "acme", avatar: "https://img/bob.png" });
+const carol = authOf("carol", { workspace: "other" });
+
+function makeHost(
+  options: {
+    shared?: boolean;
+    onAuthenticate?: (input: {
+      readonly resource: string;
+      readonly token: string;
+      readonly auth?: AuthResult | null;
+      readonly principal?: { readonly id: string };
+    }) => void;
+  } = {},
+) {
+  const runtime = new FakeRuntime();
+  const host = new AhpHost({
+    provider: "eve",
+    name: "eve multiplayer",
+    description: "Multiplayer test agent",
+    ...(options.shared !== false && {
+      sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+    }),
+    principalProfile: (auth: AuthResult) => ({ handle: `@${auth.principalId}` }),
+    ...(options.onAuthenticate !== undefined && { onAuthenticate: options.onAuthenticate }),
+  });
+  return { host, runtime };
+}
+
+async function connect(host: AhpHost, runtime: FakeRuntime, auth: AuthResult): Promise<Connected> {
+  const [clientTransport, serverTransport] = InMemoryTransport.pair();
+  const client = new AhpClient(clientTransport, { requestTimeoutMs: 5_000 });
+  client.connect();
+  const sink: Frame[] = [];
+  const connection = host.connect(
+    {
+      send: (data) => {
+        sink.push(JSON.parse(data) as Frame);
+        serverTransport.send(data);
+      },
+    },
+    runtime,
+    principalKeyOf(auth),
+    auth,
+  );
+  void (async () => {
+    for (;;) {
+      const frame = await serverTransport.recv();
+      if (frame === null) return;
+      connection.receive(eventFrame(frame));
+    }
+  })();
+  return {
+    client,
+    connection,
+    sink,
+    async close() {
+      connection.close();
+      await client.shutdown();
+    },
+  };
+}
+
+async function waitFor<T>(check: () => T | undefined, label: string, timeout = 3_000): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = check();
+    if (value !== undefined) return value;
+    if (Date.now() - started > timeout) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function actionFrames(sink: readonly Frame[]): ActionEnvelope[] {
+  return sink.flatMap((frame) =>
+    frame.method === "action" ? [frame.params as ActionEnvelope] : [],
+  );
+}
+
+function notifications(sink: readonly Frame[], method: string): Frame[] {
+  return sink.filter((frame) => frame.method === method);
+}
+
+async function initialize(client: AhpClient, clientId: string) {
+  return client.initialize({ clientId, protocolVersions: ["1.1.0"] });
+}
+
+function deliveryIndex(runtime: FakeRuntime, session: string, chat: string): FakeSession {
+  return runtime.sessions.get(`ahp:acme:${session}:${chat}`)!;
+}
+
+async function createSharedChat(
+  host: AhpHost,
+  runtime: FakeRuntime,
+  socket: Connected,
+  session = "shared",
+  chat = "shared",
+) {
+  await initialize(socket.client, session);
+  await socket.client.request("createSession", { channel: `ahp-session:/${session}` });
+  if (chat !== session) {
+    await socket.client.request("createChat", {
+      channel: `ahp-session:/${session}`,
+      chat: `ahp-chat:/${chat}`,
+      title: "Shared chat",
+    });
+  }
+  return { session, chat };
+}
+
+test("handshake advertises the server-derived multi-player identity", async () => {
+  const { host, runtime } = makeHost();
+  const socket = await connect(host, runtime, alice);
+  try {
+    const initialized = await initialize(socket.client, "alice-device");
+    const multiplayer = initialized._meta?.["x-multiplayer"] as {
+      readonly self: Record<string, unknown>;
+    };
+    assert.deepEqual(multiplayer.self, {
+      id: "alice",
+      kind: "user",
+      handle: "@alice",
+      displayName: "ALICE",
+      avatar: "https://img/alice.png",
+      via: "web",
+    });
+    assert.equal(initialized.protocolVersion, "1.1.0");
+  } finally {
+    await socket.close();
+  }
+});
+
+test("messages and actions carry server-authored attribution, not client input", async () => {
+  const { host, runtime } = makeHost();
+  const aliceSocket = await connect(host, runtime, alice);
+  const bobSocket = await connect(host, runtime, bob);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, aliceSocket);
+    const chatUri = `ahp-chat:/${chat}`;
+    await aliceSocket.client.subscribe(`ahp-session:/${session}`);
+    await aliceSocket.client.subscribe(chatUri);
+    await bobSocket.client.subscribe(chatUri);
+
+    const fake = { id: "mallory", kind: "user" };
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "spoof-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Hello from Alice", origin: { kind: "user" }, _meta: { "x-author": fake } },
+      _meta: { "x-actor": fake },
+    } as never);
+
+    const complete = await waitFor(
+      () => actionFrames(aliceSocket.sink).find((item) => item.action.type === "chat/turnComplete"),
+      "turnComplete",
+    );
+    assert.ok(complete);
+    const started = actionFrames(aliceSocket.sink).find(
+      (item) => item.action.type === "chat/turnStarted",
+    );
+    assert.ok(started);
+    const message = (started.action as { message: unknown }).message as {
+      readonly text: string;
+      readonly _meta?: Record<string, { readonly id: string }>;
+    };
+    assert.equal(message.text, "Hello from Alice");
+    assert.equal(message._meta?.["x-author"]?.id, "alice");
+    assert.notEqual(message._meta?.["x-author"]?.id, "mallory");
+    assert.equal(
+      (started.action as { _meta?: Record<string, { readonly id: string }> })._meta?.["x-actor"],
+      undefined,
+    );
+
+    const snapshot = await bobSocket.client.subscribe(chatUri);
+    const state = snapshot.result.snapshot!.state as ChatState;
+    assert.equal(
+      (state.turns.at(-1)!.message as { _meta?: Record<string, { readonly id: string }> })._meta?.[
+        "x-author"
+      ]?.id,
+      "alice",
+    );
+
+    const cursor = Buffer.from(JSON.stringify({ before: 1 })).toString("base64url");
+    await aliceSocket.client.request("fetchTurns", { channel: chatUri, cursor });
+    const loaded = await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink)
+          .filter((item) => item.action.type === "chat/turnsLoaded")
+          .at(-1),
+      "turnsLoaded",
+    );
+    const loadedTurn = (loaded.action as { turns: readonly { message: unknown }[] }).turns.at(-1)!;
+    assert.equal(
+      (loadedTurn.message as { _meta?: Record<string, { readonly id: string }> })._meta?.[
+        "x-author"
+      ]?.id,
+      "alice",
+    );
+
+    fakeSessionApproval(runtime, session, chat);
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "approval-turn",
+      startedAt: new Date().toISOString(),
+      message: {
+        text: "Please approve",
+        origin: { kind: "user" },
+        _meta: { "x-author": { id: "mallory", kind: "user" } },
+      },
+    } as never);
+    await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink).find((item) => item.action.type === "chat/toolCallReady"),
+      "toolCallReady",
+    );
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/toolCallConfirmed",
+      turnId: "approval-turn",
+      toolCallId: "call-1",
+      approved: true,
+      confirmed: "user-action",
+      _meta: { "x-actor": fake },
+    } as never);
+    const confirmed = await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink).find(
+          (item) => item.action.type === "chat/toolCallConfirmed",
+        ),
+      "toolCallConfirmed",
+    );
+    assert.equal(
+      (confirmed.action as { _meta?: Record<string, { readonly id: string }> })._meta?.["x-actor"]
+        ?.id,
+      "alice",
+    );
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "cancel-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "hold please", origin: { kind: "user" } },
+    } as never);
+    await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink).find(
+          (item) =>
+            item.action.type === "chat/turnStarted" &&
+            (item.action as { turnId: string }).turnId === "cancel-turn",
+        ),
+      "cancel-turn start",
+    );
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnCancelled",
+      turnId: "cancel-turn",
+      duration: 0,
+      _meta: { "x-actor": fake },
+    } as never);
+    const cancelled = await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink).find((item) => item.action.type === "chat/turnCancelled"),
+      "turnCancelled",
+    );
+    assert.equal(
+      (cancelled.action as { _meta?: Record<string, { readonly id: string }> })._meta?.["x-actor"]
+        ?.id,
+      "alice",
+    );
+
+    const coldHost = new AhpHost({
+      provider: "eve",
+      name: "eve multiplayer",
+      description: "Multiplayer test agent",
+      sessionNamespace: (auth: AuthResult) => String(auth.attributes.workspace ?? ""),
+    });
+    const cold = await connect(coldHost, runtime, alice);
+    try {
+      await initialize(cold.client, "cold-alice");
+      const coldSnapshot = await cold.client.subscribe(chatUri);
+      const coldState = coldSnapshot.result.snapshot!.state as ChatState;
+      assert.equal(
+        (coldState.turns.at(-1)!.message as { _meta?: Record<string, { readonly id: string }> })
+          ._meta?.["x-author"]?.id,
+        "alice",
+      );
+    } finally {
+      await cold.close();
+    }
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+function fakeSessionApproval(runtime: FakeRuntime, session: string, chat: string): void {
+  const fake = deliveryIndex(runtime, session, chat);
+  fake.respondHook = () => {
+    fake.emit("interaction.settled", { interactionId: "int-1", outcome: "accepted" });
+    fake.emit("call.settled", { callId: "call-1", outcome: "completed", output: { ok: true } });
+    fake.emit("turn.settled", { turnId: fake.lastTurnId ?? "turn-x", outcome: "completed" });
+    fake.active = false;
+    fake.activeTurnId = undefined;
+  };
+}
+
+test("pending interactions list their allowed principals and reject other users", async () => {
+  const { host, runtime } = makeHost();
+  const aliceSocket = await connect(host, runtime, alice);
+  const bobSocket = await connect(host, runtime, bob);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, aliceSocket);
+    const chatUri = `ahp-chat:/${chat}`;
+    const sessionUri = `ahp-session:/${session}`;
+    await aliceSocket.client.subscribe(sessionUri);
+    await aliceSocket.client.subscribe(chatUri);
+    await bobSocket.client.subscribe(chatUri);
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "approval-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Please approve", origin: { kind: "user" } },
+    } as never);
+
+    const pending = await waitFor(
+      () => actionFrames(bobSocket.sink).find((item) => item.action.type === "chat/toolCallReady"),
+      "toolCallReady",
+    );
+    assert.deepEqual(
+      (pending.action as { _meta?: Record<string, readonly string[]> })._meta?.[
+        "x-allowedPrincipals"
+      ],
+      ["alice"],
+    );
+
+    const bobSession = await bobSocket.client.subscribe(sessionUri);
+    const inputNeeded = (bobSession.result.snapshot!.state as SessionState).inputNeeded!;
+    assert.equal(inputNeeded.length, 1);
+    assert.deepEqual(
+      (inputNeeded[0] as { _meta?: Record<string, readonly string[]> })._meta?.[
+        "x-allowedPrincipals"
+      ],
+      ["alice"],
+    );
+    const bobChat = await bobSocket.client.subscribe(chatUri);
+    const toolCall = (bobChat.result.snapshot!.state as ChatState).activeTurn!.responseParts.find(
+      (part) => part.kind === "toolCall",
+    );
+    assert.ok(toolCall && toolCall.kind === "toolCall");
+    assert.deepEqual(
+      (toolCall.toolCall as { _meta?: Record<string, readonly string[]> })._meta?.[
+        "x-allowedPrincipals"
+      ],
+      ["alice"],
+    );
+
+    fakeSessionApproval(runtime, session, chat);
+    const seqBefore = host.serverSeq;
+    bobSocket.client.dispatch(chatUri, {
+      type: "chat/toolCallConfirmed",
+      turnId: "approval-turn",
+      toolCallId: "call-1",
+      approved: true,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const fake = deliveryIndex(runtime, session, chat);
+    assert.equal(fake.answers.length, 0);
+    assert.equal(host.serverSeq, seqBefore);
+    assert.equal(
+      actionFrames(bobSocket.sink).filter((item) => item.action.type === "chat/toolCallConfirmed")
+        .length,
+      0,
+    );
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/toolCallConfirmed",
+      turnId: "approval-turn",
+      toolCallId: "call-1",
+      approved: true,
+    } as never);
+    const confirmed = await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink).find(
+          (item) => item.action.type === "chat/toolCallConfirmed",
+        ),
+      "authorized confirmation",
+    );
+    assert.equal(
+      (confirmed.action as { _meta?: Record<string, { readonly id: string }> })._meta?.["x-actor"]
+        ?.id,
+      "alice",
+    );
+    await waitFor(() => fake.answers.length > 0, "respond call");
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "ask-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "ask a question", origin: { kind: "user" } },
+    } as never);
+    const asked = await waitFor(
+      () => actionFrames(bobSocket.sink).find((item) => item.action.type === "chat/inputRequested"),
+      "inputRequested",
+    );
+    assert.deepEqual(
+      (asked.action as { request: { _meta?: Record<string, readonly string[]> } }).request._meta?.[
+        "x-allowedPrincipals"
+      ],
+      ["alice"],
+    );
+
+    const answersBefore = fake.answers.length;
+    const seqBeforeInput = host.serverSeq;
+    bobSocket.client.dispatch(chatUri, {
+      type: "chat/inputCompleted",
+      requestId: "int-ask",
+      response: "accept",
+      answers: { answer: { value: "production" } },
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(fake.answers.length, answersBefore);
+    assert.equal(host.serverSeq, seqBeforeInput);
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/inputCompleted",
+      requestId: "int-ask",
+      response: "accept",
+      answers: { answer: { value: "staging" } },
+    } as never);
+    await waitFor(() => fake.answers.length > answersBefore, "authorized answer");
+    const answered = await waitFor(
+      () =>
+        actionFrames(aliceSocket.sink)
+          .filter((item) => item.action.type === "chat/inputCompleted")
+          .at(-1),
+      "input completed",
+    );
+    assert.equal(
+      (answered.action as { _meta?: Record<string, { readonly id: string }> })._meta?.["x-actor"]
+        ?.id,
+      "alice",
+    );
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+test("personal sign-in requests are unicast and cannot be answered by another user", async () => {
+  const captured: { resource: string; token: string; principal?: string }[] = [];
+  const { host, runtime } = makeHost({
+    onAuthenticate: (input) => {
+      captured.push({
+        resource: input.resource,
+        token: input.token,
+        ...(input.principal !== undefined && { principal: input.principal.id }),
+      });
+    },
+  });
+  const aliceSocket = await connect(host, runtime, alice);
+  const bobSocket = await connect(host, runtime, bob);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, aliceSocket);
+    const sessionUri = `ahp-session:/${session}`;
+    const chatUri = `ahp-chat:/${chat}`;
+    await aliceSocket.client.subscribe(sessionUri);
+    await bobSocket.client.subscribe(sessionUri);
+    await bobSocket.client.subscribe(chatUri);
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "oauth-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "please authenticate", origin: { kind: "user" } },
+    } as never);
+
+    const required = await waitFor(
+      () => notifications(aliceSocket.sink, "auth/required").at(-1),
+      "alice auth/required",
+    );
+    assert.equal(
+      (required.params as { resource: { resource: string } }).resource.resource,
+      "https://api.github.com",
+    );
+    assert.equal(notifications(bobSocket.sink, "auth/required").length, 0);
+
+    await assert.rejects(
+      bobSocket.client.request("authenticate", {
+        channel: "ahp-root://",
+        resource: "https://api.github.com",
+        token: "bob-token",
+      } as never),
+      (error: unknown) => error instanceof RpcError && error.code === -32007,
+    );
+    assert.equal(captured.length, 0);
+
+    await aliceSocket.client.request("authenticate", {
+      channel: "ahp-root://",
+      resource: "https://api.github.com",
+      token: "alice-token",
+    } as never);
+    assert.deepEqual(captured, [
+      { resource: "https://api.github.com", token: "alice-token", principal: "alice" },
+    ]);
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+test("per-principal drafts, read state, and watermarks never reach another user", async () => {
+  const { host, runtime } = makeHost();
+  const aliceSocket = await connect(host, runtime, alice);
+  const aliceOther = await connect(host, runtime, alice);
+  const bobSocket = await connect(host, runtime, bob);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, aliceSocket);
+    const chatUri = `ahp-chat:/${chat}`;
+    const sessionUri = `ahp-session:/${session}`;
+    const userStateUri = `x-user-state:/${session}`;
+    await initialize(aliceOther.client, "alice-other");
+    await aliceSocket.client.subscribe(chatUri);
+    await aliceOther.client.subscribe(userStateUri);
+    await aliceSocket.client.subscribe(userStateUri);
+    await bobSocket.client.subscribe(userStateUri);
+    await bobSocket.client.subscribe(chatUri);
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/draftChanged",
+      draft: { text: "Alice private draft", origin: { kind: "user" } },
+    } as never);
+    await waitFor(
+      () =>
+        notifications(aliceOther.sink, "action").find(
+          (frame) =>
+            (frame.params as ActionEnvelope).channel === userStateUri &&
+            (frame.params as ActionEnvelope).action.type === "chat/draftChanged",
+        ),
+      "alice other device draft",
+    );
+    const aliceState = await aliceOther.client.subscribe(userStateUri);
+    assert.equal(
+      (aliceState.result.snapshot!.state as { drafts?: Record<string, string> }).drafts?.[chatUri],
+      "Alice private draft",
+    );
+    const bobState = await bobSocket.client.subscribe(userStateUri);
+    assert.deepEqual((bobState.result.snapshot!.state as { drafts?: unknown }).drafts, {});
+    assert.equal(
+      notifications(bobSocket.sink, "action").filter(
+        (frame) =>
+          (frame.params as ActionEnvelope).channel === userStateUri &&
+          (frame.params as ActionEnvelope).action.type === "chat/draftChanged",
+      ).length,
+      0,
+    );
+
+    const sharedChat = await bobSocket.client.subscribe(chatUri);
+    assert.equal((sharedChat.result.snapshot!.state as ChatState).draft, undefined);
+
+    aliceSocket.client.dispatch(sessionUri, {
+      type: "session/isReadChanged",
+      isRead: true,
+    } as never);
+    aliceSocket.client.dispatch(sessionUri, {
+      type: "session/isArchivedChanged",
+      isArchived: true,
+    } as never);
+    aliceSocket.client.dispatch(userStateUri, {
+      type: "x-chat/readWatermarkChanged",
+      chat: chatUri,
+      lastReadSeq: 42,
+    } as never);
+
+    await waitFor(() => {
+      const state = host.userState("acme", principalKeyOf(alice), session);
+      return state.isRead === true &&
+        state.isArchived === true &&
+        state.readWatermarks?.[chatUri] === 42
+        ? state
+        : undefined;
+    }, "alice user state");
+
+    const aliceAfter = await aliceOther.client.subscribe(userStateUri);
+    const afterState = aliceAfter.result.snapshot!.state as {
+      isRead?: boolean;
+      isArchived?: boolean;
+      readWatermarks?: Record<string, number | string>;
+      drafts?: Record<string, string>;
+    };
+    assert.equal(afterState.isRead, true);
+    assert.equal(afterState.isArchived, true);
+    assert.equal(afterState.readWatermarks?.[chatUri], 42);
+    assert.equal(afterState.drafts?.[chatUri], "Alice private draft");
+
+    const bobAfter = await bobSocket.client.subscribe(userStateUri);
+    const bobFinal = bobAfter.result.snapshot!.state as {
+      isRead?: boolean;
+      isArchived?: boolean;
+      readWatermarks?: Record<string, number | string>;
+      drafts?: Record<string, string>;
+    };
+    assert.equal(bobFinal.isRead, undefined);
+    assert.equal(bobFinal.isArchived, undefined);
+    assert.deepEqual(bobFinal.readWatermarks, {});
+    assert.deepEqual(bobFinal.drafts, {});
+
+    const sharedSession = await bobSocket.client.subscribe(sessionUri);
+    const sharedSessionState = sharedSession.result.snapshot!.state as SessionState;
+    assert.equal((sharedSessionState as { isRead?: boolean }).isRead, undefined);
+
+    const aliceReconnect = await connect(host, runtime, alice);
+    try {
+      await initialize(aliceReconnect.client, "alice-reconnect");
+      const replay = await aliceReconnect.client.reconnect({
+        clientId: "alice-reconnect",
+        lastSeenServerSeq: 0,
+        subscriptions: [userStateUri],
+      });
+      assert.equal(replay.type, "replay");
+      if (replay.type === "replay") {
+        assert.ok(replay.actions.some((entry) => entry.action.type === "chat/draftChanged"));
+      }
+    } finally {
+      await aliceReconnect.close();
+    }
+
+    const bobReconnect = await connect(host, runtime, bob);
+    try {
+      await initialize(bobReconnect.client, "bob-reconnect");
+      const replay = await bobReconnect.client.reconnect({
+        clientId: "bob-reconnect",
+        lastSeenServerSeq: 0,
+        subscriptions: [userStateUri],
+      });
+      if (replay.type === "replay") {
+        assert.ok(replay.actions.every((entry) => entry.action.type !== "chat/draftChanged"));
+      }
+      const snapshot = await bobReconnect.client.subscribe(userStateUri);
+      assert.deepEqual((snapshot.result.snapshot!.state as { drafts?: unknown }).drafts, {});
+    } finally {
+      await bobReconnect.close();
+    }
+  } finally {
+    await aliceSocket.close();
+    await aliceOther.close();
+    await bobSocket.close();
+  }
+});
+
+test("ephemeral presence and typing never touch the durable log or server sequence", async () => {
+  const { host, runtime } = makeHost();
+  const aliceSocket = await connect(host, runtime, alice);
+  const bobSocket = await connect(host, runtime, bob);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, aliceSocket);
+    const sessionUri = `ahp-session:/${session}`;
+    const chatUri = `ahp-chat:/${chat}`;
+    const seqBefore = host.serverSeq;
+    const fake = deliveryIndex(runtime, session, chat);
+    const historyBefore = fake.history.length;
+
+    await aliceSocket.client.subscribe(sessionUri);
+    const aliceViewing = await waitFor(
+      () => notifications(aliceSocket.sink, "x-session/presenceChanged").at(-1),
+      "alice viewing",
+    );
+    assert.deepEqual(
+      (
+        aliceViewing.params as { presence: readonly { state: string; principal: { id: string } }[] }
+      ).presence.map((entry) => [entry.principal.id, entry.state]),
+      [["alice", "viewing"]],
+    );
+
+    await bobSocket.client.subscribe(sessionUri);
+    const bothViewing = await waitFor(() => {
+      const latest = notifications(aliceSocket.sink, "x-session/presenceChanged").at(-1);
+      const presence = (latest?.params as { presence?: readonly { principal: { id: string } }[] })
+        ?.presence;
+      return presence?.length === 2 ? presence : undefined;
+    }, "both viewing");
+    assert.deepEqual(
+      new Set(bothViewing.map((entry) => entry.principal.id)),
+      new Set(["alice", "bob"]),
+    );
+
+    await aliceSocket.client.subscribe(chatUri);
+    aliceSocket.client.notify(
+      "x-chat/typing" as never,
+      {
+        channel: chatUri,
+        typing: true,
+      } as never,
+    );
+    const typing = await waitFor(
+      () =>
+        notifications(aliceSocket.sink, "x-session/presenceChanged")
+          .flatMap(
+            (frame) =>
+              (
+                frame.params as {
+                  presence: readonly { principal: { id: string }; state: string }[];
+                }
+              ).presence,
+          )
+          .find((entry) => entry.principal.id === "alice" && entry.state === "typing"),
+      "alice typing",
+    );
+    assert.equal(typing.state, "typing");
+
+    aliceSocket.client.notify(
+      "x-chat/typing" as never,
+      {
+        channel: chatUri,
+        typing: false,
+      } as never,
+    );
+    await waitFor(
+      () =>
+        notifications(aliceSocket.sink, "x-session/presenceChanged")
+          .flatMap(
+            (frame) =>
+              (
+                frame.params as {
+                  presence: readonly { principal: { id: string }; state: string }[];
+                }
+              ).presence,
+          )
+          .find((entry) => entry.principal.id === "alice" && entry.state === "viewing"),
+      "alice viewing again",
+    );
+
+    await bobSocket.close();
+    const aliceAlone = await waitFor(() => {
+      const latest = notifications(aliceSocket.sink, "x-session/presenceChanged").at(-1);
+      const presence = (latest?.params as { presence?: readonly { principal: { id: string } }[] })
+        ?.presence;
+      return presence?.length === 1 && presence[0]!.principal.id === "alice" ? presence : undefined;
+    }, "bob removed");
+    assert.equal(aliceAlone.length, 1);
+
+    assert.equal(host.serverSeq, seqBefore);
+    assert.equal(fake.history.length, historyBefore);
+    assert.equal(
+      actionFrames(aliceSocket.sink).filter((entry) =>
+        String(entry.action.type).startsWith("x-session/"),
+      ).length,
+      0,
+    );
+  } finally {
+    await aliceSocket.close();
+    await bobSocket.close();
+  }
+});
+
+test("vanilla AHP 1.1.0 reducers accept the shared stream and default isolation holds", async () => {
+  const { host, runtime } = makeHost();
+  const aliceSocket = await connect(host, runtime, alice);
+  try {
+    const { session, chat } = await createSharedChat(host, runtime, aliceSocket);
+    const sessionUri = `ahp-session:/${session}`;
+    const chatUri = `ahp-chat:/${chat}`;
+    const root = await aliceSocket.client.subscribe("ahp-root://");
+    const sessionSnapshot = await aliceSocket.client.subscribe(sessionUri);
+    const chatSnapshot = await aliceSocket.client.subscribe(chatUri);
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(root.result.snapshot!);
+    mirror.applySnapshot(sessionSnapshot.result.snapshot!);
+    mirror.applySnapshot(chatSnapshot.result.snapshot!);
+
+    aliceSocket.client.dispatch(chatUri, {
+      type: "chat/turnStarted",
+      turnId: "reducer-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Reducer turn", origin: { kind: "user" } },
+    } as never);
+    await waitFor(
+      () => actionFrames(aliceSocket.sink).find((item) => item.action.type === "chat/turnComplete"),
+      "reducer turn complete",
+    );
+    for (const envelope of actionFrames(aliceSocket.sink)) mirror.apply(envelope);
+    const state = mirror.chats.get(chatUri)!;
+    assert.equal(state.turns.at(-1)!.message.text, "Reducer turn");
+    assert.equal(
+      (state.turns.at(-1)!.message as { _meta?: Record<string, { readonly id: string }> })._meta?.[
+        "x-author"
+      ]?.id,
+      "alice",
+    );
+    assert.ok(mirror.sessions.get(sessionUri));
+    assert.equal(mirror.root.agents.length, 1);
+
+    const carolSocket = await connect(host, runtime, carol);
+    try {
+      await initialize(carolSocket.client, "carol");
+      const list = await carolSocket.client.request("listSessions", { channel: "ahp-root://" });
+      assert.deepEqual(list.items, []);
+      await assert.rejects(
+        carolSocket.client.subscribe(sessionUri),
+        (error: unknown) => error instanceof RpcError && error.code === -32001,
+      );
+    } finally {
+      await carolSocket.close();
+    }
+  } finally {
+    await aliceSocket.close();
+  }
+
+  const isolated = new AhpHost({ provider: "eve", name: "eve", description: "eve" });
+  const isolatedRuntime = new FakeRuntime();
+  const isolatedAlice = await connect(isolated, isolatedRuntime, alice);
+  const isolatedBob = await connect(isolated, isolatedRuntime, bob);
+  try {
+    await initialize(isolatedAlice.client, "isolated-alice");
+    await initialize(isolatedBob.client, "isolated-bob");
+    await isolatedAlice.client.request("createSession", { channel: "ahp-session:/private" });
+    const bobList = await isolatedBob.client.request("listSessions", { channel: "ahp-root://" });
+    assert.deepEqual(bobList.items, []);
+    await assert.rejects(
+      isolatedBob.client.subscribe("ahp-session:/private"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    await assert.rejects(
+      isolatedBob.client.subscribe("x-user-state:/private"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+  } finally {
+    await isolatedAlice.close();
+    await isolatedBob.close();
+  }
+});

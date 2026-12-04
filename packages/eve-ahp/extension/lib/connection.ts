@@ -25,7 +25,17 @@ import { buildTurns, encodeCursor, TURN_PAGE_SIZE, turnPage } from "./projection
 import type { AhpChatRecord, AhpHost, AhpPeer, AhpSessionRecord } from "./host.ts";
 import { AhpRequestError } from "./host.ts";
 import type { AhpRuntime } from "./runtime.ts";
+import {
+  AUTHOR_META,
+  ACTOR_META,
+  MULTIPLAYER_META,
+  parseUserStateUri,
+  userStateUri,
+  type AhpPrincipal,
+} from "./multiplayer.ts";
 import { ROOT_URI, parseChatUri, parseSessionUri } from "./uri.ts";
+
+type StampedAction = StateAction & { readonly _meta?: Record<string, unknown> };
 
 export class AhpConnection {
   readonly host: AhpHost;
@@ -33,6 +43,9 @@ export class AhpConnection {
   readonly runtime: AhpRuntime;
   readonly principalKey: string;
   readonly auth: AuthResult | null;
+  readonly namespace: string;
+  readonly principal: AhpPrincipal;
+  readonly id: string;
   clientId: string | undefined;
   initialized = false;
   closed = false;
@@ -44,12 +57,18 @@ export class AhpConnection {
     runtime: AhpRuntime,
     principalKey: string,
     auth: AuthResult | null,
+    namespace: string,
+    principal: AhpPrincipal,
+    id: string,
   ) {
     this.host = host;
     this.peer = peer;
     this.runtime = runtime;
     this.principalKey = principalKey;
     this.auth = auth;
+    this.namespace = namespace;
+    this.principal = principal;
+    this.id = id;
   }
 
   subscribed(channel: URI): boolean {
@@ -59,6 +78,7 @@ export class AhpConnection {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.host.removePresence(this);
     this.host.disconnect(this);
     this.peer.close?.();
   }
@@ -143,7 +163,7 @@ export class AhpConnection {
       case "subscribe":
         return this.subscribe(params);
       case "listSessions":
-        return this.host.listSessions(this.principalKey, {
+        return this.host.listSessions(this.namespace, {
           ...(typeof params.limit === "number" && { limit: params.limit }),
           ...(typeof params.cursor === "string" && { cursor: params.cursor }),
         });
@@ -173,10 +193,16 @@ export class AhpConnection {
   private async handleNotification(method: string, params: Record<string, unknown>): Promise<void> {
     switch (method) {
       case "unsubscribe":
-        if (typeof params.channel === "string") this.subscriptions.delete(params.channel);
+        if (typeof params.channel === "string") {
+          this.subscriptions.delete(params.channel);
+          this.refreshPresence();
+        }
         return;
       case "dispatchAction":
         await this.dispatch(params);
+        return;
+      case "x-chat/typing":
+        this.typing(params);
         return;
       default:
         return;
@@ -224,10 +250,12 @@ export class AhpConnection {
         snapshots.push(snapshot);
       }
     }
+    this.refreshPresence();
     return {
       protocolVersion,
       serverSeq: this.host.serverSeq,
       serverInfo: { name: "eve-ahp", version: this.host.version, title: "eve" },
+      _meta: { [MULTIPLAYER_META]: { self: this.principal } },
       snapshots,
     };
   }
@@ -243,15 +271,16 @@ export class AhpConnection {
     this.subscriptions.clear();
     for (const uri of requested) this.subscriptions.add(uri);
     const lastSeen = typeof params.lastSeenServerSeq === "number" ? params.lastSeenServerSeq : 0;
-    if (this.host.canReplay(lastSeen, this.principalKey)) {
+    if (this.host.canReplay(lastSeen, this.namespace, this.principalKey)) {
       const missing: URI[] = [];
       for (const uri of requested) {
         if (uri === ROOT_URI) continue;
         if ((await this.trySnapshot(uri)) === undefined) missing.push(uri);
       }
+      this.refreshPresence();
       return {
         type: ReconnectResultType.Replay,
-        actions: this.host.replayFrom(lastSeen, requested, this.principalKey),
+        actions: this.host.replayFrom(lastSeen, requested, this.namespace, this.principalKey),
         missing,
       };
     }
@@ -260,6 +289,7 @@ export class AhpConnection {
       const snapshot = await this.trySnapshot(uri);
       if (snapshot !== undefined) snapshots.push(snapshot);
     }
+    this.refreshPresence();
     return { type: ReconnectResultType.Snapshot, snapshots };
   }
 
@@ -268,9 +298,49 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "subscribe requires a channel");
     }
     const channel = params.channel;
-    const snapshot = await this.host.snapshot(this.principalKey, channel, this.runtime);
+    const snapshot = await this.host.snapshot(
+      this.namespace,
+      channel,
+      this.runtime,
+      this.principalKey,
+    );
     this.subscriptions.add(channel);
+    this.refreshPresence();
     return { snapshot };
+  }
+
+  private refreshPresence(): void {
+    this.host.removePresence(this);
+    for (const channel of this.subscriptions) {
+      const stateSession = parseUserStateUri(channel);
+      if (stateSession !== undefined) continue;
+      const sessionId = parseSessionUri(channel);
+      if (sessionId !== undefined) {
+        this.host.addPresence(this, sessionId);
+        continue;
+      }
+      const chatSession = this.sessionOfChat(channel);
+      if (chatSession.length > 0) this.host.addPresence(this, chatSession, channel);
+    }
+  }
+
+  private sessionOfChat(channel: URI): string {
+    return this.host.findChat(this.namespace, channel)?.session.id ?? parseChatUri(channel) ?? "";
+  }
+  private typing(params: Record<string, unknown>): void {
+    if (typeof params.channel !== "string") return;
+    const chatId = parseChatUri(params.channel);
+    if (chatId === undefined) return;
+    const found = this.host.findChat(this.namespace, params.channel);
+    const sessionId = found?.session.id ?? chatId;
+    if (this.host.sessionRecord(this.namespace, sessionId) === undefined) return;
+    if (
+      found === undefined &&
+      parseSessionUri(params.channel) === undefined &&
+      chatId !== sessionId
+    )
+      return;
+    this.host.setTyping(this, sessionId, params.channel, params.typing !== false);
   }
 
   private async createSession(params: Record<string, unknown>): Promise<null> {
@@ -285,7 +355,7 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Invalid session URI");
     await this.host.createSession(this.runtime, {
       id,
-      principalKey: this.principalKey,
+      namespace: this.namespace,
       auth: this.auth,
       ...(typeof params.provider === "string" && { provider: params.provider }),
     });
@@ -304,7 +374,7 @@ export class AhpConnection {
     if (sessionId === undefined || chatId === undefined) {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Invalid session or chat URI");
     }
-    const session = this.host.sessionRecord(this.principalKey, sessionId);
+    const session = this.host.sessionRecord(this.namespace, sessionId);
     if (session === undefined)
       throw new AhpRequestError(AhpErrorCodes.SessionNotFound, "Session not found");
     const initial = params.initialMessage as Message | undefined;
@@ -312,6 +382,7 @@ export class AhpConnection {
       session,
       id: chatId,
       auth: this.auth,
+      initialPrincipal: this.principal,
       ...(typeof params.title === "string" && { title: params.title }),
       ...(initial !== undefined &&
         typeof initial.text === "string" && { initialText: initial.text }),
@@ -327,7 +398,7 @@ export class AhpConnection {
       );
     }
     const id = parseSessionUri(params.channel);
-    const session = id === undefined ? undefined : this.host.sessionRecord(this.principalKey, id);
+    const session = id === undefined ? undefined : this.host.sessionRecord(this.namespace, id);
     if (session === undefined)
       throw new AhpRequestError(AhpErrorCodes.SessionNotFound, "Session not found");
     for (const chat of session.chats.values()) {
@@ -345,7 +416,7 @@ export class AhpConnection {
     if (typeof params.channel !== "string") {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "disposeChat requires a chat URI");
     }
-    const found = this.host.findChat(this.principalKey, params.channel);
+    const found = this.host.findChat(this.namespace, params.channel);
     if (found === undefined)
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Chat not found");
     try {
@@ -355,7 +426,7 @@ export class AhpConnection {
     }
     found.chat.stop();
     found.session.chats.delete(found.chat.id);
-    this.host.broadcastAction(this.principalKey, found.session.uri, {
+    this.host.broadcastAction(this.namespace, found.session.uri, {
       type: ActionType.SessionChatRemoved,
       chat: found.chat.uri,
     });
@@ -378,6 +449,20 @@ export class AhpConnection {
         { resources: [{ resource: params.resource }] },
       );
     }
+    if (pending.principalId !== undefined && pending.principalId !== this.principal.id) {
+      throw new AhpRequestError(
+        AhpErrorCodes.AuthRequired,
+        "This sign-in belongs to another principal",
+        { resources: [{ resource: params.resource }] },
+      );
+    }
+    if (pending.principalId === undefined && this.host.sessionNamespace !== undefined) {
+      throw new AhpRequestError(
+        AhpErrorCodes.AuthRequired,
+        "This sign-in has no single target principal",
+        { resources: [{ resource: params.resource }] },
+      );
+    }
     const onAuthenticate = this.host.onAuthenticate;
     if (onAuthenticate === undefined) {
       throw new AhpRequestError(
@@ -393,41 +478,58 @@ export class AhpConnection {
         },
       );
     }
-    await onAuthenticate({ resource: params.resource, token: params.token });
+    await onAuthenticate({
+      resource: params.resource,
+      token: params.token,
+      auth: this.auth,
+      principal: this.principal,
+    });
     return {};
   }
 
-  private pendingSignIn(
-    resource: string,
-  ): { readonly interactionId: string; readonly name?: string } | undefined {
-    for (const session of this.host.sessionsOf(this.principalKey)) {
-      for (const chat of session.chats.values()) {
-        for (const [interactionId, signInResource] of chat.tracker.signIns) {
-          if (signInResource !== resource) continue;
-          return { interactionId, ...this.signInName(chat, interactionId) };
-        }
+  private pendingSignIn(resource: string):
+    | {
+        readonly interactionId: string;
+        readonly name?: string;
+        readonly principalId?: string;
       }
-    }
-    return undefined;
+    | undefined {
+    const target = this.host.signInTarget(this.namespace, resource);
+    const name =
+      target === undefined ? undefined : this.signInNameFor(target.sessionId, target.interactionId);
+    return {
+      interactionId: target?.interactionId ?? "",
+      ...(name !== undefined && { name }),
+      ...(target?.principalId !== undefined && { principalId: target.principalId }),
+    };
   }
 
-  private signInName(chat: AhpChatRecord, interactionId: string): { readonly name?: string } {
-    const interaction = interactions(chat.tracker.view).find(
-      (item) => item.interactionId === interactionId,
-    );
-    const name = interaction?.request.signIn?.name ?? interaction?.request.signIn?.displayName;
-    return name === undefined ? {} : { name };
+  private signInNameFor(sessionId: string, interactionId: string): string | undefined {
+    const chat = this.host.sessionRecord(this.namespace, sessionId)?.chats.values();
+    for (const record of chat ?? []) {
+      const interaction = interactions(record.tracker.view).find(
+        (item) => item.interactionId === interactionId,
+      );
+      const name = interaction?.request.signIn?.name ?? interaction?.request.signIn?.displayName;
+      if (name !== undefined || interaction !== undefined) return name;
+    }
+    return undefined;
   }
 
   private async fetchTurns(params: Record<string, unknown>): Promise<Record<string, never>> {
     if (typeof params.channel !== "string") {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "fetchTurns requires a chat URI");
     }
-    const found = this.host.findChat(this.principalKey, params.channel);
+    const found = this.host.findChat(this.namespace, params.channel);
     if (found === undefined) {
       throw new AhpRequestError(AhpErrorCodes.SessionNotFound, "Chat not found");
     }
-    const all = buildTurns(found.chat.tracker.view, (id) => found.chat.tracker.turnId(id));
+    const all = buildTurns(
+      found.chat.tracker.view,
+      (id) => found.chat.tracker.turnId(id),
+      (delivery) => found.chat.tracker.authorOfDelivery(delivery),
+      (interaction) => found.chat.tracker.allowedFor(interaction),
+    );
     let cursor = typeof params.cursor === "string" ? params.cursor : undefined;
     if (cursor === undefined && all.length > TURN_PAGE_SIZE) {
       cursor = encodeCursor(Math.max(0, all.length - TURN_PAGE_SIZE));
@@ -439,7 +541,7 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "Invalid cursor");
     }
     if (page.turns.length === 0) return {};
-    this.host.broadcastAction(this.principalKey, found.chat.uri, {
+    this.host.broadcastAction(this.namespace, found.chat.uri, {
       type: ActionType.ChatTurnsLoaded,
       turns: page.turns,
       ...(page.turnsNextCursor !== undefined && { turnsNextCursor: page.turnsNextCursor }),
@@ -449,7 +551,7 @@ export class AhpConnection {
 
   private async trySnapshot(uri: URI): Promise<Snapshot | undefined> {
     try {
-      return await this.host.snapshot(this.principalKey, uri, this.runtime);
+      return await this.host.snapshot(this.namespace, uri, this.runtime, this.principalKey);
     } catch {
       return undefined;
     }
@@ -464,11 +566,16 @@ export class AhpConnection {
       return;
     }
     const channel = params.channel;
-    const action = params.action as StateAction;
+    const action = stripAttribution(params.action as StateAction);
     const clientSeq = typeof params.clientSeq === "number" ? params.clientSeq : 0;
     const origin: ActionOrigin = { clientId: this.clientId ?? "unknown", clientSeq };
-    const chat = this.host.findChat(this.principalKey, channel);
+    const chat = this.host.findChat(this.namespace, channel);
     if (chat !== undefined) {
+      const type: string = action.type;
+      if (type === "x-chat/readWatermarkChanged") {
+        this.updateWatermark(chat.session, action, origin);
+        return;
+      }
       if (!isClientChatAction(action)) return;
       await this.dispatchChat(chat.session, chat.chat, action, origin);
       return;
@@ -477,15 +584,41 @@ export class AhpConnection {
     if (sessionId !== undefined) {
       if (!isClientSessionAction(action)) return;
       await this.dispatchSession(
-        this.host.sessionRecord(this.principalKey, sessionId),
+        this.host.sessionRecord(this.namespace, sessionId),
         action,
         origin,
       );
+      return;
+    }
+    const stateSession = parseUserStateUri(channel);
+    if (stateSession !== undefined) {
+      await this.dispatchUserState(stateSession, action, origin);
     }
   }
 
   private echo(channel: URI, action: StateAction, origin: ActionOrigin): void {
-    this.host.broadcastAction(this.principalKey, channel, action, origin);
+    this.host.broadcastAction(this.namespace, channel, action, origin);
+  }
+
+  private echoOwn(channel: URI, action: StateAction, origin: ActionOrigin): void {
+    this.host.broadcastAction(this.namespace, channel, action, origin, this.principalKey);
+  }
+
+  private stampActor(action: StateAction): StampedAction {
+    const current = Reflect.get(action, "_meta");
+    const safe = isRecord(current) ? { ...current } : {};
+    delete safe[AUTHOR_META];
+    delete safe[ACTOR_META];
+    return { ...action, _meta: { ...safe, [ACTOR_META]: this.principal } } as StampedAction;
+  }
+
+  private allowedToAnswer(chat: AhpChatRecord, interactionId: string): boolean {
+    const interaction = interactions(chat.tracker.view).find(
+      (item) => item.interactionId === interactionId,
+    );
+    if (interaction === undefined) return true;
+    const allowed = chat.tracker.allowedFor(interaction) ?? [];
+    return allowed.length === 0 || allowed.includes(this.principal.id);
   }
 
   private async dispatchChat(
@@ -496,7 +629,7 @@ export class AhpConnection {
   ): Promise<void> {
     switch (action.type) {
       case ActionType.ChatTurnStarted: {
-        chat.tracker.registerTurn(action.turnId, action.message.text, origin);
+        chat.tracker.registerTurn(action.turnId, action.message.text, origin, this.principal);
         try {
           await chat.send(
             action.message.text,
@@ -504,7 +637,7 @@ export class AhpConnection {
             this.auth,
           );
         } catch (error) {
-          this.host.broadcastAction(chat.session.principalKey, chat.uri, {
+          this.host.broadcastAction(chat.session.namespace, chat.uri, {
             type: ActionType.ChatError,
             turnId: action.turnId,
             duration: 0,
@@ -526,7 +659,10 @@ export class AhpConnection {
             (item) =>
               item.kind === "toolConfirmation" && item.toolCall.toolCallId === action.toolCallId,
           );
-        this.echo(chat.uri, action, origin);
+        if (interaction !== undefined && !this.allowedToAnswer(chat, interaction.id)) {
+          return;
+        }
+        this.echo(chat.uri, this.stampActor(action), origin);
         if (interaction === undefined) return;
         chat.tracker.registerConfirmation(interaction.id, action.toolCallId, action.approved);
         const optionId = action.approved
@@ -545,7 +681,10 @@ export class AhpConnection {
       }
       case ActionType.ChatInputCompleted: {
         const interaction = chat.tracker.inputNeeded().find((item) => item.id === action.requestId);
-        this.echo(chat.uri, action, origin);
+        if (interaction !== undefined && !this.allowedToAnswer(chat, interaction.id)) {
+          return;
+        }
+        this.echo(chat.uri, this.stampActor(action), origin);
         if (interaction === undefined) return;
         chat.tracker.registerInputCompletion(interaction.id);
         const answer = action.answers?.answer as { value?: unknown } | undefined;
@@ -578,7 +717,7 @@ export class AhpConnection {
       }
       case ActionType.ChatTurnCancelled: {
         chat.tracker.registerCancellation(action.turnId);
-        this.echo(chat.uri, action, origin);
+        this.echo(chat.uri, this.stampActor(action), origin);
         try {
           await chat.ops.cancel();
         } catch {
@@ -587,7 +726,11 @@ export class AhpConnection {
         return;
       }
       case ActionType.ChatToolCallResultConfirmed: {
-        this.echo(chat.uri, action, origin);
+        this.echo(chat.uri, this.stampActor(action), origin);
+        return;
+      }
+      case ActionType.ChatDraftChanged: {
+        this.updateDraft(chat, action, origin);
         return;
       }
       default:
@@ -601,11 +744,90 @@ export class AhpConnection {
     origin: ActionOrigin,
   ): Promise<void> {
     if (session === undefined) return;
+    const read = (key: string): unknown => Reflect.get(action, key);
     if (action.type === ActionType.SessionTitleChanged) {
       session.title = action.title;
       this.host.summaryChanged(session);
+    } else if (action.type === ActionType.SessionIsReadChanged) {
+      this.host.userState(this.namespace, this.principalKey, session.id).isRead =
+        read("isRead") === true;
+      this.echoState(session.id, session.uri, action, origin);
+      return;
+    } else if (action.type === ActionType.SessionIsArchivedChanged) {
+      this.host.userState(this.namespace, this.principalKey, session.id).isArchived =
+        read("isArchived") === true;
+      this.echoState(session.id, session.uri, action, origin);
+      return;
     }
     this.echo(session.uri, action, origin);
+  }
+
+  private async dispatchUserState(
+    sessionId: string,
+    action: StateAction,
+    origin: ActionOrigin,
+  ): Promise<void> {
+    const session = this.host.sessionRecord(this.namespace, sessionId);
+    if (session === undefined) return;
+    if (action.type === ActionType.SessionIsReadChanged) {
+      this.host.userState(this.namespace, this.principalKey, sessionId).isRead =
+        Reflect.get(action, "isRead") === true;
+      this.echoState(sessionId, userStateUri(sessionId), action, origin);
+      return;
+    }
+    if (action.type === ActionType.SessionIsArchivedChanged) {
+      this.host.userState(this.namespace, this.principalKey, sessionId).isArchived =
+        Reflect.get(action, "isArchived") === true;
+      this.echoState(sessionId, userStateUri(sessionId), action, origin);
+      return;
+    }
+    this.updateWatermark(session, action, origin);
+  }
+
+  private updateDraft(chat: AhpChatRecord, action: StateAction, origin: ActionOrigin): void {
+    const draft = Reflect.get(action, "draft");
+    const state = this.host.userState(this.namespace, this.principalKey, chat.session.id);
+    state.drafts ??= {};
+    if (draft === undefined) {
+      delete state.drafts[chat.uri];
+    } else {
+      if (!isRecord(draft) || typeof Reflect.get(draft, "text") !== "string") return;
+      state.drafts[chat.uri] = Reflect.get(draft, "text") as string;
+    }
+    this.echoState(chat.session.id, chat.uri, action, origin);
+  }
+
+  private updateWatermark(
+    session: AhpSessionRecord,
+    action: StateAction,
+    origin: ActionOrigin,
+  ): void {
+    const type: string = action.type;
+    if (type !== "x-chat/readWatermarkChanged") return;
+    const chat = Reflect.get(action, "chat");
+    if (typeof chat !== "string") return;
+    const found = this.host.findChat(this.namespace, chat);
+    if (found === undefined) return;
+    const watermark =
+      Reflect.get(action, "watermark") ??
+      Reflect.get(action, "lastReadSeq") ??
+      Reflect.get(action, "lastReadTurnId");
+    if (typeof watermark !== "string" && typeof watermark !== "number") return;
+    const state = this.host.userState(this.namespace, this.principalKey, session.id);
+    state.readWatermarks ??= {};
+    state.readWatermarks[chat] = watermark;
+    this.echoState(session.id, userStateUri(session.id), action, origin);
+  }
+
+  private echoState(
+    sessionId: string,
+    channel: URI,
+    action: StateAction,
+    origin: ActionOrigin,
+  ): void {
+    const stateChannel = userStateUri(sessionId);
+    this.echoOwn(channel, action, origin);
+    if (channel !== stateChannel) this.echoOwn(stateChannel, action, origin);
   }
 
   sendNotification(method: string, params: object): void {
@@ -640,6 +862,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function stripAttribution(action: StateAction): StateAction {
+  const current = Reflect.get(action, "_meta");
+  if (!isRecord(current)) return action;
+  const meta = { ...current };
+  delete meta[AUTHOR_META];
+  delete meta[ACTOR_META];
+  return { ...action, _meta: meta } as StateAction;
+}
+
 function isClientChatAction(action: StateAction): boolean {
   const read = (key: string): unknown => Reflect.get(action, key);
   switch (action.type) {
@@ -667,6 +898,12 @@ function isClientChatAction(action: StateAction): boolean {
         (response === "accept" || response === "decline" || response === "cancel")
       );
     }
+    case ActionType.ChatDraftChanged: {
+      const draft = read("draft");
+      return (
+        draft === undefined || (isRecord(draft) && typeof Reflect.get(draft, "text") === "string")
+      );
+    }
     default:
       return false;
   }
@@ -681,6 +918,10 @@ function isClientSessionAction(action: StateAction): boolean {
       const replace = read("replace");
       return isRecord(read("config")) && (replace === undefined || typeof replace === "boolean");
     }
+    case ActionType.SessionIsReadChanged:
+      return typeof read("isRead") === "boolean";
+    case ActionType.SessionIsArchivedChanged:
+      return typeof read("isArchived") === "boolean";
     default:
       return false;
   }

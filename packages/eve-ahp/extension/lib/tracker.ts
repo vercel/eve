@@ -1,9 +1,9 @@
 import {
   ActionType,
-  AuthRequiredReason,
   BackgroundWorkKind,
   ChatInputResponseKind,
   ConfirmationOptionKind,
+  MessageKind,
   PendingMessageKind,
   ResponsePartKind,
   SessionInputRequestKind,
@@ -13,7 +13,6 @@ import {
 import type {
   ActionEnvelope,
   ActionOrigin,
-  AuthRequiredParams,
   ChatState,
   ChatSummary,
   SessionInputRequest,
@@ -25,6 +24,7 @@ import {
   calls,
   children,
   contentPreviews,
+  deliveries,
   emptySessionView,
   foldEvents,
   interactions,
@@ -37,6 +37,7 @@ import {
 } from "eve/events";
 import type { Interaction, SessionView } from "eve/events";
 
+import { ACTOR_META, allowedMeta, withMeta, type AhpPrincipal } from "./multiplayer.ts";
 import {
   buildTurns,
   chatInputRequestOf,
@@ -57,6 +58,7 @@ interface PendingTurn {
   readonly clientTurnId: string;
   readonly text: string;
   readonly origin?: ActionOrigin;
+  readonly principal?: AhpPrincipal;
 }
 
 const MAX_CLIENT_TURNS = 32;
@@ -85,6 +87,10 @@ export class ChatTracker {
   readonly activeTurnIds = new Set<string>();
   readonly finishedTurns = new Set<string>();
   readonly clientCancellations = new Set<string>();
+  readonly deliveryAuthors = new Map<string, AhpPrincipal>();
+  readonly turnAuthors = new Map<string, AhpPrincipal>();
+  readonly interactionPrincipals = new Map<string, readonly string[]>();
+  expectedAuthor: AhpPrincipal | undefined;
 
   private resolveReady!: () => void;
   private rejectReady!: (error: unknown) => void;
@@ -132,12 +138,63 @@ export class ChatTracker {
     return openInteractions(this.view)
       .filter((interaction) => interaction.request.kind !== "sign-in")
       .map((interaction) =>
-        inputNeededOf(interaction, this.chat.uri, confirmationToolCall(this.view, interaction)),
+        inputNeededOf(
+          interaction,
+          this.chat.uri,
+          confirmationToolCall(this.view, interaction, this.allowedFor(interaction)),
+          this.allowedFor(interaction),
+        ),
       );
   }
 
-  registerTurn(turnId: string, text: string, origin?: ActionOrigin): void {
-    this.pendingTurns.push({ clientTurnId: turnId, text, ...(origin !== undefined && { origin }) });
+  authorOfDelivery(delivery: {
+    readonly principal?: { readonly id: string; readonly type: string };
+    readonly source?: {
+      readonly channel?: string;
+      readonly control?: string;
+      readonly callback?: string;
+    };
+  }): AhpPrincipal | undefined {
+    const known = this.host.principalForDelivery(
+      this.chat.session.namespace,
+      delivery.principal,
+      delivery.source,
+    );
+    if (known !== undefined) return known;
+    return this.expectedAuthor;
+  }
+
+  authorOfTurn(turnId: string): AhpPrincipal | undefined {
+    return this.turnAuthors.get(turnId);
+  }
+
+  setNextAuthor(principal: AhpPrincipal | undefined): void {
+    this.expectedAuthor = principal;
+  }
+
+  allowedFor(interaction: Interaction): readonly string[] | undefined {
+    const stored = this.interactionPrincipals.get(interaction.interactionId);
+    if (stored !== undefined) return stored;
+    const author = this.turnAuthors.get(interaction.turnId);
+    return this.host.allowedPrincipalsFor({
+      interactionId: interaction.interactionId,
+      chat: this.chat.uri,
+      ...(author !== undefined && { principal: author, turnId: interaction.turnId }),
+    });
+  }
+
+  registerTurn(
+    turnId: string,
+    text: string,
+    origin?: ActionOrigin,
+    principal?: AhpPrincipal,
+  ): void {
+    this.pendingTurns.push({
+      clientTurnId: turnId,
+      text,
+      ...(origin !== undefined && { origin }),
+      ...(principal !== undefined && { principal }),
+    });
     if (this.pendingTurns.length > MAX_CLIENT_TURNS) this.pendingTurns.shift();
   }
 
@@ -190,6 +247,13 @@ export class ChatTracker {
   }
 
   private seedFromView(): void {
+    for (const delivery of deliveries(this.view)) {
+      const author = this.authorOfDelivery(delivery);
+      if (author !== undefined) {
+        this.deliveryAuthors.set(delivery.deliveryId, author);
+        if (delivery.turnId !== undefined) this.turnAuthors.set(delivery.turnId, author);
+      }
+    }
     for (const turn of turns(this.view)) {
       this.startedTurns.add(turn.turnId);
       if (turn.status === "settled") this.finishedTurns.add(turn.turnId);
@@ -225,15 +289,11 @@ export class ChatTracker {
   }
 
   emit(action: StateAction, origin?: ActionOrigin): ActionEnvelope {
-    return this.host.broadcastAction(this.chat.session.principalKey, this.chat.uri, action, origin);
+    return this.host.broadcastAction(this.chat.session.namespace, this.chat.uri, action, origin);
   }
 
   emitSession(action: StateAction): ActionEnvelope {
-    return this.host.broadcastAction(
-      this.sessionRecord.principalKey,
-      this.sessionRecord.uri,
-      action,
-    );
+    return this.host.broadcastAction(this.sessionRecord.namespace, this.sessionRecord.uri, action);
   }
 
   apply(event: AhpEveEvent, live: boolean): void {
@@ -263,7 +323,12 @@ export class ChatTracker {
     const page =
       turnsPage ??
       turnPage(
-        buildTurns(this.view, (id) => this.turnId(id)),
+        buildTurns(
+          this.view,
+          (id) => this.turnId(id),
+          (delivery) => this.authorOfDelivery(delivery),
+          (interaction) => this.allowedFor(interaction),
+        ),
         undefined,
       );
     return chatStateOf(
@@ -273,6 +338,8 @@ export class ChatTracker {
         modifiedAt: this.modifiedAt,
         view: this.view,
         turnId: (turnId) => this.turnId(turnId),
+        authorOf: (delivery) => this.authorOfDelivery(delivery),
+        allowedOf: (interaction) => this.allowedFor(interaction),
         ...(this.chat.interactivity !== undefined && { interactivity: this.chat.interactivity }),
         ...(this.chat.origin !== undefined && { origin: this.chat.origin }),
       },
@@ -295,7 +362,13 @@ export class ChatTracker {
         );
         break;
       case "delivery.admitted":
-        this.onDeliveryAdmitted(event.data as { deliveryId: string });
+        this.onDeliveryAdmitted(
+          event.data as {
+            deliveryId: string;
+            principal?: { id: string; type: string };
+            source?: { channel: string };
+          },
+        );
         break;
       case "content.delta":
         this.onContentDelta(event.data as { partId: string; delta: string; kind?: string });
@@ -371,10 +444,14 @@ export class ChatTracker {
     this.activeTurnIds.add(data.turnId);
   }
 
-  private ensureTurnStarted(eveTurnId: string, text?: string): void {
+  private ensureTurnStarted(eveTurnId: string, text?: string, author?: AhpPrincipal): void {
     if (this.startedTurns.has(eveTurnId)) return;
     const pending = this.pendingTurns.shift();
     const clientTurnId = pending?.clientTurnId ?? this.turnId(eveTurnId);
+    const resolved =
+      this.turnAuthors.get(eveTurnId) ?? author ?? pending?.principal ?? this.expectedAuthor;
+    if (resolved !== undefined) this.turnAuthors.set(eveTurnId, resolved);
+    this.expectedAuthor = undefined;
     this.turnIds.set(eveTurnId, clientTurnId);
     this.startedTurns.add(eveTurnId);
     const started = turns(this.view).find((turn) => turn.turnId === eveTurnId);
@@ -383,7 +460,7 @@ export class ChatTracker {
         type: ActionType.ChatTurnStarted,
         turnId: clientTurnId,
         startedAt: started?.startedAt ?? now(),
-        message: messageOf(pending?.text ?? text ?? ""),
+        message: messageOf(pending?.text ?? text ?? "", MessageKind.User, resolved),
       },
       pending?.origin,
     );
@@ -403,10 +480,22 @@ export class ChatTracker {
         kind: PendingMessageKind.Queued,
       });
     }
-    this.ensureTurnStarted(data.turnId, textOfUserParts(data.parts));
+    this.ensureTurnStarted(
+      data.turnId,
+      textOfUserParts(data.parts),
+      this.deliveryAuthors.get(data.deliveryId),
+    );
   }
 
-  private onDeliveryAdmitted(data: { deliveryId: string }): void {
+  private onDeliveryAdmitted(data: {
+    deliveryId: string;
+    principal?: { id: string; type: string };
+    source?: { channel: string };
+  }): void {
+    const author =
+      this.host.principalForDelivery(this.chat.session.namespace, data.principal, data.source) ??
+      this.expectedAuthor;
+    if (author !== undefined) this.deliveryAuthors.set(data.deliveryId, author);
     if (this.activeTurnIds.size === 0) return;
     const pending = this.pendingTurns[0];
     const id = `pending-${data.deliveryId}`;
@@ -415,7 +504,7 @@ export class ChatTracker {
       type: ActionType.ChatPendingMessageSet,
       id,
       kind: PendingMessageKind.Queued,
-      message: messageOf(pending?.text ?? ""),
+      message: messageOf(pending?.text ?? "", MessageKind.User, author),
     });
   }
 
@@ -538,13 +627,19 @@ export class ChatTracker {
       data.outcome === "abandoned"
     ) {
       if (this.confirmedCalls.delete(data.callId) || this.deniedCalls.delete(data.callId)) return;
-      this.emit({
-        type: ActionType.ChatToolCallConfirmed,
-        turnId: clientTurnId,
-        toolCallId: data.callId,
-        approved: false,
-        reason: ToolCallCancellationReason.Denied,
-      });
+      const actor = this.turnAuthors.get(this.currentTurnId());
+      this.emit(
+        withMeta(
+          {
+            type: ActionType.ChatToolCallConfirmed,
+            turnId: clientTurnId,
+            toolCallId: data.callId,
+            approved: false,
+            reason: ToolCallCancellationReason.Denied,
+          },
+          actor === undefined ? undefined : { [ACTOR_META]: actor },
+        ),
+      );
       return;
     }
     this.confirmedCalls.delete(data.callId);
@@ -574,39 +669,48 @@ export class ChatTracker {
       (row) => row.interactionId === data.interactionId,
     );
     if (interaction === undefined) return;
+    const allowed = this.allowedFor(interaction) ?? [];
+    this.interactionPrincipals.set(interaction.interactionId, allowed);
+    const meta = allowedMeta(allowed);
     const clientTurnId = this.turnId(interaction.turnId);
     if (interaction.request.kind === "approval") {
       const callId = interaction.call?.callId;
       if (callId !== undefined && !this.readyCalls.has(callId)) {
         this.readyCalls.add(callId);
-        this.emit({
-          type: ActionType.ChatToolCallReady,
-          turnId: clientTurnId,
-          toolCallId: callId,
-          invocationMessage: interaction.request.prompt,
-          confirmationTitle: interaction.request.title ?? "Confirm tool call",
-          ...(interaction.call?.input !== undefined && {
-            toolInput: JSON.stringify(interaction.call.input),
-          }),
-          ...(interaction.request.options !== undefined && {
-            options: interaction.request.options.map((option, index) => ({
-              id: option.id,
-              label: option.label,
-              kind:
-                option.style === "danger"
-                  ? ConfirmationOptionKind.Deny
-                  : ConfirmationOptionKind.Approve,
-              group: index === 0 ? 0 : 1,
-            })),
-          }),
-        });
+        this.emit(
+          withMeta(
+            {
+              type: ActionType.ChatToolCallReady,
+              turnId: clientTurnId,
+              toolCallId: callId,
+              invocationMessage: interaction.request.prompt,
+              confirmationTitle: interaction.request.title ?? "Confirm tool call",
+              ...(interaction.call?.input !== undefined && {
+                toolInput: JSON.stringify(interaction.call.input),
+              }),
+              ...(interaction.request.options !== undefined && {
+                options: interaction.request.options.map((option, index) => ({
+                  id: option.id,
+                  label: option.label,
+                  kind:
+                    option.style === "danger"
+                      ? ConfirmationOptionKind.Deny
+                      : ConfirmationOptionKind.Approve,
+                  group: index === 0 ? 0 : 1,
+                })),
+              }),
+            },
+            meta,
+          ),
+        );
       }
       this.emitSession({
         type: ActionType.SessionInputNeededSet,
         request: inputNeededOf(
           interaction,
           this.chat.uri,
-          confirmationToolCall(this.view, interaction),
+          confirmationToolCall(this.view, interaction, allowed),
+          allowed,
         ),
       });
       return;
@@ -617,10 +721,24 @@ export class ChatTracker {
         interaction.request.signIn?.url ??
         `https://eve.local/auth/${interaction.interactionId}`;
       this.signIns.set(interaction.interactionId, resource);
-      const params: AuthRequiredParams = {
-        channel: this.sessionRecord.uri,
-        resource: {
-          resource,
+      const target =
+        this.host.principalForSignIn(
+          interaction.request.signIn?.principal,
+          this.sessionRecord.namespace,
+        ) ??
+        this.authorOfTurn(interaction.turnId) ??
+        this.expectedAuthor;
+      this.host.registerSignIn({
+        namespace: this.sessionRecord.namespace,
+        sessionId: this.sessionRecord.id,
+        resource,
+        interactionId: interaction.interactionId,
+        ...(target !== undefined && { principal: target }),
+      });
+      this.host.authRequired(
+        this.sessionRecord,
+        resource,
+        {
           ...(interaction.request.signIn?.displayName !== undefined && {
             resource_name: interaction.request.signIn.displayName,
           }),
@@ -628,13 +746,12 @@ export class ChatTracker {
             resource_name: interaction.request.signIn.name,
           }),
         },
-        reason: AuthRequiredReason.Required,
-      };
-      this.host.broadcastNotification(this.sessionRecord.principalKey, "auth/required", params);
+        target,
+      );
       return;
     }
-    const request = chatInputRequestOf(interaction);
-    this.emit({ type: ActionType.ChatInputRequested, request });
+    const request = chatInputRequestOf(interaction, allowed);
+    this.emit(withMeta({ type: ActionType.ChatInputRequested, request }, meta));
     this.emitSession({
       type: ActionType.SessionInputNeededSet,
       request: {
@@ -642,6 +759,7 @@ export class ChatTracker {
         chat: this.chat.uri,
         kind: SessionInputRequestKind.ChatInput,
         request,
+        ...(meta !== undefined && { _meta: meta }),
       },
     });
   }
@@ -652,6 +770,8 @@ export class ChatTracker {
       (row) => row.interactionId === data.interactionId,
     );
     if (interaction === undefined) return;
+    const actor = this.turnAuthors.get(interaction.turnId);
+    const meta = actor === undefined ? undefined : { [ACTOR_META]: actor };
     if (this.signIns.delete(data.interactionId)) return;
     if (interaction.request.kind === "approval") {
       if (this.confirmations.delete(data.interactionId)) return;
@@ -659,35 +779,50 @@ export class ChatTracker {
       if (callId === undefined) return;
       if (data.outcome !== "accepted") this.deniedCalls.add(callId);
       if (data.outcome === "accepted") {
-        this.emit({
-          type: ActionType.ChatToolCallConfirmed,
-          turnId: this.turnId(interaction.turnId),
-          toolCallId: callId,
-          approved: true,
-          confirmed: ToolCallConfirmationReason.UserAction,
-        });
+        this.emit(
+          withMeta(
+            {
+              type: ActionType.ChatToolCallConfirmed,
+              turnId: this.turnId(interaction.turnId),
+              toolCallId: callId,
+              approved: true,
+              confirmed: ToolCallConfirmationReason.UserAction,
+            },
+            meta,
+          ),
+        );
       } else {
-        this.emit({
-          type: ActionType.ChatToolCallConfirmed,
-          turnId: this.turnId(interaction.turnId),
-          toolCallId: callId,
-          approved: false,
-          reason: ToolCallCancellationReason.Denied,
-        });
+        this.emit(
+          withMeta(
+            {
+              type: ActionType.ChatToolCallConfirmed,
+              turnId: this.turnId(interaction.turnId),
+              toolCallId: callId,
+              approved: false,
+              reason: ToolCallCancellationReason.Denied,
+            },
+            meta,
+          ),
+        );
       }
       return;
     }
     if (this.inputCompletions.delete(data.interactionId)) return;
-    this.emit({
-      type: ActionType.ChatInputCompleted,
-      requestId: data.interactionId,
-      response:
-        data.outcome === "accepted"
-          ? ChatInputResponseKind.Accept
-          : data.outcome === "declined"
-            ? ChatInputResponseKind.Decline
-            : ChatInputResponseKind.Cancel,
-    });
+    this.emit(
+      withMeta(
+        {
+          type: ActionType.ChatInputCompleted,
+          requestId: data.interactionId,
+          response:
+            data.outcome === "accepted"
+              ? ChatInputResponseKind.Accept
+              : data.outcome === "declined"
+                ? ChatInputResponseKind.Decline
+                : ChatInputResponseKind.Cancel,
+        },
+        meta,
+      ),
+    );
   }
 
   private onTaskStarted(data: { taskId: string; kind: string; name: string }): void {
@@ -771,7 +906,13 @@ export class ChatTracker {
       return;
     }
     if (data.outcome === "cancelled") {
-      this.emit({ type: ActionType.ChatTurnCancelled, turnId: clientTurnId, duration });
+      const actor = this.turnAuthors.get(data.turnId);
+      this.emit(
+        withMeta(
+          { type: ActionType.ChatTurnCancelled, turnId: clientTurnId, duration },
+          actor === undefined ? undefined : { [ACTOR_META]: actor },
+        ),
+      );
       return;
     }
     this.emit({ type: ActionType.ChatTurnComplete, turnId: clientTurnId, duration });

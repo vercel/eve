@@ -21,6 +21,7 @@ export class FakeSession implements AhpSessionOps {
   active = false;
   activeTurnId: string | undefined;
   lastTurnId: string | undefined;
+  lastAuth: AuthResult | null = null;
   ended = false;
   respondHook: ((answers: readonly Answer[]) => void | Promise<void>) | undefined;
   private line = 0;
@@ -53,6 +54,7 @@ export class FakeSession implements AhpSessionOps {
   ): Promise<void> {
     this.sent.push({ text, idempotencyKey: options.idempotencyKey });
     this.sentAuths.push(options.auth);
+    this.lastAuth = options.auth;
     void this.simulate(text);
   }
 
@@ -60,11 +62,18 @@ export class FakeSession implements AhpSessionOps {
     const turnId = `turn-${this.line}`;
     const deliveryId = `d-${this.line}`;
     this.lastTurnId = turnId;
+    const admission = {
+      deliveryId,
+      source: { channel: "ahp" },
+      ...(this.lastAuth !== null && {
+        principal: { id: this.lastAuth.principalId, type: this.lastAuth.principalType },
+      }),
+    };
     if (this.active) {
-      this.emit("delivery.admitted", { deliveryId, source: { channel: "ahp" } });
+      this.emit("delivery.admitted", admission);
       return;
     }
-    this.emit("delivery.admitted", { deliveryId, source: { channel: "ahp" } });
+    this.emit("delivery.admitted", admission);
     this.emit("delivery.consumed", {
       deliveryId,
       turnId,

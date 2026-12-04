@@ -3,9 +3,17 @@ import { routeAuth, type AuthFn, type AuthResult } from "eve/channels/auth";
 import { ActionType } from "@microsoft/agent-host-protocol";
 
 import { createReceiveRuntime, createRouteRuntime } from "./adapter.ts";
-import { AhpHost, AhpChatRecord, ANONYMOUS_PRINCIPAL, type AhpHostOptions } from "./host.ts";
+import { AhpHost, AhpChatRecord, type AhpHostOptions } from "./host.ts";
+import {
+  principalKeyOf,
+  type AhpAllowedPrincipalsPolicy,
+  type AhpPrincipal,
+  type AhpPrincipalProfile,
+} from "./multiplayer.ts";
 import type { AhpChannelState } from "./runtime.ts";
 import { channelAddress, chatUri } from "./uri.ts";
+
+export { principalKeyOf } from "./multiplayer.ts";
 
 /** Configuration for the AHP channel: who may connect, identity advertised on `ahp-root://`, and its route. */
 export interface AhpChannelConfig {
@@ -23,7 +31,19 @@ export interface AhpChannelConfig {
   readonly onAuthenticate?: (input: {
     readonly resource: string;
     readonly token: string;
+    readonly auth?: AuthResult | null;
+    readonly principal?: AhpPrincipal;
   }) => void | Promise<void>;
+  /**
+   * Maps a verified `AuthResult` to the namespace whose sessions it shares. Defaults to the single
+   * connecting principal, keeping every user isolated. Return a value derived from verified auth
+   * attributes (such as a workspace or room ID) to share sessions among that namespace's members.
+   */
+  readonly sessionNamespace?: (auth: AuthResult) => string;
+  /** Adds presentation fields to the server-derived principal for a verified `AuthResult`. */
+  readonly principalProfile?: (auth: AuthResult) => AhpPrincipalProfile;
+  /** Narrows which principals may approve or answer a pending interaction in a shared session. */
+  readonly allowedPrincipals?: AhpAllowedPrincipalsPolicy;
   readonly provider?: string;
   readonly name?: string;
   readonly description?: string;
@@ -64,20 +84,12 @@ export function hostOptions(config: AhpChannelConfig): AhpHostOptions {
     models: config.models,
     version: config.version,
     ...(config.onAuthenticate !== undefined && { onAuthenticate: config.onAuthenticate }),
+    ...(config.sessionNamespace !== undefined && { sessionNamespace: config.sessionNamespace }),
+    ...(config.principalProfile !== undefined && { principalProfile: config.principalProfile }),
+    ...(config.allowedPrincipals !== undefined && {
+      allowedPrincipals: config.allowedPrincipals,
+    }),
   };
-}
-
-export function principalKeyOf(auth: AuthResult): string {
-  if (auth.principalType === "anonymous" || auth.principalId.length === 0) {
-    return ANONYMOUS_PRINCIPAL;
-  }
-  return JSON.stringify([
-    auth.authenticator,
-    auth.issuer ?? null,
-    auth.subject ?? null,
-    auth.principalType,
-    auth.principalId,
-  ]);
 }
 
 export function createAhpChannelInternal(
@@ -110,15 +122,15 @@ export function createAhpChannelInternal(
     },
     async receive({ message, target, auth, idempotencyKey }, { from, resolveSession }) {
       const current = hostOf();
-      const principalKey = auth == null ? ANONYMOUS_PRINCIPAL : principalKeyOf(auth);
+      const namespace = current.namespaceOf(auth ?? null);
       const runtime = createReceiveRuntime({ from, resolveSession });
-      const sessionRecord = current.ensureSession(principalKey, {
+      const sessionRecord = current.ensureSession(namespace, {
         id: target.session,
         title: target.title,
       });
       const chatId = target.chat ?? target.session;
       let chat = sessionRecord.chats.get(chatId);
-      const address = channelAddress(principalKey, target.session, chatId);
+      const address = channelAddress(namespace, target.session, chatId);
       if (chat === undefined) {
         const existing = await runtime.resolve(address);
         const ops =
@@ -142,7 +154,7 @@ export function createAhpChannelInternal(
         });
         sessionRecord.chats.set(chatId, chat);
         void chat.start();
-        current.broadcastAction(principalKey, sessionRecord.uri, {
+        current.broadcastAction(namespace, sessionRecord.uri, {
           type: ActionType.SessionChatAdded,
           summary: chat.summary(),
         });

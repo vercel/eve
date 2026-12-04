@@ -44,8 +44,9 @@ import {
   tasks,
   turns,
 } from "eve/events";
-import type { Interaction, SessionView } from "eve/events";
+import type { DeliveryObservation, Interaction, SessionView } from "eve/events";
 
+import { allowedMeta, authorMeta, withMeta, type AhpPrincipal } from "./multiplayer.ts";
 import { chatUri } from "./uri.ts";
 
 export const TURN_PAGE_SIZE = 20;
@@ -58,6 +59,8 @@ export interface ChatViewSource {
   readonly origin?: ChatOrigin;
   readonly view: SessionView;
   turnId(clientTurnId: string): string;
+  authorOf?(delivery: DeliveryObservation): AhpPrincipal | undefined;
+  allowedOf?(interaction: Interaction): readonly string[] | undefined;
 }
 
 export interface SessionViewSource {
@@ -77,8 +80,12 @@ function at(): string {
   return new Date().toISOString();
 }
 
-export function messageOf(text: string, kind: MessageKind = MessageKind.User): Message {
-  return { text, origin: { kind } };
+export function messageOf(
+  text: string,
+  kind: MessageKind = MessageKind.User,
+  author?: AhpPrincipal,
+): Message {
+  return withMeta({ text, origin: { kind } }, authorMeta(author));
 }
 
 export function textOfUserParts(
@@ -120,62 +127,85 @@ export function activityOf(view: SessionView): string | undefined {
   }
 }
 
-export function chatInputRequestOf(interaction: Interaction): ChatInputRequest {
+export function chatInputRequestOf(
+  interaction: Interaction,
+  allowed?: readonly string[],
+): ChatInputRequest {
   const request = interaction.request;
   const options = request.options ?? [];
+  const meta = allowedMeta(allowed);
   if (options.length === 0) {
-    return {
+    return withMeta(
+      {
+        id: interaction.interactionId,
+        message: request.prompt,
+        questions: [
+          {
+            id: "answer",
+            kind: ChatInputQuestionKind.Text,
+            message: request.prompt,
+            required: true,
+          },
+        ],
+      },
+      meta,
+    );
+  }
+  return withMeta(
+    {
       id: interaction.interactionId,
       message: request.prompt,
       questions: [
-        { id: "answer", kind: ChatInputQuestionKind.Text, message: request.prompt, required: true },
+        {
+          id: "answer",
+          kind: ChatInputQuestionKind.SingleSelect,
+          message: request.prompt,
+          options: options.map((option) => ({
+            id: option.id,
+            label: option.label,
+            ...(option.description !== undefined && { description: option.description }),
+          })),
+          allowFreeformInput: request.allowFreeform === true,
+          required: true,
+        },
       ],
-    };
-  }
-  return {
-    id: interaction.interactionId,
-    message: request.prompt,
-    questions: [
-      {
-        id: "answer",
-        kind: ChatInputQuestionKind.SingleSelect,
-        message: request.prompt,
-        options: options.map((option) => ({
-          id: option.id,
-          label: option.label,
-          ...(option.description !== undefined && { description: option.description }),
-        })),
-        allowFreeformInput: request.allowFreeform === true,
-        required: true,
-      },
-    ],
-  };
+    },
+    meta,
+  );
 }
 
 export function inputNeededOf(
   interaction: Interaction,
   chat: URI,
   toolCall?: ToolCallState,
+  allowed?: readonly string[],
 ): SessionInputRequest {
+  const meta = allowedMeta(allowed);
   if (
     interaction.request.kind === "approval" &&
     toolCall !== undefined &&
     isConfirmationState(toolCall)
   ) {
-    return {
+    return withMeta(
+      {
+        id: interaction.interactionId,
+        chat,
+        kind: SessionInputRequestKind.ToolConfirmation,
+        turnId: interaction.turnId,
+        toolCall: withMeta(toolCall, meta),
+      },
+      meta,
+    );
+  }
+  return withMeta(
+    {
       id: interaction.interactionId,
       chat,
-      kind: SessionInputRequestKind.ToolConfirmation,
-      turnId: interaction.turnId,
-      toolCall,
-    };
-  }
-  return {
-    id: interaction.interactionId,
-    chat,
-    kind: SessionInputRequestKind.ChatInput,
-    request: chatInputRequestOf(interaction),
-  };
+      kind: SessionInputRequestKind.ChatInput,
+      request: chatInputRequestOf(interaction, allowed),
+    },
+    meta,
+  );
 }
 
 function isConfirmationState(
@@ -193,20 +223,25 @@ function isConfirmationState(
 export function toolCallStateOf(
   call: ReturnType<typeof calls>[number],
   confirmation?: { readonly prompt: string; readonly title?: string },
+  allowed?: readonly string[],
 ): ToolCallState {
+  const meta = allowedMeta(allowed);
   const base = {
     toolCallId: call.callId,
     toolName: call.name,
     displayName: call.label,
   };
   if (confirmation !== undefined) {
-    return {
-      ...base,
-      status: ToolCallStatus.PendingConfirmation,
-      invocationMessage: confirmation.prompt,
-      confirmationTitle: confirmation.title ?? "Confirm tool call",
-      toolInput: jsonText(call.input),
-    };
+    return withMeta(
+      {
+        ...base,
+        status: ToolCallStatus.PendingConfirmation,
+        invocationMessage: confirmation.prompt,
+        confirmationTitle: confirmation.title ?? "Confirm tool call",
+        toolInput: jsonText(call.input),
+      },
+      meta,
+    );
   }
   if (call.state === "requested") {
     return { ...base, status: ToolCallStatus.Streaming, partialInput: jsonText(call.input) };
@@ -253,7 +288,11 @@ export function toolCallStateOf(
   };
 }
 
-export function callStateForTurn(view: SessionView, turnId: string): ToolCallState[] {
+export function callStateForTurn(
+  view: SessionView,
+  turnId: string,
+  allowedOf?: (interaction: Interaction) => readonly string[] | undefined,
+): ToolCallState[] {
   return calls(view, { turnId })
     .filter((call) => call.kind !== "control" && call.hidden !== true)
     .map((call) => {
@@ -265,6 +304,7 @@ export function callStateForTurn(view: SessionView, turnId: string): ToolCallSta
         pending === undefined
           ? undefined
           : { prompt: pending.request.prompt, title: pending.request.title },
+        pending === undefined ? undefined : allowedOf?.(pending),
       );
     });
 }
@@ -272,16 +312,21 @@ export function callStateForTurn(view: SessionView, turnId: string): ToolCallSta
 export function confirmationToolCall(
   view: SessionView,
   interaction: Interaction,
+  allowed?: readonly string[],
 ): ToolCallState | undefined {
   if (interaction.request.kind !== "approval") return undefined;
   const callId = interaction.call?.callId;
   if (callId === undefined) return undefined;
   const call = calls(view).find((item) => item.callId === callId);
   if (call === undefined) return undefined;
-  return toolCallStateOf(call, {
-    prompt: interaction.request.prompt,
-    title: interaction.request.title,
-  });
+  return toolCallStateOf(
+    call,
+    {
+      prompt: interaction.request.prompt,
+      title: interaction.request.title,
+    },
+    allowed,
+  );
 }
 
 function responsePartOfContent(part: ReturnType<typeof parts>[number]): ResponsePart | undefined {
@@ -309,7 +354,12 @@ function turnStateOf(outcome: string | undefined): TurnState {
   return TurnState.Complete;
 }
 
-export function buildTurns(view: SessionView, clientTurnId: (turnId: string) => string): Turn[] {
+export function buildTurns(
+  view: SessionView,
+  clientTurnId: (turnId: string) => string,
+  authorOf?: (delivery: DeliveryObservation) => AhpPrincipal | undefined,
+  allowedOf?: (interaction: Interaction) => readonly string[] | undefined,
+): Turn[] {
   return turns(view)
     .filter((turn) => turn.status === "settled")
     .map((turn) => {
@@ -318,7 +368,7 @@ export function buildTurns(view: SessionView, clientTurnId: (turnId: string) => 
         ...parts(view, { turnId: turn.turnId })
           .map(responsePartOfContent)
           .filter((part): part is ResponsePart => part !== undefined),
-        ...callStateForTurn(view, turn.turnId).map((toolCall): ResponsePart => ({
+        ...callStateForTurn(view, turn.turnId, allowedOf).map((toolCall): ResponsePart => ({
           kind: ResponsePartKind.ToolCall,
           toolCall,
         })),
@@ -333,7 +383,11 @@ export function buildTurns(view: SessionView, clientTurnId: (turnId: string) => 
               new Date(turn.endedAt).getTime() - new Date(turn.startedAt).getTime(),
             ),
           }),
-        message: messageOf(textOfUserParts(delivery?.parts)),
+        message: messageOf(
+          textOfUserParts(delivery?.parts),
+          MessageKind.User,
+          delivery === undefined ? undefined : authorOf?.(delivery),
+        ),
         responseParts,
         usage: undefined,
         state: turnStateOf(turn.outcome),
@@ -344,6 +398,8 @@ export function buildTurns(view: SessionView, clientTurnId: (turnId: string) => 
 export function buildActiveTurn(
   view: SessionView,
   clientTurnId: (turnId: string) => string,
+  authorOf?: (delivery: DeliveryObservation) => AhpPrincipal | undefined,
+  allowedOf?: (interaction: Interaction) => readonly string[] | undefined,
 ): ActiveTurn | undefined {
   const active = activeTurn(view);
   if (active === undefined) return undefined;
@@ -372,16 +428,20 @@ export function buildActiveTurn(
     )
     .map((interaction): ResponsePart => ({
       kind: ResponsePartKind.InputRequest,
-      request: chatInputRequestOf(interaction),
+      request: chatInputRequestOf(interaction, allowedOf?.(interaction)),
     }));
   return {
     id: clientTurnId(active.turnId),
     startedAt: active.startedAt ?? at(),
-    message: messageOf(textOfUserParts(delivery?.parts)),
+    message: messageOf(
+      textOfUserParts(delivery?.parts),
+      MessageKind.User,
+      delivery === undefined ? undefined : authorOf?.(delivery),
+    ),
     responseParts: [
       ...committed,
       ...previews,
-      ...callStateForTurn(view, active.turnId).map((toolCall): ResponsePart => ({
+      ...callStateForTurn(view, active.turnId, allowedOf).map((toolCall): ResponsePart => ({
         kind: ResponsePartKind.ToolCall,
         toolCall,
       })),
@@ -391,11 +451,14 @@ export function buildActiveTurn(
   };
 }
 
-export function buildQueuedMessages(view: SessionView): PendingMessage[] {
+export function buildQueuedMessages(
+  view: SessionView,
+  authorOf?: (delivery: DeliveryObservation) => AhpPrincipal | undefined,
+): PendingMessage[] {
   return queue(view).map((delivery) => ({
     id: `pending-${delivery.deliveryId}`,
     kind: PendingMessageKind.Queued,
-    message: messageOf(textOfUserParts(delivery.parts)),
+    message: messageOf(textOfUserParts(delivery.parts), MessageKind.User, authorOf?.(delivery)),
   }));
 }
 
@@ -423,8 +486,8 @@ export function chatStateOf(
   source: ChatViewSource,
   page: { readonly turns: Turn[]; readonly turnsNextCursor?: string },
 ): ChatState {
-  const active = buildActiveTurn(source.view, source.turnId);
-  const queuedMessages = buildQueuedMessages(source.view);
+  const active = buildActiveTurn(source.view, source.turnId, source.authorOf, source.allowedOf);
+  const queuedMessages = buildQueuedMessages(source.view, source.authorOf);
   const backgroundWork = buildBackgroundWork(source.view);
   const activityText = activityOf(source.view);
   return {
