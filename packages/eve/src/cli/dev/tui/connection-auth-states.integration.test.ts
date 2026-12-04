@@ -1,14 +1,10 @@
 // @linux-only: in-process TUI connection authorization rendering over MockScreen is OS-independent
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { describe, it } from "vitest";
 
+import { startTuiRunner, waitForScreenCondition } from "#internal/testing/tui-runner-harness.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { InteractionSettledData } from "#protocol/session-events/families/interaction.js";
 
-import { EveTUIRunner } from "./runner.js";
-import { TerminalRenderer } from "./terminal-renderer.js";
-import { MockScreen, MockUserInput } from "./test/mock-terminal.js";
 import { createStubSessionHandle } from "./test/stub-session.js";
 
 function signInTurn(input: {
@@ -21,20 +17,17 @@ function signInTurn(input: {
     readonly userCode?: string;
     readonly instructions?: string;
   };
-  readonly started?: boolean;
+  readonly follows?: string | null;
 }): SessionEvent[] {
   const { deliveryId, turnId } = input;
   const runId = `${turnId}.run`;
   const scope = { turnId };
   const interactionId = `${input.name}-attempt`;
-  const opening: SessionEvent[] =
-    input.started === true ? [] : [{ type: "session.started", data: {} }];
   return [
-    ...opening,
     { type: "delivery.admitted", data: { deliveryId } },
     {
       type: "turn.started",
-      data: { cause: { deliveryId }, follows: input.started === true ? "turn_0" : null, turnId },
+      data: { cause: { deliveryId }, follows: input.follows ?? null, turnId },
       scope,
     },
     { type: "delivery.consumed", data: { deliveryId, parts: [], turnId }, scope },
@@ -105,19 +98,6 @@ function callbackTurn(input: {
   ];
 }
 
-async function waitForCondition(
-  predicate: () => boolean,
-  options: { timeoutMs: number; label: string; onTimeout?: () => string },
-): Promise<void> {
-  const deadline = Date.now() + options.timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await sleep(25);
-  }
-  const extra = options.onTimeout?.() ?? "";
-  throw new Error(`Timed out waiting for: ${options.label}${extra ? `\n\n${extra}` : ""}`);
-}
-
 describe("EveTUIRunner connection authorization states", () => {
   it("renders sign-in challenge details, replaces them on acceptance, and surfaces failure reasons", async () => {
     const firstTurn = signInTurn({
@@ -140,9 +120,9 @@ describe("EveTUIRunner connection authorization states", () => {
     const secondTurn = signInTurn({
       deliveryId: "delivery_2",
       description: "Other MCP server",
+      follows: "turn_0",
       name: "other-mcp",
       signIn: { url: "https://example.com/authorize/other-mcp" },
-      started: true,
       turnId: "turn_1",
     });
     const secondCallbackTurn = callbackTurn({
@@ -156,35 +136,21 @@ describe("EveTUIRunner connection authorization states", () => {
     const session = createStubSessionHandle({
       respond: ({ deliveryId }) => (deliveryId === "delivery_1" ? firstTurn : secondTurn),
     });
-    const screen = new MockScreen({ columns: 100, rows: 40 });
-    const input = new MockUserInput();
-    const renderer = new TerminalRenderer({
-      input,
-      output: screen,
-      unicode: true,
-    });
-    const runner = new EveTUIRunner({
-      name: "TUI states smoke",
-      renderer,
-      session,
-    });
-
-    const runPromise = runner.run().catch((error: unknown) => {
-      if (error instanceof Error && error.message === "Interrupted") {
-        return;
-      }
-      throw error;
+    const { input, runPromise, screen, stop } = await startTuiRunner({
+      runner: {
+        name: "TUI states smoke",
+        session,
+      },
     });
 
     try {
-      await screen.waitForIdlePrompt(5_000);
-
       input.type("turn 1, drive stub-mcp through required → authorized");
       input.enter();
 
       await screen.waitForText("● stub-mcp · authorization", 5_000);
 
-      await waitForCondition(
+      await waitForScreenCondition(
+        screen,
         () => {
           const snap = screen.snapshot();
           return (
@@ -193,22 +159,17 @@ describe("EveTUIRunner connection authorization states", () => {
             snap.includes("Visit the URL above")
           );
         },
-        {
-          label: "challenge URL + user code + instructions in section body",
-          onTimeout: () => screen.snapshot(),
-          timeoutMs: 5_000,
-        },
+        { label: "challenge URL + user code + instructions in section body" },
       );
 
       session.emit(firstCallbackTurn);
 
-      await waitForCondition(() => screen.snapshot().includes("authorized"), {
+      await waitForScreenCondition(screen, () => screen.snapshot().includes("authorized"), {
         label: "authorized right-title",
-        onTimeout: () => screen.snapshot(),
-        timeoutMs: 5_000,
       });
 
-      await waitForCondition(
+      await waitForScreenCondition(
+        screen,
         () => {
           const snap = screen.snapshot();
           return (
@@ -219,11 +180,7 @@ describe("EveTUIRunner connection authorization states", () => {
             !snap.includes("Visit the URL above")
           );
         },
-        {
-          label: "completed authorization replaces the stale challenge body",
-          onTimeout: () => screen.snapshot(),
-          timeoutMs: 5_000,
-        },
+        { label: "completed authorization replaces the stale challenge body" },
       );
 
       await screen.waitForIdlePrompt(5_000);
@@ -234,26 +191,22 @@ describe("EveTUIRunner connection authorization states", () => {
       await screen.waitForText("● other-mcp · authorization", 5_000);
       session.emit(secondCallbackTurn);
 
-      await waitForCondition(() => screen.snapshot().includes("failed"), {
+      await waitForScreenCondition(screen, () => screen.snapshot().includes("failed"), {
         label: "failed right-title",
-        onTimeout: () => screen.snapshot(),
-        timeoutMs: 5_000,
       });
 
-      await waitForCondition(() => screen.snapshot().includes("Reason: access_denied"), {
-        label: "failure reason in section body",
-        onTimeout: () => screen.snapshot(),
-        timeoutMs: 2_000,
-      });
+      await waitForScreenCondition(
+        screen,
+        () => screen.snapshot().includes("Reason: access_denied"),
+        { label: "failure reason in section body", timeoutMs: 2_000 },
+      );
 
       await screen.waitForIdlePrompt(5_000);
       input.ctrlC();
       input.ctrlC();
       await runPromise;
     } finally {
-      input.ctrlC();
-      input.ctrlC();
-      await runPromise.catch(() => {});
+      await stop();
       session.close();
     }
   });

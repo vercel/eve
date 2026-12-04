@@ -5,47 +5,22 @@ import {
   AUTHORED_ARTIFACTS_UPDATED_LOG_LINE,
   formatChangeDetectedLogLine,
 } from "#internal/nitro/host/dev-watcher-log.js";
+import { startTuiRunner } from "#internal/testing/tui-runner-harness.js";
 import type { SessionHandle } from "#shared/session.js";
 
-import { EveTUIRunner } from "./runner.js";
-import { TerminalRenderer } from "./terminal-renderer.js";
-import { MockScreen, MockUserInput } from "./test/mock-terminal.js";
 import { createStubSessionHandle } from "./test/stub-session.js";
-
-function countOccurrences(haystack: string, needle: string): number {
-  let count = 0;
-  let index = 0;
-  while (true) {
-    const next = haystack.indexOf(needle, index);
-    if (next === -1) return count;
-    count += 1;
-    index = next + needle.length;
-  }
-}
 
 async function snapshotForLogMode(
   mode: "all" | "error" | "none",
   marks: { readonly stdout: string; readonly stderr: string; readonly sandbox: string },
 ): Promise<string> {
   const session = createStubSessionHandle();
-  const screen = new MockScreen({ columns: 100, rows: 40 });
-  const input = new MockUserInput();
-  const renderer = new TerminalRenderer({
-    captureForeignOutput: true,
-    input,
-    logs: mode,
-    output: screen,
-    unicode: true,
-  });
-  const runner = new EveTUIRunner({ renderer, session });
-  const runPromise = runner.run().catch((error: unknown) => {
-    if (error instanceof Error && error.message === "Interrupted") return;
-    throw error;
+  const { input, runPromise, screen, stop } = await startTuiRunner({
+    renderer: { captureForeignOutput: true, logs: mode },
+    runner: { session },
   });
 
   try {
-    await screen.waitForIdlePrompt(5_000);
-
     process.stdout.write(`${marks.stdout}\n`);
     process.stderr.write(`${marks.stderr}\n`);
     process.stdout.write(`eve: sandbox ${marks.sandbox}\n`);
@@ -57,9 +32,7 @@ async function snapshotForLogMode(
 
     return snapshot;
   } finally {
-    input.ctrlC();
-    input.ctrlC();
-    await runPromise.catch(() => {});
+    await stop();
     session.close();
   }
 }
@@ -94,24 +67,12 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
     const hiddenStdout = "LOGLEVEL_HIDDEN_MARK_1a9";
 
     const session = createStubSessionHandle();
-    const screen = new MockScreen({ columns: 100, rows: 40 });
-    const input = new MockUserInput();
-    const renderer = new TerminalRenderer({
-      captureForeignOutput: true,
-      input,
-      logs: "all",
-      output: screen,
-      unicode: true,
-    });
-    const runner = new EveTUIRunner({ renderer, session });
-    const runPromise = runner.run().catch((error: unknown) => {
-      if (error instanceof Error && error.message === "Interrupted") return;
-      throw error;
+    const { input, runPromise, screen, stop } = await startTuiRunner({
+      renderer: { captureForeignOutput: true, logs: "all" },
+      runner: { session },
     });
 
     try {
-      await screen.waitForIdlePrompt(5_000);
-
       process.stdout.write(`${visibleStdout}\n`);
       process.stderr.write(`${visibleStderr}\n`);
       const visible = screen.snapshot();
@@ -142,9 +103,7 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
       input.enter();
       await runPromise;
     } finally {
-      input.ctrlC();
-      input.ctrlC();
-      await runPromise.catch(() => {});
+      await stop();
       session.close();
     }
   });
@@ -152,24 +111,12 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
   it("renders condensed in-place rebuild status with shortened paths", async () => {
     const appRoot = "/tmp/rebuild-status-app";
     const session = createStubSessionHandle();
-    const screen = new MockScreen({ columns: 100, rows: 40 });
-    const input = new MockUserInput();
-    const renderer = new TerminalRenderer({
-      captureForeignOutput: true,
-      input,
-      logs: "all",
-      output: screen,
-      unicode: true,
-    });
-    const runner = new EveTUIRunner({ renderer, session });
-    const runPromise = runner.run().catch((error: unknown) => {
-      if (error instanceof Error && error.message === "Interrupted") return;
-      throw error;
+    const { input, runPromise, screen, stop } = await startTuiRunner({
+      renderer: { captureForeignOutput: true, logs: "all" },
+      runner: { session },
     });
 
     try {
-      await screen.waitForIdlePrompt(5_000);
-
       process.stdout.write(
         `${formatChangeDetectedLogLine(appRoot, [
           { event: "change", path: `${appRoot}/agent/agent.ts` },
@@ -193,9 +140,7 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
       input.enter();
       await runPromise;
     } finally {
-      input.ctrlC();
-      input.ctrlC();
-      await runPromise.catch(() => {});
+      await stop();
       session.close();
     }
   });
@@ -213,24 +158,12 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
       },
     };
 
-    const screen = new MockScreen({ columns: 100, rows: 40 });
-    const input = new MockUserInput();
-    const renderer = new TerminalRenderer({
-      captureForeignOutput: true,
-      input,
-      logs: "all",
-      output: screen,
-      unicode: true,
-    });
-    const runner = new EveTUIRunner({ renderer, session: failingSession });
-    const runPromise = runner.run().catch((error: unknown) => {
-      if (error instanceof Error && error.message === "Interrupted") return;
-      throw error;
+    const { input, runPromise, screen, stop } = await startTuiRunner({
+      renderer: { captureForeignOutput: true, logs: "all" },
+      runner: { session: failingSession },
     });
 
     try {
-      await screen.waitForIdlePrompt(5_000);
-
       input.type(prompt);
       input.enter();
       console.warn(warning);
@@ -247,7 +180,7 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
 
       releaseError.resolve();
       await screen.waitForText("Error", 5_000);
-      expect(countOccurrences(screen.snapshot(), prompt)).toBe(1);
+      expect(screen.snapshot().split(prompt).length - 1).toBe(1);
 
       await screen.waitForIdlePrompt(5_000);
       input.type("/exit");
@@ -255,36 +188,22 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
       await runPromise;
     } finally {
       releaseError.resolve();
-      input.ctrlC();
-      input.ctrlC();
-      await runPromise.catch(() => {});
+      await stop();
       baseSession.close();
     }
   });
 
   it("renders an Error region and returns to the idle prompt after a transport failure", async () => {
-    const screen = new MockScreen({ columns: 100, rows: 40 });
-    const input = new MockUserInput();
-    const renderer = new TerminalRenderer({
-      input,
-      output: screen,
-      unicode: true,
-    });
-    const runner = new EveTUIRunner({
-      createSession: async () => {
-        throw new TypeError("fetch failed");
+    const { input, runPromise, screen, stop } = await startTuiRunner({
+      runner: {
+        createSession: async () => {
+          throw new TypeError("fetch failed");
+        },
+        name: "TUI transport error",
       },
-      name: "TUI transport error",
-      renderer,
-    });
-    const runPromise = runner.run().catch((error: unknown) => {
-      if (error instanceof Error && error.message === "Interrupted") return;
-      throw error;
     });
 
     try {
-      await screen.waitForIdlePrompt(5_000);
-
       input.type("Trigger a transport failure.");
       input.enter();
 
@@ -295,9 +214,7 @@ describe("EveTUIRunner logs, rebuild status, and transport errors", () => {
       input.ctrlC();
       await runPromise;
     } finally {
-      input.ctrlC();
-      input.ctrlC();
-      await runPromise.catch(() => {});
+      await stop();
     }
   });
 });

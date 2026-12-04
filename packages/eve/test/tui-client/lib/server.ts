@@ -19,8 +19,6 @@ const PREBUILT_APPS = new Set(
     .filter((name) => name.length > 0),
 );
 
-export type AgentServerMode = "built" | "dev";
-
 export interface AgentServerHandle {
   readonly baseUrl: string;
   stop(): Promise<void>;
@@ -32,31 +30,27 @@ export interface PnpmCommand {
 }
 
 export interface AgentServerCommandPlan {
-  readonly build?: PnpmCommand;
+  readonly build: PnpmCommand;
   readonly start: PnpmCommand;
 }
 
 export async function startAgentServer(input: {
   readonly appName: string;
-  readonly mode?: AgentServerMode;
   readonly port?: number;
   readonly startEnv?: NodeJS.ProcessEnv;
 }): Promise<AgentServerHandle> {
   const plan = createAgentServerCommandPlan(input);
-  const mode = input.mode ?? "built";
   const port = input.port ?? DEFAULT_PORT;
   const baseUrl = `http://localhost:${port}`;
 
-  if (plan.build !== undefined) {
-    if (PREBUILT_APPS.has(input.appName)) {
-      console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
-    } else {
-      console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
-      await runPnpmCommand({ ...plan.build, env: process.env });
-    }
+  if (PREBUILT_APPS.has(input.appName)) {
+    console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
+  } else {
+    console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
+    await runPnpmCommand({ ...plan.build, env: process.env });
   }
 
-  console.log(theme.muted(`[tui] starting "${input.appName}" ${mode} server on ${baseUrl} ...`));
+  console.log(theme.muted(`[tui] starting "${input.appName}" built server on ${baseUrl} ...`));
 
   const serverEnv = { ...(input.startEnv ?? process.env), EVE_DEV: "1" };
 
@@ -100,26 +94,15 @@ export async function startAgentServer(input: {
     throw error;
   }
 
-  console.log(theme.muted(`[tui] "${input.appName}" ${mode} server is ready.`));
+  console.log(theme.muted(`[tui] "${input.appName}" built server is ready.`));
   return { baseUrl, stop };
 }
 
 export function createAgentServerCommandPlan(input: {
   readonly appName: string;
-  readonly mode?: AgentServerMode;
   readonly port?: number;
 }): AgentServerCommandPlan {
-  const mode = input.mode ?? "built";
   const port = input.port ?? DEFAULT_PORT;
-
-  if (mode === "dev") {
-    return {
-      start: {
-        args: ["--filter", input.appName, "run", "dev", "--no-ui", "--port", String(port)],
-        label: `start ${input.appName}`,
-      },
-    };
-  }
 
   return {
     build: {
