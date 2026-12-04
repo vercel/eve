@@ -3843,6 +3843,56 @@ The MCP server can edit and publish content; use [tool filters and approval gate
     keywords: ["mcp", "traffic", "market data", "competitive intelligence", "oauth", "connect"],
     authModes: ["user"],
   },
+  shop: {
+    logo: "shop",
+    docsHref: "https://shop.dev/docs",
+    keywords: ["mcp", "shopping", "checkout", "shop pay", "commerce", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "shop/shop", service: "shop", name: "shop" } },
+    quickStart: `Create \`agent/connections/shop.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/shop.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "ask_business",
+  "get_account",
+  "get_cart",
+  "get_checkout",
+  "get_order",
+  "get_product",
+  "lookup_catalog",
+  "lookup_locations",
+  "search_catalog",
+  "search_locations",
+  "search_orders",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.shop.com",
+  description:
+    "Shop: find products, manage carts, orders and delegated budgets, and approve purchases with saved cards.",
+  auth: connect("shop"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Read-only catalog, location, account, cart, checkout, and order lookups run without a prompt. Cart mutations, checkouts, spend permissions, spend requests (including \`get_spend_request\`, which can issue card credentials), and any future server tools require user approval by default.`,
+    configure: `Link your project, create the Shop MCP connector with your OAuth client ID and secret from [Shopify Partners](https://www.shopify.com/partners), and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create shop --name shop --connection-method mcp
+vercel env pull
+\`\`\`
+
+Running \`eve add connection/shop\` prompts for your Shopify Partners OAuth client ID and secret directly and pipes them to Vercel Connect without exposing secrets in command arguments. See the [Shop developer docs](https://shop.dev/docs) and [Connections docs](/docs/connections).`,
+  },
   shopify: {
     logo: "shopify",
     docsHref: "https://shopify.dev/docs/apps/build/storefront-mcp",

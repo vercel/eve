@@ -80,8 +80,12 @@ const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   inkbox: "mcp",
   resend: "mcp",
   sanity: "mcp",
+  shop: "mcp",
   tavily: "mcp",
   vercel: "mcp",
+};
+const CONNECT_CREDENTIALS: Readonly<Record<string, "oauth">> = {
+  shop: "oauth",
 };
 const CONNECT_PRINCIPAL_TYPES: Readonly<Record<string, "app" | "user">> = {
   neon: "app",
@@ -119,6 +123,7 @@ for (const item of items) {
 
   const creationType = CONNECT_CREATION_TYPES[slug];
   const connectionMethod = CONNECT_METHODS[slug];
+  const credentials = CONNECT_CREDENTIALS[slug];
   const principalType = CONNECT_PRINCIPAL_TYPES[slug];
   const expectedSetup =
     slug === "shopify"
@@ -140,6 +145,7 @@ for (const item of items) {
             slug,
             ...(creationType === undefined ? [] : ["--creation-type", creationType]),
             ...(connectionMethod === undefined ? [] : ["--connection-method", connectionMethod]),
+            ...(credentials === undefined ? [] : ["--credentials", credentials]),
             ...(principalType === undefined ? [] : ["--principal-type", principalType]),
           ],
         };
