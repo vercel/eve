@@ -6,6 +6,7 @@ import {
   createScheduleCollectionClient,
   type ScheduleBoundCallContext,
 } from "#runtime/schedules/collection-client.js";
+import { parseSchedulePayload } from "#runtime/schedules/payload.js";
 
 const callContext: ScheduleBoundCallContext = {
   abortSignal: new AbortController().signal,
@@ -236,18 +237,13 @@ describe("dynamic schedules client", () => {
     const { provider, client } = setup();
     const created = await client.create(input);
     const get = vi.spyOn(provider, "get");
-    const record = await client.get(created.name);
-    expect(get.mock.calls.at(-1)).toHaveLength(2);
-    expect(record).toEqual(created);
-    expect(record).not.toHaveProperty("payload");
-    expect(record).not.toHaveProperty("creator");
-    await client.get(created.name, { payload: true });
-    expect(get).toHaveBeenLastCalledWith(expect.anything(), created.name, { payload: true });
-    get.mockClear();
+    await client.get(created.name);
     await client.update(created.name, { expression: { type: "delay", minutes: 10 } });
     await client.update(created.name, { payload: { ...payload, task: "Summarize the month." } });
-    expect(get).toHaveBeenCalledTimes(2);
-    for (const call of get.mock.calls) expect(call).toHaveLength(2);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(get.mock.calls.every(([, , options]) => options?.payload !== true)).toBe(true);
+    await client.get(created.name, { payload: true });
+    expect(get).toHaveBeenLastCalledWith(expect.anything(), created.name, { payload: true });
   });
 
   it("says the schedule service returned no payload when a requested payload is missing", async () => {
@@ -256,7 +252,7 @@ describe("dynamic schedules client", () => {
     const get = provider.get.bind(provider);
     vi.spyOn(provider, "get").mockImplementation(async (context, name) => get(context, name));
     await expect(client.get(created.name, { payload: true })).rejects.toThrow(
-      `The schedule service returned no payload for schedule "${created.name}".`,
+      `Schedule provider "in-memory" returned no payload for schedule "${created.name}".`,
     );
     await expect(client.get(created.name)).resolves.toEqual(created);
   });
@@ -281,6 +277,24 @@ describe("dynamic schedules client", () => {
     await expect(client.update(created.name, { payload })).resolves.toMatchObject({
       name: created.name,
     });
+  });
+
+  it("fails get with payload: true when the stored payload no longer matches inputSchema", async () => {
+    const { provider, client } = setup();
+    const created = await client.create(input);
+    const get = provider.get.bind(provider);
+    vi.spyOn(provider, "get").mockImplementation(async (context, name, options) => {
+      const stored = await get(context, name, options);
+      if (stored === null || options?.payload !== true) return stored;
+      const parsed = parseSchedulePayload(stored.payload);
+      return {
+        ...stored,
+        payload: { ...parsed, envelope: { ...parsed.envelope, payload: { task: 1 } } },
+      };
+    });
+    await expect(client.get(created.name, { payload: true })).rejects.toThrow(
+      "Invalid schedule payload",
+    );
   });
 
   it("returns the payload as preparePayload stored it, typed as the prepared shape", async () => {

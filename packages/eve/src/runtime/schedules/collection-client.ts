@@ -239,15 +239,12 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
   ): Promise<ScheduleRecord | ScheduleDetail<TPrepared> | null> {
     const normalized = validateScheduleName(name);
     const { provider } = await resolveNamespace("get", normalized);
-    if (options.payload !== true) {
-      const record = await definition.provider.get(provider, normalized);
-      return record === null ? null : projectScheduleRecord(record);
-    }
-    const stored = await definition.provider.get(provider, normalized, { payload: true });
-    if (stored === null) return null;
+    const withPayload = options.payload === true;
+    const stored = await definition.provider.get(provider, normalized, { payload: withPayload });
+    if (stored === null || !withPayload) return stored && projectScheduleRecord(stored);
     if (stored.payload === undefined)
       throw new Error(
-        `The schedule service returned no payload for schedule "${normalized}". It may not support reading payloads; Vercel Schedules needs GET /v1/schedules/:name?include=payload.`,
+        `Schedule provider "${definition.provider.kind}" returned no payload for schedule "${normalized}".`,
       );
     const { envelope } = parseSchedulePayload<TPrepared>(stored.payload, {
       application: callContext.application,
@@ -256,7 +253,10 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     return {
       ...projectScheduleRecord(stored),
       creator: envelope.principal,
-      payload: envelope.payload,
+      payload:
+        definition.preparePayload === undefined
+          ? await validateSchedulePayload<TPrepared>(definition.inputSchema, envelope.payload)
+          : envelope.payload,
     };
   }
 

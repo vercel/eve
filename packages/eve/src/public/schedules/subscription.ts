@@ -135,7 +135,7 @@ export type ScheduleTiming =
  */
 export type ScheduleState = "active" | "inactive" | "completed";
 
-/** A schedule's timing and state. `get` also returns its creator and payload; `list` doesn't. */
+/** A schedule's identity, timing, and state, without its payload or creator. */
 export interface ScheduleRecord {
   /** Human-readable label; multiple schedules may share it. */
   readonly displayName?: string;

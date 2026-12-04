@@ -1,6 +1,5 @@
 import type {
   Schedule as VercelSchedule,
-  SchedulesClient,
   UpdateScheduleParams,
 } from "#compiled/@vercel/schedules/index.js";
 
@@ -128,25 +127,17 @@ export function vercelScheduleProvider(
   return provider;
 }
 
-interface VercelSchedulesClient extends SchedulesClient {
-  getWithPayload(params: {
-    readonly name: string;
-    readonly namespace: string;
-  }): Promise<VercelSchedule & { readonly payload?: unknown }>;
-}
+type VercelScheduleWithPayload = VercelSchedule & { readonly payload?: unknown };
 
-async function createClient(
-  options: VercelScheduleProviderOptions,
-  signal: AbortSignal,
-): Promise<VercelSchedulesClient> {
+async function createClient(options: VercelScheduleProviderOptions, signal: AbortSignal) {
   assertSupportedVercelEnvironment();
   const { SchedulesClient } = await import("#compiled/@vercel/schedules/index.js");
   signal.throwIfAborted();
   const fetchImpl = options.fetch ?? fetch;
-  class PayloadSchedulesClient extends SchedulesClient implements VercelSchedulesClient {
+  class PayloadSchedulesClient extends SchedulesClient {
     getWithPayload(params: { readonly name: string; readonly namespace: string }) {
       const query = new URLSearchParams({ namespace: params.namespace, include: "payload" });
-      return this.request<VercelSchedule & { readonly payload?: unknown }>(
+      return this.request<VercelScheduleWithPayload>(
         "GET",
         `/v1/schedules/${encodeURIComponent(params.name)}?${query}`,
       );
@@ -233,11 +224,11 @@ function fromVercelSchedule(schedule: VercelSchedule): ScheduleRecord {
 }
 
 async function getScheduleOrNull(
-  client: VercelSchedulesClient,
+  client: Awaited<ReturnType<typeof createClient>>,
   name: string,
   namespace: string,
   includePayload: boolean,
-): Promise<(VercelSchedule & { readonly payload?: unknown }) | null> {
+): Promise<VercelScheduleWithPayload | null> {
   try {
     return includePayload
       ? await client.getWithPayload({ name, namespace })
