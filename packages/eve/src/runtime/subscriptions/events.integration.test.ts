@@ -643,6 +643,27 @@ it.each(["user", "app"] as const)(
   },
 );
 
+it.each([
+  { listingTimeoutMs: undefined, timeout: 15_000 },
+  { listingTimeoutMs: 60_000, timeout: 60_000 },
+])(
+  "requests each event catalog page with the connection's listingTimeoutMs: $listingTimeoutMs",
+  async ({ listingTimeoutMs, timeout }) => {
+    const list = vi.fn(async () => ({ events: [] }));
+    createClient.mockResolvedValue({ close: vi.fn(), experimental_events: { list } });
+    actions = new ConnectionEventActions(
+      { ...connection, listingTimeoutMs },
+      connection.experimental_events!,
+      async () => ({}),
+    );
+    await contextStorage.run(ctx, () => actions.getEvents());
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      params: { cursor: undefined },
+      options: { timeout },
+    });
+  },
+);
+
 it("rejects invalid event arguments before subscription and fixes destination/identity outside model input", async () => {
   await contextStorage.run(ctx, async () => {
     await expect(
