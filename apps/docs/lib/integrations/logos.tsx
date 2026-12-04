@@ -1232,6 +1232,16 @@ const inkboxLogo = (props: LogoProps) => (
   </svg>
 );
 
+const exaLogo = (props: LogoProps) => (
+  <svg fill="currentColor" viewBox="0 0 554 528" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path
+      clipRule="evenodd"
+      d="M4,378 L26,440 L262,523 L291,523 L527,440 L549,379 L313,4 L240,4Z M108,404 L119,399 L271,346 L282,346 L442,402 L446,405 L446,416 L444,418 L283,474 L270,474 L112,419 L108,416Z M303,98 L310,96 L314,97 L471,346 L471,349 L463,358 L301,301 L301,100Z M250,98 L252,100 L252,301 L90,358 L82,349 L82,346 L239,97 L243,96Z"
+      fillRule="evenodd"
+    />
+  </svg>
+);
+
 export const logos = {
   eve: eveLogo,
   web: webLogo,
@@ -1275,6 +1285,7 @@ export const logos = {
   coda: codaLogo,
   egnyte: egnyteLogo,
   embat: embatLogo,
+  exa: exaLogo,
   firecrawl: firecrawlLogo,
   "hugging-face": huggingFaceLogo,
   inkbox: inkboxLogo,
