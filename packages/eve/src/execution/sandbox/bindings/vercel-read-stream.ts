@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 export function normalizeVercelReadStream(
   stream: object | null,
   release: () => void,
+  onError?: () => void,
 ): ReadableStream<Uint8Array> | null {
   if (stream === null) {
     release();
@@ -32,6 +33,7 @@ export function normalizeVercelReadStream(
           controller.enqueue(value);
         }
       } catch (error) {
+        onError?.();
         finish();
         controller.error(error);
       }

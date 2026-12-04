@@ -1,3 +1,4 @@
+import { ensureVercelSandboxBaseRuntime } from "#execution/sandbox/bindings/vercel-base-runtime.js";
 import {
   getVercelSandboxFetch,
   resolveVercelSandboxCredentials,
@@ -67,6 +68,7 @@ async function getVercelSandboxGetOptions(input: {
     ...(await resolveVercelSandboxCredentials(input.createOptions)),
     fetch: getVercelSandboxFetch(input.createOptions),
     name: input.sandboxName,
+    onResume: ensureVercelSandboxBaseRuntime,
     resume: false,
     signal: input.createOptions.signal,
   };

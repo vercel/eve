@@ -21,12 +21,32 @@ export function isVercelSnapshotUnavailableError(error: unknown): boolean {
 
 export function isVercelSnapshotNotFoundError(error: unknown): boolean {
   for (const candidate of walkCauseChain(error)) {
-    if (readErrorStatus(candidate) !== 410 || !isObject(candidate)) continue;
-    const body =
-      isObject(candidate.json) && isObject(candidate.json.error) ? candidate.json.error : undefined;
-    if (body?.code === "snapshot_not_found") return true;
+    if (
+      readErrorStatus(candidate) === 410 &&
+      readVercelErrorCode(candidate) === "snapshot_not_found"
+    ) {
+      return true;
+    }
   }
   return false;
+}
+
+export function isVercelSessionStoppedError(error: unknown): boolean {
+  for (const candidate of walkCauseChain(error)) {
+    const status = readErrorStatus(candidate);
+    const code = readVercelErrorCode(candidate);
+    if (status === 410 && code !== "snapshot_not_found") return true;
+    if (status === 422 && (code === "sandbox_stopping" || code === "sandbox_snapshotting")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readVercelErrorCode(value: unknown): unknown {
+  return isObject(value) && isObject(value.json) && isObject(value.json.error)
+    ? value.json.error.code
+    : undefined;
 }
 
 export function isVercelSandboxNameConflictError(error: unknown): boolean {
