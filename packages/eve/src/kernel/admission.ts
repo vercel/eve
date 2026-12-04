@@ -87,3 +87,38 @@ export function cancelsRunningTurn(
   if (event.kind !== "cancel") return false;
   return event.turnId == null || event.turnId === state.expectedTurnId;
 }
+
+export type StaleAnswerDisposition =
+  | { readonly action: "convert_to_message" }
+  | { readonly action: "ignore"; readonly ignoredDeliveryIds: readonly string[] };
+
+export function classifyRepeatedStaleAnswers(input: {
+  readonly awaitingPerson: boolean;
+  readonly currentDeliveryIds: readonly (string | undefined)[];
+  readonly deliveries?: readonly {
+    readonly deliveryId: string;
+    readonly hasHistory: boolean;
+    readonly hasParts: boolean;
+  }[];
+  readonly hasMessage: boolean;
+  readonly staleAnswers: readonly {
+    readonly deliveryId?: string;
+    readonly previouslyAnswered: boolean;
+  }[];
+}): StaleAnswerDisposition {
+  const repeatsOnly =
+    !input.hasMessage && input.staleAnswers.every((answer) => answer.previouslyAnswered);
+  if (!input.awaitingPerson || !repeatsOnly) return { action: "convert_to_message" };
+  const keptDeliveryIds = new Set(input.currentDeliveryIds);
+  const droppedDeliveryIds = new Set(input.staleAnswers.map((answer) => answer.deliveryId));
+  const ignoredDeliveryIds = (input.deliveries ?? [])
+    .filter(
+      (delivery) =>
+        droppedDeliveryIds.has(delivery.deliveryId) &&
+        !keptDeliveryIds.has(delivery.deliveryId) &&
+        !delivery.hasParts &&
+        !delivery.hasHistory,
+    )
+    .map(({ deliveryId }) => deliveryId);
+  return { action: "ignore", ignoredDeliveryIds };
+}

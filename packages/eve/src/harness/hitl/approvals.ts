@@ -199,6 +199,7 @@ export function admitAnswers(
   input: {
     readonly delivery: ResolvedStepInput | undefined;
     readonly check: ResponderCheck;
+    readonly ignoredDeliveryIds?: readonly string[];
     readonly responderContext?: Readonly<Record<string, readonly string[]>>;
   },
 ): Transition {
@@ -226,8 +227,17 @@ export function admitAnswers(
       data: { deliveryId, outcome: "refused", reason: refusal },
       type: "delivery.settled",
     }));
+  const ignored: SessionEvent[] = [...new Set(input.ignoredDeliveryIds ?? [])]
+    .filter(
+      (deliveryId) =>
+        !refusedDeliveries.has(deliveryId) && tables.deliveries[deliveryId]?.status === "admitted",
+    )
+    .map((deliveryId) => ({
+      data: { deliveryId, outcome: "ignored" },
+      type: "delivery.settled",
+    }));
   return transition({
-    events: [...responses.facts(), ...refused],
+    events: [...responses.facts(), ...refused, ...ignored],
     responders: check.weigh,
     ...(input.responderContext !== undefined && { responderContext: input.responderContext }),
     turn: view.turn,
