@@ -214,7 +214,7 @@ export interface TemplateKeyInput {
 
 /**
  * The worker request fields prepare-harness.ts reads to build the bundle baked into the
- * template: harness, eve, model, reasoning, agent, and task selection. The template writes
+ * template: harness, eve, model, reasoning, compaction, agent, and task selection. The template writes
  * exactly this object for prepare-harness.ts, so anything it can read is in the template key.
  */
 export interface HarnessPreparationRequest {
@@ -222,6 +222,7 @@ export interface HarnessPreparationRequest {
   readonly eve: unknown;
   readonly model: unknown;
   readonly reasoning: unknown;
+  readonly compaction: unknown;
   readonly agent: unknown;
   readonly dataset: unknown;
   readonly cohort: unknown;
@@ -231,8 +232,9 @@ export interface HarnessPreparationRequest {
 export function harnessPreparationRequest(
   workerRequest: Record<string, unknown>,
 ): HarnessPreparationRequest {
-  const { harness, eve, model, reasoning, agent, dataset, cohort, tasks } = workerRequest;
-  return { harness, eve, model, reasoning, agent, dataset, cohort, tasks };
+  const { harness, eve, model, reasoning, compaction, agent, dataset, cohort, tasks } =
+    workerRequest;
+  return { harness, eve, model, reasoning, compaction, agent, dataset, cohort, tasks };
 }
 
 /** Identity of a prepared template: everything baked into the snapshot filesystem and its sizing. */
@@ -1836,6 +1838,7 @@ export function remoteWorkerRequest(
     reasoning: request.reasoning,
     job: request.job,
   };
+  if (request.compaction) payload.compaction = request.compaction;
   if (agent) payload.agent = agent;
   return payload;
 }

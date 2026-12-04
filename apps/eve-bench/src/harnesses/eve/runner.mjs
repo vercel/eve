@@ -1,16 +1,17 @@
 // Runs inside the task container: boots the built eve server, sends the task
-// instruction as one session, follows the v27 event stream to its boundary,
+// instruction as one session (then each follow-up message of turns.json, one per settled turn), follows the v27 event stream to its boundary,
 // ends the session so HostSandbox cleans up, and writes /logs/agent/{events.ndjson,result.json,server.log}.
 // Talks to the server over plain HTTP so the bundle ships no node_modules.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, createWriteStream, existsSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   acceptV27Record,
   v27Boundary,
+  v27Compaction,
   v27FinalMessage,
   v27Metrics,
   v27Overhead,
@@ -47,6 +48,9 @@ const resultPath = join(logsDir, "result.json");
 const serverLogPath = join(logsDir, "server.log");
 const timingPath = join(logsDir, "runner-timing.ndjson");
 const answerPath = join(taskWorkdir, "answer.json");
+const turnsPath = join(dirname(instructionPath), "turns.json");
+const MAX_FOLLOW_UPS = 200;
+const FOLLOW_UP_READY_TIMEOUT_MS = 20_000;
 
 function timing(milestone) {
   appendFileSync(
@@ -79,6 +83,7 @@ try {
   timing("health.ready");
 
   const instruction = await owned("benchmark.runner", () => readFile(instructionPath, "utf8"));
+  const followUps = await owned("benchmark.runner", () => readFollowUps(turnsPath));
   timing("instruction.read");
   sessionId = await createSession(instruction);
   timing("session.created");
@@ -87,6 +92,21 @@ try {
     wire: rootWire,
     eventsPath,
   });
+  for (const [index, followUp] of followUps.entries()) {
+    const boundary = events.findLast(v27Boundary);
+    if (boundary?.type !== "turn.settled" || boundary.data?.outcome !== "completed") break;
+    await postFollowUp(sessionId, followUp);
+    timing(`turn.${index + 2}.sent`);
+    const next = await followStream(
+      sessionId,
+      (milestone) => timing(`turn.${index + 2}.${milestone}`),
+      {
+        wire: rootWire,
+        eventsPath,
+      },
+    );
+    for (const event of next) events.push(event);
+  }
   sessionEnded = events.some((event) => event.type === "session.ended");
 
   await owned("benchmark.runner", () =>
@@ -117,6 +137,7 @@ try {
     models: { root: modelIds(events), delegates: {} },
     ...(sessionMetrics ? { sessionMetrics } : {}),
     overhead: v27Overhead(events),
+    ...compactionField(events),
     eventCount: events.length,
     failure,
   };
@@ -143,6 +164,7 @@ try {
             ? { reachedModel: true }
             : {}),
           overhead: v27Overhead(streamed),
+          ...compactionField(streamed),
           eventCount: streamed.length,
           failure: { type: failureType(error), message: error?.message ?? String(error) },
         },
@@ -275,6 +297,50 @@ async function createSession(message) {
   const id = payload?.sessionId;
   if (typeof id !== "string" || !id) throw new Error("session create returned no sessionId");
   return id;
+}
+
+async function readFollowUps(path) {
+  if (!existsSync(path)) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    throw new Error(`turns.json is not valid JSON: ${error?.message ?? error}`);
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length > MAX_FOLLOW_UPS ||
+    parsed.some((message) => typeof message !== "string" || !message.trim())
+  ) {
+    throw new Error(`turns.json must be an array of at most ${MAX_FOLLOW_UPS} non-empty strings`);
+  }
+  return parsed;
+}
+
+function compactionField(events) {
+  const compaction = v27Compaction(events);
+  return compaction ? { compaction } : {};
+}
+
+/** Sends the next user message to the open session, waiting briefly while it is not yet ready for one. */
+async function postFollowUp(id, message) {
+  const deadline = Date.now() + FOLLOW_UP_READY_TIMEOUT_MS;
+  let delayMs = 250;
+  for (;;) {
+    const response = await fetch(`${serverUrl}/eve/v1/session/${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ message }),
+      signal: AbortSignal.timeout(Math.max(500, deadline - Date.now())),
+    });
+    const body = await response.text();
+    if (response.ok) return;
+    if (!body.includes("session_not_ready") || Date.now() >= deadline) {
+      throw new Error(`follow-up message failed: ${response.status} ${body}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, deadline - Date.now())));
+    delayMs = Math.min(delayMs * 2, 2_000);
+  }
 }
 
 /** Ends the session so HostSandbox.onSessionEnd() terminates background processes and cleans up $EVE_SKILLS_DIR. */

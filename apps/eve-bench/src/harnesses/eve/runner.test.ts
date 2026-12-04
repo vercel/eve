@@ -16,7 +16,9 @@ type StreamRecord =
   | { $eve: string; next?: number };
 
 type RunOptions = {
-  readonly stream?: (startIndex: number) => StreamRecord[];
+  readonly stream?: (startIndex: number, posted: number) => StreamRecord[];
+  readonly turns?: string;
+  readonly notReadyPosts?: number;
   readonly env?: Record<string, string>;
   readonly answerIsDirectory?: boolean;
   readonly cut?: (startIndex: number) => boolean;
@@ -30,6 +32,8 @@ async function runRunner(events: StreamRecord[], options: RunOptions = {}) {
   const authHeaders: string[] = [];
   let endCalled = false;
   const stream = options.stream ?? ((startIndex: number) => events.slice(startIndex));
+  const posted: string[] = [];
+  let notReady = options.notReadyPosts ?? 0;
   const serverStarted = async () => {
     for (let attempt = 0; attempt < 200; attempt++) {
       if (
@@ -55,6 +59,19 @@ async function runRunner(events: StreamRecord[], options: RunOptions = {}) {
       res.setHeader("content-type", "application/json");
       return res.end(JSON.stringify({ ok: true, sessionId: "test-session" }));
     }
+    if (req.method === "POST" && req.url === "/eve/v1/session/test-session") {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      return void req.on("end", () => {
+        if (notReady > 0) {
+          notReady--;
+          return void res.writeHead(409).end(JSON.stringify({ code: "session_not_ready" }));
+        }
+        posted.push(JSON.parse(body).message);
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true, sessionId: "test-session" }));
+      });
+    }
     if (req.method === "POST" && req.url === "/eve/v1/session/test-session/end") {
       endCalled = true;
       ended = true;
@@ -77,7 +94,7 @@ async function runRunner(events: StreamRecord[], options: RunOptions = {}) {
         return void setTimeout(() => req.socket.destroy(), 20);
       }
       return res.end(
-        stream(startIndex)
+        stream(startIndex, posted.length)
           .map((event) => `${JSON.stringify(event)}\n`)
           .join(""),
       );
@@ -102,6 +119,7 @@ async function runRunner(events: StreamRecord[], options: RunOptions = {}) {
      setInterval(() => {}, 1000);\n`,
   );
   await writeFile(join(root, "instruction.md"), "Solve the task.\n");
+  if (options.turns !== undefined) await writeFile(join(root, "turns.json"), options.turns);
   const runnerPath = fileURLToPath(new URL("./runner.mjs", import.meta.url));
   const child = spawn(process.execPath, [runnerPath], {
     env: {
@@ -127,7 +145,17 @@ async function runRunner(events: StreamRecord[], options: RunOptions = {}) {
   );
   const answer = await readFile(join(workdir, "answer.json"), "utf8").catch(() => undefined);
   await rm(root, { recursive: true, force: true });
-  return { exitCode, stderr, result, serverEnv, answer, streamRequests, authHeaders, endCalled };
+  return {
+    exitCode,
+    stderr,
+    result,
+    serverEnv,
+    answer,
+    streamRequests,
+    authHeaders,
+    endCalled,
+    posted,
+  };
 }
 
 const commit = (...facts: Event[]): StreamRecord => ({ at: "2026-01-01T00:00:00Z", facts });
@@ -273,4 +301,100 @@ test("unwritable answer.json logs a warning without failing a completed run", as
   assert.equal(exitCode, 0);
   assert.equal(result.message, "Done");
   assert.match(stderr, /could not write .*answer\.json/u);
+});
+
+const settledTurn = (turnId: string, text: string): StreamRecord[] => [
+  commit({ type: "turn.started", data: { turnId } }),
+  commit(
+    {
+      type: "content.completed",
+      data: { partId: `p-${turnId}`, kind: "text", phase: "reply", value: text },
+    },
+    { type: "turn.settled", data: { turnId, outcome: "completed", reply: [`p-${turnId}`] } },
+  ),
+];
+
+test("runner posts each follow-up from turns.json after the previous turn settles and reports the last turn", async () => {
+  const turns = [
+    ...settledTurn("t0", "First answer"),
+    ...settledTurn("t1", "Second answer"),
+    ...settledTurn("t2", "Third answer"),
+  ];
+  const lines = [commit({ type: "session.started", data: {} }), ...turns];
+  const { exitCode, result, answer, posted, streamRequests } = await runRunner(lines, {
+    wireVersion: 27,
+    turns: JSON.stringify(["Now do B.", "Now do C."]),
+    notReadyPosts: 1,
+    stream: (startIndex, sent) => lines.slice(0, 3 + 2 * sent).slice(startIndex),
+  });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(posted, ["Now do B.", "Now do C."]);
+  assert.equal(result.message, "Third answer");
+  assert.equal(answer, "Third answer");
+  assert.equal(result.status, "waiting");
+  assert.equal(result.failure, null);
+  assert.equal(result.eventCount, 10);
+  assert.deepEqual(streamRequests.slice(0, 3), [0, 3, 5]);
+});
+
+test("runner stops sending follow-ups when a turn does not settle completed", async () => {
+  const lines = [
+    commit({ type: "session.started", data: {} }),
+    commit({ type: "turn.started", data: { turnId: "t0" } }),
+    commit({ type: "turn.settled", data: { turnId: "t0", outcome: "failed" } }),
+  ];
+  const { exitCode, result, posted } = await runRunner(lines, {
+    wireVersion: 27,
+    turns: JSON.stringify(["Never sent."]),
+  });
+  assert.notEqual(exitCode, 0);
+  assert.deepEqual(posted, []);
+  assert.equal(result.failure.type, "session.failed");
+});
+
+test("runner fails the trial as benchmark.runner when turns.json is invalid", async () => {
+  for (const turns of ['{"not":"an array"}', '["ok", ""]', "[1]", "not json"]) {
+    const { exitCode, result, posted } = await runRunner(
+      [commit({ type: "session.started", data: {} })],
+      { wireVersion: 27, turns },
+    );
+    assert.notEqual(exitCode, 0, turns);
+    assert.equal(result.failure.type, "benchmark.runner", turns);
+    assert.match(result.failure.message, /turns\.json/u);
+    assert.deepEqual(posted, []);
+  }
+});
+
+test("runner records compaction metrics in result.json, also when the run fails", async () => {
+  const compactionFacts = [
+    commit({ type: "session.started", data: {} }),
+    commit({ type: "turn.started", data: { turnId: "t0" } }),
+    commit({
+      type: "context.started",
+      data: { changeId: "c0", kind: "compaction", turnId: "t0", trigger: { inputTokens: 900 } },
+    }),
+    commit({
+      type: "context.settled",
+      data: { changeId: "c0", kind: "compaction", outcome: "completed" },
+    }),
+  ];
+  const expected = {
+    count: 1,
+    failed: 0,
+    triggerTokens: [900],
+    latencyMs: [0],
+    postCompaction: { steps: 0, inputTokens: 0, cachedTokens: 0 },
+    overflowErrors: 0,
+  };
+  const settled = await runRunner([...compactionFacts, ...settledTurn("t0", "Done").slice(1)], {
+    wireVersion: 27,
+  });
+  assert.equal(settled.exitCode, 0);
+  assert.deepEqual(settled.result.compaction, expected);
+  const timedOut = await runRunner(compactionFacts, {
+    wireVersion: 27,
+    env: { EVE_AGENT_TIMEOUT_MS: "600" },
+  });
+  assert.equal(timedOut.result.failure.type, "agent.timeout");
+  assert.deepEqual(timedOut.result.compaction, expected);
 });

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   cp,
   lstat,
@@ -19,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type {
+  CompactionOptions,
   Harness,
   HarnessBundle,
   HarnessPrepareContext,
@@ -49,6 +51,7 @@ export interface EveHarnessOptions {
   readonly agentDir: string;
   readonly eve: EveSource;
   readonly reasoning?: ReasoningLevel;
+  readonly compaction?: CompactionOptions;
 }
 
 /**
@@ -64,6 +67,10 @@ export function createEveHarness(options: EveHarnessOptions): Harness {
     name: "eve",
     contender: basename(options.agentDir),
     prepare: (ctx) => prepare(options, ctx),
+    stage: ({ taskDir }) => {
+      const turns = join(taskDir, "turns.json");
+      return existsSync(turns) ? [turns] : [];
+    },
     command: (ctx) => `exec '${ctx.installDir}/arch/node' '${ctx.installDir}/app/runner.mjs'`,
     env: (ctx: HarnessRunContext) => {
       const env: Record<string, string> = {
@@ -77,20 +84,50 @@ export function createEveHarness(options: EveHarnessOptions): Harness {
         ...agentTimeoutVariable(ctx),
       };
       if (options.reasoning) env.EVE_BENCH_REASONING = options.reasoning;
+      Object.assign(env, compactionEnv(options.compaction));
       return env;
     },
   };
 }
 
 /** Declared settings of an eve bundle; baselines compare only when these agree. */
-export function eveSettings(eve: string, reasoning?: ReasoningLevel): HarnessSettings {
+export function eveSettings(
+  eve: string,
+  reasoning?: ReasoningLevel,
+  compaction?: CompactionOptions,
+): HarnessSettings {
   const settings: Record<string, string | number | boolean | null> = {
     eve,
     nodeVersion: NODE_VERSION,
     runnerProtocol: RUNNER_PROTOCOL,
   };
   if (reasoning) settings.reasoning = reasoning;
+  if (compaction) {
+    settings.compaction = compaction.strategy;
+    if (compaction.contextWindowTokens !== undefined)
+      settings.contextWindowTokens = compaction.contextWindowTokens;
+    if (compaction.threshold !== undefined) settings.compactionThreshold = compaction.threshold;
+  }
   return settings;
+}
+
+function compactionKey(compaction: CompactionOptions | undefined): string {
+  if (!compaction) return "";
+  return JSON.stringify([
+    compaction.strategy,
+    compaction.contextWindowTokens ?? null,
+    compaction.threshold ?? null,
+  ]);
+}
+
+function compactionEnv(compaction: CompactionOptions | undefined): Record<string, string> {
+  if (!compaction) return {};
+  const env: Record<string, string> = { EVE_BENCH_COMPACTION_STRATEGY: compaction.strategy };
+  if (compaction.contextWindowTokens !== undefined)
+    env.EVE_BENCH_CONTEXT_WINDOW_TOKENS = String(compaction.contextWindowTokens);
+  if (compaction.threshold !== undefined)
+    env.EVE_BENCH_COMPACTION_THRESHOLD = String(compaction.threshold);
+  return env;
 }
 
 async function prepare(
@@ -98,10 +135,10 @@ async function prepare(
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
   if (options.eve.kind === "prebuilt") {
-    return preparePrebuilt(options.agentDir, options.reasoning, ctx);
+    return preparePrebuilt(options.agentDir, options.reasoning, options.compaction, ctx);
   }
   if (options.eve.kind === "installed") {
-    return prepareInstalled(options.agentDir, options.reasoning, ctx);
+    return prepareInstalled(options.agentDir, options.reasoning, options.compaction, ctx);
   }
   await validateAgent(options.agentDir);
   const resolvedEve = await resolveEve(options.eve);
@@ -110,6 +147,7 @@ async function prepare(
       resolvedEve.identity,
       ctx.model,
       options.reasoning ?? "",
+      compactionKey(options.compaction),
       NODE_VERSION,
       EVE_BUNDLE_RECIPE_VERSION,
       { dir: options.agentDir },
@@ -144,7 +182,7 @@ async function prepare(
       [join(app, "node_modules", "eve", "bin", "eve.js"), "build"],
       {
         cwd: app,
-        env: isolatedBuildEnv(app, options.reasoning, ctx),
+        env: isolatedBuildEnv(app, options.reasoning, options.compaction, ctx),
         maxBuffer: 64 * 1024 * 1024,
       },
     );
@@ -166,7 +204,7 @@ async function prepare(
     dir: bundleDir,
     arch,
     provenance,
-    settings: eveSettings(resolvedEve.identity, options.reasoning),
+    settings: eveSettings(resolvedEve.identity, options.reasoning, options.compaction),
   };
 }
 
@@ -210,6 +248,7 @@ export async function assertInstalledEve(agentDir: string): Promise<{
 async function prepareInstalled(
   agentDir: string,
   reasoning: ReasoningLevel | undefined,
+  compaction: CompactionOptions | undefined,
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
   const agent = await realpath(agentDir);
@@ -226,6 +265,7 @@ async function prepareInstalled(
     sourceSha256,
     model: ctx.model,
     reasoning: reasoning ?? "authored",
+    compaction,
     nodeVersion: NODE_VERSION,
     adapterSha256: adapter.digest("hex"),
   };
@@ -238,7 +278,7 @@ async function prepareInstalled(
     dir: destination,
     arch,
     provenance,
-    settings: eveSettings(`installed@${eveVersion}`, reasoning),
+    settings: eveSettings(`installed@${eveVersion}`, reasoning, compaction),
   };
   if (await exists(join(destination, "provenance.json"))) return bundle;
 
@@ -257,6 +297,7 @@ async function prepareInstalled(
       EVE_BENCH_MODEL: ctx.model,
     };
     if (reasoning) buildEnv.EVE_BENCH_REASONING = reasoning;
+    Object.assign(buildEnv, compactionEnv(compaction));
     await execFileAsync(eveBin, ["build"], {
       cwd: scratch,
       env: buildEnv,
@@ -369,6 +410,7 @@ async function packCheckout(repoRoot: string, cacheDir: string): Promise<string>
 function isolatedBuildEnv(
   home: string,
   reasoning: ReasoningLevel | undefined,
+  compaction: CompactionOptions | undefined,
   ctx: HarnessPrepareContext,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -381,6 +423,7 @@ function isolatedBuildEnv(
     npm_config_cache: join(ctx.cacheDir, "npm"),
   };
   if (reasoning) env.EVE_BENCH_REASONING = reasoning;
+  Object.assign(env, compactionEnv(compaction));
   return env;
 }
 
@@ -475,6 +518,7 @@ const APP_TSCONFIG = `${JSON.stringify(
 async function preparePrebuilt(
   agentDir: string,
   reasoning: ReasoningLevel | undefined,
+  compaction: CompactionOptions | undefined,
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
   const output = join(agentDir, ".output");
@@ -486,6 +530,7 @@ async function preparePrebuilt(
       outputSha256,
       ctx.model,
       reasoning ?? "",
+      compactionKey(compaction),
       NODE_VERSION,
       ...runnerFiles.map((file) => ({ file: join(here, file) })),
     )
@@ -498,7 +543,7 @@ async function preparePrebuilt(
     for (const file of runnerFiles) await cp(join(here, file), join(building, "app", file));
     await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
   });
-  return { dir, arch, provenance, settings: eveSettings("prebuilt", reasoning) };
+  return { dir, arch, provenance, settings: eveSettings("prebuilt", reasoning, compaction) };
 }
 
 export async function hashPrebuiltOutput(output: string): Promise<string> {

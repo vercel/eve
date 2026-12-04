@@ -305,6 +305,10 @@ test("template keys change with every input that shapes the prepared bundle and 
   const variants = {
     model: key({ model: "openai/gpt-5" }),
     reasoning: key({ reasoning: "low" }),
+    compaction: key({ compaction: { strategy: "text" } }),
+    compactionStrategy: key({ compaction: { strategy: "reference" } }),
+    compactionWindow: key({ compaction: { strategy: "text", contextWindowTokens: 64_000 } }),
+    compactionThreshold: key({ compaction: { strategy: "text", threshold: 0.5 } }),
     harness: key({ harness: "pi" }),
     eve: key({ eve: "1.5.0" }),
     tasks: key({ selection: { ...base.selection, tasks: ["fix-git"] } }),

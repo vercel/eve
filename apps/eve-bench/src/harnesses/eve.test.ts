@@ -25,6 +25,58 @@ test("eve settings record the runner protocol and reasoning level", () => {
   });
 });
 
+test("eve settings record the compaction option only when set, so strategies are different contenders", () => {
+  const authored = eveSettings("prebuilt", "high");
+  assert.equal("compaction" in authored, false);
+  assert.deepEqual(eveSettings("prebuilt", "high", { strategy: "text" }), {
+    ...authored,
+    compaction: "text",
+  });
+  assert.deepEqual(
+    eveSettings("prebuilt", "high", {
+      strategy: "reference",
+      contextWindowTokens: 200_000,
+      threshold: 0.5,
+    }),
+    {
+      ...authored,
+      compaction: "reference",
+      contextWindowTokens: 200_000,
+      compactionThreshold: 0.5,
+    },
+  );
+  assert.notDeepEqual(
+    eveSettings("prebuilt", "high", { strategy: "text" }),
+    eveSettings("prebuilt", "high", { strategy: "text-bottom" }),
+  );
+});
+
+test("eve harness sets compaction env vars only for the options present", () => {
+  const ctx = {
+    model: "anthropic/claude-sonnet-5.5",
+    installDir: "/installed-agent",
+    instructionPath: "/installed-agent/instruction.md",
+    taskWorkdir: "/app",
+    logsDir: "/logs/agent",
+    mcpServers: [],
+  };
+  const env = (compaction?: Parameters<typeof createEveHarness>[0]["compaction"]) =>
+    createEveHarness({ agentDir: "/tmp/my-agent", eve: { kind: "installed" }, compaction }).env(
+      ctx,
+    );
+  const authored = env();
+  assert.equal("EVE_BENCH_COMPACTION_STRATEGY" in authored, false);
+  assert.equal("EVE_BENCH_CONTEXT_WINDOW_TOKENS" in authored, false);
+  assert.equal("EVE_BENCH_COMPACTION_THRESHOLD" in authored, false);
+  const strategyOnly = env({ strategy: "text-bottom" });
+  assert.equal(strategyOnly.EVE_BENCH_COMPACTION_STRATEGY, "text-bottom");
+  assert.equal("EVE_BENCH_CONTEXT_WINDOW_TOKENS" in strategyOnly, false);
+  const full = env({ strategy: "default", contextWindowTokens: 64_000, threshold: 0.75 });
+  assert.equal(full.EVE_BENCH_COMPACTION_STRATEGY, "default");
+  assert.equal(full.EVE_BENCH_CONTEXT_WINDOW_TOKENS, "64000");
+  assert.equal(full.EVE_BENCH_COMPACTION_THRESHOLD, "0.75");
+});
+
 test("eve harness passes standard benchmark env vars without EVE_DEV", () => {
   const harness = createEveHarness({
     agentDir: "/tmp/my-agent",

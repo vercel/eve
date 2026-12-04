@@ -191,3 +191,16 @@ test("a runner error survives an agent failure with no telemetry; the agent's co
     true,
   );
 });
+
+test("the collector carries compaction metrics into the measurement", () => {
+  const compaction = {
+    count: 1,
+    failed: 0,
+    triggerTokens: [90_000],
+    latencyMs: [1500],
+    postCompaction: { steps: 5, inputTokens: 30_000, cachedTokens: 20_000 },
+    overflowErrors: 0,
+  };
+  assert.deepEqual(collect({ status: "completed", usage: ran, compaction }).compaction, compaction);
+  assert.equal("compaction" in collect({ status: "completed", usage: ran }), false);
+});

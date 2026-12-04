@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { datasetDir, syncDataset } from "./core/dataset.ts";
 import { assertDockerAvailable, removeRunnerContainers } from "./core/docker.ts";
-import { REASONING_LEVELS } from "./core/harness.ts";
+import { COMPACTION_STRATEGIES, REASONING_LEVELS } from "./core/harness.ts";
 import { HARNESSES } from "./core/harness-names.ts";
 import { diffJobs, formatDiff, formatReport } from "./core/report.ts";
 import type { JobResult, TrialResult } from "./core/result.ts";
@@ -75,6 +75,20 @@ export const trialResultSchema: z.ZodType<TrialResult> = z.object({
       firstStepInputTokens: z.number().int().nonnegative().optional(),
       modelSteps: z.number().int().nonnegative().optional(),
       toolCalls: z.record(z.string(), z.number().int().nonnegative()).readonly().optional(),
+    })
+    .optional(),
+  compaction: z
+    .object({
+      count: z.number().int().nonnegative(),
+      failed: z.number().int().nonnegative(),
+      triggerTokens: z.array(z.number().int().nonnegative()).max(10_000).readonly(),
+      latencyMs: z.array(z.number().nonnegative()).max(10_000).readonly(),
+      postCompaction: z.object({
+        steps: z.number().int().nonnegative(),
+        inputTokens: z.number().int().nonnegative(),
+        cachedTokens: z.number().int().nonnegative(),
+      }),
+      overflowErrors: z.number().int().nonnegative(),
     })
     .optional(),
   models: z
@@ -551,6 +565,13 @@ function createJobCapabilities(jobBackend: JobBackend) {
       concurrency: z.number().int().positive().default(4),
       nativeBuild: z.boolean().default(false),
       reasoning: z.enum(REASONING_LEVELS).default("high"),
+      compaction: z
+        .object({
+          strategy: z.enum(COMPACTION_STRATEGIES),
+          contextWindowTokens: z.number().int().positive().optional(),
+          threshold: z.number().gt(0).max(1).optional(),
+        })
+        .optional(),
       job: z.string().optional(),
     }),
     output: z.object({ job: z.string() }),
@@ -582,6 +603,7 @@ function createJobCapabilities(jobBackend: JobBackend) {
           concurrency: input.concurrency,
           nativeBuild: input.nativeBuild,
           reasoning: input.reasoning,
+          compaction: input.compaction,
           selection,
         });
       } catch (error) {

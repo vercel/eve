@@ -25,6 +25,12 @@ The supported `task.toml` fields are:
 - `verifier.env`, expanded from the runner host before the harness starts. Verifier-only values are not added to the harness environment.
 - Top-level `artifacts`, where each entry has `source`, `destination`, and an optional Compose `service`.
 
+## Multi-turn tasks
+
+A task may add an optional `turns.json` next to `instruction.md`: a JSON array of at most 200 non-empty strings, the user's follow-up messages after the instruction. The eve harness uploads it beside `instruction.md`, sends the instruction as the first turn, and then posts each follow-up to the same session as soon as the previous turn settles completed. It stops sending when a turn does not settle completed or pauses for input, and the trial then reports that failure. The agent's final message and status come from the last turn. A `turns.json` that is not valid fails the trial with failure type `benchmark.runner`.
+
+Only the eve harness reads `turns.json`. Other harnesses ignore it and see only `instruction.md`, so a task with `turns.json` is comparable only across eve contenders.
+
 See `src/core/task.ts` for the parser and `src/core/task.test.ts` for accepted examples.
 
 ## Trial lifecycle

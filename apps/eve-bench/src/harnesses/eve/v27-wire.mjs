@@ -19,7 +19,7 @@ export function acceptV27Record(state, record) {
     if (Array.isArray(record.facts)) {
       if (!record.facts.length || !record.facts.every((f) => typeof f?.type === "string"))
         throw new Error("invalid commit facts");
-      return record.facts;
+      return record.facts.map((fact) => ({ ...fact, at: record.at }));
     }
     return [];
   }
@@ -194,4 +194,79 @@ export function v27Overhead(events) {
     modelSteps,
     toolCalls: Object.fromEntries(toolCalls),
   };
+}
+
+const POST_COMPACTION_STEPS = 5;
+
+// Compaction behavior over the root session: completed and failed compactions, the input
+// tokens that triggered each and how long each took, the first steps after each completed
+// compaction, and requests the provider refused for exceeding the context window.
+export function v27Compaction(events) {
+  if (!events.some((e) => e.type === "session.started")) return undefined;
+  const valid = (id) => typeof id === "string" && id.length > 0;
+  const overflow = (event) => /context window/iu.test(String(event.data?.error?.message ?? ""));
+  const compactions = new Map();
+  const windows = [];
+  let open;
+  const completedRuns = new Set();
+  const usageByRun = new Map();
+  const triggerTokens = [];
+  const latencyMs = [];
+  let count = 0;
+  let failed = 0;
+  let overflowErrors = 0;
+  for (const event of events) {
+    const data = event.data;
+    if (event.type === "context.started" && data?.kind === "compaction") {
+      if (!valid(data.changeId)) return undefined;
+      compactions.set(data.changeId, {
+        at: Date.parse(event.at),
+        trigger: data.trigger?.inputTokens,
+      });
+      open = undefined;
+    }
+    if (event.type === "context.settled") {
+      if (!valid(data?.changeId)) return undefined;
+      if (data.outcome === "failed" && overflow(event)) overflowErrors++;
+      const started = compactions.get(data.changeId);
+      if (started && data.outcome === "completed") {
+        count++;
+        if (Number.isSafeInteger(started.trigger) && started.trigger >= 0)
+          triggerTokens.push(started.trigger);
+        const elapsed = Date.parse(event.at) - started.at;
+        if (Number.isFinite(elapsed) && elapsed >= 0) latencyMs.push(elapsed);
+        open = [];
+        windows.push(open);
+      }
+      if (started && data.outcome === "failed") failed++;
+    }
+    if (event.type === "model.requested") {
+      if (!valid(data?.runId)) return undefined;
+      if (open && valid(data.owner?.turnId)) open.push(data.runId);
+    }
+    if (event.type === "model.retried" && overflow(event)) overflowErrors++;
+    if (event.type === "model.settled") {
+      if (!valid(data?.runId)) return undefined;
+      if (data.outcome === "completed") completedRuns.add(data.runId);
+      if (data.outcome === "failed" && overflow(event)) overflowErrors++;
+    }
+    if (event.type === "usage.recorded" && data?.kind === "model" && valid(data.owner?.runId)) {
+      const u = data.usage;
+      if (![u?.inputTokens, u?.cacheReadTokens].every((n) => Number.isSafeInteger(n) && n >= 0))
+        return undefined;
+      if (!usageByRun.has(data.owner.runId)) usageByRun.set(data.owner.runId, u);
+    }
+  }
+  const postCompaction = { steps: 0, inputTokens: 0, cachedTokens: 0 };
+  for (const requested of windows) {
+    const steps = requested
+      .filter((runId) => completedRuns.has(runId) && usageByRun.has(runId))
+      .slice(0, POST_COMPACTION_STEPS);
+    for (const runId of steps) {
+      postCompaction.steps++;
+      postCompaction.inputTokens += usageByRun.get(runId).inputTokens;
+      postCompaction.cachedTokens += usageByRun.get(runId).cacheReadTokens;
+    }
+  }
+  return { count, failed, triggerTokens, latencyMs, postCompaction, overflowErrors };
 }
