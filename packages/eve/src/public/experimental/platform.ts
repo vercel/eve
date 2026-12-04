@@ -4,12 +4,7 @@ import {
   type SessionStorage,
 } from "#execution/actors/session-storage.js";
 import { storeActors, type StoreActorsOptions } from "#execution/actors/store-actors.js";
-import {
-  createStoreDurableHost,
-  type StoreDurableHostOptions,
-} from "#execution/actors/store-durable.js";
-import type { Actors } from "#execution/actors/types.js";
-import type { DurableHost } from "#execution/hosts.js";
+import type { Sessions } from "#platform/entities.js";
 import {
   defineDurableTool as defineDurableToolInternal,
   isDurableToolDefinition as isDurableToolDefinitionInternal,
@@ -17,7 +12,6 @@ import {
   type DurableToolContext,
   type DurableToolDefinition,
 } from "#execution/portable-tools/durable-tool.js";
-import type { HistoryChunkStore } from "#execution/session/record.js";
 import {
   definePlatform as definePlatformInternal,
   type PlatformDeclaration,
@@ -35,16 +29,10 @@ import type {
 } from "#platform/entities.js";
 import { vercelPlatform } from "#platform/selection.js";
 
-/** Durable execution host backed by a `SessionStorage` key-value store. */
-export interface StorePlatformHost {
-  /** Key-value store backing session records, history chunks, and actors. */
-  readonly storage: SessionStorage;
-  /** Fenced single-writer actors substrate over `storage`. */
-  readonly actors: Actors;
-  /** Content-addressed history chunk store over `storage`. */
-  readonly chunks: HistoryChunkStore;
-  /** Builds a `DurableHost` backed by this store's fenced actors. */
-  createDurableHost(options: Omit<StoreDurableHostOptions, "actors">): DurableHost;
+/** Options for `store()`: fencing, polling, and how the platform wakes sessions. */
+export interface StoreOptions extends StoreActorsOptions {
+  /** Asks the platform to wake an actor now or at `at`; omit it to wake actors in this process. */
+  readonly wake?: Sessions["wake"];
 }
 
 /** Declares a custom hosting platform for `agent/platform.ts`. */
@@ -57,21 +45,17 @@ export const defineDurableTool: typeof defineDurableToolInternal = defineDurable
 export const isDurableToolDefinition: typeof isDurableToolDefinitionInternal =
   isDurableToolDefinitionInternal;
 
-/** Builds a durable host over any key-value `SessionStorage` implementation. */
-export function store(storage: SessionStorage, options?: StoreActorsOptions): StorePlatformHost {
-  const actors = storeActors(storage, options);
+/** Runs sessions on any key-value `SessionStorage` implementation, for `definePlatform({ sessions })`. */
+export function store(storage: SessionStorage, options: StoreOptions = {}): Sessions {
   return {
-    storage,
-    actors,
+    actors: storeActors(storage, options),
     chunks: historyChunkStoreFromStorage(storage),
-    createDurableHost(hostOptions) {
-      return createStoreDurableHost({ ...hostOptions, actors });
-    },
+    ...(options.wake !== undefined && { wake: options.wake }),
   };
 }
 
-/** Builds an in-memory durable host for local development and tests. */
-export function memory(options?: StoreActorsOptions): StorePlatformHost {
+/** Runs sessions in this process's memory, for local development and tests. */
+export function memory(options?: StoreOptions): Sessions {
   return store(createMemorySessionStorage({ cas: true, subscribe: true }), options);
 }
 
@@ -89,6 +73,7 @@ export type {
   ModelCredentials,
   Network,
   PlatformDeclaration,
+  Sessions,
   SessionStorage,
   Storage,
   StoreActorsOptions,

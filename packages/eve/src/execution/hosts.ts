@@ -273,6 +273,10 @@ export function registerSessionLineStore(sessionId: string, store: SessionLineSt
   };
 }
 
+export function hasSessionLineStore(sessionId: string): boolean {
+  return hosts().streams.has(sessionId);
+}
+
 export function sessionLineStore(sessionId: string): SessionLineStore {
   const registered = hosts().streams.get(sessionId);
   if (registered !== undefined) return registered;

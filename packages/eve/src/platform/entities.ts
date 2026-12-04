@@ -1,3 +1,5 @@
+import type { Actors } from "#execution/actors/types.js";
+import type { HistoryChunkStore } from "#execution/session/record.js";
 import type { JWTPayload } from "#compiled/jose/index.js";
 import type {
   ResolvedOidcAuthStrategy,
@@ -139,6 +141,16 @@ export function usesPlatformOutput(build: Build): boolean {
   return (build as { readonly [PLATFORM_OUTPUT]?: () => boolean })[PLATFORM_OUTPUT]?.() === true;
 }
 
+/** Durable host that runs sessions without Workflow replay. */
+export interface Sessions {
+  /** Fenced actors that hold each session's inbox, record, and event stream. */
+  readonly actors: Actors;
+  /** Immutable history chunks referenced by session records. */
+  readonly chunks: HistoryChunkStore;
+  /** Asks the platform to wake an actor now or at `at`; omit it to wake actors in this process. */
+  wake?(actorId: string, options?: { readonly at?: number }): Promise<void>;
+}
+
 /** Platform model-provider credential resolution. */
 export interface ModelCredentials {
   resolve(rejectedToken?: string): Promise<DevelopmentModelCredential>;
@@ -153,6 +165,7 @@ interface MadeEntities {
   readonly network: Network;
   readonly telemetry: Telemetry;
   readonly models: ModelCredentials | undefined;
+  readonly sessions: Sessions | undefined;
 }
 
 export interface Entities extends MadeEntities {
@@ -174,6 +187,7 @@ const ENTITY_NAMES = [
   "network",
   "telemetry",
   "models",
+  "sessions",
 ] as const satisfies readonly EntityName[];
 
 const DEFAULT_ENTITIES: { readonly [Name in EntityName]: () => MadeEntities[Name] } = {
@@ -187,6 +201,7 @@ const DEFAULT_ENTITIES: { readonly [Name in EntityName]: () => MadeEntities[Name
   network: () => ({}),
   telemetry: () => ({}),
   models: () => undefined,
+  sessions: () => undefined,
 };
 
 const DEFAULT_SANDBOX_PROVIDER_NAMES = new Set(["default", "docker", "just-bash"]);

@@ -5,6 +5,7 @@ import {
   TakenOverError,
   type ActorActivation,
   type ActorCheckpointInput,
+  type ActorLease,
   type Actors,
 } from "#execution/actors/types.js";
 
@@ -36,17 +37,24 @@ export function actorEngine(
 ): Actors {
   const now = options.now ?? (() => Date.now());
 
-  async function claim<TState>(actorId: string): Promise<VersionedHead<TState>> {
+  async function claim<TState>(
+    actorId: string,
+    lease: ActorLease | undefined,
+  ): Promise<VersionedHead<TState> | undefined> {
     for (let attempt = 0; attempt < MAX_CLAIM_ATTEMPTS; attempt += 1) {
       const current = await store.readHead<TState>(actorId);
       const head = current?.head;
+      if (lease !== undefined && head?.alarm?.token === lease.token && head.alarm.at > lease.now) {
+        return undefined;
+      }
+      const alarm = lease === undefined ? head?.alarm : { at: lease.until, token: lease.token };
       const claimed = await store.writeHead<TState>(actorId, current, {
         generation: (head?.generation ?? 0) + 1,
         consumedThrough: head?.consumedThrough ?? 0,
         streamEnd: head?.streamEnd ?? 0,
         status: head?.status ?? "active",
         ...(head?.state !== undefined && { state: head.state }),
-        ...(head?.alarm !== undefined && { alarm: head.alarm }),
+        ...(alarm !== undefined && { alarm }),
       });
       if (claimed !== undefined) return claimed;
     }
@@ -65,26 +73,36 @@ export function actorEngine(
 
   return {
     async deliver(actorId, envelope) {
+      const deliveredAt = envelope.deliveredAt ?? now();
       const seq = await store.appendInbox(actorId, {
         kind: envelope.kind,
         payload: envelope.payload,
-        deliveredAt: envelope.deliveredAt ?? now(),
+        deliveredAt,
       });
+      await store.markDue?.(actorId, deliveredAt);
       return { seq };
     },
 
     async activate<TState>(
       actorId: string,
       fn: (activation: ActorActivation<TState>) => Promise<void>,
+      activateOptions?: { readonly lease?: ActorLease },
     ) {
-      let committed = await claim<TState>(actorId);
+      const claimed = await claim<TState>(actorId, activateOptions?.lease);
+      if (claimed === undefined) return false;
+      let committed = claimed;
       const generation = committed.head.generation;
       let streamEnd: number | undefined;
 
-      const commit = async (next: ActorHead<TState>): Promise<void> => {
-        const written = await store.writeHead(actorId, committed, next);
-        if (written === undefined) throw await takenOver(actorId, generation);
-        committed = written;
+      let commits: Promise<unknown> = Promise.resolve();
+      const commit = (next: () => ActorHead<TState>): Promise<void> => {
+        const run = commits.then(async () => {
+          const written = await store.writeHead(actorId, committed, next());
+          if (written === undefined) throw await takenOver(actorId, generation);
+          committed = written;
+        });
+        commits = run.catch(() => undefined);
+        return run;
       };
 
       const nextHead = (
@@ -148,20 +166,21 @@ export function actorEngine(
           streamEnd += lines.length;
         },
         async checkpoint(input: ActorCheckpointInput<TState>) {
-          const alarm =
+          const alarm = () =>
             input.alarm === undefined
               ? committed.head.alarm
               : input.alarm === null
                 ? undefined
                 : input.alarm;
-          await commit(nextHead(input, committed.head.status, alarm));
+          await commit(() => nextHead(input, committed.head.status, alarm()));
         },
         async complete(input) {
-          await commit(nextHead(input, "completed", undefined));
+          await commit(() => nextHead(input, "completed", undefined));
         },
       };
 
       await fn(activation);
+      return true;
     },
 
     async readState<TState>(actorId: string) {
@@ -178,6 +197,8 @@ export function actorEngine(
     },
 
     readStream: (actorId, afterIndex = 0) => readStream(actorId, afterIndex),
+
+    ...(store.dueAlarms !== undefined && { dueAlarms: store.dueAlarms.bind(store) }),
 
     async *tail(actorId, tailOptions) {
       let cursor = tailOptions?.afterIndex ?? 0;

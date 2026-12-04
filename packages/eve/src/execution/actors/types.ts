@@ -26,6 +26,12 @@ export interface ActorAlarm {
   readonly token?: string;
 }
 
+export interface ActorLease {
+  readonly token: string;
+  readonly now: number;
+  readonly until: number;
+}
+
 export type ActorStatus = "active" | "completed";
 
 export interface ActorSnapshot<TState> {
@@ -63,11 +69,13 @@ export interface Actors {
   activate<TState>(
     actorId: string,
     fn: (activation: ActorActivation<TState>) => Promise<void>,
-  ): Promise<void>;
+    options?: { readonly lease?: ActorLease },
+  ): Promise<boolean>;
   readState<TState>(actorId: string): Promise<ActorSnapshot<TState> | undefined>;
   readStream(actorId: string, afterIndex?: number): Promise<readonly Uint8Array[]>;
   tail(
     actorId: string,
     options?: { readonly afterIndex?: number; readonly signal?: AbortSignal },
   ): AsyncIterable<Uint8Array>;
+  dueAlarms?(asOf: number): Promise<readonly string[]>;
 }

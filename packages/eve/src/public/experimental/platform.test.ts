@@ -76,13 +76,6 @@ describe("eve/experimental/platform self-hosting parity", () => {
     expect(classifyAgentRootEntry("platform.ts", "file")).toBe("platform-module");
 
     const process1 = store(kv);
-    const durable1 = process1.createDurableHost({
-      createRuntime: (() => {
-        throw new Error("unused");
-      }) as never,
-      subscriptions: {} as never,
-    });
-    expect(durable1.name).toBe("store");
     const written1 = await writeSessionRecord({
       sessionId: "sess-e2e",
       generation: 1,
