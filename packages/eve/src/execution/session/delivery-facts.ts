@@ -8,6 +8,7 @@ import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { DeliveryRow } from "#protocol/session-projection/tables.js";
 import { toImportedHistoryMessages } from "#shared/session-history.js";
+import { isDirectReply } from "#internal/direct-reply.js";
 
 export interface DeliveryAdmission {
   readonly deliveries: readonly AdmittedDelivery[];
@@ -59,7 +60,10 @@ export function planAdmission(input: {
         (stepInput.history?.length ?? 0) > 0
           ? toImportedHistoryMessages(stepInput.history!)
           : undefined,
-      parts: stepInput.message === undefined ? [] : userPartsOf(stepInput.message),
+      parts:
+        stepInput.message === undefined || isDirectReply(stepInput)
+          ? []
+          : userPartsOf(stepInput.message),
     });
     const { answers, ...rest } = stepInput;
     inputs.push(

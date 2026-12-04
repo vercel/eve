@@ -26,6 +26,7 @@ Each accepted operation returns a `Delivery` receipt that you can read more than
 const session = attachSession(sessionId);
 
 await session.send("Follow up", { auth });
+await session.reply("Bob from support: your refund went out today.", { auth });
 await session.respond(answers, { auth });
 await session.cancel({ turnId });
 await session.compact();
@@ -33,6 +34,8 @@ await session.clear();
 await session.end({ reason: "Retire this session" });
 for await (const event of session.stream({ startIndex: 12 })) render(event);
 ```
+
+`reply(text, options)` posts literal text as the agent's reply without calling the model, for example to relay a human operator's answer or a templated notice. It waits for any running turn to end, then runs as its own turn: the session's channel delivers it like a model reply, the stream records it as a `content.completed` reply part with no `runId`, and later turns see it in history. It accepts `auth` and `idempotencyKey`, and hooks can stop it with `ctx.cancel()` before it posts.
 
 Attaching does no lookup; the first operation reports whether the ID is active. A following `stream()` rejects on its first read when the session doesn't exist or its history has expired. A route can read once before sending headers, as the example above does, to answer with an error status.
 

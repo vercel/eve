@@ -6,6 +6,7 @@ import {
 } from "#channel/delivery-metadata.js";
 import { isSteeringDelivery, SessionInputQueue } from "#execution/session/input-queue.js";
 import { principalOf, steeredByAfter } from "#execution/session/principal.js";
+import { attachDirectReply } from "#internal/direct-reply.js";
 
 function signInCallback(attemptId: string) {
   return {
@@ -237,6 +238,28 @@ describe("SessionInputQueue", () => {
     expect(queue.takeSteering(admitted, turn)).toBeUndefined();
     expect(queue.takeSteering(admitted, turn, { heldSince })?.sequences).toEqual([after]);
     expect(queue.takeNext()).toMatchObject({ sequences: [before] });
+  });
+
+  it("gives a direct reply its own turn, never steering or joining another delivery", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "ALICE",
+      principalType: "user" as const,
+    };
+    const queue = new SessionInputQueue([]);
+    const turn = { callerCallId: undefined, principal: principalOf(alice) };
+    const send = (payload: { readonly message: string }) =>
+      queue.enqueueDelivery({ auth: alice, kind: "deliver", payloads: [payload] })!.sequence;
+
+    const question = send({ message: "Where is my refund?" });
+    const reply = send(attachDirectReply({ message: "Bob here: it went out today." }));
+    const thanks = send({ message: "Thanks, Bob." });
+
+    expect(queue.takeSteering(new Set([reply]), turn, { heldSince: 0 })).toBeUndefined();
+    expect(queue.takeNext()).toMatchObject({ sequences: [question] });
+    expect(queue.takeNext()).toMatchObject({ sequences: [reply] });
+    expect(queue.takeNext()).toMatchObject({ sequences: [thanks] });
   });
 
   describe("deliveries from an outside event source", () => {

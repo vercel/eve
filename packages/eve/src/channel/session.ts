@@ -39,10 +39,17 @@ import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachDirectReply } from "#internal/direct-reply.js";
 
 /** Immutable-ID handle for one exact durable session. */
 export interface Session extends SessionReader {
   send(message: MessageContent, options: SessionSendOptions): Promise<Delivery>;
+  /**
+   * Posts `text` as the agent's reply without calling the model. It runs as its own turn once the
+   * session is idle: the session's channel delivers it like a model reply, and later turns see it
+   * in history. Throws `SessionNotActiveError` when the session is not active.
+   */
+  reply(text: string, options: SessionReplyOptions): Promise<Delivery>;
   respond<const TAnswers extends readonly Answer[]>(
     answers: StrictAnswers<TAnswers>,
     options: SessionRespondOptions,
@@ -138,6 +145,9 @@ export function toSessionSendOptions(options: SessionSendOptions): SessionSendOp
 /** Options for answering pending input requests through a fixed session handle. */
 export type SessionRespondOptions = SessionDeliveryOptions;
 
+/** Options for `Session.reply()`: who sent the reply, and its delivery identity. */
+export type SessionReplyOptions = Pick<SessionSendOptions, "auth" | "idempotencyKey">;
+
 interface InternalSessionDeliveryOptions extends SessionDeliveryOptions {
   readonly inbox?: string;
   readonly callback?: SessionCallback;
@@ -186,6 +196,26 @@ export function createSession(
         command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
         sessionId: id,
         inbox: (options as InternalSessionDeliveryOptions).inbox,
+      });
+      return commandDelivery(runtime, result, delivery.deliveryId);
+    },
+    async reply(text, options) {
+      validateDeliveryIdempotencyKey(options.idempotencyKey);
+      if (typeof text !== "string" || text.trim().length === 0) {
+        throw new Error("reply() requires nonempty text.");
+      }
+      const delivery = createDelivery(metadata);
+      const result = await runtime.dispatchSession({
+        command: {
+          idempotencyKey: options.idempotencyKey,
+          auth: options.auth,
+          delivery,
+          kind: "send",
+          payload: attachDirectReply({ message: text }),
+          requestId: metadata.requestId,
+          turnPolicy: "queue",
+        },
+        sessionId: id,
       });
       return commandDelivery(runtime, result, delivery.deliveryId);
     },
