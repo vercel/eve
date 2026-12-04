@@ -210,6 +210,17 @@ describe("default compaction on an OpenAI Responses model", () => {
     expect(JSON.stringify(compactions[1]!.input)).toContain(ASK);
   });
 
+  it("leaves the reasoning setting alone on OpenAI's compaction call so it matches the turn's request", async () => {
+    const bodies: ResponsesBody[] = [];
+    const model = openaiWithFetch(bodies);
+
+    await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
+
+    const triggers = bodies.filter(isCompactionTrigger);
+    expect(triggers.length).toBeGreaterThanOrEqual(1);
+    for (const body of triggers) expect(body.reasoning).toBeUndefined();
+  });
+
   it("sends OpenAI's item inline, byte for byte, on every request after a reload when store is false", async () => {
     const bodies: ResponsesBody[] = [];
     const model = openaiWithFetch(bodies);
