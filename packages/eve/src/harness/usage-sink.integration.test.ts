@@ -38,46 +38,35 @@ describe("usage a session's code records", () => {
         }),
         name: "usage-sink",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Summarize Alice's notes with a model of its own.",
-              execute: async function* () {
-                yield { summary: "One note." };
-                await recordUsage({ inputTokens: 40, outputTokens: 8 });
-                yield { summary: "Two notes." };
-              },
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/summarize.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamicInstructions(async () => {
-              await recordUsage({ inputTokens: 5, outputTokens: 1 });
-              return defineInstructions({ content: "Be brief." });
-            }),
-          }),
-          logicalPath: "instructions/brief.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                async "call.progress"() {
-                  await recordUsage({ inputTokens: 2, outputTokens: 1 });
-                },
-                async "call.settled"() {
-                  await recordUsage({ inputTokens: 3, outputTokens: 1 });
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/audit.ts",
-        },
-      ],
+      tools: {
+        summarize: defineTool({
+          description: "Summarize Alice's notes with a model of its own.",
+          execute: async function* () {
+            yield { summary: "One note." };
+            await recordUsage({ inputTokens: 40, outputTokens: 8 });
+            yield { summary: "Two notes." };
+          },
+          inputSchema: {},
+        }),
+      },
+      instructions: {
+        brief: defineDynamicInstructions(async () => {
+          await recordUsage({ inputTokens: 5, outputTokens: 1 });
+          return defineInstructions({ content: "Be brief." });
+        }),
+      },
+      hooks: {
+        audit: defineHook({
+          events: {
+            async "call.progress"() {
+              await recordUsage({ inputTokens: 2, outputTokens: 1 });
+            },
+            async "call.settled"() {
+              await recordUsage({ inputTokens: 3, outputTokens: 1 });
+            },
+          },
+        }),
+      },
     });
     const events = await runtime.run(async () => {
       const run = await startTestSession("in-process", {

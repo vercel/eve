@@ -30,6 +30,11 @@ export type AgentInstructionSpec =
   | InstructionsDefinition
   | DynamicSentinel<DynamicInstructionsResult>;
 
+export type AgentInstructionsSpec =
+  | AgentInstructionSpec
+  | readonly AgentInstructionSpec[]
+  | Readonly<Record<string, AgentInstructionSpec>>;
+
 export type AgentSkillSpec =
   | SkillDefinition
   | {
@@ -52,7 +57,7 @@ export type AgentSandboxSpec =
   | ((...args: never[]) => unknown);
 
 export interface AgentExtensionSpec {
-  readonly instructions?: AgentInstructionSpec | readonly AgentInstructionSpec[];
+  readonly instructions?: AgentInstructionsSpec;
   readonly tools?: Readonly<Record<string, AgentToolSpec>>;
   readonly skills?: Readonly<Record<string, AgentSkillSpec>>;
   readonly hooks?: Readonly<Record<string, unknown>>;
@@ -93,7 +98,7 @@ export interface AgentNodeSpec {
   readonly build?: AgentBuildDefinition;
   readonly defaultTools?: boolean;
   readonly tool?: AgentToolExposure;
-  readonly instructions?: AgentInstructionSpec | readonly AgentInstructionSpec[];
+  readonly instructions?: AgentInstructionsSpec;
   readonly tools?: Readonly<Record<string, AgentToolSpec>>;
   readonly skills?: Readonly<Record<string, AgentSkillSpec>>;
   readonly hooks?: Readonly<Record<string, unknown>>;

@@ -62,12 +62,12 @@ async function deployment(
       } as never),
       name: "changed-skill",
     },
-    modules: Object.entries(skills).map(([name, content]) => ({
-      loadNamespace: async () => ({
-        default: defineSkill({ content, description: `The ${name} procedure.` }),
-      }),
-      logicalPath: `skills/${name}.ts`,
-    })),
+    skills: Object.fromEntries(
+      Object.entries(skills).map(([name, content]) => [
+        name,
+        defineSkill({ content, description: `The ${name} procedure.` }),
+      ]),
+    ),
   });
   if (owners === undefined) return runtime;
   return {

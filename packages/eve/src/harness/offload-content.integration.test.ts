@@ -28,11 +28,6 @@ const ISSUES_JSON = JSON.stringify(ISSUES);
 const OPEN = ISSUES.filter((issue) => issue.state === "open").length;
 const NOTE_PATH = /\/tmp\/\.eve\/tool-results\/[^\s"\\]+\.json/;
 
-const mod = (logicalPath: string, value: unknown) => ({
-  loadNamespace: async () => ({ default: value }),
-  logicalPath,
-});
-
 function scriptedModel(
   steps: readonly ((prompt: string) => ReturnType<typeof textStreamResult>)[],
 ) {
@@ -54,9 +49,10 @@ function scriptedModel(
 }
 
 async function runTurn(input: {
-  readonly modules: readonly ReturnType<typeof mod>[];
+  readonly connections?: Readonly<Record<string, unknown>>;
   readonly model: unknown;
   readonly name: string;
+  readonly tools?: Readonly<Record<string, unknown>>;
 }) {
   const test = await createTestRuntime({
     agent: {
@@ -65,10 +61,9 @@ async function runTurn(input: {
       } as never),
       name: input.name,
     },
-    modules: [
-      mod("instructions/agent.ts", defineInstructions({ content: "You are a triage assistant." })),
-      ...input.modules,
-    ],
+    ...(input.connections !== undefined && { connections: input.connections }),
+    instructions: { agent: defineInstructions({ content: "You are a triage assistant." }) },
+    ...(input.tools !== undefined && { tools: input.tools }),
   });
   await test.run(async () => {
     const runtime = createWorkflowRuntime({
@@ -94,20 +89,17 @@ describe("offloadContent on a real turn", () => {
   });
 
   function readerTool(read: { text?: string }) {
-    return mod(
-      "tools/read_result.ts",
-      defineTool({
-        description: "Read a saved tool result and count its open issues.",
-        execute: async (input, ctx) => {
-          const { path } = input as { path: string };
-          const sandbox = await ctx.getSandbox();
-          read.text = (await sandbox.readTextFile({ path })) ?? undefined;
-          const items = JSON.parse(read.text ?? "[]") as { state: string }[];
-          return { open: items.filter((item) => item.state === "open").length };
-        },
-        inputSchema: { type: "object", properties: { path: { type: "string" } } },
-      }),
-    );
+    return defineTool({
+      description: "Read a saved tool result and count its open issues.",
+      execute: async (input, ctx) => {
+        const { path } = input as { path: string };
+        const sandbox = await ctx.getSandbox();
+        read.text = (await sandbox.readTextFile({ path })) ?? undefined;
+        const items = JSON.parse(read.text ?? "[]") as { state: string }[];
+        return { open: items.filter((item) => item.state === "open").length };
+      },
+      inputSchema: { type: "object", properties: { path: { type: "string" } } },
+    });
   }
 
   function scriptAfterResult(
@@ -144,18 +136,15 @@ describe("offloadContent on a real turn", () => {
     );
     await runTurn({
       model,
-      modules: [
-        mod(
-          "tools/list_issues.ts",
-          defineTool({
-            description: "List the repository's issues.",
-            execute: async () => ISSUES,
-            inputSchema: {},
-            toModelOutput: offloadContent({ maxBytes: 80_000 }),
-          }),
-        ),
-        readerTool(read),
-      ],
+      tools: {
+        list_issues: defineTool({
+          description: "List the repository's issues.",
+          execute: async () => ISSUES,
+          inputSchema: {},
+          toModelOutput: offloadContent({ maxBytes: 80_000 }),
+        }),
+        read_result: readerTool(read),
+      },
       name: "offload-authored",
     });
     expect(prompts).toHaveLength(3);
@@ -193,18 +182,15 @@ describe("offloadContent on a real turn", () => {
       ),
     ]);
     await runTurn({
+      connections: {
+        issues: defineMcpClientConnection({
+          description: "Repository issues.",
+          toolCall: { toModelOutput: offloadContent({ maxBytes: 80_000 }) },
+          url: "https://issues.example.com/mcp",
+        }),
+      },
       model,
-      modules: [
-        mod(
-          "connections/issues.ts",
-          defineMcpClientConnection({
-            description: "Repository issues.",
-            toolCall: { toModelOutput: offloadContent({ maxBytes: 80_000 }) },
-            url: "https://issues.example.com/mcp",
-          }),
-        ),
-        readerTool(read),
-      ],
+      tools: { read_result: readerTool(read) },
       name: "offload-mcp",
     });
     expect(prompts).toHaveLength(4);

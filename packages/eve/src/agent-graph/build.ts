@@ -89,11 +89,19 @@ export function createPrewarmedAgentGraph(input: {
   return graph;
 }
 
-export async function buildAgentGraph(spec: AgentSpec): Promise<AgentGraph> {
+export async function buildAgentGraph(
+  spec: AgentSpec,
+  options: { readonly sourcePrefix?: string } = {},
+): Promise<AgentGraph> {
   const appRoot = resolve(spec.appRoot ?? process.cwd());
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(appRoot);
   const [{ manifest, moduleMap }, modelMetadata] = await Promise.all([
-    runWithInProcessCompile(() => compileAgentSpec(spec, { modelCatalog })),
+    runWithInProcessCompile(() =>
+      compileAgentSpec(spec, {
+        modelCatalog,
+        ...(options.sourcePrefix !== undefined && { sourcePrefix: options.sourcePrefix }),
+      }),
+    ),
     modelCatalog.loadModelMetadata(),
   ]);
   const resolvedGraph = await resolveRuntimeAgentGraph({

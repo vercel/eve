@@ -1,7 +1,7 @@
 export {
   AUTHORED_ARTIFACTS_UPDATED_LOG_LINE,
+  createStubSessionHandle,
   EveTUIRunner,
-  FakeEveServer,
   createPromptCommandHandler,
   promptCommandsFor,
   type EveTUIRunnerOptions,

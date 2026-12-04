@@ -28,32 +28,25 @@ async function makeCompiledState(): Promise<CompileAgentResult> {
     agentRoot: AGENT_ROOT,
     appRoot: APP_ROOT,
     model: "openai/gpt-5.4",
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineInstructions({ content: "Standing rules.", role: "system" }),
-        }),
-        logicalPath: "instructions/rules.ts",
-      },
-      {
-        loadNamespace: async () => ({
-          default: defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
-        }),
-        logicalPath: "schedules/morning-digest.ts",
-      },
-      {
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Look up an order.",
-            execute: () => null,
-            inputSchema: z.object({ id: z.string() }),
-          }),
-        }),
-        logicalPath: "tools/lookup_order.ts",
-      },
-    ],
+    instructions: {
+      rules: defineInstructions({ content: "Standing rules.", role: "system" }),
+    },
+    schedules: {
+      "morning-digest": defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
+    },
+    tools: {
+      create_ticket: defineTool({
+        description: "Create a triage ticket.",
+        execute: () => ({ ok: true }),
+        inputSchema: { additionalProperties: true, type: "object" },
+      }),
+      lookup_order: defineTool({
+        description: "Look up an order.",
+        execute: () => null,
+        inputSchema: z.object({ id: z.string() }),
+      }),
+    },
     name: "triage-bot",
-    tools: [{ description: "Create a triage ticket.", name: "create_ticket" }],
   });
   const digest = { path: "x", sha256: "a".repeat(64) };
   return {

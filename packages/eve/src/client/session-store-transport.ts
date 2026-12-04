@@ -60,6 +60,7 @@ export function createHttpSessionTransport(session: ClientSession): SessionStore
 }
 
 export function createHandleSessionTransport(handle: SessionHandle): SessionStoreTransport {
+  let endedByCaller = false;
   return {
     id: handle.id,
     ...(isSubagentReadable(handle) && { subagents: handle }),
@@ -113,7 +114,10 @@ export function createHandleSessionTransport(handle: SessionHandle): SessionStor
     cancel: (options) => handle.cancel(options),
     clear: () => handle.clear(),
     compact: () => handle.compact(),
-    end: () => handle.end(),
-    dispose: () => handle.end().then(() => undefined),
+    end: () => {
+      endedByCaller = true;
+      return handle.end();
+    },
+    dispose: () => (endedByCaller ? Promise.resolve() : handle.end().then(() => undefined)),
   };
 }

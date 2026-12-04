@@ -23,22 +23,17 @@ describe("coordination dispatch", () => {
   it("refuses unadmitted requests while admitted siblings prestart", async () => {
     const runtime = await createTestRuntime({
       agent: { name: "workflow-admission" },
-      modules: [
-        {
-          logicalPath: "tools/deploy.ts",
-          loadNamespace: async () => ({
-            default: defineWorkflowTool({
-              description: "Deploy a service.",
-              inputSchema: {
-                type: "object",
-                properties: { service: { type: "string" } },
-                required: ["service"],
-              },
-              execute: deployServiceWorkflow,
-            }),
-          }),
-        },
-      ],
+      tools: {
+        deploy: defineWorkflowTool({
+          description: "Deploy a service.",
+          inputSchema: {
+            type: "object",
+            properties: { service: { type: "string" } },
+            required: ["service"],
+          },
+          execute: deployServiceWorkflow,
+        }),
+      },
     });
     await runtime.run(async () => {
       const base: HarnessSession = {
@@ -130,22 +125,17 @@ describe("coordination dispatch", () => {
   it("cleans up the sandbox key of a session that started a run, though it never opened a sandbox", async () => {
     const runtime = await createTestRuntime({
       agent: { name: "task-dispatch-sandbox-cleanup" },
-      modules: [
-        {
-          logicalPath: "tools/deploy_service.ts",
-          loadNamespace: async () => ({
-            default: defineWorkflowTool({
-              description: "Deploy a service.",
-              inputSchema: {
-                type: "object",
-                properties: { service: { type: "string" } },
-                required: ["service"],
-              },
-              task: deployServiceWorkflow,
-            }),
-          }),
-        },
-      ],
+      tools: {
+        deploy_service: defineWorkflowTool({
+          description: "Deploy a service.",
+          inputSchema: {
+            type: "object",
+            properties: { service: { type: "string" } },
+            required: ["service"],
+          },
+          task: deployServiceWorkflow,
+        }),
+      },
     });
 
     await runtime.run(async () => {

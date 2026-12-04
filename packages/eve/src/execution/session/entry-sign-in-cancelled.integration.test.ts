@@ -85,18 +85,13 @@ describe("workflowEntry cancelled sign-in", () => {
         }),
         name: "workflow-entry-sign-in-cancelled",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Run create_issue.",
-              execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/create_issue.ts",
-        },
-      ],
+      tools: {
+        create_issue: defineTool({
+          description: "Run create_issue.",
+          execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
+          inputSchema: {},
+        }),
+      },
     });
     const send = (runId: string, message: string) =>
       resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(runId)), {
