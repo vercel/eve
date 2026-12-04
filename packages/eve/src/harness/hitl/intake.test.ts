@@ -11,6 +11,7 @@ import {
 } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { applyHumanDecisions } from "#harness/hitl/intake.js";
+import { NOOP_POLICY_PORT } from "#harness/ports.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
@@ -21,11 +22,7 @@ import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-const catalog = vi.hoisted(() => ({ tools: new Map<string, HarnessToolDefinition>() }));
-vi.mock("#definitions/step.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#definitions/step.js")>()),
-  stepCatalog: async () => catalog.tools,
-}));
+const catalog = { tools: new Map<string, HarnessToolDefinition>() };
 
 function tool(name: string, execute: () => Promise<unknown>): HarnessToolDefinition {
   return {
@@ -107,6 +104,10 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
     config: { abortSignal: undefined } as KernelConfig,
     ctx: new ContextContainer(),
     frameworkToolNames: new Set<string>(),
+    policy: {
+      ...NOOP_POLICY_PORT,
+      stepCatalog: async () => catalog.tools as never,
+    },
     instrumentation: undefined,
     publish,
     session: { history: [] } as Partial<HarnessSession> as HarnessSession,

@@ -20,12 +20,12 @@ import {
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { visibleSkillNotice } from "#execution/skills/instructions.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
-import { emitStreamContent } from "#harness/emission.js";
+import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { historyCallNames, toEntryStep, toEntryStream } from "#harness/execute-call.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
-import { interruptStreamOnFailure } from "#harness/interruptible-stream.js";
+import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import {
   ContentFilteredModelResponseError,

@@ -1,4 +1,3 @@
-import { stepCatalog } from "#definitions/step.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
@@ -64,7 +63,7 @@ async function settleHistory(
       messages,
       outputContext: toolModelOutputContext,
       session,
-      tools: () => stepCatalog(step),
+      tools: () => step.policy.stepCatalog(step),
     });
     session = taskContext.session;
     messages.push(

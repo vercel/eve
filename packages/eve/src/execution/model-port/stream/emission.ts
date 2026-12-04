@@ -38,9 +38,9 @@ import {
   type RuntimeActionRequestProjection,
 } from "#harness/action-presentation.js";
 import { projectToolLabel } from "#harness/action-presentation.js";
-import { createProviderStreamActionBatch } from "#harness/stream-actions.js";
-import { createOrderedStreamEmitter } from "#harness/ordered-stream-emitter.js";
-import { interruptStreamOnFailure } from "#harness/interruptible-stream.js";
+import { createProviderStreamActionBatch } from "#execution/model-port/stream/stream-actions.js";
+import { createOrderedStreamEmitter } from "#execution/model-port/stream/ordered-stream-emitter.js";
+import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessEmitFn, HarnessToolLookup } from "#harness/types.js";
 import { normalizeAssistantStepFinishReason } from "#harness/finish-reason.js";

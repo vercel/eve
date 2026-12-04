@@ -1,19 +1,15 @@
 import { unchangedBy } from "#harness/session-machine/commit.js";
-import type { ModelChoice } from "#definitions/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { ModelMessage } from "ai";
 
-import type { AlsContext, ContextContainer } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import {
+  type LiveDynamicModelSelection,
   ParentSessionKey,
   ScheduleIdKey,
   SessionCallbackKey,
   SessionPredecessorKey,
 } from "#context/keys.js";
-import { takeTurnFailure } from "#definitions/intents.js";
-import { isDynamicModelSelectionError } from "#definitions/model.js";
-import { DefinitionFailedError } from "#definitions/kernel.js";
-import { evaluateStepValues } from "#definitions/step.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import {
   applyTransition,
@@ -36,10 +32,12 @@ import {
   NOOP_ATTACHMENT_PORT,
   NOOP_COMPACTION_PORT,
   NOOP_MODEL_PORT,
+  NOOP_POLICY_PORT,
   NOOP_TOOL_PORT,
   type AttachmentPort,
   type CompactionPort,
   type ModelPort,
+  type PolicyPort,
   type ToolPort,
 } from "#harness/ports.js";
 import type {
@@ -59,11 +57,12 @@ const log = createLogger("harness.step");
 
 export interface Step {
   session: HarnessSession;
-  model?: ModelChoice;
+  model?: LiveDynamicModelSelection;
   frameworkToolNames: ReadonlySet<string>;
   readonly attachments: AttachmentPort;
   readonly compaction: CompactionPort;
   readonly modelPort: ModelPort;
+  readonly policy: PolicyPort;
   readonly toolPort: ToolPort;
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
@@ -103,6 +102,7 @@ export function createStep(input: {
     attachments: input.config.attachments ?? NOOP_ATTACHMENT_PORT,
     compaction: input.config.compaction ?? NOOP_COMPACTION_PORT,
     modelPort: input.config.modelPort ?? NOOP_MODEL_PORT,
+    policy: input.config.policy ?? NOOP_POLICY_PORT,
     toolPort: input.config.toolPort ?? NOOP_TOOL_PORT,
     config: input.config,
     ctx,
@@ -169,16 +169,19 @@ export async function prepareModelCall(
   throwIfTurnAborted(step.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
   try {
-    await evaluateStepValues(step, { abortSignal: step.config.abortSignal, conversation });
+    await step.policy.evaluateStepValues(step, {
+      abortSignal: step.config.abortSignal,
+      conversation,
+    });
   } catch (error) {
-    if (!(error instanceof DefinitionFailedError)) throw error;
+    if (!step.policy.isDefinitionFailure(error)) throw error;
     return failTurn(step, error, "REACTION_FAILED");
   }
   return undefined;
 }
 
 export async function failTurnForEffect(step: Step): Promise<StepResult | undefined> {
-  const reason = takeTurnFailure(step.ctx as ContextContainer);
+  const reason = step.policy.takeTurnFailure(step);
   if (reason === undefined) return undefined;
   return failTurn(step, new Error(reason), "HOOK_FAILED");
 }
@@ -209,7 +212,7 @@ export async function failTurn(
 
 export async function failBoundaryEvent(step: Step, error: unknown): Promise<StepResult> {
   throwIfTurnAborted(step.config.abortSignal);
-  if (isDynamicModelSelectionError(error)) return failModelSelection(step, error);
+  if (step.policy.isModelSelectionError(error)) return failModelSelection(step, error);
   throw error;
 }
 

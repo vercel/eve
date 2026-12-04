@@ -3,7 +3,6 @@ import { AuthKey, DeferCallerSteeredClearKey, SessionKey, SteeredByKey } from "#
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import { transition } from "#harness/session-machine/commit.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
-import { stepCatalog } from "#definitions/step.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
 import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
@@ -498,7 +497,7 @@ const stepTools = new WeakMap<Step, Promise<StepCatalog>>();
 function toolsOf(step: Step): Promise<StepCatalog> {
   let tools = stepTools.get(step);
   if (tools === undefined) {
-    tools = stepCatalog(step);
+    tools = step.policy.stepCatalog(step);
     stepTools.set(step, tools);
     tools.catch(() => stepTools.delete(step));
   }

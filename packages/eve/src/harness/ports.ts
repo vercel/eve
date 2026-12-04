@@ -1,5 +1,6 @@
 import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet, UserContent } from "ai";
 
+import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { ProgramRun } from "#harness/session-machine/programs.js";
@@ -124,5 +125,35 @@ export const NOOP_TOOL_PORT: ToolPort = {
   },
   async stopProgram() {
     throw new Error("ToolPort is not configured.");
+  },
+};
+
+export interface PolicyPort {
+  evaluateStepValues(
+    step: Step,
+    input: {
+      readonly abortSignal?: AbortSignal;
+      readonly conversation: readonly HarnessModelMessage[];
+    },
+  ): Promise<void>;
+  stepCatalog(step: Step): Promise<StepCatalog>;
+  takeTurnFailure(step: Step): string | undefined;
+  isDefinitionFailure(error: unknown): boolean;
+  isModelSelectionError(error: unknown): boolean;
+}
+
+export const NOOP_POLICY_PORT: PolicyPort = {
+  async evaluateStepValues() {},
+  async stepCatalog() {
+    throw new Error("PolicyPort is not configured.");
+  },
+  takeTurnFailure() {
+    return undefined;
+  },
+  isDefinitionFailure() {
+    return false;
+  },
+  isModelSelectionError() {
+    return false;
   },
 };

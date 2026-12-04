@@ -1,7 +1,7 @@
 import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
 import { expect, it } from "vitest";
 
-import { emitStreamContent } from "#harness/emission.js";
+import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 

@@ -1,4 +1,3 @@
-import { stepCatalog } from "#definitions/step.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#harness/step/response.js";
 import { callsEndTurn } from "#harness/step/after-model.js";
@@ -52,7 +51,7 @@ export async function settleRuntimeWork(
   const finished = forgetFinishedRuns(step.session, ready, runtime.event.turnId);
   step.session = finished.session;
   await step.apply(finishRun(step.view(), { requestIds: finished.requestIds }));
-  const catalog = await stepCatalog(step);
+  const catalog = await step.policy.stepCatalog(step);
   const view = step.view();
   const rawResultCalls = new Set([
     ...view.turn.suspended.flatMap((parked) =>

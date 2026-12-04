@@ -4,6 +4,7 @@ import type { AgentSettings } from "#execution/effective-agent-config.js";
 import { createExecutionAttachmentPort } from "#execution/attachments/index.js";
 import { createExecutionCompactionPort } from "#execution/compaction/index.js";
 import { createExecutionModelPort } from "#execution/model-port/index.js";
+import { createExecutionPolicyPort } from "#execution/policy/index.js";
 import { createExecutionToolPort } from "#execution/tool-port/index.js";
 import { createKernel } from "#harness/kernel.js";
 import { foldPublication } from "#harness/session-machine/current.js";
@@ -26,6 +27,7 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
     attachments: createExecutionAttachmentPort(),
     compaction: createExecutionCompactionPort(),
     modelPort: createExecutionModelPort(),
+    policy: createExecutionPolicyPort(),
     toolPort: createExecutionToolPort(),
     ...config,
   };
