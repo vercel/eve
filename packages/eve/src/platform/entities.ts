@@ -149,6 +149,8 @@ export interface Sessions {
   readonly chunks: HistoryChunkStore;
   /** Asks the platform to wake an actor now or at `at`; omit it to wake actors in this process. */
   wake?(actorId: string, options?: { readonly at?: number }): Promise<void>;
+  /** Keeps the current request alive until a session's in-process work settles. */
+  keepAlive?(task: Promise<unknown>): void;
 }
 
 /** Platform model-provider credential resolution. */

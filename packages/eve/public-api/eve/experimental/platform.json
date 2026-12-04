@@ -6,6 +6,7 @@
   "DurableToolContext",
   "DurableToolDefinition",
   "Identity",
+  "LocalWorldOptions",
   "ModelCredentials",
   "Network",
   "PlatformDeclaration",
@@ -19,7 +20,9 @@
   "defineDurableTool",
   "definePlatform",
   "isDurableToolDefinition",
+  "localWorld",
   "memory",
   "store",
-  "vercel"
+  "vercel",
+  "vercelWorld"
 ]

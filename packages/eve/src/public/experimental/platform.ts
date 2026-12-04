@@ -27,7 +27,8 @@ import type {
   Telemetry,
   Triggers,
 } from "#platform/entities.js";
-import { vercelPlatform } from "#platform/selection.js";
+import { vercelPlatform, vercelWorldSessions } from "#platform/selection.js";
+import { worldSessions } from "#execution/actors/world-sessions.js";
 
 /** Options for `store()`: fencing, polling, and how the platform wakes sessions. */
 export interface StoreOptions extends StoreActorsOptions {
@@ -57,6 +58,28 @@ export function store(storage: SessionStorage, options: StoreOptions = {}): Sess
 /** Runs sessions in this process's memory, for local development and tests. */
 export function memory(options?: StoreOptions): Sessions {
   return store(createMemorySessionStorage({ cas: true, subscribe: true }), options);
+}
+
+/** Options for `localWorld()`. */
+export interface LocalWorldOptions {
+  /** Directory holding the local world's database; defaults to `.eve/sessions`. */
+  readonly dataDir?: string;
+}
+
+/** Runs sessions on the local Workflow world in a directory on disk, for TUIs and embedded apps. */
+export function localWorld(options: LocalWorldOptions = {}): Sessions {
+  return worldSessions(
+    async () => {
+      const { createWorld } = await import("#compiled/@workflow/world-local/index.js");
+      return createWorld({ dataDir: options.dataDir ?? ".eve/sessions" });
+    },
+    { deploymentId: "local" },
+  );
+}
+
+/** Runs sessions on the deployment's Vercel Workflow world without Workflow replay. */
+export function vercelWorld(): Sessions {
+  return vercelWorldSessions();
 }
 
 /** Built-in Vercel platform declaration. */

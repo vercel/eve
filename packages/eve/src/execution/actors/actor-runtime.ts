@@ -72,6 +72,7 @@ export interface ActorSessionHost {
   readonly chunks: HistoryChunkStore;
   readonly deploymentId: string;
   readonly wake?: (actorId: string, options?: { readonly at?: number }) => Promise<void>;
+  readonly keepAlive?: (task: Promise<unknown>) => void;
   readonly leaseMs?: number;
   readonly scanIntervalMs?: number;
   readonly now?: () => number;
@@ -160,9 +161,10 @@ function requestWake(host: ActorSessionHost, actorId: string): void {
     void host.wake(actorId).catch(() => undefined);
     return;
   }
-  void wakeActorSession(host, actorId).catch((error: unknown) =>
+  const task = wakeActorSession(host, actorId).catch((error: unknown) =>
     console.error(`[eve] waking ${actorId} failed`, error),
   );
+  host.keepAlive?.(task);
 }
 
 export async function wakeActorSession(host: ActorSessionHost, actorId: string): Promise<void> {
