@@ -2,12 +2,15 @@ import { unchangedBy } from "#harness/session-machine/commit.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { ModelMessage } from "ai";
 
+import type { SessionAuthContext } from "#channel/types.js";
 import type { AlsContext } from "#context/container.js";
 import {
+  AuthKey,
   type LiveDynamicModelSelection,
   ParentSessionKey,
   ScheduleIdKey,
   SessionCallbackKey,
+  SessionKey,
   SessionPredecessorKey,
 } from "#context/keys.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
@@ -79,6 +82,7 @@ export interface Step {
   readonly hasDelegatedCaller: boolean;
   readonly finalReplyOnly: boolean;
   readonly endsTurn: boolean;
+  requester(): SessionAuthContext | null;
   view(): SessionView;
   position(): TurnPosition;
   apply(change: Transition | Commit, messages?: readonly ModelMessage[]): Promise<void>;
@@ -124,6 +128,13 @@ export function createStep(input: {
     hasDelegatedCaller,
     finalReplyOnly: hasDelegatedCaller || isScheduled,
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
+    requester: () => {
+      const auth =
+        stepContext?.requester !== undefined
+          ? stepContext.requester
+          : (ctx?.get(AuthKey) ?? ctx?.get(SessionKey)?.auth.current ?? null);
+      return auth?.principalType === "anonymous" ? null : auth;
+    },
     view: () => sessionView(live.read(), step.session.state),
     position: () => turnPosition(live.read()),
     async apply(change, messages) {
@@ -192,7 +203,7 @@ export async function prepareModelCall(
 }
 
 export async function failTurnForEffect(step: Step): Promise<StepResult | undefined> {
-  const reason = step.policy.takeTurnFailure(step);
+  const reason = step.policy.takeTurnFailure();
   if (reason === undefined) return undefined;
   return failTurn(step, new Error(reason), "HOOK_FAILED");
 }

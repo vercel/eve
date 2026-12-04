@@ -3,8 +3,6 @@ import { changeHistory } from "#harness/session-machine/history.js";
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import type { ModelMessage } from "ai";
 
-import type { SessionAuthContext } from "#channel/types.js";
-import { AuthKey, SessionKey } from "#context/keys.js";
 import type { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { committedMessages, saveTransition } from "#harness/session-machine/commit.js";
 import { fail } from "#harness/session-machine/transitions.js";
@@ -66,7 +64,7 @@ export async function askStepApprovals(
     messages: input.messages,
     program: input.program,
     requests: input.requests,
-    requester: currentRequester(step),
+    requester: step.requester(),
     responseAuthRequiredRequestIds: responsePolicyRequestIds(input.tools, input.requests),
     tasks: input.tasks,
   });
@@ -82,10 +80,14 @@ export async function stopForSignIn(
   const change = requireSignIn(step.view(), {
     calls: signIn.calls,
     challenges: signIn.challenges,
-    callsBack: step.hitl.callsBackFor(step),
-    requester: currentRequester(step),
+    callsBack: step.hitl.callsBackFor(step.session.sessionId),
+    requester: step.requester(),
   });
-  await step.hitl.notifyEndedSignIns(step, change);
+  await step.hitl.notifyEndedSignIns({
+    events: change.events,
+    sessionId: step.session.sessionId,
+    tables: step.view().projection.view,
+  });
   await step.apply(change, step.session.history);
   return park(step);
 }
@@ -122,11 +124,6 @@ export async function enforceBudget(
 
 export function humanInputContext(step: Step): { readonly approvalMemory: ApprovalMemory } {
   return { approvalMemory: approvalMemory(step.view()) };
-}
-
-function currentRequester(step: Step): SessionAuthContext | null {
-  const auth = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
-  return auth?.principalType === "anonymous" ? null : auth;
 }
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(

@@ -17,7 +17,6 @@ import type { GenerationSteering } from "#harness/generation-steering.js";
 import type { PendingResponder } from "#harness/hitl/index.js";
 import type { CallsBack } from "#harness/hitl/sign-ins.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { Transition } from "#harness/session-machine/commit.js";
 import type { ProgramRun } from "#harness/session-machine/programs.js";
 import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/view.js";
 import type { Step } from "#harness/step/context.js";
@@ -32,7 +31,11 @@ import type {
   SessionStateMap,
   StepResult,
 } from "#harness/types.js";
-import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import type {
+  InteractionRow,
+  SessionView as SessionTables,
+} from "#protocol/session-projection/tables.js";
 import type { RuntimeActionResult, RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { Answer } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
@@ -253,7 +256,7 @@ export interface PolicyPort {
     },
   ): Promise<void>;
   stepCatalog(step: Step): Promise<KernelStepCatalog>;
-  takeTurnFailure(step: Step): string | undefined;
+  takeTurnFailure(): string | undefined;
   isDefinitionFailure(error: unknown): boolean;
   isModelSelectionError(error: unknown): boolean;
 }
@@ -290,11 +293,17 @@ export interface WeighResponderInput {
   readonly tools: () => Promise<HarnessToolLookup>;
 }
 
+export interface NotifyEndedSignInsInput {
+  readonly sessionId: string;
+  readonly tables: SessionTables;
+  readonly events: readonly SessionEvent[];
+}
+
 export interface HitlPort {
   weighResponder(input: WeighResponderInput): Promise<ResponderDecision>;
   answerFromText(text: string, request: InteractionRow): Answer | undefined;
-  callsBackFor(step: Step): CallsBack | undefined;
-  notifyEndedSignIns(step: Step, change: Transition): Promise<void>;
+  callsBackFor(sessionId: string): CallsBack | undefined;
+  notifyEndedSignIns(input: NotifyEndedSignInsInput): Promise<void>;
   isModelSignInName(name: string): boolean;
 }
 

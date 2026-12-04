@@ -163,6 +163,7 @@ export interface KernelStepContext {
   readonly hasDelegatedCaller?: boolean;
   readonly isScheduled?: boolean;
   readonly predecessor?: { readonly sessionId: string };
+  readonly requester?: SessionAuthContext | null;
 }
 
 export interface KernelConfig {

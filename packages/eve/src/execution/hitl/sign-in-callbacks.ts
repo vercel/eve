@@ -1,3 +1,4 @@
+import { contextStorage } from "#context/container.js";
 import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
 import type { Step } from "#harness/step/context.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
@@ -55,6 +56,29 @@ function stepCallbacks(step: Pick<Step, "ctx" | "session">): OwnCallbacks | unde
 export function stepCallsBack(step: Pick<Step, "ctx" | "session">): CallsBack | undefined {
   const own = stepCallbacks(step);
   return own === undefined ? undefined : callsBackFor(own);
+}
+
+export function callsBackForSession(sessionId: string): CallsBack | undefined {
+  const baseUrl = contextStorage.getStore()?.get(CallbackBaseUrlKey);
+  return baseUrl === undefined ? undefined : callsBackFor(ownCallbacks(sessionId, baseUrl));
+}
+
+export async function notifyEndedSignInsForSession(input: {
+  readonly sessionId: string;
+  readonly tables: SessionView;
+  readonly events: readonly import("#protocol/session-event.js").SessionEvent[];
+}): Promise<void> {
+  const ctx = contextStorage.getStore();
+  const baseUrl = ctx?.get(CallbackBaseUrlKey);
+  if (ctx === undefined || baseUrl === undefined) return;
+  const own = ownCallbacks(input.sessionId, baseUrl);
+  const ended = input.events.flatMap((event) => {
+    if (event.type !== "interaction.settled") return [];
+    const { interactionId, outcome, reason } = event.data;
+    if (outcome === "accepted" || outcome === "declined") return [];
+    return signInsEnded(input.tables, { interactionId, reason: reason ?? outcome }, own);
+  });
+  if (ended.length > 0) await settleSignIns(ctx.require(ResumeSignInKey), ended);
 }
 
 export async function notifyEndedSignIns(

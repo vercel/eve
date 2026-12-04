@@ -87,7 +87,11 @@ async function applyWithSignInNotice(
   change: Transition,
   messages?: readonly ModelMessage[],
 ): Promise<void> {
-  await step.hitl.notifyEndedSignIns(step, change);
+  await step.hitl.notifyEndedSignIns({
+    events: change.events,
+    sessionId: step.session.sessionId,
+    tables: step.view().projection.view,
+  });
   await step.apply(change, messages);
 }
 
@@ -129,7 +133,7 @@ export async function admitHumanInput(
       step,
       requireSignIn(step.view(), {
         challenges: weighed.challenges,
-        callsBack: step.hitl.callsBackFor(step),
+        callsBack: step.hitl.callsBackFor(step.session.sessionId),
         queued: input,
       }),
     );
@@ -495,7 +499,7 @@ async function runApproved(
         return approval === undefined ? stopped : { ...stopped, approval };
       }),
       challenges: signIn.challenges,
-      callsBack: step.hitl.callsBackFor(step),
+      callsBack: step.hitl.callsBackFor(step.session.sessionId),
     }),
     step.session.history,
   );
