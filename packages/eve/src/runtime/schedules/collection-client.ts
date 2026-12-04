@@ -28,7 +28,7 @@ import { byPrincipal } from "#public/schedules/scope.js";
 import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
 import {
   createScheduleCollectionPayload,
-  readSchedulePayload,
+  parseSchedulePayload,
   validateSchedulePayload,
   type ScheduleCollectionPayload,
 } from "#runtime/schedules/payload.js";
@@ -247,11 +247,15 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       throw new Error(
         `Schedule provider "${definition.provider.kind}" returned no payload for schedule "${normalized}".`,
       );
-    const { envelope, payload } = await readSchedulePayload<TPrepared>(definition, stored.payload, {
+    const { envelope } = parseSchedulePayload<TPrepared>(stored.payload, {
       application: callContext.application,
       collection: callContext.collection,
     });
-    return { ...projectScheduleRecord(stored), creator: envelope.principal, payload };
+    return {
+      ...projectScheduleRecord(stored),
+      creator: envelope.principal,
+      payload: envelope.payload,
+    };
   }
 
   return {

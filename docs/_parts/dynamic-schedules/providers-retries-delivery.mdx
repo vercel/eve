@@ -2,7 +2,7 @@
 
 `get(name)` and `list` return identity, timing, state, and timestamps. New schedules are always active. Use `disable` to pause future runs.
 
-`get(name, { payload: true })` also returns `creator` and the stored `payload`. Use it to check who the schedule runs as and what it runs. With `preparePayload`, `payload` is what `preparePayload` returned. Without it, `payload` is validated against `inputSchema`, so you can edit it and write it back with `update`. In a shared `scope`, permission to `get` a schedule is also permission to read its payload and creator.
+`get(name, { payload: true })` also returns `creator` and the stored `payload`. Use it to check who the schedule runs as and what it runs. `payload` is what the last write stored: the `preparePayload` result, or the `inputSchema` output when there is no `preparePayload`. Edit it and write it back with `update`. In a shared `scope`, permission to `get` a schedule is also permission to read its payload and creator.
 
 `get(name, { payload: true })` throws when the provider returns no payload, for example a Schedules API without `include=payload` support. It also throws when the stored payload is invalid. `update` still works on such a schedule, and replacing its payload repairs it.
 

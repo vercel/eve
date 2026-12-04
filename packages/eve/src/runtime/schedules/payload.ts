@@ -68,24 +68,6 @@ export function parseSchedulePayload<TPayload = unknown>(
   return parsed.data as ScheduleCollectionPayload<TPayload>;
 }
 
-export async function readSchedulePayload<T>(
-  definition: {
-    readonly inputSchema: Parameters<typeof validateSchedulePayload>[0];
-    readonly preparePayload?: unknown;
-  },
-  value: unknown,
-  expected: { readonly application: string; readonly collection: string },
-): Promise<{ readonly envelope: ScheduleEnvelope<unknown>; readonly payload: T }> {
-  const { envelope } = parseSchedulePayload(value, expected);
-  return {
-    envelope,
-    payload:
-      definition.preparePayload === undefined
-        ? await validateSchedulePayload<T>(definition.inputSchema, envelope.payload)
-        : (envelope.payload as T),
-  };
-}
-
 export async function validateSchedulePayload<T>(
   schema: { readonly "~standard": { validate(value: unknown): unknown } },
   value: unknown,

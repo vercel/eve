@@ -6,7 +6,6 @@ import {
   createScheduleCollectionClient,
   type ScheduleBoundCallContext,
 } from "#runtime/schedules/collection-client.js";
-import { parseSchedulePayload } from "#runtime/schedules/payload.js";
 
 const callContext: ScheduleBoundCallContext = {
   abortSignal: new AbortController().signal,
@@ -279,22 +278,20 @@ describe("dynamic schedules client", () => {
     });
   });
 
-  it("fails get with payload: true when the stored payload doesn't match inputSchema", async () => {
-    const { provider, client } = setup();
-    const created = await client.create(input);
-    const get = provider.get.bind(provider);
-    vi.spyOn(provider, "get").mockImplementation(async (context, name, options) => {
-      const stored = await get(context, name, options);
-      if (stored === null || options?.payload !== true) return stored;
-      const parsed = parseSchedulePayload(stored.payload);
-      return {
-        ...stored,
-        payload: { ...parsed, envelope: { ...parsed.envelope, payload: { task: 1 } } },
-      };
-    });
-    await expect(client.get(created.name, { payload: true })).rejects.toThrow(
-      "Invalid schedule payload",
+  it("returns the stored inputSchema output without validating it again", async () => {
+    const client = createScheduleCollectionClient(
+      defineDynamicSchedules({
+        provider: inMemoryScheduleProvider(),
+        inputSchema: z.object({ task: z.string().transform((task) => `${task}!`) }),
+        auth: () => null,
+        run: async () => {},
+      }),
+      callContext,
     );
+    const created = await client.create({ ...input, payload: { task: "Review" } });
+    await expect(client.get(created.name, { payload: true })).resolves.toMatchObject({
+      payload: { task: "Review!" },
+    });
   });
 
   it("returns the payload as preparePayload stored it, typed as the prepared shape", async () => {

@@ -31,7 +31,11 @@ import type {
   ScheduleOccurrenceIdentity,
   SchedulePrincipalReference,
 } from "#public/schedules/subscription.js";
-import { readSchedulePayload, type ScheduleCollectionPayload } from "#runtime/schedules/payload.js";
+import {
+  parseSchedulePayload,
+  validateSchedulePayload,
+  type ScheduleCollectionPayload,
+} from "#runtime/schedules/payload.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
@@ -85,15 +89,20 @@ export class ScheduleDispatcher {
   }
 
   async triggerCollection(input: ScheduleCollectionDispatchInput): Promise<ScheduleDispatchResult> {
-    const { definition } = input;
-    const { envelope, payload } = await readSchedulePayload<unknown>(definition, input.payload, {
+    const parsed = parseSchedulePayload<unknown>(input.payload, {
       application: input.payload.eve.application,
       collection: input.collectionId,
     });
+    const { envelope } = parsed;
+    const { definition } = input;
     const occurrence = {
       ...input.occurrence,
       displayName: scheduleDisplayName(input.occurrence.name),
     };
+    const payload =
+      definition.preparePayload === undefined
+        ? await validateSchedulePayload(definition.inputSchema, envelope.payload)
+        : envelope.payload;
     await input.verifyDelivery?.();
     const auth = resolveCreatorAuth(
       await definition.auth({
