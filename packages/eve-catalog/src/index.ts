@@ -429,7 +429,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     name: "DataForSEO",
     kind: "connection",
     tagline: "Run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
-    surfaces: { scaffoldable: false, registry: true, gallery: false },
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
         "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",

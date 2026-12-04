@@ -235,6 +235,22 @@ describe("Exa connection setup", () => {
   });
 });
 
+describe("DataForSEO connection setup", () => {
+  it("shows the Basic-auth connection file and required credentials in the gallery", () => {
+    const integration = getIntegration("dataforseo")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/dataforseo.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/dataforseo");
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain("DATAFORSEO_USERNAME");
+    expect(markdown).toContain("DATAFORSEO_PASSWORD");
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;
