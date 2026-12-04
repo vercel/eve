@@ -148,6 +148,38 @@ export interface GitHubWorkflowRunEvent extends GitHubCiEvent {
 /** Normalized payload accepted by one of the GitHub CI event hooks. */
 export type GitHubCiPayload = GitHubCheckRunEvent | GitHubCheckSuiteEvent | GitHubWorkflowRunEvent;
 
+/** State of a GitHub commit status. */
+export type GitHubCommitStatusState = "error" | "failure" | "pending" | "success";
+
+/**
+ * Normalized `status` webhook payload. GitHub sends no pull request list with a
+ * commit status, so eve looks up the pull requests for `headSha` before the
+ * `onStatus` hook runs; `pullRequests` is empty when none is found or the
+ * lookup fails.
+ */
+export interface GitHubCommitStatusEvent {
+  readonly context: string;
+  readonly description: string | null;
+  readonly headSha: string;
+  readonly pullRequests: readonly number[];
+  readonly raw: JsonObject;
+  readonly state: GitHubCommitStatusState;
+  readonly statusId: number;
+  readonly targetUrl: string | null;
+}
+
+/**
+ * A signed GitHub webhook as delivered, handed to the `onEvent` hook for any
+ * event no typed hook claimed.
+ */
+export interface GitHubWebhookEvent {
+  /** The payload's `action`, or `null` for events that have none. */
+  readonly action: string | null;
+  /** The `x-github-event` name, such as `merge_group` or `deployment_status`. */
+  readonly name: string;
+  readonly payload: JsonObject;
+}
+
 export interface GitHubInboundEventBase {
   readonly delivery: GitHubDelivery;
   readonly installationId: number | undefined;
@@ -221,14 +253,22 @@ export interface GitHubWorkflowRunWebhookEvent extends GitHubInboundEventBase {
   readonly workflowRun: GitHubWorkflowRunEvent;
 }
 
+export interface GitHubCommitStatusWebhookEvent extends GitHubInboundEventBase {
+  readonly conversation: GitHubConversationRef;
+  readonly kind: "status";
+  readonly status: GitHubCommitStatusEvent;
+}
+
 export type GitHubCiWebhookEvent =
   | GitHubCheckRunWebhookEvent
   | GitHubCheckSuiteWebhookEvent
+  | GitHubCommitStatusWebhookEvent
   | GitHubWorkflowRunWebhookEvent;
 
 export type GitHubInboundEvent =
   | GitHubCheckRunWebhookEvent
   | GitHubCheckSuiteWebhookEvent
+  | GitHubCommitStatusWebhookEvent
   | GitHubIssueCommentEvent
   | GitHubIssueWebhookEvent
   | GitHubPingEvent
