@@ -20,7 +20,7 @@ const IMAGES = [
 const PULL_RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000];
 // Registry rate limits, 5xx responses, and network blips are worth retrying.
 const TRANSIENT_PULL_ERROR =
-  /too ?many ?requests|rate (?:exceeded|limit)|data limit exceeded|\b(?:429|50[234])\b|HTTP status: 5\d\d|timeout|name resolution|server misbehaving|\bEOF\b|connection reset/i;
+  /too ?many ?requests|rate (?:exceeded|limit)|data limit exceeded|\b(?:429|50[234])\b|HTTP status: 5\d\d|timeout|deadline exceeded|name resolution|no such host|server misbehaving|\bEOF\b|connection (?:reset|refused)/i;
 
 const execFileAsync = promisify(execFile);
 const docker = (args, options = {}) =>
