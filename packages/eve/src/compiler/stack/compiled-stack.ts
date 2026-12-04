@@ -220,6 +220,68 @@ export async function loadDynamicModelLayer(
   );
 }
 
+export function dynamicCompactionModelLayer(bundle: CompiledBundle): HarnessLayer | undefined {
+  const config = bundle.resolvedAgent.config;
+  const definition = config?.compaction?.dynamicModel;
+  if (definition === undefined) return undefined;
+  const defaults = config?.compaction?.dynamicModelProviderOptions;
+  const choose = authoredEvaluate(dynamicEvaluate(definition));
+  const spec = {
+    id: "compaction:model",
+    label: `${config?.source?.logicalPath ?? "agent.ts"}#compaction.model`,
+  };
+  return {
+    ...spec,
+    async resolveCompactionModel(container, where, turn) {
+      const kept = await cachedSlot(
+        { container, where, mode: "evaluate" },
+        spec,
+        async (evaluation) => {
+          let choice: ModelChoice;
+          try {
+            const result = await choose(evaluation);
+            if (result == null) return { value: null };
+            ({ choice } = await resolveEveDynamicModel(
+              result as PublicAgentDynamicModelResult,
+              bundle,
+            ));
+          } catch {
+            throw new Error(
+              'Could not select a compaction model. Check the authored "compaction.model" function.',
+            );
+          }
+          if (choice.reference.credentialed === true) {
+            throw new Error(
+              'A dynamic "compaction.model" cannot return a defineModel value; a separate summary model cannot open a sign-in.',
+            );
+          }
+          const selected = choice.reference.providerOptions;
+          const gatewayDefaults = turn.providerOptions?.gateway;
+          const gateway = defaults?.gateway;
+          const providerOptions = {
+            ...defaults,
+            ...selected,
+            ...((gatewayDefaults !== undefined || gateway !== undefined) && {
+              gateway: {
+                ...gatewayDefaults,
+                ...gateway,
+                ...selected?.gateway,
+                ...((gatewayDefaults?.zeroDataRetention === true ||
+                  gateway?.zeroDataRetention === true) && { zeroDataRetention: true }),
+              },
+            }),
+          };
+          return {
+            value: null,
+            live: { ...choice, reference: { ...choice.reference, providerOptions } },
+          };
+        },
+      );
+      return kept?.live as ModelChoice | undefined;
+    },
+  };
+}
+
 export interface AgentLayers {
   readonly model: readonly HarnessLayer[];
   readonly instructions: readonly HarnessLayer[];

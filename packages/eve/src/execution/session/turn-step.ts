@@ -137,6 +137,7 @@ import {
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { ChosenModelKey, sessionHarness } from "#definitions/harness/stack.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   buildRuntimeIdentity,
@@ -778,6 +779,15 @@ async function runSessionStepBody(
         initialSession,
         maxSteps: modelCallsPerStep,
         runStep: async ({ firstCall, lastCall, session, stepInput }) => {
+          const manualCompaction =
+            input.input?.control === "compact" &&
+            input.input.controlDelivery !== undefined &&
+            (await sessionHarness(ctx)).layers.some(
+              (layer) => layer.resolveCompactionModel !== undefined,
+            );
+          const priorAuth = ctx.get(AuthKey);
+          const priorModel = ctx.get(ChosenModelKey);
+          if (manualCompaction) ctx.set(AuthKey, input.input?.controlAuth ?? null);
           const result = await runStep(
             ctx,
             session,
@@ -830,7 +840,13 @@ async function runSessionStepBody(
               return harnessResult;
             },
             { drain: publisher.drain },
-          );
+          ).finally(() => {
+            if (!manualCompaction) return;
+            if (priorAuth === undefined) ctx.delete(AuthKey);
+            else ctx.set(AuthKey, priorAuth);
+            if (priorModel === undefined) ctx.delete(ChosenModelKey);
+            else ctx.set(ChosenModelKey, priorModel);
+          });
           if (result.outcome.kind !== "settled") throwIfTurnAborted(abortSignal);
           const saved = { ...result, session: saveSessionProjection(result.session, ctx) };
           recordAppliedSession(ctx, saved.session);

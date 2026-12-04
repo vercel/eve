@@ -70,6 +70,42 @@ export default defineAgent({
 });
 ```
 
+`compaction.model` sets the model that writes the summary. Omit it to summarize with the turn
+model. To choose it per session, such as to keep each tenant's summaries with the provider its
+turns use, pass `defineDynamic(fn)` from `eve`. eve runs the function only when it compacts. It
+reads the session and `ctx.model`, the turn's model, and returns a model, a selection object, or
+`null` to summarize with the turn model:
+
+```ts title="agent/agent.ts"
+import { defineAgent, defineDynamic } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  compaction: {
+    model: defineDynamic((ctx) =>
+      ctx.session.auth.current?.attributes.region === "eu" ? null : "anthropic/claude-haiku-4.5",
+    ),
+  },
+});
+```
+
+The function follows the [dynamic model](/docs/agent-config#choose-the-model-dynamically) rules,
+except that `null` falls back to the turn model. Return per-model `modelContextWindowTokens` and
+`modelOptions` in a selection object; a dynamic `compaction.model` can't have a sibling
+`compaction.modelContextWindowTokens`. A dynamic subagent's returned config can't set a dynamic
+`compaction.model`. For a user-requested compaction, `ctx.session.auth.current` is the
+verified caller of that request, not the previous turn's caller. A dynamic summary model
+inherits Gateway routing options, and an existing `gateway.zeroDataRetention: true` setting
+requires an AI Gateway model and stays enabled.
+
+eve picks the summary model in this order:
+
+1. A model the [compaction strategy](/docs/experimental/compaction) passes itself, such as
+   `textCompaction({ model })`.
+2. What a dynamic `compaction.model` returns. eve runs it only when its own compaction runs, so a
+   strategy that never calls `below()` never runs it.
+3. A static `compaction.model`, or the turn model when `null` came back or none is set.
+
 See [Default harness](/docs/concepts/default-harness#compaction) for how the loop applies it.
 
 To replace how eve compacts, set [`experimental.compaction`](/docs/experimental/compaction), an experimental API. A strategy can call eve's own compaction, which keeps using this block.

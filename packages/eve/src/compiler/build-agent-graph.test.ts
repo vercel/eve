@@ -8,6 +8,11 @@ import {
   buildAgentGraphFromSource,
   type SpecExtraModule,
 } from "#compiler/build-agent-graph.js";
+import {
+  collectRuntimeModuleBindingsForNode,
+  createAgentEntryData,
+} from "#compiler/agent-entry.js";
+import { createBundledAgentEntry } from "#runtime/resolve-resources.js";
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
 import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -530,6 +535,37 @@ describe("buildAgentGraph source graph", () => {
         name: "daily-digest",
       }),
     ).toBe("Delete schedule: daily-digest");
+  });
+
+  it("keeps the agent config module for a dynamic compaction.model and loads it at runtime", async () => {
+    const compactionModel = defineDynamic(() => null);
+    const namespace = {
+      default: defineAgent({ compaction: { model: compactionModel }, model: "openai/gpt-5.4" }),
+    };
+    const { graph, hostMetadata } = await compileWithModules([
+      { logicalPath: "agent.ts", loadNamespace: async () => namespace },
+    ]);
+    const data = createAgentEntryData({ graph, hostMetadata });
+    const modules = Object.fromEntries(
+      await Promise.all(
+        collectRuntimeModuleBindingsForNode(hostMetadata.nodes.__root__!).map(
+          async ({ sourceId, binding }) => {
+            if (binding.logicalPath === "agent.ts") return [sourceId, namespace];
+            if (binding.backing.kind !== "programmatic")
+              throw new Error(`Unexpected filesystem binding: ${sourceId}`);
+            return [sourceId, await loadFrameworkProgrammaticModule(binding.backing)];
+          },
+        ),
+      ),
+    );
+    const entry = createBundledAgentEntry({
+      hostMetadata,
+      nodes: {
+        __root__: { ...data.nodes.__root__!, modules },
+      },
+    });
+    const resolved = await entry.buildGraph();
+    expect(resolved.root.agent.config?.compaction?.dynamicModel).toBe(compactionModel);
   });
 
   it("names a collection by its explicit id wherever the path-derived name went", async () => {

@@ -224,6 +224,11 @@ export type HarnessLayer = {
   readonly slotIds?: readonly string[];
   readonly install?: (ctx: ContextContainer) => Promise<void>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
+  readonly resolveCompactionModel?: (
+    container: ContextReader,
+    where: StepWhere,
+    turn: RuntimeModelReference,
+  ) => Promise<ModelChoice | undefined>;
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
   readonly resolveContext?: Resolver<readonly AnchoredEntry[]>;
