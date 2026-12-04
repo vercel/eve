@@ -680,3 +680,7 @@ function truncateSnippet(value: string, maxLength: number): string {
 export function isContextOverflowError(error: unknown): boolean {
   return summarizeKnownError(error)?.id === "model-context-overflow";
 }
+
+export function isImageRejectionError(error: unknown): boolean {
+  return summarizeKnownError(error)?.id === "model-image-rejected";
+}

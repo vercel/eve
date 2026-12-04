@@ -8,6 +8,13 @@ import {
   statusCodeIs,
 } from "../rule.js";
 
+const IMAGE_REJECTION_RE =
+  /image\s+dimensions?\s+exceed|at\s+most\s+\d+\s+image\s+blocks?|too\s+many\s+images?\b|maximum\s+(?:number\s+of\s+)?images?\b|image\s+exceeds\s+\d+(?:\.\d+)?\s*(?:[KM]i?B|bytes?)\s+maximum|could\s+not\s+process\s+image|image\s+is\s+corrupt|invalid[\s_]image|unsupported[\s_]image|image_too_large|image_parse_error/i;
+
+const isImageRejectionLink = allOf(statusCodeIs(400, 413, 422), (link) =>
+  IMAGE_REJECTION_RE.test(`${link.message} ${link.bodyMessage ?? ""}`),
+);
+
 const isContextOverflowLink = anyOf(
   codeIs("context_length_exceeded"),
   allOf(
@@ -26,6 +33,14 @@ export const MODEL_PROVIDER_RULES: readonly SemanticErrorRule[] = [
     when: isContextOverflowLink,
     message: "The request exceeds the model's context window.",
     hint: "Send a shorter message or start a new session. If this repeats, lower `compaction.threshold` in `agent.ts` so compaction runs sooner, or shorten the agent's instructions, tools, or memory.",
+  },
+  {
+    id: "model-image-rejected",
+    name: "Model provider rejected image input",
+    tags: ["model-provider", "recoverable"],
+    when: isImageRejectionLink,
+    message: "The model provider rejected one or more images in the request.",
+    hint: "Resize or remove the image and try again.",
   },
   {
     id: "model-provider-api-key-missing",

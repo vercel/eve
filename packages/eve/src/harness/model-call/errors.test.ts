@@ -8,6 +8,7 @@ import {
   EmptyModelResponseError,
   extractModelCallErrorDetails,
   extractUnsupportedProviderToolTypes,
+  isImageRejectionError,
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   normalizeModelStreamError,
@@ -1217,5 +1218,95 @@ describe("extractModelCallErrorDetails", () => {
       upstreamStatusCode: 400,
       upstreamType: "invalid_request_error",
     });
+  });
+});
+
+describe("isImageRejectionError", () => {
+  it.each([
+    {
+      message:
+        "messages.4.content.1.image: image dimensions exceed max allowed size for many-image requests: 3000 pixels",
+      title: "Anthropic many-image pixel limit",
+    },
+    {
+      message: "messages.0.content.0.image: image dimensions exceed max allowed size: 8000 pixels",
+      title: "Anthropic single-image pixel limit",
+    },
+    {
+      message: "At most 100 image blocks may be provided.",
+      title: "Anthropic image count limit",
+    },
+    {
+      message:
+        "messages.0.content.0.image: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
+      title: "Anthropic image byte-size limit",
+    },
+    {
+      message: "messages.0.content.0.image: Could not process image",
+      title: "unreadable image payload",
+    },
+  ])("recognizes $title as a recoverable image rejection", ({ message }) => {
+    const responseBody = JSON.stringify({
+      error: { message, type: "invalid_request_error" },
+      type: "error",
+    });
+    const error = directApiCallError({
+      message: "Bad Request",
+      responseBody,
+      statusCode: 400,
+    });
+    expect(isImageRejectionError(error)).toBe(true);
+    expect(classifyModelCallError(error)).toBe("recoverable");
+  });
+
+  it("recognizes a Gateway-wrapped Anthropic rejection", () => {
+    const message =
+      "messages.10.content.3.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 3000 pixels";
+    const upstream = new APICallError({
+      data: { error: { message, type: "invalid_request_error" } },
+      message: "Bad Request",
+      requestBodyValues: {},
+      statusCode: 400,
+      url: "https://provider.example/v1/messages",
+    });
+    const error = Object.assign(new Error("Invalid request", { cause: upstream }), {
+      name: "GatewayInvalidRequestError",
+      statusCode: 400,
+    });
+    expect(isImageRejectionError(error)).toBe(true);
+  });
+
+  it("recognizes provider-neutral image rejections", () => {
+    const error = directApiCallError({ message: "Invalid image_url format", statusCode: 422 });
+    expect(isImageRejectionError(error)).toBe(true);
+  });
+
+  it("does not treat a policy refusal mentioning an image as an image rejection", () => {
+    const message = "This image was flagged for possible cybersecurity risk.";
+    const error = directApiCallError({
+      data: { error: { ...cyberPolicyBody, message } },
+      statusCode: 400,
+    });
+    expect(isImageRejectionError(error)).toBe(false);
+  });
+
+  it("does not treat an incidental image mention as an image rejection", () => {
+    const error = directApiCallError({
+      message: "Tool choice is required with images",
+      statusCode: 400,
+    });
+    expect(isImageRejectionError(error)).toBe(false);
+  });
+
+  it("ignores unrelated 400 invalid_request_error responses", () => {
+    const error = directApiCallError({
+      message: "messages.0.content: expected string",
+      responseBody: JSON.stringify({
+        error: { message: "messages.0.content: expected string", type: "invalid_request_error" },
+      }),
+      statusCode: 400,
+    });
+    expect(isImageRejectionError(error)).toBe(false);
+    expect(classifyModelCallError(error)).toBe("terminal");
   });
 });
