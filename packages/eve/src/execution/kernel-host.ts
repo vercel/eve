@@ -163,15 +163,19 @@ async function driveKernel(
   const snapshot = (): KernelSnapshot => {
     const view = step.view();
     const activeTurnId = activeTurnIdOf(view.projection);
+    const program = runnableProgram(view.turn, activeTurnId);
     return {
       activeTurnId,
       awaitsProviderToolResult: awaitsProviderToolResult(step.session.history),
       blocked: blocked(view, step.session.state),
+      continuations:
+        program === undefined
+          ? []
+          : [{ callId: program.callId, kind: "code-mode", onSteer: "cancel", version: 1 }],
       endingStepCommitted: ending !== undefined && committedEndingStep(view, ending),
       hasQueuedClientContext: readClientContext(view.turn.queued) !== undefined,
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      runnableProgramId: runnableProgram(view.turn, activeTurnId)?.callId,
       workingTaskIds: workingTaskIds(step.session),
     };
   };
@@ -264,10 +268,12 @@ async function driveKernel(
         type: "human_decisions_applied",
       };
     },
-    async stop_program() {
-      const program = runnableProgram(step.view().turn, activeTurnIdOf(step.view().projection))!;
-      await stopProgram(step, program);
-      return { snapshot: snapshot(), type: "program_stopped" };
+    async cancel_continuation(effect) {
+      if (effect.continuationKind === "code-mode") {
+        const program = runnableProgram(step.view().turn, activeTurnIdOf(step.view().projection))!;
+        await stopProgram(step, program);
+      }
+      return { snapshot: snapshot(), type: "continuation_cancelled" };
     },
   };
 
@@ -287,7 +293,7 @@ async function driveKernel(
     }
     case "compact_history":
       return await compactHistory(step);
-    case "run_program":
+    case "resume_continuation":
       return await runProgramStep(
         step,
         runnableProgram(step.view().turn, activeTurnIdOf(step.view().projection))!,

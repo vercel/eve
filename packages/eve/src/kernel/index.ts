@@ -1,5 +1,16 @@
 export { advance, EMPTY_SNAPSHOT, initialKernelState, isTerminalEffect } from "#kernel/advance.js";
 export {
+  earliestWakeAt,
+  hasRunnableContinuation,
+  isRunnableContinuation,
+  nextContinuationForStep,
+  type ContinuationSteerPolicy,
+  type ContinuationStepDecision,
+  type ContinuationSummary,
+  type ContinuationWait,
+  type ToolContinuation,
+} from "#kernel/continuation.js";
+export {
   decidePark,
   holdsMessages,
   resumesOnPerson,

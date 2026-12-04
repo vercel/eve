@@ -124,8 +124,14 @@ describe("kernel state machine (advance)", () => {
     expect(effects).not.toContainEqual({ kind: "apply_human_decisions" });
   });
 
-  it("resumes a runnable program when not steered, and drains all programs via stop_program when steered", () => {
-    const withProg = snap({ activeTurnId: "t-1", runnableProgramId: "prog-1" });
+  it("resumes a runnable continuation when not steered, and drains cancellable continuations when steered", () => {
+    const codeMode = (callId: string) => ({
+      callId,
+      kind: "code-mode",
+      onSteer: "cancel" as const,
+      version: 1,
+    });
+    const withProg = snap({ activeTurnId: "t-1", continuations: [codeMode("prog-1")] });
     const unsteered = replay("normal", [
       { type: "runtime_settled", ended: false, endsTurn: false, waited: false, snapshot: withProg },
       {
@@ -150,7 +156,11 @@ describe("kernel state machine (advance)", () => {
       { type: "hook_checked", failed: false, snapshot: withProg },
       { type: "human_decisions_applied", stopped: false, snapshot: withProg },
     ]);
-    expect(unsteered.at(-1)).toEqual({ kind: "run_program", programId: "prog-1" });
+    expect(unsteered.at(-1)).toEqual({
+      callId: "prog-1",
+      continuationKind: "code-mode",
+      kind: "resume_continuation",
+    });
 
     const steered = replay("normal", [
       { type: "runtime_settled", ended: false, endsTurn: false, waited: false, snapshot: withProg },
@@ -176,16 +186,94 @@ describe("kernel state machine (advance)", () => {
       { type: "hook_checked", failed: false, snapshot: withProg },
       { type: "human_decisions_applied", stopped: false, snapshot: withProg },
       {
-        type: "program_stopped",
-        snapshot: snap({ activeTurnId: "t-1", runnableProgramId: "prog-2" }),
+        type: "continuation_cancelled",
+        snapshot: snap({ activeTurnId: "t-1", continuations: [codeMode("prog-2")] }),
       },
-      { type: "program_stopped", snapshot: snap({ activeTurnId: "t-1" }) },
+      { type: "continuation_cancelled", snapshot: snap({ activeTurnId: "t-1" }) },
     ]);
     expect(steered.slice(-3)).toEqual([
-      { kind: "stop_program", programId: "prog-1" },
-      { kind: "stop_program", programId: "prog-2" },
+      { callId: "prog-1", continuationKind: "code-mode", kind: "cancel_continuation" },
+      { callId: "prog-2", continuationKind: "code-mode", kind: "cancel_continuation" },
       { kind: "call_model", takeQueuedClientContext: false },
     ]);
+  });
+
+  it("keeps onSteer: keep continuations running across steering and surfaces wakeAt on park", () => {
+    const detached = {
+      callId: "tool-1",
+      kind: "portable-tool",
+      onSteer: "keep" as const,
+      version: 1,
+      waiting: { wakeAt: 1_700_000_000_000 },
+    };
+    const steered = replay("normal", [
+      {
+        type: "runtime_settled",
+        ended: false,
+        endsTurn: false,
+        waited: false,
+        snapshot: snap({ activeTurnId: "t-1", continuations: [detached] }),
+      },
+      {
+        type: "human_input_admitted",
+        stopped: false,
+        consumedMessage: false,
+        opensTurn: false,
+        snapshot: snap({ activeTurnId: "t-1", continuations: [detached] }),
+      },
+      {
+        type: "human_input_settled",
+        approvedCount: 0,
+        settledApprovals: false,
+        snapshot: snap({ activeTurnId: "t-1", continuations: [detached] }),
+      },
+      {
+        type: "turn_input_prepared",
+        hasTurnMessages: true,
+        hasDeliveries: false,
+        snapshot: snap({ activeTurnId: "t-1", continuations: [detached] }),
+      },
+      {
+        type: "hook_checked",
+        failed: false,
+        snapshot: snap({ activeTurnId: "t-1", continuations: [detached] }),
+      },
+      {
+        type: "human_decisions_applied",
+        stopped: false,
+        snapshot: snap({ activeTurnId: "t-1", continuations: [detached] }),
+      },
+    ]);
+    expect(steered.at(-1)).toEqual({ kind: "call_model", takeQueuedClientContext: false });
+
+    const parked = replay("normal", [
+      {
+        type: "runtime_settled",
+        ended: false,
+        endsTurn: false,
+        waited: false,
+        snapshot: snap({ activeTurnId: "t-1", blocked: true, continuations: [detached] }),
+      },
+      {
+        type: "human_input_admitted",
+        stopped: false,
+        consumedMessage: false,
+        opensTurn: false,
+        snapshot: snap({ activeTurnId: "t-1", blocked: true, continuations: [detached] }),
+      },
+      {
+        type: "human_input_settled",
+        approvedCount: 0,
+        settledApprovals: false,
+        snapshot: snap({ activeTurnId: "t-1", blocked: true, continuations: [detached] }),
+      },
+    ]);
+    expect(parked.at(-1)).toEqual({
+      kind: "park",
+      queueCompactInput: true,
+      queueTurnInputFirst: false,
+      wakeAt: 1_700_000_000_000,
+    });
   });
 
   it("holds on working tasks or settles turn when endsTurn applies without new input", () => {
@@ -284,13 +372,13 @@ describe("kernel state machine (advance)", () => {
     const handlers: WorkEffectHandlers = {
       admit_human_input: unexpected,
       apply_human_decisions: unexpected,
+      cancel_continuation: unexpected,
       check_hook_failure: unexpected,
       join_deliveries: unexpected,
       open_turn: unexpected,
       prepare_turn_input: unexpected,
       settle_human_input: unexpected,
       settle_runtime_work: unexpected,
-      stop_program: unexpected,
     };
     const trace: string[] = [];
 

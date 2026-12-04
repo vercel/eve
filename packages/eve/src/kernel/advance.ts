@@ -1,3 +1,8 @@
+import {
+  earliestWakeAt,
+  hasRunnableContinuation,
+  nextContinuationForStep,
+} from "#kernel/continuation.js";
 import type {
   AdvanceResult,
   KernelEffect,
@@ -13,18 +18,18 @@ export const EMPTY_SNAPSHOT: KernelSnapshot = {
   activeTurnId: undefined,
   awaitsProviderToolResult: false,
   blocked: false,
+  continuations: [],
   endingStepCommitted: false,
   hasQueuedClientContext: false,
   hasQueuedTurnInput: false,
   queuedMessagePresent: false,
-  runnableProgramId: undefined,
   workingTaskIds: [],
 };
 
 const TERMINAL_KINDS: ReadonlySet<KernelEffect["kind"]> = new Set([
   "clear_context",
   "compact_history",
-  "run_program",
+  "resume_continuation",
   "call_model",
   "settle_turn",
   "park",
@@ -75,18 +80,40 @@ function expectEvent<T extends KernelEvent["type"]>(
   return event as Extract<KernelEvent, { readonly type: T }>;
 }
 
+function parkEffect(
+  snapshot: KernelSnapshot,
+  options: { readonly queueCompactInput: boolean; readonly queueTurnInputFirst?: boolean },
+): TerminalEffect {
+  const wakeAt = earliestWakeAt(snapshot.continuations);
+  return {
+    kind: "park",
+    queueCompactInput: options.queueCompactInput,
+    ...(options.queueTurnInputFirst !== undefined && {
+      queueTurnInputFirst: options.queueTurnInputFirst,
+    }),
+    ...(wakeAt !== undefined && { wakeAt }),
+  };
+}
+
 function proceedAfterDecisions(state: KernelState): AdvanceResult {
   const { snapshot } = state;
   const steered = state.hasTurnMessages || snapshot.queuedMessagePresent;
-  if (snapshot.runnableProgramId !== undefined) {
-    return steered
-      ? stepTo(state, "awaiting_program_stop", {
-          kind: "stop_program",
-          programId: snapshot.runnableProgramId,
+  const continuationStep = nextContinuationForStep(snapshot.continuations, { steered });
+  if (continuationStep !== undefined) {
+    const { continuation } = continuationStep;
+    return continuationStep.action === "cancel"
+      ? stepTo(state, "awaiting_continuation_cancel", {
+          callId: continuation.callId,
+          continuationKind: continuation.kind,
+          kind: "cancel_continuation",
         })
-      : finish(state, { kind: "run_program", programId: snapshot.runnableProgramId });
+      : finish(state, {
+          callId: continuation.callId,
+          continuationKind: continuation.kind,
+          kind: "resume_continuation",
+        });
   }
-  if (snapshot.blocked) return finish(state, { kind: "park", queueCompactInput: false });
+  if (snapshot.blocked) return finish(state, parkEffect(snapshot, { queueCompactInput: false }));
   if (snapshot.hasQueuedTurnInput && !snapshot.awaitsProviderToolResult) {
     return finish(state, { kind: "yield_queued" });
   }
@@ -157,10 +184,10 @@ export function advance(state: KernelState, event: KernelEvent): AdvanceResult {
         (snapshot.awaitsProviderToolResult && snapshot.activeTurnId !== undefined);
       if (
         settled.approvedCount === 0 &&
-        snapshot.runnableProgramId === undefined &&
+        !hasRunnableContinuation(snapshot.continuations) &&
         snapshot.blocked
       ) {
-        return finish(next, { kind: "park", queueCompactInput: true, queueTurnInputFirst });
+        return finish(next, parkEffect(snapshot, { queueCompactInput: true, queueTurnInputFirst }));
       }
       return stepTo(next, "awaiting_turn_input", {
         kind: "prepare_turn_input",
@@ -207,9 +234,9 @@ export function advance(state: KernelState, event: KernelEvent): AdvanceResult {
       return applied.stopped ? finish(next) : proceedAfterDecisions(next);
     }
 
-    case "awaiting_program_stop": {
-      const stopped = expectEvent(state, event, "program_stopped");
-      return proceedAfterDecisions({ ...state, snapshot: stopped.snapshot });
+    case "awaiting_continuation_cancel": {
+      const cancelled = expectEvent(state, event, "continuation_cancelled");
+      return proceedAfterDecisions({ ...state, snapshot: cancelled.snapshot });
     }
 
     case "done": {

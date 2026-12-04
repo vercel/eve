@@ -92,7 +92,8 @@ export function park(step: Step): StepResult {
   const view = step.view();
   const outcome = decidePark({
     hasQueuedTurnInput: hasQueuedTurnInput(view),
-    hasRunnableProgram: runnableProgram(view.turn, activeTurnIdOf(view.projection)) !== undefined,
+    hasRunnableContinuation:
+      runnableProgram(view.turn, activeTurnIdOf(view.projection)) !== undefined,
     hasSignIns: view.signIns.length > 0,
     ownOpenRequestIds: ownOpenRequestIds(view),
     tables: view.projection.view,

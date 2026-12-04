@@ -4,7 +4,7 @@ const ANSWER_FIRST_KINDS: ReadonlySet<string> = new Set(["budget"]);
 
 export interface ParkDecisionInput {
   readonly hasQueuedTurnInput: boolean;
-  readonly hasRunnableProgram: boolean;
+  readonly hasRunnableContinuation: boolean;
   readonly hasSignIns: boolean;
   readonly ownOpenRequestIds: ReadonlySet<string>;
   readonly tables: SessionTables;
@@ -35,7 +35,7 @@ export function decidePark(input: ParkDecisionInput): ParkOutcome {
   if (input.hasQueuedTurnInput && !holdsMessages(input.tables, input.ownOpenRequestIds)) {
     return "continue";
   }
-  if (input.hasRunnableProgram) return "continue";
+  if (input.hasRunnableContinuation) return "continue";
   if (resumesOnPerson(input.ownOpenRequestIds, input.hasSignIns)) return "hold_request";
   return "stop";
 }

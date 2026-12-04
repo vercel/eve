@@ -1,3 +1,5 @@
+import type { ContinuationSummary } from "#kernel/continuation.js";
+
 export type KernelMode = "normal" | "clear_only" | "compact_only";
 
 export type KernelPhase =
@@ -9,18 +11,18 @@ export type KernelPhase =
   | "awaiting_open_turn"
   | "awaiting_hook_check"
   | "awaiting_decisions"
-  | "awaiting_program_stop"
+  | "awaiting_continuation_cancel"
   | "done";
 
 export interface KernelSnapshot {
   readonly activeTurnId: string | undefined;
   readonly awaitsProviderToolResult: boolean;
   readonly blocked: boolean;
+  readonly continuations: readonly ContinuationSummary[];
   readonly endingStepCommitted: boolean;
   readonly hasQueuedClientContext: boolean;
   readonly hasQueuedTurnInput: boolean;
   readonly queuedMessagePresent: boolean;
-  readonly runnableProgramId: string | undefined;
   readonly workingTaskIds: readonly string[];
 }
 
@@ -82,7 +84,7 @@ export type KernelEvent =
       readonly snapshot: KernelSnapshot;
     }
   | {
-      readonly type: "program_stopped";
+      readonly type: "continuation_cancelled";
       readonly snapshot: KernelSnapshot;
     };
 
@@ -95,18 +97,27 @@ export type WorkEffect =
   | { readonly kind: "join_deliveries" }
   | { readonly kind: "check_hook_failure" }
   | { readonly kind: "apply_human_decisions" }
-  | { readonly kind: "stop_program"; readonly programId: string };
+  | {
+      readonly kind: "cancel_continuation";
+      readonly callId: string;
+      readonly continuationKind: string;
+    };
 
 export type TerminalEffect =
   | { readonly kind: "clear_context" }
   | { readonly kind: "compact_history" }
-  | { readonly kind: "run_program"; readonly programId: string }
+  | {
+      readonly kind: "resume_continuation";
+      readonly callId: string;
+      readonly continuationKind: string;
+    }
   | { readonly kind: "call_model"; readonly takeQueuedClientContext: boolean }
   | { readonly kind: "settle_turn" }
   | {
       readonly kind: "park";
       readonly queueCompactInput: boolean;
       readonly queueTurnInputFirst?: boolean;
+      readonly wakeAt?: number;
     }
   | { readonly kind: "yield_queued" }
   | { readonly kind: "hold"; readonly taskIds: readonly string[] }
