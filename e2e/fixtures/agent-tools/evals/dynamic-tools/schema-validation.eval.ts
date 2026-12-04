@@ -16,6 +16,9 @@ export default defineEval({
     );
     invalid.expectOk();
     invalid.event("model.settled", { data: { finishReason: "tool-calls" } });
+    invalid.event("call.requested", {
+      data: { capability: { name: "schema_validate" }, inputError: { code: "INVALID_TOOL_INPUT" } },
+    });
     invalid.notCalledTool("schema_validate");
     invalid.messageIncludes("Blank value rejected");
   },

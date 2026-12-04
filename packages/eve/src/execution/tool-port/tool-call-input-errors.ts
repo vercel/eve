@@ -1,4 +1,10 @@
-import type { ToolSet, TypedToolCall, TypedToolError } from "ai";
+import {
+  JSONParseError,
+  NoSuchToolError,
+  type ToolSet,
+  type TypedToolCall,
+  type TypedToolError,
+} from "ai";
 
 import {
   createPresentedRuntimeActionRequestFromToolCall,
@@ -6,6 +12,10 @@ import {
 } from "#execution/tool-port/action-presentation.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import type { HarnessToolLookup } from "#harness/types.js";
+import { walkCauseChain } from "#shared/errors.js";
+import { isObject } from "#shared/guards.js";
+
+const MAX_REJECTION_MESSAGE_LENGTH = 500;
 
 export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {
   return toolCall.invalid === true;
@@ -49,6 +59,39 @@ export function createInvalidToolCallInputError(input: {
   }
 
   return toolError as TypedToolError<ToolSet>;
+}
+
+export function createRejectedToolCallError(
+  toolCall: TypedToolCall<ToolSet>,
+): TypedToolError<ToolSet> {
+  const { error } = toolCall;
+  const message = NoSuchToolError.isInstance(error)
+    ? `Unknown tool: ${toolCall.toolName}.`
+    : rejectionReason(error);
+  const rejected = new Error(message.slice(0, MAX_REJECTION_MESSAGE_LENGTH));
+  return createInvalidToolCallInputError({ error: rejected, toolCall });
+}
+
+function rejectionReason(error: unknown): string {
+  let issues: unknown;
+  for (const cause of walkCauseChain(error)) {
+    if (cause instanceof SyntaxError || JSONParseError.isInstance(cause)) {
+      return "Tool input is not valid JSON.";
+    }
+    if (isObject(cause)) {
+      issues = cause.issues ?? (Array.isArray(cause.cause) ? cause.cause : issues);
+    }
+  }
+  const messages = Array.isArray(issues) ? issues.flatMap(formatIssue) : [];
+  return messages.length === 0 ? "Tool input failed validation." : messages.join("\n");
+}
+
+function formatIssue(issue: unknown): string[] {
+  if (!isObject(issue) || typeof issue.message !== "string") return [];
+  const path = Array.isArray(issue.path)
+    ? issue.path.map((segment) => String(isObject(segment) ? segment.key : segment)).join(".")
+    : "";
+  return [path === "" ? issue.message : `${path}: ${issue.message}`];
 }
 
 export function resolveProviderToolCallRequest(
