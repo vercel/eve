@@ -247,6 +247,25 @@ function responseOf(interactionId: string, row: ResponseRow | undefined): Answer
   return response;
 }
 
+function settleInteraction(
+  responses: ReturnType<typeof responseLedger>,
+  interactionId: string,
+  outcome: InteractionOutcome,
+  options: {
+    readonly answer?: ResponseRow;
+    readonly reason?: string;
+    readonly response?: Answer;
+  } = {},
+): SessionEvent {
+  if (options.answer !== undefined) responses.settle(options.answer.responseId, "applied");
+  responses.closeOthers(interactionId, options.answer?.responseId);
+  return interactionSettled(interactionId, outcome, {
+    cause: options.answer === undefined ? undefined : { responseId: options.answer.responseId },
+    reason: options.reason,
+    response: options.response,
+  });
+}
+
 export interface RunnableCall {
   readonly approval: ApprovedCall;
   readonly step: SuspendedStep;
@@ -269,13 +288,11 @@ export function settleApprovals(
   const decisions: ApprovalDecisionRecord[] = [];
   const decide = (request: ApprovalAsk, outcome: InteractionOutcome, reason?: string) => {
     const answer = outcome === "withdrawn" ? undefined : standing.get(request.interactionId);
-    if (answer !== undefined) responses.settle(answer.responseId, "applied");
     if (answer !== undefined && (outcome === "accepted" || outcome === "declined"))
       decisions.push({ at: answer.introducedAt, outcome, request });
-    responses.closeOthers(request.interactionId, answer?.responseId);
     events.push(
-      interactionSettled(request.interactionId, outcome, {
-        cause: answer === undefined ? undefined : { responseId: answer.responseId },
+      settleInteraction(responses, request.interactionId, outcome, {
+        answer,
         reason,
         response: outcome === "withdrawn" ? undefined : answerOf(request),
       }),
@@ -364,9 +381,8 @@ export function withdrawUnavailable(
       const message = unavailableToolMessage(toolName, input.searchable);
       const failed = failedCall({ callId, message, toolName });
       messages = withResult(messages, failed.part);
-      responses.closeOthers(request.interactionId, undefined);
       events.push(
-        interactionSettled(request.interactionId, "withdrawn", { reason: message }),
+        settleInteraction(responses, request.interactionId, "withdrawn", { reason: message }),
         callSettledFrom(failed.result),
       );
     }
@@ -432,16 +448,14 @@ export function settleLimit(view: SessionView): Transition & {
     responses.settle(answer.responseId, "refused", INVALID_BUDGET_ANSWER);
     return transition({ events: responses.facts(), turn: view.turn });
   }
-  responses.settle(answer.responseId, "applied");
-  responses.closeOthers(interactionId, answer.responseId);
+  const settled = settleInteraction(
+    responses,
+    interactionId,
+    granted.granted ? "accepted" : "declined",
+    { answer, response },
+  );
   return transition({
-    events: [
-      ...responses.facts(),
-      interactionSettled(interactionId, granted.granted ? "accepted" : "declined", {
-        cause: { responseId: answer.responseId },
-        response,
-      }),
-    ],
+    events: [...responses.facts(), settled],
     limit: granted,
     turn: view.turn,
   });

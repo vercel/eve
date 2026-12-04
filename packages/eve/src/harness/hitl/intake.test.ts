@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { weighResponder } from "#execution/hitl/index.js";
+import { createExecutionToolPort } from "#execution/tool-port/index.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -12,7 +13,7 @@ import {
 } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { applyHumanDecisions } from "#harness/hitl/intake.js";
-import { NOOP_POLICY_PORT } from "#harness/ports.js";
+import { NOOP_HITL_PORT, NOOP_POLICY_PORT } from "#harness/ports.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
@@ -105,10 +106,12 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
     config: { abortSignal: undefined } as KernelConfig,
     ctx: new ContextContainer(),
     frameworkToolNames: new Set<string>(),
+    hitl: NOOP_HITL_PORT,
     policy: {
       ...NOOP_POLICY_PORT,
       stepCatalog: async () => catalog.tools as never,
     },
+    toolPort: createExecutionToolPort(),
     instrumentation: undefined,
     publish,
     session: { history: [] } as Partial<HarnessSession> as HarnessSession,

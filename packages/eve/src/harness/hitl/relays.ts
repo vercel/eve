@@ -1,7 +1,19 @@
 import type { JsonValue } from "#shared/json.js";
 import type { RelayRoute } from "#channel/types.js";
-import { isSessionInboxAddress } from "#execution/session-inbox/address.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
+
+function isSessionInboxAddress(
+  value: unknown,
+): value is { readonly sessionId: string; readonly inbox?: string } {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "sessionId" in value &&
+    typeof value.sessionId === "string" &&
+    value.sessionId.length > 0 &&
+    !value.sessionId.includes(":")
+  );
+}
 
 export interface WorkflowAskRoute {
   readonly control: string;

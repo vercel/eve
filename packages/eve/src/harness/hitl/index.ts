@@ -27,7 +27,6 @@ import {
   requireSignIn,
   responsePolicyRequestIds,
 } from "./approvals.js";
-import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
 import { isEmptyInput } from "./delivery.js";
 
@@ -80,16 +79,14 @@ export async function stopForSignIn(
   step: Step,
   signIn: Pick<SignInInterrupt, "challenges"> & Partial<Pick<SignInInterrupt, "calls">>,
 ): Promise<StepResult> {
-  await applyEndingSignIns(
-    step,
-    requireSignIn(step.view(), {
-      calls: signIn.calls,
-      challenges: signIn.challenges,
-      callsBack: stepCallsBack(step),
-      requester: currentRequester(step),
-    }),
-    step.session.history,
-  );
+  const change = requireSignIn(step.view(), {
+    calls: signIn.calls,
+    challenges: signIn.challenges,
+    callsBack: step.hitl.callsBackFor(step),
+    requester: currentRequester(step),
+  });
+  await step.hitl.notifyEndedSignIns(step, change);
+  await step.apply(change, step.session.history);
   return park(step);
 }
 
@@ -151,19 +148,4 @@ export function takeDeferredMessage<T extends HarnessSessionBase>(
 }
 
 export { readHitlState } from "./requests.js";
-export {
-  callsBackFor,
-  localSignInCallback,
-  ownCallbacks,
-  ResumeSignInKey,
-  settleSignIns,
-  signInsAnswered,
-  signInsEnded,
-  type AnsweredSignIn,
-  type OwnCallbacks,
-  type ResumeSignIn,
-  type SignInAnswer,
-  type SignInCallback,
-  type SignInEnding,
-} from "./sign-in-callbacks.js";
 export { holdsHitlRequests } from "./view.js";

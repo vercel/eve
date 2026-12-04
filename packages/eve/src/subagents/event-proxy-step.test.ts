@@ -4,9 +4,12 @@ import { authHookToken } from "#harness/authorization.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { localSignInCallback, ownCallbacks } from "#harness/hitl/sign-in-callbacks.js";
-import { signInsEnded } from "#harness/hitl/sign-in-callbacks.js";
-import { signInsAnswered } from "#harness/hitl/index.js";
+import {
+  localSignInCallback,
+  ownCallbacks,
+  signInsAnswered,
+  signInsEnded,
+} from "#execution/hitl/sign-in-callbacks.js";
 
 const OWN = "https://v.example";
 const PARENT = { origin: OWN, sessionId: "parent" };

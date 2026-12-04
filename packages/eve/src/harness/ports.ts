@@ -1,15 +1,33 @@
-import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet, UserContent } from "ai";
+import type {
+  LanguageModel,
+  ModelMessage,
+  SystemModelMessage,
+  TelemetryOptions,
+  ToolSet,
+  UserContent,
+} from "ai";
 
+import type { ApprovalMemory } from "#approval/evaluation.js";
+import type { SessionAuthContext } from "#channel/types.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
+import type { CallOutcome } from "#harness/call-outcomes.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import type { PendingResponder } from "#harness/hitl/index.js";
+import type { CallsBack } from "#harness/hitl/sign-ins.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
+import type { Transition } from "#harness/session-machine/commit.js";
 import type { ProgramRun } from "#harness/session-machine/programs.js";
 import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/view.js";
 import type { Step } from "#harness/step/context.js";
 import type { TurnInput } from "#harness/step/intake.js";
-import type { CompactionState, HarnessToolLookup, StepResult } from "#harness/types.js";
+import type { RunnableTool } from "#harness/tools.js";
+import type {
+  CompactionState,
+  HandleEventFn,
+  HarnessToolLookup,
+  StepResult,
+} from "#harness/types.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { Answer } from "#shared/input.js";
 
@@ -119,12 +137,34 @@ export const NOOP_MODEL_PORT: ModelPort = {
   },
 };
 
+export interface ExecuteToolCallInput {
+  readonly abortSignal: AbortSignal | undefined;
+  readonly approvalMemory?: ApprovalMemory;
+  readonly beforeResult?: (outcome: {
+    readonly failure: Error | string | undefined;
+    readonly invoked: boolean;
+  }) => Promise<void>;
+  readonly definition: RunnableTool;
+  readonly messages: readonly ModelMessage[];
+  readonly publish: HandleEventFn;
+  readonly telemetry?: TelemetryOptions;
+  readonly responder?: SessionAuthContext;
+}
+
 export interface ToolPort {
+  executeToolCall(
+    call: { readonly callId: string; readonly input: unknown; readonly toolName: string },
+    input: ExecuteToolCallInput,
+    approval: "recheck" | "evaluate",
+  ): Promise<CallOutcome>;
   runProgramStep(step: Step, program: ProgramRun): Promise<StepResult>;
   stopProgram(step: Step, program: ProgramRun): Promise<void>;
 }
 
 export const NOOP_TOOL_PORT: ToolPort = {
+  async executeToolCall() {
+    throw new Error("ToolPort is not configured.");
+  },
   async runProgramStep() {
     throw new Error("ToolPort is not configured.");
   },
@@ -182,6 +222,8 @@ export interface WeighResponderInput {
 export interface HitlPort {
   weighResponder(input: WeighResponderInput): Promise<ResponderDecision>;
   answerFromText(text: string, request: InteractionRow): Answer | undefined;
+  callsBackFor(step: Step): CallsBack | undefined;
+  notifyEndedSignIns(step: Step, change: Transition): Promise<void>;
 }
 
 export const NOOP_HITL_PORT: HitlPort = {
@@ -191,4 +233,8 @@ export const NOOP_HITL_PORT: HitlPort = {
   answerFromText() {
     return undefined;
   },
+  callsBackFor() {
+    return undefined;
+  },
+  async notifyEndedSignIns() {},
 };

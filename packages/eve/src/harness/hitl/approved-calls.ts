@@ -6,10 +6,10 @@ import type { SessionAuthContext } from "#channel/types.js";
 import {
   approvalAsk,
   type CallOutcome,
-  executeToolCall,
   type CallResult,
   type ToolSignIn,
-} from "#execution/tool-port/call-executor.js";
+} from "#harness/call-outcomes.js";
+import type { ToolPort } from "#harness/ports.js";
 import {
   changedSinceOffered,
   changedToolMessage,
@@ -34,7 +34,7 @@ import {
   type PromotedTaskCall,
 } from "#tools/task-handoff.js";
 
-export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
+export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#harness/call-outcomes.js";
 
 export interface SignInReports {
   readonly report: (call: ApprovedCall, failure?: Error | string) => Promise<void>;
@@ -97,6 +97,7 @@ export function signInReports(input: {
 export async function runApprovedCalls(input: {
   readonly allowTaskPromotion?: boolean;
   readonly approvals: readonly ApprovedCall[];
+  readonly executeToolCall: ToolPort["executeToolCall"];
   readonly tools: HarnessToolLookup;
   readonly approvalMemory?: ApprovalMemory;
   readonly messages: readonly ModelMessage[];
@@ -128,7 +129,7 @@ export async function runApprovedCalls(input: {
         }
         if (isRunnableTool(definition)) {
           const responder = input.responderOf?.(approval);
-          const outcome = await executeToolCall(
+          const outcome = await input.executeToolCall(
             call,
             {
               ...input,

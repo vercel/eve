@@ -9,7 +9,7 @@ import type { ModelMessage } from "ai";
 import type { Transition } from "#harness/session-machine/commit.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SignInChallenge } from "#protocol/session-events/families/interaction.js";
-import { SIGN_IN_DECLINED, sameRelayedSignIn, type CallsBack } from "./sign-ins.js";
+import { SIGN_IN_DECLINED, sameRelayedSignIn, type CallsBack } from "#harness/hitl/sign-ins.js";
 
 export interface OwnCallbacks {
   readonly origin: string;
@@ -57,22 +57,28 @@ export function stepCallsBack(step: Pick<Step, "ctx" | "session">): CallsBack | 
   return own === undefined ? undefined : callsBackFor(own);
 }
 
+export async function notifyEndedSignIns(
+  step: Pick<Step, "ctx" | "session" | "view">,
+  change: Transition,
+): Promise<void> {
+  const own = stepCallbacks(step);
+  if (own === undefined) return;
+  const tables = step.view().projection.view;
+  const ended = change.events.flatMap((event) => {
+    if (event.type !== "interaction.settled") return [];
+    const { interactionId, outcome, reason } = event.data;
+    if (outcome === "accepted" || outcome === "declined") return [];
+    return signInsEnded(tables, { interactionId, reason: reason ?? outcome }, own);
+  });
+  if (ended.length > 0) await settleSignIns(step.ctx.require(ResumeSignInKey), ended);
+}
+
 export async function applyEndingSignIns(
   step: Pick<Step, "apply" | "ctx" | "session" | "view">,
   change: Transition,
   messages?: readonly ModelMessage[],
 ): Promise<void> {
-  const own = stepCallbacks(step);
-  if (own !== undefined) {
-    const tables = step.view().projection.view;
-    const ended = change.events.flatMap((event) => {
-      if (event.type !== "interaction.settled") return [];
-      const { interactionId, outcome, reason } = event.data;
-      if (outcome === "accepted" || outcome === "declined") return [];
-      return signInsEnded(tables, { interactionId, reason: reason ?? outcome }, own);
-    });
-    if (ended.length > 0) await settleSignIns(step.ctx.require(ResumeSignInKey), ended);
-  }
+  await notifyEndedSignIns(step, change);
   await step.apply(change, messages);
 }
 

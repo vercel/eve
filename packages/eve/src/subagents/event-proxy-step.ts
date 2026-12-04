@@ -18,7 +18,7 @@ import {
   signInsEnded,
   type SignInAnswer,
   type SignInEnding,
-} from "#harness/hitl/index.js";
+} from "#execution/hitl/sign-in-callbacks.js";
 import { relay, relayedMirror } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionSignInCallbacks, signInDelivery } from "#execution/hosts.js";

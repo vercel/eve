@@ -1,6 +1,7 @@
 import { requesterOnlyResponse } from "#approval/requester-only.js";
 import { answerFromText } from "#channel/resolve-text.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
+import { notifyEndedSignIns, stepCallsBack } from "#execution/hitl/sign-in-callbacks.js";
 import {
   buildApprovalResponseAuth,
   handleApprovalResponsePolicyError,
@@ -22,6 +23,8 @@ const log = createLogger("harness.hitl");
 export function createExecutionHitlPort(): HitlPort {
   return {
     answerFromText,
+    callsBackFor: stepCallsBack,
+    notifyEndedSignIns,
     weighResponder,
   };
 }

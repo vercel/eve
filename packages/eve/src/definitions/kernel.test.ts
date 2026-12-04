@@ -27,6 +27,7 @@ import {
   SessionAgentKey,
 } from "#runtime/sessions/runtime-context-keys.js";
 import { defineTool } from "#tools/definition.js";
+import { executeToolCall } from "#execution/tool-port/call-executor.js";
 import { runApprovedCalls } from "#harness/hitl/approved-calls.js";
 import { takeTurnFailure } from "#definitions/intents.js";
 import { announcedNext, dynamicTools } from "#internal/testing/definition-session.js";
@@ -229,6 +230,7 @@ describe("evaluateValues", () => {
     const rebuilt = (await dynamicTools(ctx))[0]!;
     const result = await runApprovedCalls({
       abortSignal: undefined,
+      executeToolCall,
       approvals: [
         { call: { callId: "call-1", input: {}, toolName: "count", version: offered.version } },
       ],

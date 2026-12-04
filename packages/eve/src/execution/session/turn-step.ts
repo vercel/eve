@@ -102,15 +102,15 @@ import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
 import { forgetSessionLive } from "#definitions/state.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { CallbackBaseUrlKey, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import {
   ownCallbacks,
-  readHitlState,
   ResumeSignInKey,
   settleSignIns,
   signInsAnswered,
   signInsEnded,
   type SignInAnswer,
-} from "#harness/hitl/index.js";
+} from "#execution/hitl/sign-in-callbacks.js";
 import {
   createDurableSessionValues,
   readDurableSession,

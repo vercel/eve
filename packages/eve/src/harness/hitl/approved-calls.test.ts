@@ -1,11 +1,16 @@
 import { jsonSchema } from "ai";
 import { expect, it, vi } from "vitest";
 
+import { executeToolCall } from "#execution/tool-port/call-executor.js";
 import {
   APPROVED_CALL_INTERRUPTED_MESSAGE,
-  runApprovedCalls,
+  runApprovedCalls as runApprovedCallsBase,
   signInReports,
 } from "#harness/hitl/approved-calls.js";
+
+const runApprovedCalls = (
+  input: Omit<Parameters<typeof runApprovedCallsBase>[0], "executeToolCall">,
+) => runApprovedCallsBase({ executeToolCall, ...input });
 import { approvalAsk } from "#harness/call-outcomes.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";

@@ -30,7 +30,8 @@ import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-can
 import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
-import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
+import type { Transition } from "#harness/session-machine/commit.js";
+import type { ModelMessage } from "ai";
 import {
   admitAnswers,
   askRecheckedApprovals,
@@ -79,6 +80,15 @@ export type HumanInputIntake =
       readonly steer: boolean;
     };
 
+async function applyWithSignInNotice(
+  step: Step,
+  change: Transition,
+  messages?: readonly ModelMessage[],
+): Promise<void> {
+  await step.hitl.notifyEndedSignIns(step, change);
+  await step.apply(change, messages);
+}
+
 export async function admitHumanInput(
   step: Step,
   input: HarnessStepInput | undefined,
@@ -113,11 +123,11 @@ export async function admitHumanInput(
     );
   }
   if (weighed.challenges.length > 0) {
-    await applyEndingSignIns(
+    await applyWithSignInNotice(
       step,
       requireSignIn(step.view(), {
         challenges: weighed.challenges,
-        callsBack: stepCallsBack(step),
+        callsBack: step.hitl.callsBackFor(step),
         queued: input,
       }),
     );
@@ -412,6 +422,7 @@ async function runApproved(
         allowTaskPromotion,
         approvalMemory: approvalMemory(step.view()),
         approvals,
+        executeToolCall: step.toolPort.executeToolCall,
         messages: step.session.history,
         publish: step.publish,
         responderOf: (approval) => approval.responder,
@@ -472,7 +483,7 @@ async function runApproved(
   });
   if (signIn === undefined) return undefined;
   const byCallId = new Map(calls.map((approval) => [approval.call.callId, approval]));
-  await applyEndingSignIns(
+  await applyWithSignInNotice(
     step,
     requireSignIn(step.view(), {
       calls: signIn.calls.map((stopped) => {
@@ -480,7 +491,7 @@ async function runApproved(
         return approval === undefined ? stopped : { ...stopped, approval };
       }),
       challenges: signIn.challenges,
-      callsBack: stepCallsBack(step),
+      callsBack: step.hitl.callsBackFor(step),
     }),
     step.session.history,
   );
@@ -529,7 +540,7 @@ async function withdrawSteeredSignIns(
     ),
   ];
   if (names.length === 0) return input;
-  await applyEndingSignIns(step, withdrawSignIns(step.view(), STEERED_SIGN_IN_REASON));
+  await applyWithSignInNotice(step, withdrawSignIns(step.view(), STEERED_SIGN_IN_REASON));
   return {
     ...input,
     context: [
