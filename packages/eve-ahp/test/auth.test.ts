@@ -56,12 +56,14 @@ function routeArgs(runtime: FakeRuntime, captured: Captured) {
   };
 }
 
-function makeChannel(auth: (request: Request) => AuthResult | null) {
-  const host = new AhpHost({
-    provider: "eve",
-    name: "Auth agent",
-    description: "Auth agent",
-  });
+function makeChannel(auth: (request: Request) => AuthResult | null, existingHost?: AhpHost) {
+  const host =
+    existingHost ??
+    new AhpHost({
+      provider: "eve",
+      name: "Auth agent",
+      description: "Auth agent",
+    });
   const { channel } = createAhpChannelInternal(() => ({ auth, route: "/ahp" }), host);
   const route = channel.routes[0]!;
   if (route.transport !== "websocket") throw new Error("expected a websocket route");
@@ -277,5 +279,109 @@ test("reconnect replays only the reconnecting principal's actions", async () => 
     assert.ok(!turnIds.includes("bob-turn"));
   } finally {
     await reconnect.close();
+  }
+});
+
+test("a principal cannot hydrate another principal's durable session by URI", async () => {
+  const authOf = (request: Request) => {
+    const header = request.headers.get("x-principal");
+    return header === null ? null : agent(header, header);
+  };
+  const { route } = makeChannel(authOf);
+  const runtime = new FakeRuntime();
+  const captured: Captured = { creates: [], sends: [] };
+  const aliceRequest = () =>
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "alice" } });
+  const bobRequest = () =>
+    new Request("http://agent.test/ahp", { headers: { "x-principal": "bob" } });
+
+  const alice = await connect(route, runtime, captured, aliceRequest());
+  assert.ok(alice.rejected === undefined);
+  try {
+    await alice.client.initialize({ clientId: "alice", protocolVersions: ["1.1.0"] });
+    await alice.client.request("createSession", { channel: "ahp-session:/secret" });
+    alice.client.dispatch("ahp-chat:/secret", {
+      type: "chat/turnStarted",
+      turnId: "alice-secret",
+      startedAt: new Date().toISOString(),
+      message: { text: "Alice secret", origin: { kind: "user" } } as never,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } finally {
+    await alice.close();
+  }
+
+  const liveBob = await connect(route, runtime, captured, bobRequest());
+  assert.ok(liveBob.rejected === undefined);
+  try {
+    await liveBob.client.initialize({ clientId: "bob", protocolVersions: ["1.1.0"] });
+    await assert.rejects(
+      liveBob.client.subscribe("ahp-session:/secret"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    await assert.rejects(
+      liveBob.client.subscribe("ahp-chat:/secret"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    const liveReconnect = await liveBob.client.reconnect({
+      clientId: "bob",
+      lastSeenServerSeq: -1,
+      subscriptions: ["ahp-session:/secret", "ahp-chat:/secret"],
+    });
+    assert.equal(liveReconnect.type, "snapshot");
+    if (liveReconnect.type === "snapshot") assert.equal(liveReconnect.snapshots.length, 0);
+  } finally {
+    await liveBob.close();
+  }
+
+  const coldHost = new AhpHost({
+    provider: "eve",
+    name: "Auth agent",
+    description: "Auth agent",
+  });
+  const { route: coldRoute } = makeChannel(authOf, coldHost);
+  const coldBob = await connect(coldRoute, runtime, captured, bobRequest());
+  assert.ok(coldBob.rejected === undefined);
+  try {
+    await coldBob.client.initialize({ clientId: "bob", protocolVersions: ["1.1.0"] });
+    await assert.rejects(
+      coldBob.client.subscribe("ahp-session:/secret"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    await assert.rejects(
+      coldBob.client.subscribe("ahp-chat:/secret"),
+      (error: unknown) => error instanceof RpcError && error.code === -32001,
+    );
+    const coldReconnect = await coldBob.client.reconnect({
+      clientId: "bob",
+      lastSeenServerSeq: -1,
+      subscriptions: ["ahp-session:/secret", "ahp-chat:/secret"],
+    });
+    assert.equal(coldReconnect.type, "snapshot");
+    if (coldReconnect.type === "snapshot") assert.equal(coldReconnect.snapshots.length, 0);
+  } finally {
+    await coldBob.close();
+  }
+
+  const coldAlice = await connect(coldRoute, runtime, captured, aliceRequest());
+  assert.ok(coldAlice.rejected === undefined);
+  try {
+    await coldAlice.client.initialize({ clientId: "alice", protocolVersions: ["1.1.0"] });
+    const resumed = await coldAlice.client.reconnect({
+      clientId: "alice",
+      lastSeenServerSeq: -1,
+      subscriptions: ["ahp-session:/secret", "ahp-chat:/secret"],
+    });
+    assert.equal(resumed.type, "snapshot");
+    if (resumed.type !== "snapshot") return;
+    assert.equal(resumed.snapshots.length, 2);
+    const chat = resumed.snapshots.find((snapshot) => snapshot.resource === "ahp-chat:/secret");
+    assert.ok(chat !== undefined);
+    const turns = (
+      chat.state as { readonly turns: readonly { readonly message: { readonly text: string } }[] }
+    ).turns;
+    assert.equal(turns[0]!.message.text, "Alice secret");
+  } finally {
+    await coldAlice.close();
   }
 });

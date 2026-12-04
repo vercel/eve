@@ -330,7 +330,7 @@ test("approvals surface pending-confirmation in an initial subscribe and accept 
       await fresh.close();
     }
 
-    const fake = runtime.sessions.get("ahp:approval:approval")!;
+    const fake = runtime.sessions.get("ahp:anonymous:approval:approval")!;
     fake.respondHook = () => {
       const turnId = fake.lastTurnId ?? "turn-2";
       fake.emit("interaction.settled", { interactionId: "int-1", outcome: "accepted" });
@@ -438,7 +438,7 @@ test("interaction prompts mirror to session inputNeeded and complete", async () 
       "chatInput",
     );
 
-    const fake = runtime.sessions.get("ahp:ask:ask")!;
+    const fake = runtime.sessions.get("ahp:anonymous:ask:ask")!;
     fake.respondHook = () => {
       fake.emit("interaction.settled", { interactionId: "int-ask", outcome: "accepted" });
       fake.emit("turn.settled", { turnId: fake.lastTurnId ?? "turn-2", outcome: "completed" });
@@ -508,7 +508,7 @@ test("authentication requirements are notified and accepted", async () => {
     );
     assert.equal(required.params.resource.resource, "https://api.github.com");
 
-    const fake = runtime.sessions.get("ahp:auth:auth")!;
+    const fake = runtime.sessions.get("ahp:anonymous:auth:auth")!;
     await assert.rejects(
       client.client.request("authenticate", {
         channel: "ahp-root://",
@@ -614,7 +614,7 @@ test("reconnect on a fresh WebSocket replays in range and snapshots out of range
     await first.client.request("createSession", { channel: "ahp-session:/r1" });
     await first.client.subscribe("ahp-chat:/r1");
     seq = host.serverSeq;
-    const fake = runtime.sessions.get("ahp:r1:r1")!;
+    const fake = runtime.sessions.get("ahp:anonymous:r1:r1")!;
     fake.emit("content.delta", { partId: "p1", kind: "text", delta: "after" });
     await waitFor(() => host.serverSeq > seq, "seq advance");
     assert.ok(initialized.protocolVersion);
@@ -727,7 +727,7 @@ test("queuedMessages surface deliveries admitted while a turn is running", async
         }
       }
     })();
-    const fake = runtime.sessions.get("ahp:queue:queue")!;
+    const fake = runtime.sessions.get("ahp:anonymous:queue:queue")!;
     fake.emit("delivery.consumed", {
       deliveryId: "d1",
       turnId: "turn-1",
@@ -982,7 +982,7 @@ test("rejected confirmations emit one chat/toolCallConfirmed and reduce to cance
       () => actions.find((event) => event.action.type === "chat/toolCallReady"),
       "toolCallReady",
     );
-    const fake = runtime.sessions.get("ahp:deny:deny")!;
+    const fake = runtime.sessions.get("ahp:anonymous:deny:deny")!;
     fake.respondHook = () => {
       const turnId = fake.lastTurnId ?? "turn-0";
       fake.emit("interaction.settled", { interactionId: "int-1", outcome: "declined" });
@@ -1024,7 +1024,7 @@ test("fetchTurns pages older turns into the chat through chat/turnsLoaded", asyn
   try {
     await client.client.initialize({ clientId: "pager", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/pages" });
-    const fake = runtime.sessions.get("ahp:pages:pages")!;
+    const fake = runtime.sessions.get("ahp:anonymous:pages:pages")!;
     for (let index = 0; index < 45; index += 1) fake.emitTurn(index, `question ${index}`);
     await waitFor(
       () =>
@@ -1235,7 +1235,7 @@ test("streaming deltas do not flood root/sessionSummaryChanged", async () => {
     await client.client.request("createSession", { channel: "ahp-session:/stream" });
     await client.client.subscribe("ahp-chat:/stream");
     await waitFor(() => events.find((event) => event.type === "sessionAdded"), "sessionAdded");
-    const fake = runtime.sessions.get("ahp:stream:stream")!;
+    const fake = runtime.sessions.get("ahp:anonymous:stream:stream")!;
     fake.active = true;
     fake.emit("turn.started", { turnId: "stream-turn", cause: { kind: "delivery" } });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1255,7 +1255,7 @@ test("streaming deltas do not flood root/sessionSummaryChanged", async () => {
 test("hydrating an older session keeps its historical modifiedAt", async () => {
   const runtime = new FakeRuntime();
   const { host } = makeHost(runtime);
-  const older = new FakeSession("s-older", "ahp:older:older");
+  const older = new FakeSession("s-older", "ahp:anonymous:older:older");
   older.emit(
     "turn.started",
     { turnId: "old-turn", cause: { kind: "delivery" } },
@@ -1282,7 +1282,7 @@ test("hydrating an older session keeps its historical modifiedAt", async () => {
 
 test("a hydrated active turn resumes without re-emitting turnStarted or wiping its text", async () => {
   const runtime = new FakeRuntime();
-  const history = new FakeSession("s-resume", "ahp:resume:resume");
+  const history = new FakeSession("s-resume", "ahp:anonymous:resume:resume");
   history.emit("delivery.admitted", { deliveryId: "d-resume", source: { channel: "ahp" } });
   history.emit("delivery.consumed", {
     deliveryId: "d-resume",

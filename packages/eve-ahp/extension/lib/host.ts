@@ -199,20 +199,25 @@ export class AhpHost {
     return { resource: ROOT_URI, state: this.rootState(principalKey), fromSeq: this.seq };
   }
 
-  async snapshot(principalKey: string, channel: URI): Promise<Snapshot | undefined> {
+  async snapshot(
+    principalKey: string,
+    channel: URI,
+    runtime?: AhpRuntime,
+  ): Promise<Snapshot | undefined> {
     if (channel === ROOT_URI) return this.rootSnapshot(principalKey);
     const sessionId = parseSessionUri(channel);
     if (sessionId !== undefined) {
       const record =
         this.sessionRecord(principalKey, sessionId) ??
-        (await this.hydrateSession(principalKey, sessionId));
+        (await this.hydrateSession(principalKey, sessionId, runtime));
       await Promise.all([...record.chats.values()].map((chat) => chat.tracker.ready));
       return record.snapshot(this.seq);
     }
     const chatId = parseChatUri(channel);
     if (chatId !== undefined) {
       const found =
-        this.findChat(principalKey, channel) ?? (await this.hydrateChat(principalKey, chatId));
+        this.findChat(principalKey, channel) ??
+        (await this.hydrateChat(principalKey, chatId, runtime));
       await found.chat.tracker.ready;
       return found.chat.snapshot(found.session, this.seq);
     }
@@ -307,7 +312,7 @@ export class AhpHost {
     const title = input.title ?? this.name;
     const createdAt = now();
     const ops = await runtime.create(
-      channelAddress(id, id),
+      channelAddress(input.principalKey, id, id),
       { ahpSession: sessionUri(id), ahpChat: chatUri(id), title },
       title,
     );
@@ -330,7 +335,7 @@ export class AhpHost {
     }
     const title = input.title ?? "Chat";
     const ops = await runtime.create(
-      channelAddress(input.session.id, input.id),
+      channelAddress(principalKey, input.session.id, input.id),
       {
         ahpSession: input.session.uri,
         ahpChat: chatUri(input.id),
@@ -503,14 +508,18 @@ export class AhpHost {
     Promise<AhpSessionRecord | { session: AhpSessionRecord; chat: AhpChatRecord }>
   >();
 
-  private async hydrateSession(principalKey: string, id: string): Promise<AhpSessionRecord> {
+  private async hydrateSession(
+    principalKey: string,
+    id: string,
+    runtime?: AhpRuntime,
+  ): Promise<AhpSessionRecord> {
     const existing = this.sessionRecord(principalKey, id);
     if (existing !== undefined) return existing;
     const pending = this.hydration.get(sessionKey(principalKey, sessionUri(id)));
     if (pending !== undefined) return (await pending) as AhpSessionRecord;
     const task = (async () => {
-      const runtime = this.requireRuntime(principalKey);
-      const ops = await runtime.resolve(channelAddress(id, id));
+      const bound = runtime ?? this.requireRuntime(principalKey);
+      const ops = await bound.resolve(channelAddress(principalKey, id, id));
       if (ops === undefined) throw new AhpRequestError(-32001, "Session not found");
       const record = new AhpSessionRecord(this, {
         id,
@@ -520,7 +529,7 @@ export class AhpHost {
         defaultChat: chatUri(id),
       });
       this.sessions.set(sessionKey(principalKey, id), record);
-      const chat = this.addChat(record, id, this.name, ops, runtime);
+      const chat = this.addChat(record, id, this.name, ops, bound);
       this.chatLocations.set(sessionKey(principalKey, chat.uri), { sessionId: id });
       void chat.start();
       await chat.tracker.ready;
@@ -537,6 +546,7 @@ export class AhpHost {
   private async hydrateChat(
     principalKey: string,
     chatId: string,
+    runtime?: AhpRuntime,
   ): Promise<{ session: AhpSessionRecord; chat: AhpChatRecord }> {
     const known = this.chatLocations.get(sessionKey(principalKey, chatUri(chatId)));
     const sessionId = known?.sessionId ?? chatId;
@@ -545,13 +555,13 @@ export class AhpHost {
       return (await pending) as { session: AhpSessionRecord; chat: AhpChatRecord };
     }
     const task = (async () => {
-      const runtime = this.requireRuntime(principalKey);
-      const ops = await runtime.resolve(channelAddress(sessionId, chatId));
+      const bound = runtime ?? this.requireRuntime(principalKey);
+      const ops = await bound.resolve(channelAddress(principalKey, sessionId, chatId));
       if (ops === undefined) throw new AhpRequestError(-32001, "Chat not found");
       const session =
         this.sessionRecord(principalKey, sessionId) ??
         this.ensureSession(principalKey, { id: sessionId });
-      const chat = this.addChat(session, chatId, "Chat", ops, runtime);
+      const chat = this.addChat(session, chatId, "Chat", ops, bound);
       this.chatLocations.set(sessionKey(principalKey, chat.uri), { sessionId });
       void chat.start();
       await chat.tracker.ready;

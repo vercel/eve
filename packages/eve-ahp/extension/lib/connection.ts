@@ -267,7 +267,7 @@ export class AhpConnection {
       throw new AhpRequestError(JsonRpcErrorCodes.InvalidParams, "subscribe requires a channel");
     }
     const channel = params.channel;
-    const snapshot = await this.host.snapshot(this.principalKey, channel);
+    const snapshot = await this.host.snapshot(this.principalKey, channel, this.runtime);
     this.subscriptions.add(channel);
     return { snapshot };
   }
@@ -446,7 +446,7 @@ export class AhpConnection {
 
   private async trySnapshot(uri: URI): Promise<Snapshot | undefined> {
     try {
-      return await this.host.snapshot(this.principalKey, uri);
+      return await this.host.snapshot(this.principalKey, uri, this.runtime);
     } catch {
       return undefined;
     }

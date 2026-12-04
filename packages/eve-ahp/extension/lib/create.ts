@@ -112,7 +112,7 @@ export function createAhpChannelInternal(
       });
       const chatId = target.chat ?? target.session;
       let chat = sessionRecord.chats.get(chatId);
-      const address = channelAddress(target.session, chatId);
+      const address = channelAddress(principalKey, target.session, chatId);
       if (chat === undefined) {
         const existing = await runtime.resolve(address);
         const ops =
