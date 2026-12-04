@@ -24,15 +24,14 @@ import {
   createRuntimeToolResultFromToolError,
   createToolResultMessagePartFromToolError,
 } from "#harness/action-result-helpers.js";
+import { truncateNotedInput } from "#harness/interrupted-attempt.js";
 import {
   createInvalidToolCallInputError,
+  createRejectedToolCallError,
   isInvalidToolCall,
   resolveProviderToolCallRequest,
 } from "#harness/tool-call-input-errors.js";
-import type {
-  RuntimeToolCallActionRequest,
-  RuntimeToolResultActionResult,
-} from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   type RuntimeActionRequestProjection,
@@ -215,10 +214,7 @@ async function consumeStreamContent(
     const resolved = resolveProviderToolCallRequest(toolCall, options?.tools ?? new Map());
     if (resolved.toolError !== undefined) {
       invalidInputToolCallIds.add(toolCall.toolCallId);
-      await emitInvalidCall(
-        { callId: toolCall.toolCallId, input: {}, kind: "tool-call", toolName: toolCall.toolName },
-        createRuntimeToolResultFromToolError(resolved.toolError),
-      );
+      await emitInvalidCall(resolved.toolError);
       trailingInlineToolResultParts.push(
         createToolResultMessagePartFromToolError(resolved.toolError),
       );
@@ -240,22 +236,22 @@ async function consumeStreamContent(
     await emitActionResult(result);
   };
 
-  const emitInvalidCall = async (
-    action: RuntimeToolCallActionRequest,
-    result: RuntimeToolResultActionResult,
-  ): Promise<void> => {
-    emittedActionCallIds.add(action.callId);
-    const message =
-      typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? null);
+  const emitInvalidCall = async (toolError: TypedToolError<ToolSet>): Promise<void> => {
+    const { toolCallId: callId, toolName } = toolError;
+    emittedActionCallIds.add(callId);
+    const result = createRuntimeToolResultFromToolError(toolError);
+    const message = truncateNotedInput(
+      typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? null),
+    );
     await emitFn(
       requestCall({
-        action,
-        hidden: options?.tools.get(action.toolName)?.label === false,
+        action: { callId, input: {}, kind: "tool-call", toolName },
+        hidden: options?.tools.get(toolName)?.label === false,
         inputError: { code: "INVALID_TOOL_INPUT", message },
         owner: { runId },
       }),
     );
-    await emitActionResult(result);
+    await emitActionResult({ ...result, output: message });
   };
 
   const emitActionResult = async (result: RuntimeToolResultActionResult): Promise<void> => {
@@ -276,11 +272,18 @@ async function consumeStreamContent(
   };
 
   const emitToolCall = async (toolCall: TypedToolCall<ToolSet>): Promise<void> => {
-    if (isInvalidToolCall(toolCall)) {
+    const invalid = isInvalidToolCall(toolCall);
+    if (invalid) {
       invalidInputToolCallIds.add(toolCall.toolCallId);
-      return;
     }
     if (options === undefined || options.excludedActionToolNames.has(toolCall.toolName)) {
+      return;
+    }
+    if (invalid) {
+      if (currentMessage.trim().length > 0) {
+        await flushCurrentMessage();
+      }
+      await emitInvalidCall(createRejectedToolCallError(toolCall));
       return;
     }
 
@@ -298,15 +301,7 @@ async function consumeStreamContent(
         if (currentMessage.trim().length > 0) {
           await flushCurrentMessage();
         }
-        await emitInvalidCall(
-          {
-            callId: toolCall.toolCallId,
-            input: {},
-            kind: "tool-call",
-            toolName: toolCall.toolName,
-          },
-          createRuntimeToolResultFromToolError(toolError),
-        );
+        await emitInvalidCall(toolError);
         trailingInlineToolResultParts.push(createToolResultMessagePartFromToolError(toolError));
         return;
       }
