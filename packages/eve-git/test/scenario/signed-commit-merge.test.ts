@@ -195,6 +195,8 @@ test("publishes a resolved conflict as prep, two-parent merge, and resolution co
   assert.equal(await tempBranches(), "");
   assert.equal(await git(work, "rev-parse", "HEAD"), finalOid);
   assert.equal(await git(work, "status", "--porcelain"), "");
+  assert.equal(await git(work, "rev-parse", "origin/feature"), finalOid);
+  assert.equal(await git(work, "for-each-ref", "refs/remotes/origin/gh-signed-commit/"), "");
   await assert.rejects(git(work, "rev-parse", "--verify", "MERGE_HEAD"));
 });
 

@@ -165,7 +165,7 @@ async function publishLocalMerge(mergeHead) {
     }
     const mergeOid = await mergeBranchOnGitHub(temp, mergeHead, options.body ? headline + "\n\n" + options.body : headline);
     if (mergeOid === null) throw new Error("GitHub reported " + tip + " already contains " + label);
-    expectFetched(temp, mergeOid, tip, expectedTree);
+    expectFetched(temp, mergeOid, tip, expectedTree, mergeHead);
     const resolve = stagedChanges("FETCH_HEAD");
     if (resolve.additions.length > 0 || resolve.deletions.length > 0) {
       const resolution = await createCommitOnBranch(temp, mergeOid, commitMessage(restore.length > 0 ? headline + " (resolve conflicts)" : headline, options.body), resolve);
@@ -180,7 +180,7 @@ async function publishLocalMerge(mergeHead) {
       throw new Error((error instanceof Error ? error.message : String(error)) + "; " + state + ", and the staged resolution is preserved");
     }
   } finally {
-    if (created) {
+    if (created || (await branchHead(temp).catch(() => null))) {
       const deleted = await fetch(api + "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(temp), { method: "DELETE", headers }).catch(() => null);
       if (!deleted || !deleted.ok) process.stderr.write("gh-signed-commit: could not delete temporary branch " + temp + "; delete it by hand\n");
     }
@@ -189,13 +189,14 @@ async function publishLocalMerge(mergeHead) {
     fs.rmSync(git("rev-parse", "--git-path", name).toString().trim(), { force: true });
   }
   git("reset", "--soft", oid);
+  git("update-ref", "refs/remotes/origin/" + options.branch, oid);
   process.stdout.write(oid + "\n");
 }
 
-function expectFetched(branch, oid, parent, tree) {
-  git("fetch", "origin", branch);
+function expectFetched(branch, oid, parent, tree, second) {
+  git("fetch", "--refmap=", "origin", branch);
   const [tip, first, fetchedTree] = git("rev-parse", "FETCH_HEAD", "FETCH_HEAD^1", "FETCH_HEAD^{tree}").toString().trim().split("\n");
-  if (tip !== oid || first !== parent || fetchedTree !== tree) {
+  if (tip !== oid || first !== parent || fetchedTree !== tree || (second && tryRevParse("FETCH_HEAD^2") !== second)) {
     throw new Error("GitHub commit " + oid + " does not have the expected parent and tree");
   }
 }
@@ -219,6 +220,9 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
   });
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
+  if (base !== options.branch && !response.ok) {
+    throw new Error("GitHub could not merge " + head + " the way the local merge did (" + (payload.message || response.status) + "); ask a person to push this merge with a signing key");
+  }
   if (response.status === 409) {
     throw new Error("merge conflict merging " + head + " into " + options.branch + "; resolve locally with git merge " + head + ", stage resolved files with git add, and run gh-signed-commit --repo " + options.repo + " --branch " + options.branch);
   }
