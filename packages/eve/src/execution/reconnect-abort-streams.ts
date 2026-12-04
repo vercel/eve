@@ -8,8 +8,6 @@ const HEADER_SIZE = 4;
 const MAX_PACKET_SIZE = 100_000_000;
 const INITIAL_BACKOFF_MS = 25;
 const MAX_BACKOFF_MS = 1_000;
-// Mirrors the framed-stream budgets in @workflow/core: bound consecutive short
-// sessions, and hard-cap the lifetime total so a leaked reader cannot poll until run expiry.
 const MAX_CONSECUTIVE_SHORT_RECONNECTS = 50;
 const MAX_TOTAL_RECONNECTS = 1_000;
 
@@ -118,7 +116,6 @@ function createReconnectingAbortStream(
   let sleepTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeSleep: (() => void) | undefined;
 
-  // Returns false once the reconnect budget is spent.
   async function waitBackoff(attemptStartedAt: number): Promise<boolean> {
     if (cancelled) return true;
     totalReconnects += 1;
