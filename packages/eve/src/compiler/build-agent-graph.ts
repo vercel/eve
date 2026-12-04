@@ -961,6 +961,7 @@ async function compileAgentConfig(
   ) =>
     normalizeModelRef({
       ...extra,
+      gatewayAgentTag: def.modelOptions?.gatewayAgentTag,
       modelCatalog,
       providerOptions: def.modelOptions?.providerOptions,
       purpose,
@@ -1033,6 +1034,7 @@ async function compileAgentConfig(
 
 async function normalizeModelRef(input: {
   readonly contextWindowTokens?: number;
+  readonly gatewayAgentTag?: boolean;
   readonly modelCatalog: CompiledRuntimeModelCatalogLoader;
   readonly promptCache?: AgentPromptCacheDefinition;
   readonly providerOptions?: Record<string, JsonObject>;
@@ -1081,19 +1083,18 @@ async function normalizeModelRef(input: {
       maxOutputTokens: limits.maxOutputTokens,
     };
   };
+  const options = {
+    ...(input.gatewayAgentTag !== undefined && { gatewayAgentTag: input.gatewayAgentTag }),
+    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
+    providerOptions,
+  };
   if (typeof input.value === "string") {
     const routing = classifyModelRouting(input.value, input.providerOptions);
     checkCache(routing);
-    return await withLimits({
-      id: formatLanguageModelGatewayId(input.value),
-      ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
-      providerOptions,
-      routing,
-    });
+    return await withLimits({ ...options, id: formatLanguageModelGatewayId(input.value), routing });
   }
   const shared = {
-    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
-    providerOptions,
+    ...options,
     source: { ...input.source, sourceKind: "module" as const },
     ...(input.sourceField !== undefined && { sourceField: input.sourceField }),
   };

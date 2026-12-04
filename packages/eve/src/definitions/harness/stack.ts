@@ -29,6 +29,7 @@ import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { digestOf } from "#definitions/memo-version.js";
 import type {
+  AgentModelOptionsDefinition,
   PublicAgentDynamicModelResult,
   PublicAgentModelSelectionDefinition,
   PublicAgentTurnModelDefinition,
@@ -940,30 +941,31 @@ const isSelection = (
 ): value is PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition> =>
   typeof value === "object" && value !== null && "model" in value;
 
+function definedModelOptions({
+  gatewayAgentTag,
+  providerOptions,
+  promptCache,
+}: AgentModelOptionsDefinition) {
+  return {
+    ...(gatewayAgentTag !== undefined && { gatewayAgentTag }),
+    ...(providerOptions !== undefined && { providerOptions }),
+    ...(promptCache !== undefined && { promptCache }),
+  };
+}
+
 function modelResultOf(choice: ModelChoice | undefined): PublicAgentDynamicModelResult | undefined {
   if (choice === undefined) return undefined;
-  const {
-    reasoning,
-    contextWindowTokens: cw,
-    providerOptions: po,
-    promptCache: pc,
-    id,
-  } = choice.reference;
+  const { reasoning, contextWindowTokens: cw, id } = choice.reference;
   const model = (choice.model ?? id) as PublicAgentTurnModelDefinition;
-  const modelOptions =
-    po === undefined && pc === undefined
-      ? undefined
-      : {
-          ...(po !== undefined && { providerOptions: po }),
-          ...(pc !== undefined && { promptCache: pc }),
-        };
-  return reasoning === undefined && cw === undefined && modelOptions === undefined
+  const options = definedModelOptions(choice.reference);
+  const hasOptions = Object.keys(options).length > 0;
+  return reasoning === undefined && cw === undefined && !hasOptions
     ? (model as PublicAgentDynamicModelResult)
     : {
         model,
         ...(reasoning !== undefined && { reasoning }),
         ...(cw !== undefined && { modelContextWindowTokens: cw }),
-        ...(modelOptions !== undefined && { modelOptions }),
+        ...(hasOptions && { modelOptions: options }),
       };
 }
 
@@ -977,12 +979,7 @@ function mergeModelOptions(
     ...(chosen.modelContextWindowTokens !== undefined && {
       contextWindowTokens: chosen.modelContextWindowTokens,
     }),
-    ...(chosen.modelOptions?.providerOptions !== undefined && {
-      providerOptions: chosen.modelOptions.providerOptions,
-    }),
-    ...(chosen.modelOptions?.promptCache !== undefined && {
-      promptCache: chosen.modelOptions.promptCache,
-    }),
+    ...definedModelOptions(chosen.modelOptions ?? {}),
   };
   return under.model === undefined ? { reference } : { model: under.model, reference };
 }

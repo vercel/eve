@@ -119,6 +119,7 @@ import {
 import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import {
   buildGatewayAttributionHeaders,
+  gatewayAgentTag,
   resolveEffectiveRuntimeModel,
   withGatewayTraceContext,
 } from "./model.js";
@@ -598,7 +599,6 @@ export async function runModelStep(
       providerOptions,
       tools,
     } = await compact(override, await prepare(override));
-    const requestReference = { ...reference, providerOptions };
     const attempt = attemptIndex++;
     const runId = store.position().runId;
     if (runId !== undefined)
@@ -633,9 +633,7 @@ export async function runModelStep(
         async () => ({
           instructions: partsOf(draftSections),
           messages: framed.messages,
-          ...(requestReference.providerOptions !== undefined && {
-            providerOptions: requestReference.providerOptions,
-          }),
+          ...(providerOptions !== undefined && { providerOptions }),
           tools: Object.fromEntries(
             Object.entries(tools)
               .filter(([name]) => name !== REPLY_TOOL_NAME)
@@ -752,11 +750,11 @@ export async function runModelStep(
         },
         prepareStep: async ({ messages }) =>
           prepareStepRequest({
+            agentTag: gatewayAgentTag(reference.gatewayAgentTag, attributionHeaders),
             auth,
             messages,
-            model: requestReference,
             profile,
-            ...(requestProviderOptions !== undefined && { requestProviderOptions }),
+            providerOptions: requestProviderOptions ?? providerOptions,
             session,
           }),
         reasoning:
@@ -931,6 +929,10 @@ export async function createDirectModelCaller(
   const profile = resolveModelProfile(model);
   const stack = await sessionHarness(runtime.ctx);
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
+  const agentTag = gatewayAgentTag(
+    reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
+    headers,
+  );
   const tracedModel = withGatewayTraceContext(
     model,
     profile,
@@ -940,20 +942,15 @@ export async function createDirectModelCaller(
     const { promptCache, providerOptions, tools, ...rest } = prompt;
     const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     let attemptIndex = 0;
-    const baseOpts = resolveCallProviderOptions({
+    const mergedOpts = resolveCallProviderOptions({
+      agentTag,
       auth: runtime.ctx.get(AuthKey) ?? null,
+      overrides: providerOptions,
       profile,
-      ...(promptCache !== "turn" && { promptCache: "none" as const }),
+      promptCache: promptCache === "turn" ? undefined : "none",
       providerOptions: reference?.providerOptions,
       session,
-    }) as Parameters<typeof streamText>[0]["providerOptions"];
-    const mergedOpts =
-      providerOptions === undefined
-        ? baseOpts
-        : Object.entries(providerOptions).reduce<Record<string, Record<string, unknown>>>(
-            (acc, [k, v]) => ({ ...acc, [k]: { ...acc[k], ...v } }),
-            { ...baseOpts },
-          );
+    });
     const strippedTools =
       tools === undefined
         ? undefined

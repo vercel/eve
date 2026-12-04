@@ -959,6 +959,25 @@ describe("buildAgentGraph source graph", () => {
     });
   });
 
+  it("carries the Gateway agent tag opt-in to the model and compaction model", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "agent.ts",
+        loadNamespace: async () => ({
+          default: defineAgent({
+            model: "openai/gpt-5.4",
+            modelOptions: { gatewayAgentTag: true },
+            compaction: { model: "openai/gpt-5.4" },
+          }),
+        }),
+      },
+    ]);
+    const { config } = await compileWithModules(sourceRegistry);
+
+    expect(config.model?.gatewayAgentTag).toBe(true);
+    expect(config.compaction?.model?.gatewayAgentTag).toBe(true);
+  });
+
   it("carries a direct model's prompt cache options to the resolved agent", async () => {
     const bedrockProfile = {
       doGenerate: async () => ({}),
