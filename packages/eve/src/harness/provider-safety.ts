@@ -30,6 +30,7 @@ export function mergeProviderSafetyIdentifier(
 }
 
 export function resolveCallProviderOptions(input: {
+  readonly agentTag?: string;
   readonly auth: SessionAuthContext | null;
   readonly profile: ModelProfile;
   readonly promptCache?: "none";
@@ -46,7 +47,9 @@ export function resolveCallProviderOptions(input: {
   );
   if (input.profile.gateway) {
     return mergeGatewaySessionId(
-      providerOptions,
+      input.agentTag === undefined
+        ? providerOptions
+        : mergeGatewayTag(providerOptions, input.agentTag),
       resolveConversationId(session.rootSessionId ?? session.sessionId),
       noCache,
     );
@@ -64,6 +67,19 @@ function mergeOpenAIPromptCacheKey(
 ): Record<string, unknown> {
   const promptCacheKey = createHash("sha256").update(sessionId, "utf8").digest("base64url");
   return mergeObjects({ openai: { promptCacheKey } }, providerOptions);
+}
+
+const MAX_GATEWAY_TAGS = 10;
+
+function mergeGatewayTag(
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+  tag: string,
+): Record<string, unknown> | undefined {
+  const authored = providerOptions?.gateway;
+  const gateway = isObject(authored) ? authored : undefined;
+  const tags: readonly unknown[] = Array.isArray(gateway?.tags) ? gateway.tags : [];
+  if (tags.includes(tag) || tags.length >= MAX_GATEWAY_TAGS) return providerOptions;
+  return { ...providerOptions, gateway: { ...gateway, tags: [...tags, tag] } };
 }
 
 function mergeGatewaySessionId(
