@@ -386,7 +386,7 @@ export async function startInProcessHttpServer(
           continue;
         }
         if (route.kind === "connection-event") {
-          httpApp.post(route.path, async (event) => {
+          httpApp.on(route.method, route.path, async (event) => {
             return await handleConnectionEventRequest(
               { artifactsConfig, connectionName: route.connectionName },
               event.req,

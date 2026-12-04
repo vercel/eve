@@ -24,8 +24,12 @@ function channelOf(binding: SubscriptionBinding): ChannelSubscriptionSource {
 }
 
 function onEventOf(bundle: CompiledBundle, source: ChannelSubscriptionSource) {
-  return bundle.resolvedAgent.channels.find((channel) => channel.name === source.name)?.definition
-    ?.onEvent;
+  return (
+    bundle.resolvedAgent.channels.find((channel) => channel.name === source.name)?.definition
+      ?.onEvent ??
+    bundle.resolvedAgent.connections.find((connection) => connection.connectionName === source.name)
+      ?.experimental_webhooks?.subscriptions?.onEvent
+  );
 }
 
 function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {

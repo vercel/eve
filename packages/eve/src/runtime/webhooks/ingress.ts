@@ -5,7 +5,7 @@ import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import type { WebhookSourceRef } from "#runtime/webhooks/types.js";
 import { isObject } from "#shared/guards.js";
-import { parseJsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import type {
   EventOccurrence,
   VerifyWebhookResult,
@@ -30,7 +30,7 @@ function normalizeOccurrence(raw: unknown): EventOccurrence | undefined {
     return undefined;
   }
   if (!isObject(data)) return undefined;
-  let parsedData: Readonly<Record<string, unknown>>;
+  let parsedData: JsonObject;
   try {
     parsedData = parseJsonObject(data);
   } catch {
@@ -45,7 +45,7 @@ function normalizeOccurrence(raw: unknown): EventOccurrence | undefined {
   const occurrence: {
     id: string;
     name: string;
-    data: Readonly<Record<string, unknown>>;
+    data: JsonObject;
     timestamp?: string;
     auth?: EventOccurrence["auth"];
   } = { id, name, data: parsedData };

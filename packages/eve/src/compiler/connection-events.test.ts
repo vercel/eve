@@ -1,9 +1,15 @@
 import { expect, it, vi } from "vitest";
-import { normalizeMcpClientConnectionDefinition } from "#internal/authored-definition/connection.js";
+import { z } from "zod";
+import { compileConnectionValue } from "#compiler/normalize-connection.js";
+import {
+  normalizeMcpClientConnectionDefinition,
+  normalizeOpenApiConnectionDefinition,
+} from "#internal/authored-definition/connection.js";
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import { resolveDynamicConnectionValue } from "#runtime/resolve-connection.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineOpenAPIConnection } from "#public/definitions/connections/openapi.js";
 
 const backend = { createAdapter: vi.fn(), verify: vi.fn() };
 const auth = {
@@ -66,6 +72,91 @@ it("rejects events on dynamic connections whose receiver cannot be mounted at bu
       sourceId: "issues",
       sourceKind: "module",
       logicalPath: "connections/issues.ts",
+    }),
+  ).toThrow("statically authored");
+});
+
+it("compiles experimental.webhooks with local subscriptions on OpenAPI and MCP connections", () => {
+  const jira = defineOpenAPIConnection({
+    spec: { openapi: "3.0.0", info: { title: "Jira", version: "1" }, paths: {} },
+    baseUrl: "https://api.atlassian.com/ex/jira/123",
+    description: "Jira issues",
+    experimental: {
+      webhooks: {
+        methods: ["POST", "GET", "POST"],
+        verify: () => ({ ok: false }),
+        handle: () => {},
+        subscriptions: {
+          catalog: [
+            {
+              name: "jira:issue_updated",
+              description: "An issue changed.",
+              inputSchema: z.strictObject({ project: z.string() }),
+            },
+          ],
+          onEvent: ({ event }) => `Updated ${event.id}`,
+        },
+      },
+    },
+  });
+  const compiled = compileConnectionValue(
+    {
+      connectionName: "jira",
+      sourceId: "jira",
+      sourceKind: "module",
+      logicalPath: "connections/jira.ts",
+    },
+    jira,
+  );
+  expect(compiled.kind).toBe("connection");
+  if (compiled.kind === "connection") {
+    expect(compiled.definition.experimental_webhooks).toEqual({
+      hasSubscriptions: true,
+      methods: ["POST", "GET"],
+    });
+  }
+});
+
+it("rejects mixed experimental.events + experimental.webhooks and dynamic webhooks", () => {
+  expect(() =>
+    normalizeMcpClientConnectionDefinition(
+      {
+        ...definition,
+        experimental: {
+          events: { onEvent: () => {} },
+          webhooks: { verify: () => ({ ok: false }), handle: () => {} },
+        },
+      },
+      "issues",
+    ),
+  ).toThrow('cannot set both "experimental.events" and "experimental.webhooks"');
+
+  expect(() =>
+    normalizeOpenApiConnectionDefinition(
+      {
+        spec: { openapi: "3.0.0", info: { title: "X", version: "1" }, paths: {} },
+        description: "X",
+        experimental: {
+          webhooks: { methods: ["DELETE"], verify: () => ({ ok: false }), handle: () => {} },
+        },
+      },
+      "x",
+    ),
+  ).toThrow('only accepts "POST" and "GET"');
+
+  const dynamicOpenApi = defineOpenAPIConnection({
+    spec: { openapi: "3.0.0", info: { title: "X", version: "1" }, paths: {} },
+    description: "X",
+    experimental: {
+      webhooks: { verify: () => ({ ok: false }), handle: () => {} },
+    },
+  });
+  expect(() =>
+    resolveDynamicConnectionValue(dynamicOpenApi, {
+      connectionName: "x",
+      sourceId: "x",
+      sourceKind: "module",
+      logicalPath: "connections/x.ts",
     }),
   ).toThrow("statically authored");
 });
