@@ -1,22 +1,20 @@
 import type { ModelMessage } from "ai";
 
 import { withModelPromptMeasurement } from "#execution/compaction/engine.js";
-import { type Step, stepReference } from "#harness/step/context.js";
 import type { CompactionConfig, CompactionState } from "#harness/types.js";
+import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 
 export function compactionConfig(
-  step: Pick<Step, "ctx" | "model"> & {
-    readonly session: { readonly compaction: CompactionState };
-  },
+  compaction: CompactionState,
+  reference: RuntimeModelReference,
   prompt?: {
     readonly messages: readonly ModelMessage[];
     readonly requestEnvelopeTokens: number;
   },
 ): CompactionConfig {
-  const reference = stepReference(step);
   const window = reference.contextWindowTokens;
   return {
-    ...withModelPromptMeasurement(step.session.compaction, reference.id, prompt),
+    ...withModelPromptMeasurement(compaction, reference.id, prompt),
     ...(window !== undefined && { contextWindowTokens: window }),
   };
 }

@@ -1,3 +1,4 @@
+import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
@@ -14,8 +15,19 @@ import {
 import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
-import { failTurnForEffect, type Step, stepReference } from "#harness/step/context.js";
-import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
+import {
+  failTurnForEffect,
+  hasQueuedTurnInput,
+  parkSession,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/step-session.js";
+import {
+  complete,
+  fail,
+  saveContinuations,
+  suspendStep,
+} from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
@@ -23,8 +35,7 @@ import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
 } from "#harness/action-result-helpers.js";
-import { askStepApprovals, stopForSignIn } from "#harness/hitl/index.js";
-import { hasQueuedTurnInput, park } from "#harness/step/park.js";
+import { askStepApprovals, stopForSignIn } from "#execution/hitl/intake.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
@@ -32,7 +43,7 @@ import {
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
 import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
 import { isProgramTool } from "#execution/code-mode/program-calls.js";
-import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
+import { newProgram, programAsContinuation } from "#execution/code-mode/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
@@ -60,7 +71,11 @@ function getInvalidToolCallInputErrors(input: {
   return errors;
 }
 
-export async function handleStepResult(step: Step, input: ModelResponse): Promise<StepResult> {
+export async function handleStepResult(
+  runtime: StepRuntime,
+  store: SessionStore,
+  input: ModelResponse,
+): Promise<StepResult> {
   const { promptMessages, result } = input;
 
   const stepOutput = resolveAssistantStepText(result.response.messages, result.text);
@@ -95,16 +110,16 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
   });
   const responseMessages = await stageToolResultMedia(normalizedProviderHistory.messages);
 
-  step.session = {
-    ...step.session,
-    compaction: withPromptMeasurement(step.session.compaction, {
+  store.setSession({
+    ...store.session(),
+    compaction: withPromptMeasurement(store.session().compaction, {
       promptMessages,
       inputTokens: result.usage?.inputTokens,
-      modelId: stepReference(step).id,
+      modelId: input.modelId,
       promptMessageCount: input.durableModelPromptMessageCount,
       requestEnvelopeTokens: input.requestEnvelopeTokens,
     }),
-  };
+  });
 
   const approvalRequests = result.approvalRequests ?? [];
   const promotedTasks = result.promotedTasks ?? [];
@@ -136,10 +151,10 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     approvalRequests.length > 0 ||
     authorizationInterrupt
   ) {
-    const { sequence, stepIndex, turnId } = step.position();
+    const { sequence, stepIndex, turnId } = store.position();
     const dispatched = collectWorkflowCalls({
       clearances: result.policyApprovals ?? {},
-      session: step.session,
+      session: store.session(),
       toolCalls: workflowToolCalls,
       tools: input.catalog,
       turnId,
@@ -149,7 +164,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
       session: dispatched.session,
       turnId,
     });
-    step.session = changeHistory(promoted.session, { extend: promptMessages });
+    store.setSession(changeHistory(promoted.session, { extend: promptMessages }));
     const endsTurn =
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, responseMessages, input.endsTurnTools));
@@ -160,9 +175,13 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
       tasks: [...dispatched.workflowRequests, ...promoted.workflowRequests],
     };
     if (approvalRequests.length > 0) {
-      await askStepApprovals(step, { ...parked, requests: approvalRequests, tools: input.catalog });
+      await askStepApprovals(runtime, store, {
+        ...parked,
+        requests: approvalRequests,
+        tools: input.catalog,
+      });
     } else {
-      await step.apply(suspendStep(step.view(), parked));
+      await store.apply(suspendStep(store.view(), parked));
     }
     if (programCalls.length > 0) {
       const programs = programCalls.map((toolCall) => {
@@ -175,55 +194,66 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
           definition?.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
         );
       });
-      await step.apply(savePrograms(step.view(), programs));
+      await store.apply(saveContinuations(store.view(), programs.map(programAsContinuation)));
     }
-    if (authorizationInterrupt) return stopForSignIn(step, authorizationInterrupt);
-    return park(step);
+    if (authorizationInterrupt) return stopForSignIn(runtime, store, authorizationInterrupt);
+    return parkSession(runtime, store);
   }
 
   const finalOutput =
-    step.session.outputSchema === undefined ? undefined : extractFinalOutput(result);
+    store.session().outputSchema === undefined ? undefined : extractFinalOutput(result);
+  const workingTasks = workingTaskIds(store.session());
   const calledFinalOutput = finalOutput !== undefined;
-  const workingTasks = workingTaskIds(step.session);
-  const finalOutputRejected = calledFinalOutput && workingTasks.length > 0;
-  const responseTail: readonly ModelMessage[] = finalOutputRejected
+  const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
+  const rejectOutput = calledFinalOutput && workingTasks.length > 0;
+  const responseTail: readonly ModelMessage[] = rejectOutput
     ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
+  const currentHistory = store.session().history;
+  const decision = decideAfterModel({
+    calledFinalOutput,
+    endsTurn,
+    finishReason: result.finishReason,
+    hasQueuedTurnInput: hasQueuedTurnInput(store.view()),
+    hasSuspendedWork: false,
+    lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
+    outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
+    trailingLengthContinuations: countTrailingLengthContinuations([
+      ...currentHistory,
+      ...promptMessages,
+      ...responseTail,
+    ]),
+    workingTaskIds: workingTasks,
+  });
   const historyTail: readonly ModelMessage[] =
-    calledFinalOutput && !finalOutputRejected
+    decision.kind === "settle_turn" && decision.deliverFinalOutput
       ? [{ content: JSON.stringify(finalOutput), role: "assistant" }]
       : responseTail;
-  step.session = changeHistory(step.session, { extend: [...promptMessages, ...historyTail] });
+  store.setSession(changeHistory(store.session(), { extend: [...promptMessages, ...historyTail] }));
 
-  const delivered = calledFinalOutput && !finalOutputRejected;
-  const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
-  const continueLoop =
-    !delivered &&
-    ((responseTail.at(-1)?.role === "tool" && !endsTurn) ||
-      normalizedProviderHistory.outcomeEndsResponse ||
-      hasQueuedTurnInput(step.view()));
-  if (continueLoop) return { next: step.runStep, session: step.session };
-  if (workingTasks.length > 0) {
-    return { held: { kind: "tasks", taskIds: workingTasks }, next: null, session: step.session };
+  if (decision.kind === "continue") {
+    if (decision.appendLengthRetry) {
+      const updated = store.session();
+      store.setSession(
+        changeHistory(updated, {
+          extend: [
+            ...updated.history,
+            createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
+          ],
+        }),
+      );
+    }
+    return { next: runtime.runStep, session: store.session() };
   }
-  if (
-    !delivered &&
-    !endsTurn &&
-    result.finishReason === "length" &&
-    countTrailingLengthContinuations(step.session.history) < MAX_LENGTH_CONTINUATIONS
-  ) {
-    step.session = changeHistory(step.session, {
-      extend: [
-        ...step.session.history,
-        createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
-      ],
-    });
-    return { next: step.runStep, session: step.session };
+  if (decision.kind === "hold_tasks") {
+    return {
+      held: { kind: "tasks", taskIds: [...decision.taskIds] },
+      next: null,
+      session: store.session(),
+    };
   }
-  return settleTurn(step, { result, stepOutput: endsTurn ? null : stepOutput });
+  return settleTurn(runtime, store, { result, stepOutput: endsTurn ? null : stepOutput });
 }
-
-const MAX_LENGTH_CONTINUATIONS = 3;
 
 const LENGTH_CONTINUATION_PROMPT =
   "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
@@ -359,35 +389,36 @@ function extractFinalOutput(result: HarnessStepResult): JsonValue | undefined {
 }
 
 export async function settleTurn(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   input: {
     readonly result?: HarnessStepResult;
     readonly stepOutput: string | null;
   },
 ): Promise<StepResult> {
   const { result, stepOutput } = input;
-  const hookFailure = await failTurnForEffect(step);
+  const hookFailure = await failTurnForEffect(runtime, store);
   if (hookFailure !== undefined) return hookFailure;
-  const schema = step.session.outputSchema;
-  step.session = clearTurnClientContextState(step.session);
+  const schema = store.session().outputSchema;
+  store.setSession(clearTurnClientContextState(store.session()));
 
   if (schema === undefined) {
-    await step.apply(complete(step.view()), step.session.history);
-    return { next: null, session: step.session, settledTurn: { output: stepOutput ?? "" } };
+    await store.apply(complete(store.view()), store.session().history);
+    return { next: null, session: store.session(), settledTurn: { output: stepOutput ?? "" } };
   }
 
   const structured = result === undefined ? undefined : extractFinalOutput(result);
   if (structured === undefined) {
-    step.session = { ...step.session, outputSchema: undefined };
-    await step.apply(fail(step.view(), OUTPUT_SCHEMA_NOT_FULFILLED));
+    store.setSession({ ...store.session(), outputSchema: undefined });
+    await store.apply(fail(store.view(), OUTPUT_SCHEMA_NOT_FULFILLED));
     return {
       next: null,
-      session: step.session,
+      session: store.session(),
       settledTurn: { isError: true, output: OUTPUT_SCHEMA_NOT_FULFILLED.message },
     };
   }
 
-  step.session = { ...step.session, outputSchema: undefined };
-  await step.apply(complete(step.view()), step.session.history);
-  return { next: null, session: step.session, settledTurn: { output: structured } };
+  store.setSession({ ...store.session(), outputSchema: undefined });
+  await store.apply(complete(store.view()), store.session().history);
+  return { next: null, session: store.session(), settledTurn: { output: structured } };
 }

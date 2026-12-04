@@ -3,8 +3,7 @@ import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguage
 import type { KernelConfig } from "#harness/types.js";
 import type { ModelChoice } from "#definitions/model.js";
 import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
-import { evaluateStepModel, stepModel, type ValueRun } from "#definitions/step.js";
-import type { Step } from "#harness/step/context.js";
+import { evaluateStepModel, stepModel, type StepSource, type ValueRun } from "#definitions/step.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
@@ -46,7 +45,7 @@ export function withGatewayTraceContext(
 }
 
 export async function resolveEffectiveRuntimeModel(
-  step: Step,
+  step: StepSource & { readonly config: Pick<KernelConfig, "resolveModel"> },
   run?: ValueRun,
 ): Promise<{
   readonly choice: ModelChoice;

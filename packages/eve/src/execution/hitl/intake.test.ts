@@ -10,22 +10,19 @@ import {
   SignInCompletedKey,
 } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { applyHumanDecisions } from "#harness/hitl/intake.js";
+import { applyHumanDecisions } from "#execution/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { Step } from "#harness/step/context.js";
+import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-const catalog = vi.hoisted(() => ({ tools: new Map<string, HarnessToolDefinition>() }));
-vi.mock("#definitions/step.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#definitions/step.js")>()),
-  stepCatalog: async () => catalog.tools,
-}));
+const catalog = { tools: new Map<string, HarnessToolDefinition>() };
+const loadTools = async () => catalog.tools;
 
 function tool(name: string, execute: () => Promise<unknown>): HarnessToolDefinition {
   return {
@@ -97,26 +94,31 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
     signIns: [],
     turn: { remembered: {}, suspended: [] },
   });
-  const publish: Step["publish"] = async (publication) => {
+  const publish: SessionStore["publish"] = async (publication) => {
     const events = eventsOf(publication);
     if (fails !== undefined && events.some(fails)) throw new Error("publish failed");
     published.push(...events);
   };
-  const step = {
-    apply: async () => {},
+  const session = { history: [] } as Partial<HarnessSession> as HarnessSession;
+  const runtime = {
     config: { abortSignal: undefined } as KernelConfig,
     ctx: new ContextContainer(),
-    frameworkToolNames: new Set<string>(),
     instrumentation: undefined,
+    isFrameworkTool: () => false,
+    setFrameworkTools: () => {},
+  } as Partial<StepRuntime> as StepRuntime;
+  const store = {
+    apply: async () => {},
     publish,
-    session: { history: [] } as Partial<HarnessSession> as HarnessSession,
+    session: () => session,
+    setSession: () => {},
     view,
-  } as Partial<Step> as Step;
+  } as Partial<SessionStore> as SessionStore;
   const settled = (attemptId: string) =>
     published.filter(
       (event) => event.type === "interaction.settled" && event.data.interactionId === attemptId,
     ).length;
-  return { settled, step };
+  return { runtime, settled, store };
 }
 
 async function completeSignIn(attemptId: string): Promise<void> {
@@ -124,7 +126,7 @@ async function completeSignIn(attemptId: string): Promise<void> {
 }
 
 it("settles each asking step's sign-in while its call still holds", async () => {
-  const { settled, step } = intakeStep(["attempt-a", "attempt-b"]);
+  const { runtime, settled, store } = intakeStep(["attempt-a", "attempt-b"]);
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -141,14 +143,19 @@ it("settles each asking step's sign-in while its call still holds", async () => 
     ["call-b", tool("call-b", holding("attempt-b"))],
   ]);
 
-  const applied = contextStorage.run(step.ctx, () =>
-    applyHumanDecisions(step, {
-      approved: [
-        { approval: call("call-a", "attempt-a"), step: parked(0) },
-        { approval: call("call-b", "attempt-b"), step: parked(1) },
-      ],
-      settledApprovals: false,
-    }),
+  const applied = contextStorage.run(runtime.ctx, () =>
+    applyHumanDecisions(
+      runtime,
+      store,
+      {
+        approved: [
+          { approval: call("call-a", "attempt-a"), step: parked(0) },
+          { approval: call("call-b", "attempt-b"), step: parked(1) },
+        ],
+        settledApprovals: false,
+      },
+      loadTools,
+    ),
   );
   await vi.waitFor(() => expect(Object.keys(seenWhileHeld)).toHaveLength(2));
   release();
@@ -157,7 +164,7 @@ it("settles each asking step's sign-in while its call still holds", async () => 
   expect(seenWhileHeld).toEqual({ "attempt-a": 1, "attempt-b": 1 });
   expect(settled("attempt-a")).toBe(1);
   expect(settled("attempt-b")).toBe(1);
-  expect(step.ctx.get(SignInCompletedKey)).toBeUndefined();
+  expect(runtime.ctx.get(SignInCompletedKey)).toBeUndefined();
 });
 
 it("keeps the reporter for a step still running after another step's calls fail", async () => {
@@ -167,7 +174,7 @@ it("keeps the reporter for a step still running after another step's calls fail"
   const aFailed = new Promise<void>((resolve) => {
     failedA = resolve;
   });
-  const { settled, step } = intakeStep(["attempt-b"], (event) => {
+  const { runtime, settled, store } = intakeStep(["attempt-b"], (event) => {
     const failing = failsA(event);
     if (failing) failedA();
     return failing;
@@ -192,14 +199,19 @@ it("keeps the reporter for a step still running after another step's calls fail"
     ],
   ]);
 
-  const applied = contextStorage.run(step.ctx, () =>
-    applyHumanDecisions(step, {
-      approved: [
-        { approval: call("call-a"), step: parked(0) },
-        { approval: call("call-b", "attempt-b"), step: parked(1) },
-      ],
-      settledApprovals: false,
-    }),
+  const applied = contextStorage.run(runtime.ctx, () =>
+    applyHumanDecisions(
+      runtime,
+      store,
+      {
+        approved: [
+          { approval: call("call-a"), step: parked(0) },
+          { approval: call("call-b", "attempt-b"), step: parked(1) },
+        ],
+        settledApprovals: false,
+      },
+      loadTools,
+    ),
   );
   const outcome = applied.then(
     () => undefined,
@@ -211,7 +223,7 @@ it("keeps the reporter for a step still running after another step's calls fail"
   expect(await outcome).toEqual(new Error("publish failed"));
   expect(seenWhileHeld).toBe(1);
   expect(settled("attempt-b")).toBe(1);
-  expect(step.ctx.get(SignInCompletedKey)).toBeUndefined();
+  expect(runtime.ctx.get(SignInCompletedKey)).toBeUndefined();
 });
 
 it("gives approval response policies an editable copy of frozen tool input", async () => {

@@ -9,7 +9,7 @@ import type { CompactionOverLimitError } from "#shared/compaction-over-limit-err
 import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
-import type { Step } from "#harness/step/context.js";
+import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { StepResult } from "#harness/types.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";
@@ -28,15 +28,16 @@ export function modelCallErrorInfo(error: unknown): ErrorInfo {
 }
 
 export async function reportModelCallFailure(
-  step: Step,
+  runtime: Pick<StepRuntime, "emit" | "hasDelegatedCaller" | "instrumentation">,
+  store: SessionStore,
   error: unknown,
   options: { readonly perUserModel: boolean; readonly usage?: Usage },
 ): Promise<StepResult> {
   const { usage } = options;
-  step.instrumentation?.recordError(error);
-  if (step.emit === undefined) throw error;
-  const { sessionId } = step.session;
-  const { turnId } = step.position();
+  runtime.instrumentation?.recordError(error);
+  if (runtime.emit === undefined) throw error;
+  const { sessionId } = store.session();
+  const { turnId } = store.position();
   const errorId = createErrorId();
   const coordinates = { errorId, sessionId, turnId };
   const streamWriteDetails = extractWorkflowStreamWriteErrorDetails(error);
@@ -46,15 +47,15 @@ export async function reportModelCallFailure(
       ...coordinates,
       error,
     });
-    await step.apply(
-      fail(step.view(), {
+    await store.apply(
+      fail(store.view(), {
         code: "WORKFLOW_STREAM_WRITE_FAILED",
         details: { ...streamWriteDetails, errorId },
         message: toErrorMessage(error),
         usage,
       }),
     );
-    return { next: null, session: step.session };
+    return { next: null, session: store.session() };
   }
 
   const { message, refused, rejection, summary } = describeModelCallError(error);
@@ -87,8 +88,8 @@ export async function reportModelCallFailure(
         : { ...coordinates, error },
     );
   }
-  await step.apply(
-    fail(step.view(), {
+  await store.apply(
+    fail(store.view(), {
       code: "MODEL_CALL_FAILED",
       details,
       message,
@@ -98,17 +99,17 @@ export async function reportModelCallFailure(
   );
   if (terminal)
     return {
-      next: step.hasDelegatedCaller
+      next: runtime.hasDelegatedCaller
         ? { done: true, isError: true, output }
         : { done: true, output: "" },
-      session: step.session,
+      session: store.session(),
     };
   if (refused && turnId !== undefined) {
-    const rewrite = withoutTurnInput(step.session.history, turnId);
-    if (rewrite !== undefined) step.session = changeHistory(step.session, { rewrite });
+    const rewrite = withoutTurnInput(store.session().history, turnId);
+    if (rewrite !== undefined) store.setSession(changeHistory(store.session(), { rewrite }));
   }
-  step.session = { ...step.session, outputSchema: undefined };
-  return { next: null, session: step.session, settledTurn: { isError: true, output } };
+  store.setSession({ ...store.session(), outputSchema: undefined });
+  return { next: null, session: store.session(), settledTurn: { isError: true, output } };
 }
 
 function endsSession(error: unknown, perUserModel: boolean): boolean {
@@ -136,16 +137,16 @@ function withoutTurnInput(
 }
 
 export async function reportCompactionFailure(
-  step: Step,
+  store: SessionStore,
   error: CompactionOverLimitError | CompactionOverflowError,
 ): Promise<StepResult> {
-  const { sessionId } = step.session;
-  log.error(error.message, { sessionId, turnId: step.position().turnId });
-  await step.apply(fail(step.view(), { code: "COMPACTION_FAILED", message: error.message }));
-  step.session = { ...step.session, outputSchema: undefined };
+  const { sessionId } = store.session();
+  log.error(error.message, { sessionId, turnId: store.position().turnId });
+  await store.apply(fail(store.view(), { code: "COMPACTION_FAILED", message: error.message }));
+  store.setSession({ ...store.session(), outputSchema: undefined });
   return {
     next: null,
-    session: step.session,
+    session: store.session(),
     settledTurn: { isError: true, output: error.message },
   };
 }

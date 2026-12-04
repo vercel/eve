@@ -54,7 +54,6 @@ function parentStep() {
   };
   const apply = vi.fn(async () => {});
   return {
-    apply,
     ctx: {
       get: (key: unknown) => (key === CallbackBaseUrlKey ? OWN : undefined),
       require: (key: unknown) => {
@@ -62,8 +61,11 @@ function parentStep() {
         return resume;
       },
     },
-    session: { sessionId: "parent" },
-    view: () => ({ projection: { view } }),
+    store: {
+      apply,
+      session: () => ({ sessionId: "parent" }),
+      view: () => ({ projection: { view } }),
+    },
   };
 }
 
@@ -74,26 +76,27 @@ describe("applyEndingSignIns", () => {
       ["withdrawn", "Cancelled because a new message arrived."],
     ] as const) {
       resumed.length = 0;
-      const step = parentStep();
+      const { ctx, store } = parentStep();
       const change = transition({
         events: [interactionSettled("shown", outcome, { reason })],
         turn: { remembered: {}, suspended: [] },
       });
-      await applyEndingSignIns(step as never, change);
+      await applyEndingSignIns(ctx as never, store as never, change);
       expect(resumed, outcome).toEqual([
         { params: { error: reason }, token: authHookToken("child-a") },
         { params: { error: reason }, token: authHookToken("child-b") },
       ]);
-      expect(step.apply).toHaveBeenCalledWith(change, undefined);
+      expect(store.apply).toHaveBeenCalledWith(change, undefined);
     }
   });
 
   it("leaves the waiting sign-ins to the answer when the card is accepted or declined", async () => {
     for (const outcome of ["accepted", "declined"] as const) {
       resumed.length = 0;
-      const step = parentStep();
+      const { ctx, store } = parentStep();
       await applyEndingSignIns(
-        step as never,
+        ctx as never,
+        store as never,
         transition({
           events: [interactionSettled("shown", outcome)],
           turn: { remembered: {}, suspended: [] },

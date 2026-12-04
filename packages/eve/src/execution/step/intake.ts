@@ -6,7 +6,7 @@ import {
 import { stepCatalog } from "#definitions/step.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
-import { callsEndTurn } from "#harness/step/after-model.js";
+import { callsEndTurn } from "#execution/step/after-model.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
@@ -28,11 +28,12 @@ import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#internal/client-context.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
-import type { Step } from "./context.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export async function settleRuntimeWork(
-  step: Step,
+  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
+  store: SessionStore,
   input: HarnessStepInput | undefined,
 ): Promise<
   | {
@@ -42,23 +43,23 @@ export async function settleRuntimeWork(
     }
   | undefined
 > {
-  const runtime = runtimeWait(step.session.state);
-  if (runtime === undefined) {
-    await recordLateSpend(step, input?.delegatedUsage, new Set());
+  const pending = runtimeWait(store.session().state);
+  if (pending === undefined) {
+    await recordLateSpend(store, input?.delegatedUsage, new Set());
     if (input?.delegatedUsage === undefined) return { endsTurn: false, input, waited: false };
     const { delegatedUsage: _usage, ...rest } = input;
     return { endsTurn: false, input: rest, waited: false };
   }
   const ready = resolveRuntimeActionResultsForCallIds({
-    pendingCallIds: runtime.callIds,
+    pendingCallIds: pending.callIds,
     results: input?.runtimeActionResults ?? [],
   });
   if (ready === undefined) return undefined;
-  const finished = forgetFinishedRuns(step.session, ready, runtime.event.turnId);
-  step.session = finished.session;
-  await step.apply(finishRun(step.view(), { requestIds: finished.requestIds }));
-  const catalog = await stepCatalog(step);
-  const view = step.view();
+  const finished = forgetFinishedRuns(store.session(), ready, pending.event.turnId);
+  store.setSession(finished.session);
+  await store.apply(finishRun(store.view(), { requestIds: finished.requestIds }));
+  const catalog = await stepCatalog(stepSourceOf(runtime, store));
+  const view = store.view();
   const rawResultCalls = new Set([
     ...view.turn.suspended.flatMap((parked) =>
       parked.program === undefined ? [] : [...stepCallIds(parked)],
@@ -75,10 +76,10 @@ export async function settleRuntimeWork(
     message.role === "tool" ? message.content.filter((part) => part.type === "tool-result") : [],
   );
   const usage = input?.delegatedUsage ?? {};
-  await recordLateSpend(step, usage, new Set(results.map(({ part }) => part.toolCallId)));
-  const suspended = step.view().turn.suspended;
-  await step.apply(
-    settle(step.view(), {
+  await recordLateSpend(store, usage, new Set(results.map(({ part }) => part.toolCallId)));
+  const suspended = store.view().turn.suspended;
+  await store.apply(
+    settle(store.view(), {
       results: results.map((result, index) => ({
         ...result,
         part: parts[index]!,
@@ -97,7 +98,7 @@ export async function settleRuntimeWork(
         toolCallId: part.toolCallId,
         toolName: part.toolName,
       })),
-      endsTurnTools(catalog, step.endsTurn),
+      endsTurnTools(catalog, runtime.endsTurn),
     ));
   if (input === undefined) return { endsTurn, input, waited: true };
   const { delegatedUsage: _usage, runtimeActionResults: _results, ...rest } = input;
@@ -105,12 +106,12 @@ export async function settleRuntimeWork(
 }
 
 async function recordLateSpend(
-  step: Step,
+  store: Pick<SessionStore, "publish">,
   usage: Readonly<Record<string, TokenUsage>> | undefined,
   settled: ReadonlySet<string>,
 ): Promise<void> {
   const late = Object.entries(usage ?? {}).filter(([callId]) => !settled.has(callId));
-  if (late.length > 0) await step.publish(recordLateSpendFact(late.map(([, spent]) => spent)));
+  if (late.length > 0) await store.publish(recordLateSpendFact(late.map(([, spent]) => spent)));
 }
 
 export interface TurnInput {
@@ -124,19 +125,20 @@ export interface TurnInput {
 }
 
 export async function prepareTurnInput(
-  step: Step,
+  store: Pick<SessionStore, "position" | "session" | "view">,
   input: HarnessStepInput | undefined,
   options: { readonly consumedMessage: boolean },
 ): Promise<TurnInput> {
-  const turnId = activeTurnId(step.position());
-  const storedClientContext = getTurnClientContextState(step.session.state, turnId);
+  const turnId = activeTurnId(store.position());
+  const session = store.session();
+  const storedClientContext = getTurnClientContextState(session.state, turnId);
   const clientContext = readClientContext(input);
   const ephemeral =
     (clientContext ?? storedClientContext?.messages)?.map((content) =>
       createFrameworkUserMessage("context.instruction", content),
     ) ?? [];
   const imported = await stageHistoryAttachments(
-    createImportedHistoryMessages(input?.history ?? [], step.session.history),
+    createImportedHistoryMessages(input?.history ?? [], session.history),
   );
   const messages: HarnessModelMessage[] = [
     ...imported,
@@ -155,7 +157,7 @@ export async function prepareTurnInput(
     messages.splice(imported.length, 0, { content: TOOL_RESULT_BOUNDARY, role: "assistant" });
   }
   if (staged !== undefined) {
-    if (isContinuation(step, input)) {
+    if (isContinuation(store, input)) {
       messages.push(
         anchorToTurn(createFrameworkUserMessage("context.instruction", CONTINUATION_NOTE), turnId),
       );
@@ -183,9 +185,12 @@ export async function prepareTurnInput(
 const CONTINUATION_NOTE =
   "The next message was sent automatically after the last turn, not by a person.";
 
-function isContinuation(step: Step, input: HarnessStepInput | undefined): boolean {
+function isContinuation(
+  store: Pick<SessionStore, "view">,
+  input: HarnessStepInput | undefined,
+): boolean {
   const deliveries = input?.deliveries ?? [];
-  const rows = step.view().projection.view.deliveries;
+  const rows = store.view().projection.view.deliveries;
   return (
     deliveries.length > 0 &&
     deliveries.every(({ deliveryId }) => {

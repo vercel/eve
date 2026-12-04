@@ -5,20 +5,71 @@ import type { ModelMessage, ToolCallPart } from "ai";
 import { TOOL_EXECUTION_DENIED_MESSAGE } from "#harness/approval-outcome.js";
 import { toJsonValue } from "#harness/call-facts.js";
 import { MAX_NOTED_CALLS, truncateNotedInput } from "#harness/interrupted-attempt.js";
+import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
+import type { SessionView } from "#harness/session-machine/view.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
 import type { JsonValue } from "#shared/json.js";
-import { transition, type Transition } from "./commit.js";
-import type {
-  ProgramCallResult,
-  ProgramRun,
-  ProgramUnfinishedCall,
-  StepCoordinates,
-  SuspendedStep,
-  TurnState,
-} from "./state.js";
-import type { ToolResultPart } from "./suspended-steps.js";
-import type { SessionView } from "./view.js";
 
-export type { ProgramCallResult, ProgramRun, ProgramUnfinishedCall } from "./state.js";
+export const CODE_MODE_CONTINUATION_KIND = "code-mode";
+
+type TurnWithContinuations = SessionView["turn"];
+type SuspendedTurnStep = TurnWithContinuations["suspended"][number];
+type StepCoords = SuspendedTurnStep["event"];
+
+export type ProgramCallResult =
+  | { readonly status: "completed"; readonly output: JsonValue }
+  | {
+      readonly status: "failed";
+      readonly error: string;
+      readonly outcome?: "rejected" | "interrupted" | "abandoned";
+    };
+
+export type ProgramUnfinishedCall = {
+  readonly tool: string;
+  readonly outcome: string;
+  readonly input: string;
+};
+
+export type RecoveredProgramCall = {
+  readonly name: string;
+  readonly started: boolean;
+  readonly outcome?: string;
+  readonly output?: JsonValue;
+  readonly error?: string;
+};
+
+export type ProgramRun = {
+  readonly callId: string;
+  readonly toolName: string;
+  readonly code: string;
+  readonly maxSubagents: number;
+  readonly event: {
+    readonly sequence: number;
+    readonly stepIndex: number;
+    readonly turnId: string;
+  };
+  readonly security: { readonly maxAgeMs?: number; readonly signingKey: string };
+  readonly continuation?: string;
+  readonly pending: readonly { readonly interruptionId: string; readonly callId: string }[];
+  readonly resolutions: readonly {
+    readonly interruptionId: string;
+    readonly result: ProgramCallResult;
+  }[];
+  readonly counts: Readonly<Record<string, number>>;
+  readonly agentCalls: number;
+  readonly unfinished: readonly ProgramUnfinishedCall[];
+  readonly recovered?: Readonly<Record<string, RecoveredProgramCall>>;
+};
+
+export function programAsContinuation(program: ProgramRun): ToolContinuation {
+  return {
+    callId: program.callId,
+    kind: CODE_MODE_CONTINUATION_KIND,
+    onSteer: "cancel",
+    state: program as JsonValue,
+    version: 1,
+  };
+}
 
 export function programCallId(programId: string, index: number): string {
   return `${programId}/${String(index)}`;
@@ -34,7 +85,7 @@ export function newProgram(
   callId: string,
   toolName: string,
   input: unknown,
-  event: StepCoordinates,
+  event: StepCoords,
   maxSubagents: number,
 ): ProgramRun {
   const js = (input as { readonly js?: unknown } | null)?.js;
@@ -56,30 +107,40 @@ export function newProgram(
   };
 }
 
-export function programsOf(turn: Pick<TurnState, "programs">): readonly ProgramRun[] {
-  return turn.programs ?? [];
+export function programsOf(
+  turn: Pick<TurnWithContinuations, "continuations">,
+): readonly ProgramRun[] {
+  return (turn.continuations ?? []).flatMap((continuation) =>
+    continuation.kind === CODE_MODE_CONTINUATION_KIND ? [continuation.state as ProgramRun] : [],
+  );
 }
 
 export function programOf(
-  turn: Pick<TurnState, "programs">,
+  turn: Pick<TurnWithContinuations, "continuations">,
   callId: string,
 ): ProgramRun | undefined {
   return programsOf(turn).find((program) => program.callId === callId);
 }
 
-export function withProgram(turn: TurnState, program: ProgramRun): TurnState {
-  const others = programsOf(turn).filter(({ callId }) => callId !== program.callId);
-  return { ...turn, programs: [...others, program] };
+export function withProgram(
+  turn: TurnWithContinuations,
+  program: ProgramRun,
+): TurnWithContinuations {
+  const others = (turn.continuations ?? []).filter(({ callId }) => callId !== program.callId);
+  return { ...turn, continuations: [...others, programAsContinuation(program)] };
 }
 
-export function withoutPrograms(turn: TurnState, callIds: ReadonlySet<string>): TurnState {
-  if (callIds.size === 0 || programsOf(turn).every(({ callId }) => !callIds.has(callId)))
-    return turn;
-  const programs = programsOf(turn).filter(({ callId }) => !callIds.has(callId));
-  const { programs: _programs, ...rest } = turn;
+export function withoutPrograms(
+  turn: TurnWithContinuations,
+  callIds: ReadonlySet<string>,
+): TurnWithContinuations {
+  const continuations = turn.continuations ?? [];
+  if (callIds.size === 0 || continuations.every(({ callId }) => !callIds.has(callId))) return turn;
+  const kept = continuations.filter(({ callId }) => !callIds.has(callId));
+  const { continuations: _continuations, ...rest } = turn;
   return {
     ...rest,
-    ...(programs.length > 0 && { programs }),
+    ...(kept.length > 0 && { continuations: kept }),
     suspended: turn.suspended.filter(
       (step) => step.program === undefined || !callIds.has(step.program.callId),
     ),
@@ -87,16 +148,17 @@ export function withoutPrograms(turn: TurnState, callIds: ReadonlySet<string>): 
 }
 
 export function programBatch(
-  turn: Pick<TurnState, "suspended">,
+  turn: Pick<TurnWithContinuations, "suspended">,
   program: Pick<ProgramRun, "callId">,
-): SuspendedStep | undefined {
+): SuspendedTurnStep | undefined {
   return turn.suspended.find((step) => step.program?.callId === program.callId);
 }
 
 export function runnableProgram(
-  turn: TurnState,
+  turn: Pick<TurnWithContinuations, "continuations" | "suspended">,
   turnId: string | undefined,
 ): ProgramRun | undefined {
+  if (turnId === undefined) return undefined;
   return programsOf(turn).find(
     (program) => program.event.turnId === turnId && programBatch(turn, program) === undefined,
   );
@@ -158,10 +220,10 @@ export function withSettledCall(
 }
 
 export function resumePrograms(
-  turn: TurnState,
-  batches: readonly SuspendedStep[],
+  turn: TurnWithContinuations,
+  batches: readonly SuspendedTurnStep[],
   stoppedResultOf: (callId: string) => ProgramCallResult = notRun,
-): TurnState {
+): TurnWithContinuations {
   let next = turn;
   for (const batch of batches) {
     const program = batch.program === undefined ? undefined : programOf(next, batch.program.callId);
@@ -187,7 +249,7 @@ export function resumePrograms(
   return next;
 }
 
-function batchCalls(batch: SuspendedStep): ToolCallPart[] {
+function batchCalls(batch: SuspendedTurnStep): ToolCallPart[] {
   return batch.messages.flatMap((message) =>
     message.role !== "assistant" || typeof message.content === "string"
       ? []
@@ -197,28 +259,4 @@ function batchCalls(batch: SuspendedStep): ToolCallPart[] {
 
 function notRun(): ProgramCallResult {
   return { error: "This call did not run.", outcome: "interrupted", status: "failed" };
-}
-
-export function savePrograms(view: SessionView, programs: readonly ProgramRun[]): Transition {
-  const ids = new Set(programs.map((program) => program.callId));
-  const turn = programs.reduce(withProgram, view.turn);
-  return transition({
-    events: [],
-    turn: {
-      ...turn,
-      suspended: turn.suspended.map((step) => stripApprovedProgramCalls(step, ids)),
-    },
-  });
-}
-
-function stripApprovedProgramCalls(step: SuspendedStep, ids: ReadonlySet<string>): SuspendedStep {
-  if (step.approved === undefined || step.approved.length === 0) return step;
-  const approved = step.approved.filter((entry) => !ids.has(entry.call.callId));
-  if (approved.length === step.approved.length) return step;
-  const { approved: _approved, ...rest } = step;
-  return approved.length === 0 ? rest : { ...rest, approved };
-}
-
-export function endProgram(view: SessionView, callId: string): Transition {
-  return transition({ events: [], turn: withoutPrograms(view.turn, new Set([callId])) });
 }

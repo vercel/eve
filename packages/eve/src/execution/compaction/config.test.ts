@@ -1,22 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { ContextContainer } from "#context/container.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { shouldCompact } from "#internal/testing/compaction-trigger.js";
 import type { CompactionState } from "#harness/types.js";
 
-const step = (window?: number) => ({
-  ctx: new ContextContainer(),
-  model: {
-    reference: window === undefined ? { id: "m" } : { contextWindowTokens: window, id: "m" },
-  },
-  session: { compaction: { lastKnownInputTokens: 321, lastKnownPromptMessageCount: 7 } },
-});
+const baseline: CompactionState = {
+  lastKnownInputTokens: 321,
+  lastKnownPromptMessageCount: 7,
+};
 
 describe("compactionConfig", () => {
   it("returns the session's measurement and the model's context window", () => {
-    expect(compactionConfig(step(1_000_000))).toEqual({
+    expect(compactionConfig(baseline, { contextWindowTokens: 1_000_000, id: "m" })).toEqual({
       contextWindowTokens: 1_000_000,
       lastKnownInputTokens: 321,
       lastKnownPromptMessageCount: 7,
@@ -24,7 +20,7 @@ describe("compactionConfig", () => {
   });
 
   it("leaves the window out for a model whose window it doesn't know", () => {
-    expect(compactionConfig(step())).toEqual({
+    expect(compactionConfig(baseline, { id: "m" })).toEqual({
       lastKnownInputTokens: 321,
       lastKnownPromptMessageCount: 7,
     });
@@ -47,19 +43,19 @@ describe("compactionConfig", () => {
       modelId: "provider/model-b",
       promptMessageCount: 6,
     });
-    const on = (id: string) => ({
-      ctx: new ContextContainer(),
-      model: { reference: { contextWindowTokens: 1_000_000, id } },
-      session: { compaction },
-    });
 
     const prompt = { messages, requestEnvelopeTokens: 0 };
     const threshold = 200_000;
     const due = (id: string) =>
-      shouldCompact(messages, { ...compactionConfig(on(id), prompt), threshold });
+      shouldCompact(messages, {
+        ...compactionConfig(compaction, { contextWindowTokens: 1_000_000, id }, prompt),
+        threshold,
+      });
     expect(due("provider/model-b")).toBe(false);
     expect(due("provider/model-a")).toBe(true);
-    expect(compactionConfig(on("provider/model-c"))).toMatchObject({
+    expect(
+      compactionConfig(compaction, { contextWindowTokens: 1_000_000, id: "provider/model-c" }),
+    ).toMatchObject({
       lastKnownInputTokens: 145_000,
       lastKnownPromptMessageCount: 6,
     });
@@ -83,14 +79,10 @@ describe("compactionConfig", () => {
       requestEnvelopeTokens: 1_000,
     });
     const config = compactionConfig(
-      {
-        ctx: new ContextContainer(),
-        model: { reference: { contextWindowTokens: 250_000, id: "model-a" } },
-        session: { compaction },
-      },
+      compaction,
+      { contextWindowTokens: 250_000, id: "model-a" },
       { messages, requestEnvelopeTokens: 100_000 },
     );
-
     expect(config).toMatchObject({
       lastKnownInputTokens: 145_000,
       lastKnownPromptMessageCount: 1,

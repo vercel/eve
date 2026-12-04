@@ -1,9 +1,9 @@
 import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
-import type { Step } from "#harness/step/context.js";
+import type { SessionStore } from "#execution/step-session.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import { vercelConnectCallbackUrl } from "#runtime/connections/scoped-authorization.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, type ContextReader } from "#context/key.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { ModelMessage } from "ai";
 import type { Transition } from "#harness/session-machine/commit.js";
@@ -47,33 +47,34 @@ export type ResumeSignIn = (token: string, payload: AuthorizationCallbackPayload
 
 export const ResumeSignInKey = new ContextKey<ResumeSignIn>("eve.resumeSignIn");
 
-function stepCallbacks(step: Pick<Step, "ctx" | "session">): OwnCallbacks | undefined {
-  const baseUrl = step.ctx.get(CallbackBaseUrlKey);
-  return baseUrl === undefined ? undefined : ownCallbacks(step.session.sessionId, baseUrl);
+function stepCallbacks(ctx: ContextReader, sessionId: string): OwnCallbacks | undefined {
+  const baseUrl = ctx.get(CallbackBaseUrlKey);
+  return baseUrl === undefined ? undefined : ownCallbacks(sessionId, baseUrl);
 }
 
-export function stepCallsBack(step: Pick<Step, "ctx" | "session">): CallsBack | undefined {
-  const own = stepCallbacks(step);
+export function stepCallsBack(ctx: ContextReader, sessionId: string): CallsBack | undefined {
+  const own = stepCallbacks(ctx, sessionId);
   return own === undefined ? undefined : callsBackFor(own);
 }
 
 export async function applyEndingSignIns(
-  step: Pick<Step, "apply" | "ctx" | "session" | "view">,
+  ctx: ContextReader,
+  store: Pick<SessionStore, "apply" | "session" | "view">,
   change: Transition,
   messages?: readonly ModelMessage[],
 ): Promise<void> {
-  const own = stepCallbacks(step);
+  const own = stepCallbacks(ctx, store.session().sessionId);
   if (own !== undefined) {
-    const tables = step.view().projection.view;
+    const tables = store.view().projection.view;
     const ended = change.events.flatMap((event) => {
       if (event.type !== "interaction.settled") return [];
       const { interactionId, outcome, reason } = event.data;
       if (outcome === "accepted" || outcome === "declined") return [];
       return signInsEnded(tables, { interactionId, reason: reason ?? outcome }, own);
     });
-    if (ended.length > 0) await settleSignIns(step.ctx.require(ResumeSignInKey), ended);
+    if (ended.length > 0) await settleSignIns(ctx.require(ResumeSignInKey), ended);
   }
-  await step.apply(change, messages);
+  await store.apply(change, messages);
 }
 
 export interface AnsweredSignIn {

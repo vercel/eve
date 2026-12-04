@@ -38,7 +38,7 @@ import {
 import { toJsonValue } from "#harness/call-facts.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { askStepApprovals, humanInputContext, stopForSignIn } from "#harness/hitl/index.js";
+import { askStepApprovals, humanInputContext, stopForSignIn } from "#execution/hitl/intake.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { frameworkToolNames } from "#execution/model-port/call/tools.js";
 import {
@@ -51,23 +51,28 @@ import { requestCall, settleCall, startCall } from "#harness/session-machine/cal
 import {
   batchCall,
   batchMessages,
-  endProgram,
+  programAsContinuation,
   programCallId,
   programResultOf,
-  savePrograms,
   withSettledCall,
   type ProgramCallResult,
   type ProgramRun,
-} from "#harness/session-machine/programs.js";
+} from "#execution/code-mode/programs.js";
 import type { ApprovalAsk } from "#harness/session-machine/view.js";
 import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
 import {
+  endContinuation,
   interruptedProgramCall,
+  saveContinuations,
   settle,
   suspendStep,
 } from "#harness/session-machine/transitions.js";
-import type { Step } from "#harness/step/context.js";
-import { park } from "#harness/step/park.js";
+import {
+  parkSession,
+  stepSourceOf,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/step-session.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
@@ -94,16 +99,20 @@ type ParkedCall = { readonly call: ToolCallPart } & (
   | { readonly kind: "sign-in"; readonly signIn: ToolSignIn }
 );
 
-export async function runProgramStep(step: Step, program: ProgramRun): Promise<StepResult> {
-  const catalog = await stepCatalog(step);
-  step.frameworkToolNames = frameworkToolNames(catalog);
-  await startProgram(step, program, catalog);
+export async function runProgramStep(
+  runtime: StepRuntime,
+  store: SessionStore,
+  program: ProgramRun,
+): Promise<StepResult> {
+  const catalog = await stepCatalog(stepSourceOf(runtime, store));
+  runtime.setFrameworkTools(frameworkToolNames(catalog));
+  await startProgram(runtime, store, program, catalog);
 
   let current = program;
   const parked = new Map<number, ParkedCall>();
   const inline = createLimiter(PROGRAM_MAX_INLINE_CALLS);
-  const telemetry = attemptTelemetry(step, program.callId);
-  const steering = step.config.steeringSignal;
+  const telemetry = attemptTelemetry(runtime, store, program.callId);
+  const steering = runtime.config.steeringSignal;
   const stopped = () => steering?.aborted === true;
   const settled = async (
     call: { readonly toolName: string; readonly input: unknown },
@@ -153,19 +162,19 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
     }
 
     const toolCall = batchCall(callId, name, toolInput);
-    await requestProgramCall(step, program, catalog, toolCall);
+    await requestProgramCall(store, program, catalog, toolCall);
     const action = { callId, input: toolInput, toolName: name };
 
     if (!isRunnableTool(entry)) {
       const decision = await decideApproval(entry, {
-        abortSignal: step.config.abortSignal,
-        approvalMemory: humanInputContext(step).approvalMemory,
+        abortSignal: runtime.config.abortSignal,
+        approvalMemory: humanInputContext(store).approvalMemory,
         callId,
         input: toolInput,
       });
       if (decision.denied) {
         const denial = await publishDenial(action, {
-          publish: step.publish,
+          publish: store.publish,
           reason: decision.reason,
         });
         return await settled(action, resultOf(denial.settled[0]?.part, undefined));
@@ -196,11 +205,11 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
       return await executeToolCall(
         action,
         {
-          abortSignal: step.config.abortSignal,
-          approvalMemory: humanInputContext(step).approvalMemory,
+          abortSignal: runtime.config.abortSignal,
+          approvalMemory: humanInputContext(store).approvalMemory,
           definition: withoutModelOutput(entry),
-          messages: step.session.history,
-          publish: step.publish,
+          messages: store.session().history,
+          publish: store.publish,
           telemetry,
         },
         "evaluate",
@@ -258,18 +267,18 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
     ) {
       const toolInput = await checkProgramInput(catalog, searchEntry, input ?? {}, callId);
       const toolCall = batchCall(callId, SEARCH_TOOL_NAME, toolInput);
-      await requestProgramCall(step, program, catalog, toolCall);
+      await requestProgramCall(store, program, catalog, toolCall);
       const action = { callId, input: toolInput, toolName: SEARCH_TOOL_NAME };
       const outcome = await inline(async () => {
         if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
         return await executeToolCall(
           action,
           {
-            abortSignal: step.config.abortSignal,
-            approvalMemory: humanInputContext(step).approvalMemory,
+            abortSignal: runtime.config.abortSignal,
+            approvalMemory: humanInputContext(store).approvalMemory,
             definition: withoutModelOutput(searchEntry),
-            messages: step.session.history,
-            publish: step.publish,
+            messages: store.session().history,
+            publish: store.publish,
             telemetry,
           },
           "evaluate",
@@ -307,7 +316,7 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
   let outcome: ProgramSandboxOutcome;
   try {
     outcome = await runProgramSandbox({
-      abortSignal: step.config.abortSignal,
+      abortSignal: runtime.config.abortSignal,
       callId: program.callId,
       code: program.code,
       errorName: "ToolError",
@@ -335,45 +344,56 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
       security: program.security,
     });
   } catch (error) {
-    throwIfTurnAborted(step.config.abortSignal);
+    throwIfTurnAborted(runtime.config.abortSignal);
     throw error;
   }
-  throwIfTurnAborted(step.config.abortSignal);
+  throwIfTurnAborted(runtime.config.abortSignal);
 
-  if (outcome.status !== "interrupted") return finishProgram(step, catalog, current, outcome);
-  if (stopped()) return finishProgram(step, catalog, current, { error: PROGRAM_STEERED_MESSAGE });
-  return parkProgram(step, catalog, current, outcome, parked);
+  if (outcome.status !== "interrupted")
+    return finishProgram(runtime, store, catalog, current, outcome);
+  if (stopped())
+    return finishProgram(runtime, store, catalog, current, { error: PROGRAM_STEERED_MESSAGE });
+  return parkProgram(runtime, store, catalog, current, outcome, parked);
 }
 
-export async function stopProgram(step: Step, program: ProgramRun): Promise<void> {
-  const catalog = await stepCatalog(step);
-  await startProgram(step, program, catalog);
-  await finishProgram(step, catalog, program, { error: PROGRAM_STEERED_MESSAGE });
+export async function stopProgram(
+  runtime: StepRuntime,
+  store: SessionStore,
+  program: ProgramRun,
+): Promise<void> {
+  const catalog = await stepCatalog(stepSourceOf(runtime, store));
+  await startProgram(runtime, store, program, catalog);
+  await finishProgram(runtime, store, catalog, program, { error: PROGRAM_STEERED_MESSAGE });
 }
 
-async function startProgram(step: Step, program: ProgramRun, catalog: StepCatalog): Promise<void> {
-  if (step.view().projection.view.calls[program.callId]?.status !== "requested") return;
+async function startProgram(
+  runtime: StepRuntime,
+  store: SessionStore,
+  program: ProgramRun,
+  catalog: StepCatalog,
+): Promise<void> {
+  if (store.view().projection.view.calls[program.callId]?.status !== "requested") return;
   const definition = catalog.get(program.toolName);
   if (definition === undefined) return;
   const clearance =
-    approvedClearance(step.view().projection.view, program.callId) ??
+    approvedClearance(store.view().projection.view, program.callId) ??
     (
       await decideApproval(definition, {
-        abortSignal: step.config.abortSignal,
+        abortSignal: runtime.config.abortSignal,
         callId: program.callId,
         input: { js: program.code },
       })
     ).clearance;
-  if (clearance !== undefined) await step.publish(startCall(clearance));
+  if (clearance !== undefined) await store.publish(startCall(clearance));
 }
 
 async function requestProgramCall(
-  step: Step,
+  store: SessionStore,
   program: ProgramRun,
   catalog: StepCatalog,
   toolCall: ToolCallPart,
 ): Promise<void> {
-  const requested = step.view().projection.view.calls[toolCall.toolCallId];
+  const requested = store.view().projection.view.calls[toolCall.toolCallId];
   if (requested !== undefined) {
     if (requested.capability.name === toolCall.toolName && requested.status === "requested") return;
     throw new ProgramCallError(replayDivergedMessage(toolCall.toolName));
@@ -382,7 +402,7 @@ async function requestProgramCall(
     toolCall: toolCall as never,
     tools: catalog,
   });
-  await step.publish(
+  await store.publish(
     requestCall({ action, hidden, label: presentationLabel, owner: { callId: program.callId } }),
   );
 }
@@ -403,7 +423,8 @@ async function checkProgramInput(
 }
 
 async function parkProgram(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   catalog: StepCatalog,
   program: ProgramRun,
   outcome: Extract<ProgramSandboxOutcome, { readonly status: "interrupted" }>,
@@ -426,7 +447,7 @@ async function parkProgram(
     })),
     resolutions: [],
   };
-  await step.apply(savePrograms(step.view(), [next]));
+  await store.apply(saveContinuations(store.view(), [next].map(programAsContinuation)));
 
   const calls = pending.map(({ call }) => call);
   const requests = calls.flatMap((call) => (call.kind === "approval" ? [call.ask] : []));
@@ -452,9 +473,9 @@ async function parkProgram(
     tasks: signIn === undefined ? collectProgramWorkflowCalls(dispatchCalls, catalog) : [],
   };
   if (requests.length > 0) {
-    await askStepApprovals(step, { ...batch, requests, tools: catalog });
+    await askStepApprovals(runtime, store, { ...batch, requests, tools: catalog });
   } else {
-    await step.apply(suspendStep(step.view(), batch));
+    await store.apply(suspendStep(store.view(), batch));
   }
   const signInInterrupt =
     signIn === undefined
@@ -470,12 +491,15 @@ async function parkProgram(
           ],
         };
   const result =
-    signInInterrupt === undefined ? park(step) : await stopForSignIn(step, signInInterrupt);
+    signInInterrupt === undefined
+      ? parkSession(runtime, store)
+      : await stopForSignIn(runtime, store, signInInterrupt);
   return { ...result, checkpoint: true };
 }
 
 async function finishProgram(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   catalog: StepCatalog,
   program: ProgramRun,
   outcome:
@@ -492,9 +516,9 @@ async function finishProgram(
       notCompleted: program.unfinished.map((call) => ({ ...call })),
     }),
   };
-  await step.apply(endProgram(step.view(), program.callId));
-  if (step.view().projection.view.calls[program.callId]?.status !== "settled") {
-    await step.publish(
+  await store.apply(endContinuation(store.view(), program.callId));
+  if (store.view().projection.view.calls[program.callId]?.status !== "settled") {
+    await store.publish(
       settleCall(
         createRuntimeToolResultFromValue({
           callId: program.callId,
@@ -521,8 +545,8 @@ async function finishProgram(
     toolName: program.toolName,
     type: "tool-result",
   };
-  await step.apply(settle(step.view(), { results: [{ part }] }));
-  return { checkpoint: true, next: step.runStep, session: step.session };
+  await store.apply(settle(store.view(), { results: [{ part }] }));
+  return { checkpoint: true, next: runtime.runStep, session: store.session() };
 }
 
 function modelOutput(output: JsonObject, failed: boolean): ToolResultPart["output"] {
@@ -624,15 +648,15 @@ function callLimitMessage(name: string): string {
   return `EXECUTE_CALL_LIMIT_REACHED: a program may make at most ${String(PROGRAM_MAX_CALLS)} calls; "${name}" was not called.`;
 }
 
-function attemptTelemetry(step: Step, callId: string) {
-  const view = step.view().projection.view;
+function attemptTelemetry(runtime: StepRuntime, store: SessionStore, callId: string) {
+  const view = store.view().projection.view;
   const call = view.calls[callId];
   const runId = call === undefined ? undefined : callRun(view, call);
   const run = runId === undefined ? undefined : view.runs[runId];
   if (run?.attempt === undefined) return undefined;
-  return step.instrumentation?.prepareAttempt({
+  return runtime.instrumentation?.prepareAttempt({
     attempt: run.attempt,
-    isFrameworkTool: (name) => step.frameworkToolNames.has(name),
+    isFrameworkTool: runtime.isFrameworkTool,
     runId: run.runId,
     stepIndex: run.step,
     turnId: runTurn(view, run.runId),

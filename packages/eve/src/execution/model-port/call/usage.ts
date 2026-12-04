@@ -1,10 +1,14 @@
 import type { LanguageModel, ProviderMetadata } from "ai";
 
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import { activeTurnId } from "#harness/session-machine/view.js";
+import {
+  activeTurnId,
+  type SessionView,
+  type TurnPosition,
+} from "#harness/session-machine/view.js";
 import { turnUsage } from "#harness/session-usage.js";
+import type { KernelConfig } from "#harness/types.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
-import type { Step } from "#harness/step/context.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -59,20 +63,24 @@ function readGatewayMetadata(
 }
 
 export function modelUsageRecorder(
-  step: Step,
+  input: {
+    readonly position: () => TurnPosition;
+    readonly setAttributes?: KernelConfig["setAttributes"];
+    readonly view: () => SessionView;
+  },
   model: LanguageModel,
 ): (options: {
   readonly ifChanged?: true;
   readonly pendingUsage?: Usage;
   readonly tools: number;
 }) => Promise<void> {
-  const { setAttributes } = step.config;
+  const { setAttributes } = input;
   if (setAttributes === undefined) return async () => {};
-  const turnId = activeTurnId(step.position());
-  const before = turnUsage(step.view().projection.view, turnId);
+  const turnId = activeTurnId(input.position());
+  const before = turnUsage(input.view().projection.view, turnId);
   const modelId = gatewayModelId(model);
   return async (options) => {
-    const base = turnUsage(step.view().projection.view, turnId);
+    const base = turnUsage(input.view().projection.view, turnId);
     const usage =
       options.pendingUsage === undefined ? base : addTokenUsage(base, options.pendingUsage);
     if (options.ifChanged && sameTokenUsage(usage, before)) return;

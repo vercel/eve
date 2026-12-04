@@ -49,6 +49,7 @@ export interface AgentSessionReceipt {
 
 export interface AgentSessionMessage {
   readonly auth: SessionAuth;
+  readonly callId?: string;
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
   readonly replyId?: string;
@@ -85,7 +86,7 @@ export function localAgentSendCommand(
     auth: input.auth.current,
     schedule: context.schedule,
     caller: {
-      callId: context.parent.callId,
+      callId: input.callId ?? context.parent.callId,
       ...(input.replyId !== undefined && { replyId: input.replyId }),
       replyTo: { kind: "hook", token: input.replyTo },
       subagentName: address.name,

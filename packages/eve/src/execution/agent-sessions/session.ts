@@ -125,6 +125,7 @@ class RunAgentSession implements AgentSession {
     const reply = this.#awaitReply(hook, outputSchema !== undefined, replyId);
     const sending: AgentSessionMessage = {
       auth,
+      callId: sender.from.callId,
       message,
       outputSchema,
       ...(replyId !== undefined && { replyId }),

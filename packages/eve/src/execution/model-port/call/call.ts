@@ -51,13 +51,13 @@ import { summarizeKnownError } from "#execution/model-port/semantic-errors/index
 import { retryRun } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
-import type { Step } from "#harness/step/context.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
 import {
   compactPrompt,
   projectPrompt,
   type Prompt,
   withClientContext,
-} from "#harness/step/prompt.js";
+} from "#execution/step/prompt.js";
 import {
   buildStepHooks,
   emitStepActions,
@@ -69,7 +69,7 @@ import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
-import { stepReference } from "#harness/step/context.js";
+import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
@@ -127,6 +127,7 @@ export interface ModelCallOptions {
 interface ModelCallerInput {
   readonly catalog: StepCatalog;
   readonly model: LanguageModel;
+  readonly reference: RuntimeModelReference;
   readonly generation: GenerationSteering;
   readonly turnMessages: readonly HarnessModelMessage[];
   readonly approvalMemory: ApprovalMemory;
@@ -144,7 +145,7 @@ export class ModelCaller {
   private turnMessages: readonly HarnessModelMessage[];
   catalog: StepCatalog;
   request: RequestMessages;
-  private providerOptions: ReturnType<typeof stepReference>["providerOptions"];
+  private providerOptions: RuntimeModelReference["providerOptions"];
   modelMessages: ModelMessage[] = [];
   requestEnvelopeTokens = 0;
   private system: string | readonly string[] = "";
@@ -156,40 +157,42 @@ export class ModelCaller {
   private acceptedOutput = false;
   private lastMaxOutputTokens: number | undefined;
 
-  private readonly step: Step;
+  private readonly runtime: StepRuntime;
+  private readonly store: SessionStore;
   private readonly prompt: Prompt;
   private readonly input: ModelCallerInput;
 
-  constructor(step: Step, prompt: Prompt, input: ModelCallerInput) {
-    this.step = step;
+  constructor(runtime: StepRuntime, store: SessionStore, prompt: Prompt, input: ModelCallerInput) {
+    this.runtime = runtime;
+    this.store = store;
     this.prompt = prompt;
     this.input = input;
 
-    this.profile = resolveModelProfile(input.model, stepReference(step).promptCache);
+    this.profile = resolveModelProfile(input.model, input.reference.promptCache);
     const unreadable = unreadableCompactionWarning(
       this.profile,
       prompt.messages,
       modelIdentity(input.model),
     );
-    if (unreadable !== undefined) log.warn(unreadable, { sessionId: step.session.sessionId });
+    if (unreadable !== undefined) log.warn(unreadable, { sessionId: store.session().sessionId });
     this.attributionHeaders = buildGatewayAttributionHeaders(
       this.profile,
-      step.config.runtimeIdentity,
+      runtime.config.runtimeIdentity,
     );
     this.catalog = input.catalog;
     this.projectedMessages = input.projectedMessages;
     this.turnMessages = input.turnMessages;
     this.request = {
       history: prompt.messages,
-      historyState: step.ctx.get(HistoryStateKey) ?? {},
+      historyState: runtime.ctx.get(HistoryStateKey) ?? {},
       nonSystemMessages: input.projectedMessages,
     };
   }
 
   async call(): Promise<HarnessStepResult> {
-    const modelId = stepReference(this.step).id;
-    const cachedDisabled = this.step.ctx.get(DisabledProviderToolsKey)?.[modelId];
-    const cachedMaxOutput = this.step.ctx.get(ModelMaxOutputTokensKey)?.[modelId];
+    const modelId = this.input.reference.id;
+    const cachedDisabled = this.runtime.ctx.get(DisabledProviderToolsKey)?.[modelId];
+    const cachedMaxOutput = this.runtime.ctx.get(ModelMaxOutputTokensKey)?.[modelId];
     let options: ModelCallOptions = {
       ...(cachedDisabled !== undefined &&
         cachedDisabled.length > 0 && { disabledProviderTools: new Set(cachedDisabled) }),
@@ -198,8 +201,8 @@ export class ModelCaller {
     const diagnostics = {
       policies: [() => (this.compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY)],
       onRetry: (error: unknown) => this.prepareRetry(error),
-      sessionId: this.step.session.sessionId,
-      turnId: this.step.position().turnId,
+      sessionId: this.store.session().sessionId,
+      turnId: this.store.position().turnId,
     };
     for (;;) {
       try {
@@ -211,7 +214,7 @@ export class ModelCaller {
       } catch (error) {
         throwIfSessionStreamDead(error);
         if (this.compactionFailure !== undefined) throw this.compactionFailure.error;
-        throwIfTurnAborted(this.step.config.abortSignal);
+        throwIfTurnAborted(this.runtime.config.abortSignal);
         this.input.generation.check();
         const { renewCredential } = this.input;
         if (renewCredential !== undefined && rejectsCredential(error)) {
@@ -240,18 +243,18 @@ export class ModelCaller {
           recovery.disabledProviderTools.size > 0 &&
           recovery.disabledProviderTools !== options.disabledProviderTools
         ) {
-          const previous = this.step.ctx.get(DisabledProviderToolsKey) ?? {};
+          const previous = this.runtime.ctx.get(DisabledProviderToolsKey) ?? {};
           const merged = [
             ...new Set([...(previous[modelId] ?? []), ...recovery.disabledProviderTools]),
           ];
-          this.step.ctx.set(DisabledProviderToolsKey, { ...previous, [modelId]: merged });
+          this.runtime.ctx.set(DisabledProviderToolsKey, { ...previous, [modelId]: merged });
         }
         if (
           recovery.maxOutputTokensOverride !== undefined &&
           recovery.maxOutputTokensOverride !== options.maxOutputTokensOverride
         ) {
-          const previous = this.step.ctx.get(ModelMaxOutputTokensKey) ?? {};
-          this.step.ctx.set(ModelMaxOutputTokensKey, {
+          const previous = this.runtime.ctx.get(ModelMaxOutputTokensKey) ?? {};
+          this.runtime.ctx.set(ModelMaxOutputTokensKey, {
             ...previous,
             [modelId]: recovery.maxOutputTokensOverride,
           });
@@ -263,31 +266,31 @@ export class ModelCaller {
   }
 
   private async prepareRetry(error: unknown): Promise<void> {
-    const { step } = this;
-    const runId = step.position().runId;
+    const { store } = this;
+    const runId = store.position().runId;
     const attempt = this.started;
     this.started = undefined;
     const usage = this.takeUnkeptUsage();
     if (runId === undefined) return;
     if (this.acceptedOutput) {
-      await step.apply(discardAttempt(step.view(), { ending: "retried", runId, usage }));
+      await store.apply(discardAttempt(store.view(), { ending: "retried", runId, usage }));
       this.acceptedOutput = false;
       this.input.generation.discardAttempt();
       await this.input.newRun();
       return;
     }
     if (attempt === undefined) return;
-    await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
+    await store.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
   async failIfCompactionFailed(perUserTurnModel: boolean): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
     if (error instanceof CompactionOverLimitError || error instanceof CompactionOverflowError) {
-      return reportCompactionFailure(this.step, error);
+      return reportCompactionFailure(this.store, error);
     }
-    return reportModelCallFailure(this.step, error, {
-      perUserModel: perUserTurnModel && agentSettings(this.step).compactionModel === undefined,
+    return reportModelCallFailure(this.runtime, this.store, error, {
+      perUserModel: perUserTurnModel && agentSettings(this.runtime).compactionModel === undefined,
     });
   }
 
@@ -297,22 +300,22 @@ export class ModelCaller {
   }
 
   async steered(): Promise<StepResult> {
-    throwIfTurnAborted(this.step.config.abortSignal);
+    throwIfTurnAborted(this.runtime.config.abortSignal);
     this.input.generation.end();
     return {
-      next: this.step.runStep,
-      session: changeHistory(this.step.session, { extend: await this.discard("steered") }),
+      next: this.runtime.runStep,
+      session: changeHistory(this.store.session(), { extend: await this.discard("steered") }),
       steered: true,
     };
   }
 
   private async discard(ending: "retried" | "steered"): Promise<readonly ModelMessage[]> {
-    const { step } = this;
-    step.ctx.set(HistoryStateKey, this.request.historyState);
-    const runId = step.position().runId;
+    const { runtime, store } = this;
+    runtime.ctx.set(HistoryStateKey, this.request.historyState);
+    const runId = store.position().runId;
     if (runId !== undefined) {
-      await step.apply(
-        discardAttempt(step.view(), { ending, runId, usage: this.takeUnkeptUsage() }),
+      await store.apply(
+        discardAttempt(store.view(), { ending, runId, usage: this.takeUnkeptUsage() }),
       );
     }
     return this.request.history;
@@ -325,15 +328,15 @@ export class ModelCaller {
   }
 
   private async buildRequest(): Promise<void> {
-    const { catalog, prompt, step } = this;
+    const { catalog, prompt, runtime, store } = this;
     const call = {
       skillCatalog: catalog.advertised.has(SKILL_TOOL_NAME) ? catalog.skills : undefined,
       currentInput: new Set(this.turnMessages),
-      historyState: step.ctx.get(HistoryStateKey) ?? {},
+      historyState: runtime.ctx.get(HistoryStateKey) ?? {},
       record: prompt.messages,
     };
-    const draft = await stepDraft(step, call);
-    this.system = await stepSystem(step, draft);
+    const draft = await stepDraft(stepSourceOf(runtime, store), call);
+    this.system = await stepSystem(stepSourceOf(runtime, store), draft);
     const messages = await stepMessages(draft, {
       call,
       project: (record) =>
@@ -343,7 +346,7 @@ export class ModelCaller {
     });
     const prepared = prepareNativeCompactionRequest(this.profile, {
       messages: messages.view,
-      providerOptions: stepReference(step).providerOptions,
+      providerOptions: this.input.reference.providerOptions,
     });
     this.request = {
       history: messages.record,
@@ -370,10 +373,11 @@ export class ModelCaller {
   }
 
   private async prepare(options: ModelCallOptions): Promise<ToolSet> {
-    this.step.frameworkToolNames = frameworkToolNames(this.catalog);
-    const tools = await prepareModelTools(this.step, {
+    this.runtime.setFrameworkTools(frameworkToolNames(this.catalog));
+    const tools = await prepareModelTools({
       catalog: this.catalog,
       disabledProviderTools: options.disabledProviderTools,
+      outputSchema: this.store.session().outputSchema,
       profile: this.profile,
     });
     await this.buildRequest();
@@ -389,12 +393,13 @@ export class ModelCaller {
   }
 
   private async compact(options: ModelCallOptions, tools: ToolSet): Promise<ToolSet> {
-    const { step, prompt } = this;
+    const { prompt, runtime, store } = this;
     let compacted: HarnessModelMessage[] | undefined;
     try {
-      compacted = await historyBeforeCall(step, {
+      compacted = await historyBeforeCall(runtime, store, {
         messages: prompt.messages,
         model: this.input.model,
+        reference: this.input.reference,
         renew: this.input.renewCredential,
         promptMessages: withClientContext(prompt),
         request: {
@@ -410,20 +415,20 @@ export class ModelCaller {
     }
     this.overflowPending = false;
     if (compacted === undefined) return tools;
-    compactPrompt(step, prompt, compacted);
+    store.setSession(compactPrompt(store.session(), prompt, compacted));
     const turnInput = compactedTurnInput(prompt.messages);
     this.turnMessages =
       turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
     this.projectedMessages = projectPrompt(prompt);
-    throwIfTurnAborted(step.config.abortSignal);
+    throwIfTurnAborted(runtime.config.abortSignal);
     const conversation = validateHarnessModelMessages(withClientContext(prompt));
     try {
       await evaluateStepValues(
-        step,
-        { abortSignal: step.config.abortSignal, conversation },
+        stepSourceOf(runtime, store),
+        { abortSignal: runtime.config.abortSignal, conversation },
         { keepModel: true },
       );
-      this.catalog = await stepCatalog(step);
+      this.catalog = await stepCatalog(stepSourceOf(runtime, store));
     } catch (error) {
       this.compactionFailure = { error };
       throw error;
@@ -432,10 +437,10 @@ export class ModelCaller {
   }
 
   private async attempt(options: ModelCallOptions): Promise<HarnessStepResult> {
-    const { step } = this;
+    const { runtime, store } = this;
     const { generation, model } = this.input;
     const tools = await this.compact(options, await this.prepare(options));
-    const reference = stepReference(step);
+    const reference = this.input.reference;
     const requestReference = { ...reference, providerOptions: this.providerOptions };
     const attemptIndex = this.attemptIndex++;
     await this.input.startRun(attemptIndex);
@@ -452,18 +457,18 @@ export class ModelCaller {
     }
     const { instructions, messages: callMessages } = this.framing(options, this.modelMessages);
     const runtimeContext =
-      step.instrumentation?.resolveRuntimeContext({
+      runtime.instrumentation?.resolveRuntimeContext({
         attempt: attemptIndex,
-        emissionState: step.position(),
+        emissionState: store.position(),
         environment,
         modelInput: { instructions, messages: this.modelMessages },
-        session: step.session,
+        session: store.session(),
       }) ?? {};
     if (options.retryReason) runtimeContext["eve.retry.reason"] = options.retryReason;
 
-    const position = step.position();
-    const attempt = step.instrumentation?.prepareAttempt({
-      isFrameworkTool: (name) => step.frameworkToolNames.has(name),
+    const position = store.position();
+    const attempt = runtime.instrumentation?.prepareAttempt({
+      isFrameworkTool: runtime.isFrameworkTool,
       runId: position.runId!,
       attempt: attemptIndex,
       runtimeContext,
@@ -472,12 +477,12 @@ export class ModelCaller {
     });
 
     const hooks = buildStepHooks({
-      auth: step.ctx.get(AuthKey) ?? null,
+      auth: runtime.ctx.get(AuthKey) ?? null,
       model: requestReference,
       profile: this.profile,
-      session: step.session,
+      session: store.session(),
     });
-    const compaction = step.session.compaction;
+    const compaction = store.session().compaction;
     const estimatedInputTokens = getInputTokenCount(
       this.request.history,
       compaction,
@@ -485,7 +490,7 @@ export class ModelCaller {
       compaction.requestEnvelopeTokens,
     );
     const maxOutputTokens = resolveMaxOutputTokens(
-      stepReference(step).contextWindowTokens,
+      reference.contextWindowTokens,
       estimatedInputTokens,
       options.maxOutputTokensOverride,
     );
@@ -498,10 +503,10 @@ export class ModelCaller {
         withGatewayTraceContext(
           model,
           this.profile,
-          this.step.instrumentation?.gatewayTraceContextHeaders,
+          this.runtime.instrumentation?.gatewayTraceContextHeaders,
         ),
         [
-          ...Object.keys(step.view().projection.view.calls),
+          ...Object.keys(store.view().projection.view.calls),
           ...historyCallNames(callMessages).keys(),
         ],
       ),
@@ -522,7 +527,7 @@ export class ModelCaller {
       onStepStart: hooks.onStepStart,
       prepareStep: hooks.prepareStep,
       reasoning:
-        options.reasoningOverride ?? stepReference(step).reasoning ?? agentSettings(step).reasoning,
+        options.reasoningOverride ?? reference.reasoning ?? agentSettings(runtime).reasoning,
       runtimeContext,
       stopWhen: isStepCount(1),
       telemetry: attempt?.telemetry,
@@ -549,38 +554,38 @@ export class ModelCaller {
     stepResultPromise: Promise<HarnessStepResult>,
     telemetry: TelemetryOptions | undefined,
   ): Promise<HarnessStepResult> {
-    const { catalog, step } = this;
+    const { catalog, runtime, store } = this;
     const { generation } = this.input;
     const excludedActionToolNames = new Set([REPLY_TOOL_NAME]);
     const streamResult = await agent.stream({ abortSignal: generation.signal, messages });
-    const publish: typeof step.publish = async (publication, published) => {
+    const publish: typeof store.publish = async (publication, published) => {
       this.acceptedOutput = true;
-      await step.publish(publication, published);
+      await store.publish(publication, published);
     };
     const { invalidInputToolCallIds, trailingInlineToolResultParts } = await emitStreamContent(
       publish,
-      step.position(),
+      store.position(),
       toEntryStream(
         interruptStreamOnFailure(streamResult.fullStream, generation.signal),
         catalog.resolve,
       ),
       {
         excludedActionToolNames,
-        held: step.finalReplyOnly && workingTaskIds(step.session).length > 0,
-        finalReplyOnly: step.finalReplyOnly,
-        sessionCall: (callId) => step.view().projection.view.calls[callId],
+        held: runtime.finalReplyOnly && workingTaskIds(store.session()).length > 0,
+        finalReplyOnly: runtime.finalReplyOnly,
+        sessionCall: (callId) => store.view().projection.view.calls[callId],
         tools: catalog,
         interruptSignal: generation.signal,
       },
     );
-    throwIfTurnAborted(step.config.abortSignal);
+    throwIfTurnAborted(runtime.config.abortSignal);
     generation.check();
     const [stepResult, responseMessages] = toEntryStep(
       ...(await Promise.all([stepResultPromise, streamResult.responseMessages])),
       catalog.resolve,
     );
     assertUsableResponse(stepResult, responseMessages, {
-      allowEmptyStop: !step.hasDelegatedCaller,
+      allowEmptyStop: !runtime.hasDelegatedCaller,
       hasInlineResults: trailingInlineToolResultParts.length > 0,
     });
     const calls = await this.runInlineCalls(stepResult, messages, {
@@ -589,7 +594,7 @@ export class ModelCaller {
     });
     const notRun = answerSkippedToolCalls(stepResult, catalog, invalidInputToolCallIds);
     this.unkeptUsage = undefined;
-    await emitStepActions(step.publish, step.position(), stepResult, notRun);
+    await emitStepActions(store.publish, store.position(), stepResult, notRun);
     return withCallResults({
       answers: [...trailingInlineToolResultParts, ...notRun],
       calls,
@@ -609,7 +614,7 @@ export class ModelCaller {
   ): Promise<InlineCallResults> {
     const { finishReason } = stepResult;
     if (finishReason !== "stop" && finishReason !== "tool-calls") return NO_INLINE_CALLS;
-    const { step } = this;
+    const { runtime, store } = this;
     let notifiedInlineUsage = false;
     const results = await executeInlineCalls({
       abortSignal: this.input.generation.signal,
@@ -629,12 +634,12 @@ export class ModelCaller {
       excludedCallIds: options.excludedCallIds ?? new Set(),
       messages,
       modelCallId: stepResult.callId,
-      publish: step.publish,
+      publish: store.publish,
       telemetry: options.telemetry,
       toolCalls: (stepResult.toolCalls ?? []) as TypedToolCall<ToolSet>[],
       tools: this.catalog,
     });
-    throwIfTurnAborted(step.config.abortSignal);
+    throwIfTurnAborted(runtime.config.abortSignal);
     return results;
   }
 }

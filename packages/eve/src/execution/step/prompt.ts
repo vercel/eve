@@ -1,4 +1,4 @@
-import { stepCatalog } from "#definitions/step.js";
+import { stepCatalog, type StepSource } from "#definitions/step.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
@@ -18,7 +18,7 @@ import {
   getTurnClientContextState,
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
-import type { Step } from "./context.js";
+import type { HarnessSession } from "#harness/types.js";
 import { followingToolResults, type TurnInput } from "./intake.js";
 
 type ClientContext = NonNullable<ReturnType<typeof getTurnClientContextState>>;
@@ -28,21 +28,14 @@ export interface Prompt {
   clientContext: ClientContext | undefined;
 }
 
-export async function buildPrompt(step: Step, turn: TurnInput): Promise<Prompt> {
-  const built = await settleHistory(step, turn);
-  step.session = built.session;
-  return {
-    clientContext: getTurnClientContextState(step.session.state, turn.turnId),
-    messages: built.messages,
-  };
-}
+type PromptStepSource = StepSource & { readonly session: HarnessSession };
 
 async function settleHistory(
-  step: Step,
+  step: PromptStepSource,
   turn: TurnInput,
 ): Promise<{
   readonly messages: HarnessModelMessage[];
-  readonly session: Step["session"];
+  readonly session: HarnessSession;
   readonly turn: TurnInput;
 }> {
   const repaired = repairToolHistory({
@@ -77,19 +70,28 @@ async function settleHistory(
   return { messages, session, turn };
 }
 
-export function commitTurnInput(step: Step, prepared: PreparedPrompt): Prompt {
-  step.session = prepared.session;
+export function commitTurnInput(prepared: PreparedPrompt): {
+  readonly prompt: Prompt;
+  readonly session: HarnessSession;
+} {
+  let session = prepared.session;
   if (prepared.clientContext !== undefined) {
-    step.session = setTurnClientContextState(step.session, prepared.clientContext);
+    session = setTurnClientContextState(session, prepared.clientContext);
   }
-  step.session = changeHistory(step.session, { extend: prepared.messages });
+  session = changeHistory(session, { extend: prepared.messages });
   return {
-    clientContext: getTurnClientContextState(step.session.state, prepared.turn.turnId),
-    messages: [...step.session.history],
+    prompt: {
+      clientContext: getTurnClientContextState(session.state, prepared.turn.turnId),
+      messages: [...session.history],
+    },
+    session,
   };
 }
 
-export async function previewPrompt(step: Step, turn: TurnInput): Promise<PreparedPrompt> {
+export async function previewPrompt(
+  step: PromptStepSource,
+  turn: TurnInput,
+): Promise<PreparedPrompt> {
   const settled = await settleHistory(step, turn);
   const messages = validateHarnessModelMessages(settled.messages);
   return {
@@ -100,7 +102,7 @@ export async function previewPrompt(step: Step, turn: TurnInput): Promise<Prepar
 }
 
 interface PreparedPrompt extends Prompt {
-  readonly session: Step["session"];
+  readonly session: HarnessSession;
   readonly turn: TurnInput;
 }
 
@@ -160,15 +162,21 @@ export function projectPrompt(prompt: Prompt): HarnessModelMessage[] {
   return validateHarnessModelMessages(normalizeModelMessages(withClientContext(prompt)));
 }
 
-export function compactPrompt(step: Step, prompt: Prompt, messages: HarnessModelMessage[]): void {
+export function compactPrompt(
+  session: HarnessSession,
+  prompt: Prompt,
+  messages: HarnessModelMessage[],
+): HarnessSession {
   const { clientContext } = prompt;
+  let nextSession = session;
   if (clientContext !== undefined) {
     const tail = Math.max(0, prompt.messages.length - clientContext.insertionIndex);
     prompt.clientContext = {
       ...clientContext,
       insertionIndex: Math.max(0, messages.length - tail),
     };
-    step.session = setTurnClientContextState(step.session, prompt.clientContext);
+    nextSession = setTurnClientContextState(nextSession, prompt.clientContext);
   }
   prompt.messages = messages;
+  return nextSession;
 }

@@ -1,8 +1,8 @@
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import { stopForSignIn } from "#harness/hitl/index.js";
+import { stopForSignIn } from "#execution/hitl/intake.js";
 import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import { failTurn, type Step } from "#harness/step/context.js";
+import { failTurn, type SessionStore, type StepRuntime } from "#execution/step-session.js";
 import type { StepResult } from "#harness/types.js";
 import { displayProperName } from "#protocol/session-projection/display-name.js";
 import {
@@ -18,13 +18,15 @@ import {
 } from "./errors.js";
 
 export async function pauseForModelSignIn(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   required: ScopedAuthorizationRequiredError,
   beforePause?: () => Promise<void>,
 ): Promise<StepResult> {
   if (!supportsInteractiveAuthorization(required.scoped.authorization)) {
     return await failModelCredential(
-      step,
+      runtime,
+      store,
       "MODEL_AUTHORIZATION_FAILED",
       required.cause,
       required.scoped,
@@ -34,20 +36,27 @@ export async function pauseForModelSignIn(
   try {
     signIn = await handleAuthorizationError(required, { evictToken: false });
   } catch (error) {
-    return await failModelCredential(step, credentialFailureCode(error), error, required.scoped);
+    return await failModelCredential(
+      runtime,
+      store,
+      credentialFailureCode(error),
+      error,
+      required.scoped,
+    );
   }
   await beforePause?.();
-  return await stopForSignIn(step, signIn);
+  return await stopForSignIn(runtime, store, signIn);
 }
 
 export async function failModelCredential(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   code: ModelCredentialFailureCode,
   error: unknown,
   scoped: ScopedAuthorization,
 ): Promise<StepResult> {
-  const name = providerName(step.view(), scoped);
-  return await failTurn(step, error, code, credentialFailureMessage(code, name, error));
+  const name = providerName(store.view(), scoped);
+  return await failTurn(runtime, store, error, code, credentialFailureMessage(code, name, error));
 }
 
 function credentialFailureMessage(

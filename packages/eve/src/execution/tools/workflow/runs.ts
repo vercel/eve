@@ -1,7 +1,8 @@
 import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { readRunningWork, writeRunningWork } from "#harness/running-work.js";
+import type { ContinuationSummary } from "#kernel/continuation.js";
+import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
 
 export interface BlockingWorkflowToolRun {
   readonly callId: string;
@@ -117,4 +118,17 @@ export function isInboxToolResultFromRecordedWorkflowToolRun(
 ): boolean {
   const record = findBlockingWorkflowToolRun(state, result.callId);
   return record !== undefined && record.toolName === result.toolName;
+}
+
+export function workflowToolContinuations(
+  state: SessionStateMap | undefined,
+  turnId?: string,
+): readonly ContinuationSummary[] {
+  return getBlockingWorkflowToolRuns(state, turnId).map((entry) => ({
+    callId: entry.callId,
+    kind: "workflow-tool",
+    onSteer: "keep",
+    version: 1,
+    waiting: { hookTokens: [entry.address.hookToken] },
+  }));
 }

@@ -113,10 +113,10 @@
  *             same tool. Files that predate the rule are baselined and may
  *             only leave the baseline.
  *   rule 46 — Running work owns its record, and tasks their words. Only
- *             `harness/running-work.ts` names the session's one record of
+ *             `execution/running-work.ts` names the session's one record of
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
- *             `harness/workflow-tool-runs.ts` for the runs a turn waits on.
+ *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
  *             `execution/session/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
@@ -662,13 +662,13 @@ function checkRule45(posix, lines, state) {
 const TASKS_DIR = "packages/eve/src/execution/tasks/";
 const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = `${TASKS_DIR}render.ts`;
-const RUNNING_WORK_FILE = "packages/eve/src/harness/running-work.ts";
+const RUNNING_WORK_FILE = "packages/eve/src/execution/running-work.ts";
 const CHECKPOINT_MIGRATIONS_FILE = "packages/eve/src/execution/session/checkpoint-migrations.ts";
 const RUNNING_WORK_KEY = '"eve.work"';
 const RUNNING_WORK_ACCESS_RE = /\b(?:readRunningWork|writeRunningWork)\(/;
 const RUNNING_WORK_OWNER_FILES = new Set([
   RUNNING_WORK_FILE,
-  "packages/eve/src/harness/workflow-tool-runs.ts",
+  "packages/eve/src/execution/tools/workflow/runs.ts",
 ]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
@@ -690,7 +690,7 @@ function checkRule46(posix, lines, violations) {
         file: posix,
         line: idx + 1,
         message:
-          "names the session's record of running work outside harness/running-work.ts. Read and write it through its owners' helpers.",
+          "names the session's record of running work outside execution/running-work.ts. Read and write it through its owners' helpers.",
       });
     }
     if (
@@ -703,7 +703,7 @@ function checkRule46(posix, lines, violations) {
         file: posix,
         line: idx + 1,
         message:
-          "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and harness/workflow-tool-runs.ts for the runs a turn waits on.",
+          "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/tools/workflow/runs.ts for the runs a turn waits on.",
       });
     }
     if (posix === TASK_RENDER_FILE || /^\s*(?:\/?\*|\/\/)/.test(line)) return;

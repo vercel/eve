@@ -1,136 +1,59 @@
-import { transition } from "#harness/session-machine/commit.js";
-import { changeHistory } from "#harness/session-machine/history.js";
-import type { ApprovalMemory } from "#approval/evaluation.js";
-import type { ModelMessage } from "ai";
-
-import type { SessionAuthContext } from "#channel/types.js";
-import { AuthKey, SessionKey } from "#context/keys.js";
-import type { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import { committedMessages, saveTransition } from "#harness/session-machine/commit.js";
-import { fail } from "#harness/session-machine/transitions.js";
+import { saveTransition, transition } from "#harness/session-machine/commit.js";
 import { readTurnState } from "#harness/session-machine/state.js";
-import type { Step } from "#harness/step/context.js";
-import { park } from "#harness/step/park.js";
-import type {
-  HarnessSessionBase,
-  HarnessToolLookup,
-  StepInput,
-  StepResult,
-} from "#harness/types.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
-import type { ApprovalAsk, StepCoordinates } from "#harness/session-machine/view.js";
-import {
-  askApprovals,
-  approvalMemory,
-  openLimit,
-  requestLimit,
-  requireSignIn,
-  responsePolicyRequestIds,
-} from "./approvals.js";
-import { applyEndingSignIns, stepCallsBack } from "#execution/hitl/sign-in-callbacks.js";
-import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
+import type { HarnessSessionBase, StepInput } from "#harness/types.js";
 import { isEmptyInput } from "./delivery.js";
 
 export {
-  admitHumanInput,
-  applyHumanDecisions,
-  settleHumanInput,
-  type HumanDecisions,
-  type HumanInputIntake,
-} from "./intake.js";
-export { openDeferredApprovals, queueInput } from "./approvals.js";
+  admitAnswers,
+  approvalMemory,
+  askApprovals,
+  askRecheckedApprovals,
+  clearQueuedInput,
+  dispatch,
+  openDeferredApprovals,
+  openLimit,
+  queueInput,
+  requestLimit,
+  requireSignIn,
+  responsePolicyRequestIds,
+  settleApprovals,
+  settleLimit,
+  withdrawSignIns,
+  withdrawUnavailable,
+  type RunnableCall,
+} from "./approvals.js";
+export { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
 export {
   compactInput,
+  deliver,
   isEmptyInput,
+  resolveTextInput,
+  resolveTypedApproval,
   turnInputOnly,
   typedResponseId,
+  withoutResponses,
   withoutSettledInput,
   withoutTurnInput,
+  type ResolvedStepInput,
 } from "./delivery.js";
-export type { PendingResponder } from "./responders.js";
-
-export async function askStepApprovals(
-  step: Step,
-  input: {
-    readonly event: StepCoordinates;
-    readonly messages: readonly ModelMessage[];
-    readonly requests: readonly ApprovalAsk[];
-    readonly tasks: readonly RuntimeWorkflowTaskRequest[];
-    readonly endsTurn?: true;
-    readonly program?: { readonly callId: string };
-    readonly tools: HarnessToolLookup;
-  },
-): Promise<void> {
-  const transition = askApprovals(step.view(), {
-    endsTurn: input.endsTurn,
-    event: input.event,
-    messages: input.messages,
-    program: input.program,
-    requests: input.requests,
-    requester: currentRequester(step),
-    responseAuthRequiredRequestIds: responsePolicyRequestIds(input.tools, input.requests),
-    tasks: input.tasks,
-  });
-  await step.apply(transition, [...step.session.history, ...committedMessages(transition)]);
-}
-
-type SignInInterrupt = NonNullable<ReturnType<typeof resolveInlineAuthorizationInterrupt>>;
-
-export async function stopForSignIn(
-  step: Step,
-  signIn: Pick<SignInInterrupt, "challenges"> & Partial<Pick<SignInInterrupt, "calls">>,
-): Promise<StepResult> {
-  await applyEndingSignIns(
-    step,
-    requireSignIn(step.view(), {
-      calls: signIn.calls,
-      challenges: signIn.challenges,
-      callsBack: stepCallsBack(step),
-      requester: currentRequester(step),
-    }),
-    step.session.history,
-  );
-  return park(step);
-}
-
-export async function enforceBudget(
-  step: Step,
-  messages: readonly ModelMessage[],
-): Promise<StepResult | undefined> {
-  const limit = checkSessionUsageLimit({
-    canAsk: step.emit !== undefined && step.config.capabilities?.requestInput === true,
-    limit: step.config.sessionUsageLimit ?? DEFAULT_SESSION_USAGE_LIMIT,
-    session: step.session,
-    turnSequence: step.position().sequence,
-    usage: step.view().projection.view.usage.total,
-    window: step.view().projection.usageWindow,
-  });
-  if (limit.kind === "within") return undefined;
-  if (limit.kind === "ask") {
-    step.session = changeHistory(step.session, { extend: messages });
-    if (openLimit(step.view())?.row.interactionId !== limit.ask.interactionId)
-      await step.apply(requestLimit(step.view(), limit.ask), step.session.history);
-    return park(step);
-  }
-  await step.apply(
-    fail(step.view(), {
-      code: limit.code,
-      details: limit.details,
-      message: limit.message,
-      terminal: true,
-    }),
-  );
-  return { next: { done: true, output: "" }, session: step.session };
-}
-
-export function humanInputContext(step: Step): { readonly approvalMemory: ApprovalMemory } {
-  return { approvalMemory: approvalMemory(step.view()) };
-}
-
-function currentRequester(step: Step): SessionAuthContext | null {
-  const auth = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
-  return auth?.principalType === "anonymous" ? null : auth;
-}
+export { readHitlState } from "./requests.js";
+export { checkResponders, weighResponders, type PendingResponder } from "./responders.js";
+export { holdsHitlRequests } from "./view.js";
+export {
+  callsBackFor,
+  localSignInCallback,
+  ownCallbacks,
+  ResumeSignInKey,
+  settleSignIns,
+  signInsAnswered,
+  signInsEnded,
+  type AnsweredSignIn,
+  type OwnCallbacks,
+  type ResumeSignIn,
+  type SignInAnswer,
+  type SignInCallback,
+  type SignInEnding,
+} from "#execution/hitl/sign-in-callbacks.js";
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(
   session: T,
@@ -149,21 +72,3 @@ export function takeDeferredMessage<T extends HarnessSessionBase>(
     ),
   };
 }
-
-export { readHitlState } from "./requests.js";
-export {
-  callsBackFor,
-  localSignInCallback,
-  ownCallbacks,
-  ResumeSignInKey,
-  settleSignIns,
-  signInsAnswered,
-  signInsEnded,
-  type AnsweredSignIn,
-  type OwnCallbacks,
-  type ResumeSignIn,
-  type SignInAnswer,
-  type SignInCallback,
-  type SignInEnding,
-} from "#execution/hitl/sign-in-callbacks.js";
-export { holdsHitlRequests } from "./view.js";

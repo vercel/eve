@@ -11,7 +11,7 @@ import {
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,
-} from "#harness/workflow-tool-runs.js";
+} from "#execution/tools/workflow/runs.js";
 
 import { readHitlState } from "#harness/hitl/requests.js";
 import { withRelays } from "#internal/testing/session-machine.js";

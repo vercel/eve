@@ -30,7 +30,7 @@ import {
   isUserModelMessage,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { type Step, stepReference } from "#harness/step/context.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
@@ -85,18 +85,21 @@ import { resolveCallProviderOptions } from "#execution/model-port/provider-safet
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 
 const log = createLogger("harness.tool-loop");
-export async function compactHistory(step: Step): Promise<StepResult> {
-  const { config } = step;
-  const delivery = controlDeliveryFor(step.view(), config.controlDelivery);
+export async function compactHistory(
+  runtime: StepRuntime,
+  store: SessionStore,
+): Promise<StepResult> {
+  const { config } = runtime;
+  const delivery = controlDeliveryFor(store.view(), config.controlDelivery);
   const { deliveryId } = delivery;
-  if (step.session.history.length === 0) {
-    await step.apply(admitControl(delivery, "compact", { applied: true }));
-    return { next: null, session: step.session };
+  if (store.session().history.length === 0) {
+    await store.apply(admitControl(delivery, "compact", { applied: true }));
+    return { next: null, session: store.session() };
   }
-  const messages = validateHarnessModelMessages(step.session.history);
-  await step.apply(admitControl(delivery, "compact"), messages);
-  const { projection } = step.view();
-  const change = lazyChange(step, {
+  const messages = validateHarnessModelMessages(store.session().history);
+  await store.apply(admitControl(delivery, "compact"), messages);
+  const { projection } = store.view();
+  const change = lazyChange(runtime, store, {
     changeId: nextChangeId(projection),
     prompt: messages,
     runId: nextRunId(projection),
@@ -104,18 +107,19 @@ export async function compactHistory(step: Step): Promise<StepResult> {
   });
   let outcome: "applied" | "failed" = "applied";
   try {
-    const resolvedModel = await resolveEffectiveRuntimeModel(step, {
+    const resolvedModel = await resolveEffectiveRuntimeModel(stepSourceOf(runtime, store), {
       abortSignal: config.abortSignal,
       conversation: messages,
     });
-    step.model = resolvedModel.choice;
-    const compaction = compactionConfig(step);
-    await decideHistory(step, {
+    const turnReference = resolvedModel.choice.reference;
+    const compaction = compactionConfig(store.session().compaction, turnReference);
+    await decideHistory(runtime, store, {
       compaction,
       betweenTurns: true,
       change,
       messages,
       turnModel: () => credentialedModel(resolvedModel.model),
+      turnReference,
       promptMessages: messages,
       requested: true,
       requestEnvelopeTokens: compaction.requestEnvelopeTokens,
@@ -129,18 +133,19 @@ export async function compactHistory(step: Step): Promise<StepResult> {
   } catch (error) {
     outcome = "failed";
     logError(log, "manual session compaction failed", error, {
-      sessionId: step.session.sessionId,
+      sessionId: store.session().sessionId,
     });
   }
   const reason = outcome === "failed" ? "compaction-failed" : undefined;
-  await step.apply(settleDelivery(deliveryId, outcome, reason));
-  return { next: null, session: step.session };
+  await store.apply(settleDelivery(deliveryId, outcome, reason));
+  return { next: null, session: store.session() };
 }
 
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly model: LanguageModel;
+  readonly reference: RuntimeModelReference;
   readonly renew?: (rejection: unknown) => Promise<void>;
   readonly requestEnvelopeTokens: number;
   readonly request: RequestPrefix;
@@ -148,44 +153,47 @@ interface HistoryBeforeCallInput {
 }
 
 export async function historyBeforeCall(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   input: HistoryBeforeCallInput,
 ): Promise<HarnessModelMessage[] | undefined> {
   const prompt = validateHarnessModelMessages(input.promptMessages);
-  const config = compactionConfig(step, {
+  const config = compactionConfig(store.session().compaction, input.reference, {
     messages: prompt,
     requestEnvelopeTokens: input.requestEnvelopeTokens,
   });
-  return await compactUnder(step, input, prompt, config);
+  return await compactUnder(runtime, store, input, prompt, config);
 }
 
 async function compactUnder(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   input: HistoryBeforeCallInput,
   prompt: HarnessModelMessage[],
   config: CompactionConfig,
 ): Promise<HarnessModelMessage[] | undefined> {
   const previousEnvelope = config.requestEnvelopeTokens;
   const tokens = getInputTokenCount(prompt, config, input.requestEnvelopeTokens, previousEnvelope);
-  const { projection } = step.view();
-  const turnId = step.position().turnId;
-  const change = lazyChange(step, {
+  const { projection } = store.view();
+  const turnId = store.position().turnId;
+  const change = lazyChange(runtime, store, {
     changeId: nextChangeId(projection),
     prompt,
     runId: nextRunId(projection),
     started: { kind: "compaction", trigger: { inputTokens: tokens }, turnId },
   });
-  return await decideHistory(step, {
+  return await decideHistory(runtime, store, {
     change,
     compaction: config,
     messages: input.messages,
     overflow: input.overflow === true,
     turnModel: async () => ({ model: input.model, renew: input.renew }),
+    turnReference: input.reference,
     promptMessages: prompt,
     request: input.request,
     requestEnvelopeTokens: input.requestEnvelopeTokens,
     size: tokens,
-    telemetryTurnId: activeTurnId(step.position()),
+    telemetryTurnId: activeTurnId(store.position()),
   });
 }
 
@@ -197,7 +205,8 @@ interface LazyChange {
 }
 
 function lazyChange(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   input: {
     readonly changeId: string;
     readonly runId: string;
@@ -215,15 +224,19 @@ function lazyChange(
     async open() {
       if (opened) return;
       opened = true;
-      await step.publish(startChange({ changeId: input.changeId, ...input.started }), input.prompt);
-      const captureFailure = takeBlockingFailure(step.ctx);
+      await store.publish(
+        startChange({ changeId: input.changeId, ...input.started }),
+        input.prompt,
+      );
+      const captureFailure = takeBlockingFailure(runtime.ctx);
       if (captureFailure !== undefined) throw captureFailure;
     },
   };
 }
 
 async function decideHistory(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   input: {
     readonly betweenTurns?: true;
     readonly change: LazyChange;
@@ -231,6 +244,7 @@ async function decideHistory(
     readonly messages: readonly HarnessModelMessage[];
     readonly overflow?: boolean;
     readonly turnModel: () => Promise<CredentialedModel>;
+    readonly turnReference: RuntimeModelReference;
     readonly promptMessages: readonly HarnessModelMessage[];
     readonly request?: RequestPrefix;
     readonly requested?: boolean;
@@ -246,10 +260,11 @@ async function decideHistory(
   const turnModel = once(input.turnModel);
   const requestOf = once(
     async (): Promise<RequestPrefix> =>
-      input.request ?? (await requestPrefix(step, (await turnModel()).model)),
+      input.request ??
+      (await requestPrefix(stepSourceOf(runtime, store), (await turnModel()).model)),
   );
   const callFailures: unknown[] = [];
-  const settings = agentSettings(step);
+  const settings = agentSettings(runtime);
   const executors = new Map<
     PublicAgentStaticModelDefinition | undefined,
     ReturnType<typeof modelExecutor>
@@ -259,7 +274,13 @@ async function decideHistory(
     await openChange();
     const executor =
       executors.get(request.model) ??
-      modelExecutor(step, { ...input, turnModel }, request.model, settings.compactionModel);
+      modelExecutor(
+        runtime,
+        store,
+        { ...input, turnModel },
+        request.model,
+        settings.compactionModel,
+      );
     executors.set(request.model, executor);
     const { modelId, run } = await executor;
     await openRun(modelId);
@@ -288,7 +309,7 @@ async function decideHistory(
   const openRun = async (modelId: string) => {
     if (runOpen) return;
     runOpen = true;
-    await step.publish(
+    await store.publish(
       startSummaryRun({ changeId: change.changeId, modelId, runId: change.runId }),
     );
   };
@@ -305,7 +326,7 @@ async function decideHistory(
       ? turnIdentity()
       : { modelId: settings.compactionModel.id, provider: "compaction.model" };
   const runAt = (run: DecideRun, identity: StrategyRun["identity"]): StrategyRun => ({
-    abortSignal: step.config.abortSignal ?? new AbortController().signal,
+    abortSignal: runtime.config.abortSignal ?? new AbortController().signal,
     call: run.call,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
@@ -317,12 +338,12 @@ async function decideHistory(
       ...(compaction.contextWindowTokens !== undefined && {
         contextWindowTokens: compaction.contextWindowTokens,
       }),
-      ...(stepReference(step).maxOutputTokens !== undefined && {
-        maxOutputTokens: stepReference(step).maxOutputTokens,
+      ...(input.turnReference.maxOutputTokens !== undefined && {
+        maxOutputTokens: input.turnReference.maxOutputTokens,
       }),
     },
     recompacting: compaction.recentRewrite === true,
-    sessionId: step.session.sessionId,
+    sessionId: store.session().sessionId,
   });
   const decide = async (
     run: DecideRun,
@@ -372,10 +393,10 @@ async function decideHistory(
 
   const failOpenChange = async (error: unknown) => {
     const usage = summaryUsageOf(summaryUsage);
-    countSummaryUsage(step, input.betweenTurns, usage);
+    countSummaryUsage(store, input.betweenTurns, usage);
     if (change.opened) {
-      await step.publish(
-        failChange(step.view().projection.view, {
+      await store.publish(
+        failChange(store.view().projection.view, {
           changeId: change.changeId,
           error,
           ...(usage !== undefined && { spent: { runId: change.runId, usage } }),
@@ -393,7 +414,7 @@ async function decideHistory(
           "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
         );
       }
-      if (change.opened) await settleChange(step, { ...input, runOpen, summaryUsage }, before);
+      if (change.opened) await settleChange(store, { ...input, runOpen, summaryUsage }, before);
       return undefined;
     }
     messages = kept;
@@ -403,9 +424,9 @@ async function decideHistory(
     await failOpenChange(error);
     throw error;
   }
-  await settleChange(step, { ...input, runOpen, summaryUsage }, messages);
-  const rewritten = changeHistory(step.session, { rewrite: messages });
-  step.session = { ...rewritten, compaction: { ...rewritten.compaction, recentRewrite: true } };
+  await settleChange(store, { ...input, runOpen, summaryUsage }, messages);
+  const rewritten = changeHistory(store.session(), { rewrite: messages });
+  store.setSession({ ...rewritten, compaction: { ...rewritten.compaction, recentRewrite: true } });
   return messages;
 }
 
@@ -470,7 +491,7 @@ async function assertFixpoint(
 }
 
 async function settleChange(
-  step: Step,
+  store: SessionStore,
   input: {
     readonly betweenTurns?: true;
     readonly change: LazyChange;
@@ -481,8 +502,8 @@ async function settleChange(
 ): Promise<void> {
   const { change } = input;
   const usage = summaryUsageOf(input.summaryUsage);
-  countSummaryUsage(step, input.betweenTurns, usage);
-  await step.publish(
+  countSummaryUsage(store, input.betweenTurns, usage);
+  await store.publish(
     completeCompaction({
       changeId: change.changeId,
       runId: change.runId,
@@ -507,10 +528,10 @@ function fixedPartTokens(input: {
 }
 
 async function compactionModel(
-  step: Step,
+  runtime: StepRuntime,
   reference: RuntimeModelReference,
 ): Promise<CredentialedModel> {
-  const resolved = await step.config.resolveModel(reference);
+  const resolved = await runtime.config.resolveModel(reference);
   return await credentialedModel(resolved);
 }
 
@@ -523,10 +544,12 @@ interface ModelRequest {
 }
 
 async function modelExecutor(
-  step: Step,
+  runtime: StepRuntime,
+  store: SessionStore,
   input: {
     readonly change: { readonly runId: string };
     readonly turnModel: () => Promise<CredentialedModel>;
+    readonly turnReference: RuntimeModelReference;
     readonly telemetryTurnId?: string;
   },
   which: PublicAgentStaticModelDefinition | undefined,
@@ -535,8 +558,9 @@ async function modelExecutor(
   readonly modelId: string;
   run(prompt: ModelRequest): ReturnType<typeof streamCompactionCall>;
 }> {
-  const { config, session } = step;
-  const turnReference = stepReference(step);
+  const { config } = runtime;
+  const session = store.session();
+  const { turnReference } = input;
   const reference: RuntimeModelReference | undefined =
     typeof which === "string"
       ? defaultReference?.id === which
@@ -550,10 +574,10 @@ async function modelExecutor(
       ? { model: which as LanguageModel, renew: undefined }
       : reference === turnReference
         ? await input.turnModel()
-        : await compactionModel(step, reference!);
+        : await compactionModel(runtime, reference!);
   const profile = resolveModelProfile(model);
   const callFor = (providerOptions: ModelRequest["providerOptions"]) => {
-    const attempt = step.instrumentation?.prepareAttempt({
+    const attempt = runtime.instrumentation?.prepareAttempt({
       attempt: 0,
       runId: input.change.runId,
       runtimeContext: {
@@ -568,20 +592,20 @@ async function modelExecutor(
       model: withGatewayTraceContext(
         model,
         profile,
-        step.instrumentation?.gatewayTraceContextHeaders,
+        runtime.instrumentation?.gatewayTraceContextHeaders,
       ),
       onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
       telemetry: attempt?.telemetry,
     };
   };
-  const retryScope = { sessionId: session.sessionId, turnId: step.position().turnId };
+  const retryScope = { sessionId: session.sessionId, turnId: store.position().turnId };
   let maxOutputTokensOverride =
-    reference === undefined ? undefined : step.ctx.get(ModelMaxOutputTokensKey)?.[reference.id];
+    reference === undefined ? undefined : runtime.ctx.get(ModelMaxOutputTokensKey)?.[reference.id];
   const run = async (prompt: ModelRequest) => {
     const { promptCache, providerOptions, tools, ...rest } = prompt;
     const call = callFor(providerOptions);
     const callProviderOptions = resolveCallProviderOptions({
-      auth: step.ctx.get(AuthKey) ?? null,
+      auth: runtime.ctx.get(AuthKey) ?? null,
       profile,
       ...(promptCache !== "turn" && { promptCache: "none" as const }),
       providerOptions: reference?.providerOptions,
@@ -629,8 +653,11 @@ async function modelExecutor(
         });
         maxOutputTokensOverride = adjustment.next;
         if (reference !== undefined) {
-          const previous = step.ctx.get(ModelMaxOutputTokensKey) ?? {};
-          step.ctx.set(ModelMaxOutputTokensKey, { ...previous, [reference.id]: adjustment.next });
+          const previous = runtime.ctx.get(ModelMaxOutputTokensKey) ?? {};
+          runtime.ctx.set(ModelMaxOutputTokensKey, {
+            ...previous,
+            [reference.id]: adjustment.next,
+          });
         }
       }
     }
@@ -656,9 +683,13 @@ function withoutExecutors(tools: ToolSet): ToolSet {
   ) as ToolSet;
 }
 
-function countSummaryUsage(step: Step, betweenTurns: true | undefined, usage: Usage | undefined) {
+function countSummaryUsage(
+  store: SessionStore,
+  betweenTurns: true | undefined,
+  usage: Usage | undefined,
+) {
   if (usage !== undefined && betweenTurns === true) {
-    step.session = markUsageReported(step.session, usage);
+    store.setSession(markUsageReported(store.session(), usage));
   }
 }
 

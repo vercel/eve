@@ -7,18 +7,16 @@ import { buildFinalOutputTool } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
-import type { Step } from "#harness/step/context.js";
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
+import type { JsonObject } from "#shared/json.js";
 import { toModelSchema } from "#tools/schema.js";
 
-export async function prepareModelTools(
-  step: Step,
-  input: {
-    readonly catalog: StepCatalog;
-    readonly disabledProviderTools?: ReadonlySet<string>;
-    readonly profile: ModelProfile;
-  },
-): Promise<ToolSet> {
+export async function prepareModelTools(input: {
+  readonly catalog: StepCatalog;
+  readonly disabledProviderTools?: ReadonlySet<string>;
+  readonly outputSchema?: JsonObject;
+  readonly profile: ModelProfile;
+}): Promise<ToolSet> {
   const { catalog, profile } = input;
   const modelTools = await buildToolSetWithProviderTools({
     describe: catalog.describe,
@@ -26,8 +24,8 @@ export async function prepareModelTools(
     profile,
     tools: catalog.advertised,
   });
-  if (step.session.outputSchema !== undefined) {
-    modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(step.session.outputSchema);
+  if (input.outputSchema !== undefined) {
+    modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(input.outputSchema);
   }
 
   const effectiveTools = profile.anthropicCache

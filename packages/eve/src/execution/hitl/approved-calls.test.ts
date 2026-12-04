@@ -5,7 +5,7 @@ import {
   APPROVED_CALL_INTERRUPTED_MESSAGE,
   runApprovedCalls,
   signInReports,
-} from "#harness/hitl/approved-calls.js";
+} from "#execution/hitl/approved-calls.js";
 import { approvalAsk } from "#execution/tool-port/call-executor.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
