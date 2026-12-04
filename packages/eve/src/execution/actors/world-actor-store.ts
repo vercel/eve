@@ -209,8 +209,9 @@ export function worldActorStore(
   const syncing = new Map<string, Promise<RunLog>>();
 
   function sync(ref: RunRef): Promise<RunLog> {
-    const previous = syncing.get(ref.runId) ?? Promise.resolve(undefined);
-    const next = previous.catch(() => undefined).then(() => syncOnce(ref));
+    const inFlight = syncing.get(ref.runId);
+    if (inFlight !== undefined) return inFlight;
+    const next = syncOnce(ref);
     syncing.set(ref.runId, next);
     const settle = () => {
       if (syncing.get(ref.runId) === next) syncing.delete(ref.runId);
@@ -391,9 +392,16 @@ export function worldActorStore(
         correlationId: ref.hookId,
         eventData: { payload: await seal(ref.runId, encodeWireBytes(item)) },
       } as never)) as { readonly event?: { readonly eventId?: string } };
-      const log = await sync(ref);
-      notify(actorId);
       const eventId = created.event?.eventId;
+      let log = await sync(ref);
+      for (
+        let attempt = 0;
+        eventId !== undefined && !log.inboxSeqs.has(eventId) && attempt < 3;
+        attempt += 1
+      ) {
+        log = await sync(ref);
+      }
+      notify(actorId);
       const seq = eventId === undefined ? undefined : log.inboxSeqs.get(eventId);
       if (seq === undefined)
         throw new Error(`The world returned no delivery event for "${actorId}".`);

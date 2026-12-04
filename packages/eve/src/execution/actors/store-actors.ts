@@ -94,9 +94,29 @@ export function actorEngine(
       const generation = committed.head.generation;
       let streamEnd: number | undefined;
 
+      const queued: Uint8Array[] = [];
+      let flushing: Promise<void> | undefined;
+      const writeLines = async (lines: readonly Uint8Array[]): Promise<void> => {
+        const latest = await store.readHead(actorId);
+        if (latest?.head.generation !== generation) {
+          throw new TakenOverError(actorId, generation, latest?.head.generation ?? 0);
+        }
+        streamEnd ??=
+          (await store.readStream(actorId, committed.head.streamEnd, committed.head.streamEnd))
+            .length + committed.head.streamEnd;
+        if (!(await store.appendStream(actorId, streamEnd, lines))) {
+          throw await takenOver(actorId, generation);
+        }
+        streamEnd += lines.length;
+      };
+      const drainQueued = async (): Promise<void> => {
+        while (queued.length > 0) await writeLines(queued.splice(0));
+      };
+
       let commits: Promise<unknown> = Promise.resolve();
       const commit = (next: () => ActorHead<TState>): Promise<void> => {
         const run = commits.then(async () => {
+          await flushing;
           const written = await store.writeHead(actorId, committed, next());
           if (written === undefined) throw await takenOver(actorId, generation);
           committed = written;
@@ -151,19 +171,13 @@ export function actorEngine(
             await watch.wait();
           }
         },
-        async flushLines(lines) {
-          if (lines.length === 0) return;
-          const latest = await store.readHead(actorId);
-          if (latest?.head.generation !== generation) {
-            throw new TakenOverError(actorId, generation, latest?.head.generation ?? 0);
-          }
-          streamEnd ??=
-            (await store.readStream(actorId, committed.head.streamEnd, committed.head.streamEnd))
-              .length + committed.head.streamEnd;
-          if (!(await store.appendStream(actorId, streamEnd, lines))) {
-            throw await takenOver(actorId, generation);
-          }
-          streamEnd += lines.length;
+        flushLines(lines) {
+          if (lines.length === 0) return flushing ?? Promise.resolve();
+          queued.push(...lines);
+          flushing ??= drainQueued().finally(() => {
+            flushing = undefined;
+          });
+          return flushing;
         },
         async checkpoint(input: ActorCheckpointInput<TState>) {
           const alarm = () =>
@@ -202,11 +216,20 @@ export function actorEngine(
 
     async *tail(actorId, tailOptions) {
       let cursor = tailOptions?.afterIndex ?? 0;
+      let knownEnd = cursor;
       const signal = tailOptions?.signal;
       while (!signal?.aborted) {
         const watch = store.watch(actorId, { streamAfter: cursor, head: true }, signal);
-        const current = await store.readHead(actorId);
-        const batch = await store.readStream(actorId, cursor, current?.head.streamEnd ?? cursor);
+        const batch = await store.readStream(actorId, cursor, knownEnd);
+        if (batch.length === 0) {
+          const current = await store.readHead(actorId);
+          knownEnd = Math.max(knownEnd, current?.head.streamEnd ?? 0);
+          if (current?.head.status === "completed") {
+            watch.cancel();
+            yield* await store.readStream(actorId, cursor, knownEnd);
+            return;
+          }
+        }
         if (batch.length > 0) {
           watch.cancel();
           for (const line of batch) {
@@ -214,10 +237,6 @@ export function actorEngine(
             yield line;
           }
           continue;
-        }
-        if (current?.head.status === "completed") {
-          watch.cancel();
-          return;
         }
         if (signal?.aborted) {
           watch.cancel();
