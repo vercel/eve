@@ -4,6 +4,7 @@ import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
+import type { PendingDispatch } from "#harness/session-machine/transitions.js";
 import type { SettledTurn } from "#harness/types.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -19,6 +20,7 @@ export interface TurnStepPayload {
   readonly control?: "clear" | "compact";
   readonly controlDelivery?: ControlDelivery;
   readonly delivery?: DeliverHookPayload;
+  readonly pendingDispatch?: PendingDispatch;
   readonly runtimeResults?: RuntimeActionResultStepInput;
 }
 

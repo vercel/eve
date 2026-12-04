@@ -1,6 +1,7 @@
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
+import { pendingSessionEnd } from "#definitions/continuation.js";
 import { channelOf } from "#definitions/frame.js";
 import { bindTurnCallerContext } from "#subagents/parent-notification.js";
 import type { Commit, HandleEventFn } from "#harness/types.js";
@@ -62,7 +63,11 @@ import {
   dropClosedRecords,
   sessionView,
 } from "#harness/session-machine/commit.js";
-import { matchSignIns, receive } from "#harness/session-machine/transitions.js";
+import {
+  matchSignIns,
+  receive,
+  startDispatchedCalls,
+} from "#harness/session-machine/transitions.js";
 import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { coalesceTurnInputs, validateHarnessModelMessages } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, StepInput, StepResult } from "#harness/types.js";
@@ -82,6 +87,7 @@ import type {
 import { pausedOrParked, resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import {
+  commitSessionStep,
   foldOrphanedLines,
   openSessionEventPublisher,
   readOrphanedLines,
@@ -218,7 +224,45 @@ async function runSessionStep(
   const pendingAttributes: PendingStepAttributes = {};
   let keepLive = false;
   try {
-    const result = await runSessionStepBody(input, pendingAttributes, host);
+    let current = input;
+    const rerun = current.recover !== undefined || current.rerun;
+    const pendingDispatch = current.input?.pendingDispatch;
+    if (pendingDispatch !== undefined) {
+      let cancelled = false;
+      const canCancelTurn = current.input?.control === undefined && current.recover === undefined;
+      const published = await commitSessionStep(
+        {
+          rerun,
+          serializedContext: current.serializedContext,
+          sessionState: current.sessionState,
+          sessionWritable: current.sessionWritable,
+        },
+        (view) => [startDispatchedCalls(view, pendingDispatch)],
+        {
+          ...(canCancelTurn && {
+            cancelTurn: () => {
+              cancelled = true;
+            },
+          }),
+          origin: "own",
+        },
+      );
+      current = {
+        ...current,
+        serializedContext: published.serializedContext,
+        sessionState: published.sessionState,
+      };
+      if (
+        canCancelTurn &&
+        (cancelled || pendingSessionEnd(current.serializedContext) !== undefined)
+      ) {
+        current = {
+          ...current,
+          abortSignal: AbortSignal.abort(new TurnCancelledError()),
+        };
+      }
+    }
+    const result = await runSessionStepBody(current, pendingAttributes, host);
     keepLive = result.action === "continue" || result.action === "paused";
     return result;
   } finally {
