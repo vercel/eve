@@ -14,7 +14,7 @@ import { createExecutionModelPort } from "#execution/model-port/index.js";
 import { createExecutionPolicyPort } from "#execution/policy/index.js";
 import { createExecutionTaskPort } from "#execution/tasks/port.js";
 import { createExecutionToolPort } from "#execution/tool-port/index.js";
-import { createKernel } from "#harness/kernel.js";
+import { createKernel } from "#harness/index.js";
 import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";

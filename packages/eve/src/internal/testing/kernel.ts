@@ -8,7 +8,7 @@ import { createExecutionModelPort } from "#execution/model-port/index.js";
 import { createExecutionPolicyPort } from "#execution/policy/index.js";
 import { createExecutionTaskPort } from "#execution/tasks/port.js";
 import { createExecutionToolPort } from "#execution/tool-port/index.js";
-import { createKernel } from "#harness/kernel.js";
+import { createKernel } from "#harness/index.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn, StepResult } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";

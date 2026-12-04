@@ -144,7 +144,7 @@ CI.
    reads to `harness/` — instead define a narrow port on `KernelConfig` in
    `packages/eve/src/harness/ports.ts` and implement it as a leaf adapter under
    `packages/eve/src/execution/`. `pnpm guard:invariants` enforces these
-   boundaries (Rules 50–51, 60–63, 70–71).
+   boundaries (Rules 50–51, 60–63, 70–72).
 
 3. **KISS**. Keep things simple. If there are 5 ways to do something, the simplest
    and more obvious one should be the preferred option. Code should be legible and

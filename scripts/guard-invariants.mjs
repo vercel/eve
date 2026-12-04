@@ -380,6 +380,7 @@ function isTsLike(relPath) {
  *   rule66: Violation[];
  *   rule70: Violation[];
  *   rule71: Violation[];
+ *   rule72: Violation[];
  *   symlinks: string[];
  * }} state
  */
@@ -473,6 +474,7 @@ async function scanRepo(state) {
     checkRule66(posix, lines, state.rule66);
     checkRule70(posix, lines, state.rule70);
     checkRule71(posix, lines, state.rule71);
+    checkRule72(posix, lines, state.rule72);
   }
 }
 
@@ -1265,6 +1267,7 @@ const PORT_ADAPTER_PREFIXES = [
   "packages/eve/src/execution/hitl/",
   "packages/eve/src/execution/model-port/",
   "packages/eve/src/execution/policy/",
+  "packages/eve/src/execution/tasks/port.ts",
   "packages/eve/src/execution/tool-port/",
 ];
 const PORT_ADAPTER_FORBIDDEN_RE = /^(?:#execution\/session\/|#execution\/node-step\.js$)/;
@@ -1281,6 +1284,29 @@ function checkRule71(posix, lines, violations) {
       file: posix,
       line: index + 1,
       message: `imports ${specifier} from a kernel port adapter. Keep port adapters under \`execution/\` as leaf modules so session-loop orchestration stays in \`execution/session/\` and \`execution/node-step.ts\`.`,
+    });
+  }
+}
+
+// ---------- Rule 72: external callers reach createKernel through the facade ----------
+
+/** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
+function checkRule72(posix, lines, violations) {
+  if (
+    !posix.startsWith("packages/eve/src/") ||
+    posix.startsWith("packages/eve/src/harness/") ||
+    posix.endsWith(".test.ts")
+  )
+    return;
+  for (const [index, line] of lines.entries()) {
+    const specifier = IMPORT_SPECIFIER_RE.exec(line)?.[1];
+    if (specifier !== "#harness/kernel.js") continue;
+    violations.push({
+      rule: 72,
+      file: posix,
+      line: index + 1,
+      message:
+        "imports `#harness/kernel.js` directly instead of the kernel facade `#harness/index.js`.",
     });
   }
 }
@@ -2475,6 +2501,7 @@ async function main() {
     rule66: /** @type {Violation[]} */ ([]),
     rule70: /** @type {Violation[]} */ ([]),
     rule71: /** @type {Violation[]} */ ([]),
+    rule72: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2612,6 +2639,7 @@ async function main() {
   violations.push(...state.rule66);
   violations.push(...state.rule70);
   violations.push(...state.rule71);
+  violations.push(...state.rule72);
 
   for (const issue of await checkPublicExports()) {
     violations.push({ rule: 55, ...issue });
