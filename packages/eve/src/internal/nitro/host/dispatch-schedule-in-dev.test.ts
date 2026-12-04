@@ -83,4 +83,13 @@ describe("dispatchScheduleInDev", () => {
     );
     expect(mocks.dispatchScheduleTask).not.toHaveBeenCalled();
   });
+
+  it("rejects artifacts configs missing appRoot", async () => {
+    await expect(
+      dispatchScheduleInDev({
+        artifactsConfig: { ...ARTIFACTS_CONFIG, appRoot: "" },
+        scheduleId: "heartbeat",
+      }),
+    ).rejects.toThrow('Dev schedule dispatch requires "appRoot" in the artifacts config.');
+  });
 });

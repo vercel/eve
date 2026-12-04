@@ -28,6 +28,10 @@ export async function dispatchScheduleInDev(input: {
   readonly artifactsConfig: DevelopmentNitroArtifactsConfig;
   readonly scheduleId: string;
 }): Promise<DispatchScheduleInDevResult> {
+  if (!input.artifactsConfig.appRoot) {
+    throw new Error('Dev schedule dispatch requires "appRoot" in the artifacts config.');
+  }
+
   const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(input.artifactsConfig);
   const schedules = await loadResolvedCompiledSchedules({ compiledArtifactsSource });
   const registrations = createScheduleRegistrations(schedules);
