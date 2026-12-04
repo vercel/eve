@@ -6,7 +6,9 @@ type RootSandbox = Pick<SandboxSession, "resolvePath" | "run">;
 
 const MAX_ERROR_DETAIL_CHARS = 2_000;
 
-export type RepositoryRoot = { readonly root: string } | { readonly refused: string };
+export type RepositoryRoot =
+  | { readonly root: string }
+  | { readonly refused: string; readonly outsideWorkTree?: boolean };
 
 export async function validateRepositoryRoot(
   sandbox: RootSandbox,
@@ -46,7 +48,10 @@ export async function validateRepositoryRoot(
     return { refused: `root resolves outside the workspace ${workspace}: ${resolved}` };
   }
   if (result.exitCode !== 0 || topRaw.trim() !== resolved) {
-    return { refused: `root is not a git work tree root: ${root}` };
+    return {
+      refused: `root is not a git work tree root: ${root}`,
+      outsideWorkTree: result.exitCode === 24,
+    };
   }
   return { root: resolved };
 }

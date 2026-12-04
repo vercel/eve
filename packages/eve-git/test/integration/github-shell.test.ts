@@ -1521,66 +1521,39 @@ test("validateRepositoryRoot resolves workspace, root, and git top-level in one 
   }
 });
 
-test("executeGitHubShell passes principalType to gh-signed-commit and permits --merge outside a git checkout", async () => {
+test("gh-signed-commit --merge may run outside any git work tree, and nothing else skips the root check", async () => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
-  const sandbox = fakeSandbox(runs, ({ command }) => {
-    if (command.includes("rev-parse --show-toplevel")) {
-      return { exitCode: 24, stdout: "/workspace\0/workspace\0", stderr: "" };
-    }
-    return { exitCode: 0, stdout: "ok\n", stderr: "" };
-  });
-  const baseDeps = {
-    sessionId: "principal-env",
-    getConnectToken: async () => "token",
-    getSandbox: async () => sandbox,
-  };
-
-  await executeGitHubShell(
-    {
-      command: "gh-signed-commit --repo vercel/internal-agents --branch feat --merge main",
-      description: "Merge main into feat",
-      repository: "vercel/internal-agents",
-    },
-    CONFIG,
-    baseDeps,
-  );
-  const appRun = runs.find((entry) => entry.command.includes("gh-signed-commit"));
-  assert.equal(appRun?.env?.EVE_GITHUB_PRINCIPAL_TYPE, "app");
-
-  runs.length = 0;
-  await executeGitHubShell(
-    {
-      command: "gh-signed-commit --repo vercel/internal-agents --branch feat --merge main",
-      description: "Merge main into feat as user",
-      repository: "vercel/internal-agents",
-    },
-    {
-      connector: CONFIG.connector,
-      broker: CONFIG.broker,
-      principalType: "user",
-      authorize: () => true,
-    },
-    {
-      ...baseDeps,
-      getToken: async () => ({ token: "user-token" }),
-      requireAuth: () => {
-        throw new Error("unexpected requireAuth");
-      },
-    },
-  );
-  const userRun = runs.find((entry) => entry.command.includes("gh-signed-commit"));
-  assert.equal(userRun?.env?.EVE_GITHUB_PRINCIPAL_TYPE, "user");
-
-  await assert.rejects(
+  const sandbox = (rootCheck: { exitCode: number; stdout: string }) =>
+    fakeSandbox(runs, ({ command }) =>
+      command.includes("rev-parse --show-toplevel")
+        ? { ...rootCheck, stderr: "" }
+        : { exitCode: 0, stdout: "ok\n", stderr: "" },
+    );
+  const outside = { exitCode: 24, stdout: "/workspace\0/workspace\0" };
+  const subdirectory = { exitCode: 0, stdout: "/workspace\0/workspace\0/\n" };
+  const runIn = (command: string, rootCheck: typeof outside) =>
     executeGitHubShell(
-      {
-        command: "gh-signed-commit --repo vercel/internal-agents --branch feat -m fix",
-        description: "Commit outside a repo",
-        repository: "vercel/internal-agents",
-      },
+      { command, description: "Merge main into feat", repository: "vercel/internal-agents" },
       CONFIG,
-      baseDeps,
-    ),
-    (error) => isGitHubCommandInputError(error),
-  );
+      {
+        sessionId: "merge-root",
+        getConnectToken: async () => "token",
+        getSandbox: async () => sandbox(rootCheck),
+      },
+    );
+
+  await runIn("gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", outside);
+  assert.ok(runs.some(({ command }) => command.includes("gh-signed-commit")));
+
+  for (const [command, rootCheck] of [
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat -m fix", outside],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat -m --merge", outside],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", subdirectory],
+  ] as const) {
+    await assert.rejects(
+      runIn(command, rootCheck),
+      (error) => isGitHubCommandInputError(error),
+      command,
+    );
+  }
 });

@@ -37,14 +37,8 @@ async function main() {
   const mergeHead = inRepo ? readMergeHead() : null;
   if (!options.merge && !mergeHead && !options.message) fail("-m headline is required");
   if (inRepo) ensureNoUnstagedTrackedChanges();
-  if (options.merge && !mergeHead) {
-    await publishServerMerge(inRepo);
-    return;
-  }
-  if (mergeHead) {
-    await publishLocalMerge(mergeHead);
-    return;
-  }
+  if (mergeHead) return await publishLocalMerge(mergeHead);
+  if (options.merge) return await publishServerMerge(inRepo);
 
   const changes = stagedChanges("HEAD");
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
@@ -62,9 +56,7 @@ async function main() {
     head = baseHead;
   }
 
-  const message = { headline: options.message };
-  if (options.body) message.body = options.body;
-  const oid = await createCommitOnBranch(head, message, changes);
+  const oid = await createCommitOnBranch(head, commitMessage(options.message, options.body), changes);
   syncStagedCheckout(oid, git("write-tree").toString().trim(), false);
   process.stdout.write(oid + "\n");
 }
@@ -96,190 +88,94 @@ async function createCommitOnBranch(expectedHeadOid, message, changes) {
 }
 
 async function publishServerMerge(inRepo) {
-  if (inRepo) ensureNoStagedChanges();
+  if (inRepo) assertGitQuiet(["diff", "--cached", "--quiet"], "staged changes would be overwritten; commit or unstage them before running --merge");
   const head = await branchHead(options.branch);
   if (head === null) throw new Error("branch not found: " + options.branch);
   const localHead = inRepo ? tryRevParse("HEAD") : null;
   const headline = options.message || "Merge " + options.merge + " into " + options.branch;
-  const commitMessage = options.body ? headline + "\n\n" + options.body : options.message;
-  const oid = await mergeBranchOnGitHub(options.branch, options.merge, commitMessage);
+  const oid = await mergeBranchOnGitHub(options.merge, options.body ? headline + "\n\n" + options.body : options.message);
   if (oid === null) {
     process.stdout.write(head + "\n");
     return;
   }
   if (inRepo && localHead === head) {
-    const shallow = git("rev-parse", "--is-shallow-repository").toString().trim() === "true";
-    if (shallow) git("fetch", "--depth", "1", "origin", options.branch);
-    else git("fetch", "origin", options.branch);
-    if (git("rev-parse", "FETCH_HEAD").toString().trim() === oid) {
-      git("read-tree", "-m", "-u", "HEAD", "FETCH_HEAD");
-      git("reset", "--soft", "FETCH_HEAD");
+    try {
+      const shallow = git("rev-parse", "--is-shallow-repository").toString().trim() === "true";
+      git("fetch", ...(shallow ? ["--depth", "2"] : []), "origin", options.branch);
+      if (git("rev-parse", "FETCH_HEAD").toString().trim() === oid) {
+        git("read-tree", "-m", "-u", "HEAD", "FETCH_HEAD");
+        git("reset", "--soft", "FETCH_HEAD");
+      }
+    } catch (error) {
+      throw new Error("GitHub published merge " + oid + " on " + options.branch + ", but the local checkout was not synced: " + (error instanceof Error ? error.message : String(error)));
     }
   }
   process.stdout.write(oid + "\n");
 }
 
 async function publishLocalMerge(mergeHead) {
-  if (git("ls-files", "-u", "-z").length > 0) {
-    throw new Error("unresolved merge conflicts remain; resolve conflicts and stage them with git add before running gh-signed-commit");
+  if (options.merge && tryRevParse(options.merge + "^{commit}") !== mergeHead) {
+    throw new Error("--merge " + options.merge + " does not match active MERGE_HEAD " + mergeHead);
   }
-  if (options.merge) {
-    const resolved = tryRevParse(options.merge + "^{commit}");
-    if (resolved !== mergeHead) {
-      throw new Error("--merge " + options.merge + " does not match active MERGE_HEAD " + mergeHead);
-    }
+  const head = git("rev-parse", "HEAD").toString().trim();
+  const remoteHead = await branchHead(options.branch);
+  if (remoteHead !== head) {
+    throw new Error("local HEAD (" + head + ") does not match remote " + options.branch + " (" + (remoteHead || "missing") + "); fetch and re-merge from the latest remote branch");
   }
-  const localHead = git("rev-parse", "HEAD").toString().trim();
-  const head = await branchHead(options.branch);
-  if (head === null) throw new Error("branch not found: " + options.branch);
-  if (head !== localHead) {
-    throw new Error("local HEAD (" + localHead + ") does not match remote " + options.branch + " (" + head + "); fetch and re-merge from the latest remote branch");
+  const remoteMerge = await fetch(api + "/repos/" + owner + "/" + repo + "/commits/" + mergeHead, { headers });
+  if (!remoteMerge.ok) {
+    throw new Error("merge head " + mergeHead + " is not on GitHub (" + remoteMerge.status + "); push it before publishing the merge");
   }
-  const refLabel = options.merge || mergeHead.slice(0, 7);
-  const headline = options.message || readMergeHeadline() || ("Merge " + refLabel + " into " + options.branch);
-  const fullMessage = options.body ? headline + "\n\n" + options.body : headline;
+  const label = options.merge || mergeHead.slice(0, 7);
+  const headline = options.message || readMergeHeadline() || "Merge " + label + " into " + options.branch;
   const stagedTree = git("write-tree").toString().trim();
-  const autoTree = tryMergeTree(head, mergeHead);
 
-  let oid;
-  if (autoTree === stagedTree) {
-    oid = (await mergeBranchOnGitHub(options.branch, mergeHead, fullMessage)) || head;
-  } else if (process.env.EVE_GITHUB_PRINCIPAL_TYPE === "app") {
-    oid = await publishAppMergeCommit(head, mergeHead, fullMessage);
-  } else {
-    oid = await publishUserMergeCommits(head, mergeHead, autoTree, stagedTree, headline, fullMessage, refLabel);
-  }
-
-  syncStagedCheckout(oid, stagedTree, true);
-  process.stdout.write(oid + "\n");
-}
-
-async function publishAppMergeCommit(head, mergeHead, fullMessage) {
-  const headDiff = rawDiffEntries("HEAD", true);
-  const mergeDiff = rawDiffEntries(mergeHead, true);
-  const useMergeAsBase = mergeDiff.length <= headDiff.length;
-  const baseParent = useMergeAsBase ? mergeHead : head;
-  const baseDiff = useMergeAsBase ? mergeDiff : headDiff;
-  const otherChanged = new Set((useMergeAsBase ? headDiff : mergeDiff).map((entry) => entry.path));
-
-  let treeSha = git("rev-parse", baseParent + "^{tree}").toString().trim();
-  if (baseDiff.length > 0) {
-    const treeEntries = [];
-    for (const entry of baseDiff) {
-      if (entry.status === "D") {
-        treeEntries.push({
-          path: entry.path,
-          mode: entry.oldMode,
-          type: entry.oldMode === "160000" ? "commit" : "blob",
-          sha: null,
-        });
-      } else if (entry.status === "A" || entry.status === "M" || entry.status === "T") {
-        if (entry.newMode === "160000") {
-          treeEntries.push({ path: entry.path, mode: "160000", type: "commit", sha: entry.newSha });
-        } else {
-          let sha = entry.newSha;
-          if (entry.oldSha !== entry.newSha && otherChanged.has(entry.path)) {
-            const blob = await request("POST", "/repos/" + owner + "/" + repo + "/git/blobs", {
-              content: git("cat-file", "blob", entry.newSha).toString("base64"),
-              encoding: "base64",
-            });
-            sha = blob.sha;
-          }
-          treeEntries.push({ path: entry.path, mode: entry.newMode, type: "blob", sha });
-        }
-      } else {
-        throw new Error("unsupported staged status " + entry.status + " for " + entry.path);
-      }
-    }
-    const createdTree = await request("POST", "/repos/" + owner + "/" + repo + "/git/trees", {
-      base_tree: treeSha,
-      tree: treeEntries,
-    });
-    treeSha = createdTree.sha;
-  }
-
-  const commit = await request("POST", "/repos/" + owner + "/" + repo + "/git/commits", {
-    message: fullMessage,
-    tree: treeSha,
-    parents: [head, mergeHead],
-  });
-  verifySignature(commit.verification, commit.sha);
-  await request("PATCH", "/repos/" + owner + "/" + repo + "/git/refs/" + encodeRef("heads/" + options.branch), {
-    sha: commit.sha,
-    force: false,
-  });
-  return commit.sha;
-}
-
-async function publishUserMergeCommits(head, mergeHead, autoTree, stagedTree, headline, fullMessage, refLabel) {
-  let prepChanges = { additions: [], deletions: [] };
-  if (autoTree === null) {
+  let restore = [];
+  let mergeParent = head;
+  if (tryMergeTree(head, mergeHead) === null) {
     const mergeBase = findMergeBase(head, mergeHead);
-    const branchPaths = diffNameOnly(mergeBase, head);
-    const mergePaths = diffNameOnly(mergeBase, mergeHead);
-    const mergeSet = new Set(mergePaths);
-    const toRestore = new Set(
-      branchPaths.filter(
-        (path) => mergeSet.has(path) || mergePaths.some((other) => other.startsWith(path + "/") || path.startsWith(other + "/")),
-      ),
+    const theirs = diffNameOnly(mergeBase, mergeHead);
+    const overlap = diffNameOnly(mergeBase, head).filter((path) =>
+      theirs.some((other) => other === path || other.startsWith(path + "/") || path.startsWith(other + "/")),
     );
-    const renameTokens = git("diff", "--diff-filter=R", "--raw", "-z", mergeBase, head).toString().split("\0").filter(Boolean);
-    for (let index = 0; index < renameTokens.length; index += 3) {
-      const src = renameTokens[index + 1];
-      const dst = renameTokens[index + 2];
-      if (src && dst && toRestore.has(src)) toRestore.add(dst);
+    if (overlap.length > 0) {
+      restore = rawDiffEntriesBetween(head, mergeBase, overlap);
+      mergeParent = localCommit(treeWith(head, restore), head);
     }
-    const restorePaths = toRestore.size > 0 ? [...toRestore] : branchPaths;
-    if (restorePaths.length > 0) {
-      prepChanges = changesFromRawEntries(
-        rawDiffEntriesBetween(head, mergeBase, restorePaths),
-        (entry) => git("cat-file", "blob", entry.newSha),
-      );
-    }
-    prevalidateUserResolutionModes(head, mergeHead, toRestore, mergeSet);
-  } else {
-    stagedChanges(autoTree);
   }
-
-  const hasPrep = prepChanges.additions.length > 0 || prepChanges.deletions.length > 0;
-  if (hasPrep) {
-    const trailers = extractTrailers(options.body);
-    const prepMessage = { headline: "Prepare merge of " + refLabel + " into " + options.branch };
-    if (trailers) prepMessage.body = trailers;
-    await createCommitOnBranch(head, prepMessage, prepChanges);
+  const prep = changesFromRawEntries(restore, (entry) => git("cat-file", "blob", entry.newSha));
+  const expectedTree = tryMergeTree(mergeParent, mergeHead);
+  if (expectedTree === null) {
+    throw new Error("cannot publish this merge with signed commits: GitHub's merge would still conflict after restoring the overlapping paths. Ask a person to push the merge with a signing key. Your staged resolution is preserved.");
   }
+  stagedChanges(expectedTree);
 
-  const mergeOid = await mergeBranchOnGitHub(options.branch, mergeHead, fullMessage);
-  if (mergeOid === null) {
-    throw new Error("GitHub reported " + options.branch + " already contains " + refLabel + " during merge resolution");
+  let prepOid = null;
+  if (restore.length > 0) {
+    const trailers = (options.body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
+    prepOid = await createCommitOnBranch(head, commitMessage("Prepare merge of " + label + " into " + options.branch, trailers), prep);
   }
-
+  let mergeOid;
+  try {
+    mergeOid = await mergeBranchOnGitHub(mergeHead, options.body ? headline + "\n\n" + options.body : headline);
+    if (mergeOid === null) throw new Error("GitHub reported " + options.branch + " already contains " + label);
+  } catch (error) {
+    if (prepOid === null) throw error;
+    throw new Error(error.message + ". " + options.branch + " now ends at prep commit " + prepOid + ", which restores the overlapping paths to the merge base. Run git fetch origin " + options.branch + " and git update-ref HEAD FETCH_HEAD, then rerun this command to finish the merge.");
+  }
   git("fetch", "origin", options.branch);
   if (git("rev-parse", "FETCH_HEAD").toString().trim() !== mergeOid) {
     throw new Error("remote branch " + options.branch + " moved after merge commit " + mergeOid + "; inspect the remote branch before continuing");
   }
-  if (git("rev-parse", "FETCH_HEAD^{tree}").toString().trim() === stagedTree) return mergeOid;
-
-  const resolveChanges = stagedChanges("FETCH_HEAD");
-  const resolveMessage = { headline: hasPrep ? headline + " (resolve conflicts)" : headline };
-  if (options.body) resolveMessage.body = options.body;
-  return await createCommitOnBranch(mergeOid, resolveMessage, resolveChanges);
+  const resolve = stagedChanges("FETCH_HEAD");
+  const resolved = resolve.additions.length > 0 || resolve.deletions.length > 0;
+  const oid = resolved ? await createCommitOnBranch(mergeOid, commitMessage(prepOid ? headline + " (resolve conflicts)" : headline, options.body), resolve) : mergeOid;
+  syncStagedCheckout(oid, stagedTree, true);
+  process.stdout.write(oid + "\n");
 }
 
-function prevalidateUserResolutionModes(head, mergeHead, toRestore, mergeSet) {
-  const vsHead = new Map(rawDiffEntries(head, true).map((entry) => [entry.path, entry]));
-  const vsMerge = new Map(rawDiffEntries(mergeHead, true).map((entry) => [entry.path, entry]));
-  for (const [path, mergeEntry] of vsMerge) {
-    const headEntry = vsHead.get(path);
-    if (!headEntry && !toRestore.has(path)) continue;
-    if (mergeEntry.status === "D") continue;
-    const expectedOldMode = toRestore.has(path) || mergeSet.has(path) ? mergeEntry.oldMode : headEntry.oldMode;
-    assertSupportedMode(path, expectedOldMode, mergeEntry.newMode);
-  }
-}
-
-async function mergeBranchOnGitHub(base, head, commitMessage) {
-  const body = { base, head };
+async function mergeBranchOnGitHub(head, commitMessage) {
+  const body = { base: options.branch, head };
   if (commitMessage) body.commit_message = commitMessage;
   const response = await fetch(api + "/repos/" + owner + "/" + repo + "/merges", {
     method: "POST",
@@ -289,14 +185,18 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
   if (response.status === 409) {
-    throw new Error("merge conflict merging " + head + " into " + base + "; resolve locally with git merge " + head + ", stage resolved files with git add, and run gh-signed-commit --repo " + options.repo + " --branch " + base);
+    throw new Error("merge conflict merging " + head + " into " + options.branch + "; resolve locally with git merge " + head + ", stage resolved files with git add, and run gh-signed-commit --repo " + options.repo + " --branch " + options.branch);
   }
-  if (!response.ok) {
-    throw new Error("GitHub merge failed: " + (payload.message || response.status));
-  }
+  if (!response.ok) throw new Error("GitHub merge failed: " + (payload.message || response.status));
   if (!payload.sha) throw new Error("GitHub merge returned no sha");
-  verifySignature(payload.commit?.verification, payload.sha);
+  if (payload.commit?.verification && payload.commit.verification.verified !== true) {
+    throw new Error("GitHub did not verify merge commit " + payload.sha + " (" + (payload.commit.verification.reason || "unverified") + ")");
+  }
   return payload.sha;
+}
+
+function commitMessage(headline, body) {
+  return body ? { headline, body } : { headline };
 }
 
 function syncStagedCheckout(oid, expectedTree, clearMerge) {
@@ -304,44 +204,32 @@ function syncStagedCheckout(oid, expectedTree, clearMerge) {
   if (git("rev-parse", "FETCH_HEAD^{tree}").toString().trim() !== expectedTree) {
     throw new Error("GitHub created commit " + oid + " on " + options.branch + ", but its tree differs from the staged tree, so the checkout was left unchanged. The local HEAD may not match the remote branch, or GitHub did not keep a file mode. Inspect git diff --cached FETCH_HEAD before you continue.");
   }
-  if (clearMerge) clearMergeState();
-  git("reset", "--soft", "FETCH_HEAD");
-}
-
-function clearMergeState() {
-  for (const name of ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]) {
-    const file = git("rev-parse", "--git-path", name).toString().trim();
-    if (fs.existsSync(file)) fs.rmSync(file);
+  if (clearMerge) {
+    for (const name of ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]) {
+      fs.rmSync(git("rev-parse", "--git-path", name).toString().trim(), { force: true });
+    }
   }
+  git("reset", "--soft", "FETCH_HEAD");
 }
 
 function ensureNoUnstagedTrackedChanges() {
   if (git("ls-files", "-u", "-z").length > 0) {
     throw new Error("unresolved merge conflicts remain; resolve conflicts and stage them with git add before running gh-signed-commit");
   }
-  try {
-    execFileSync("git", ["diff", "--quiet"], { stdio: "ignore" });
-  } catch (error) {
-    if (error && error.status === 1) {
-      throw new Error("unstaged tracked changes would be unsafe; preserve them and use a clean worktree, or stage only changes authorized for this commit. Do not stash, revert, or overwrite unrelated user changes without explicit authorization.");
-    }
-    throw error;
-  }
+  assertGitQuiet(["diff", "--quiet"], "unstaged tracked changes would be unsafe; preserve them and use a clean worktree, or stage only changes authorized for this commit. Do not stash, revert, or overwrite unrelated user changes without explicit authorization.");
 }
 
-function ensureNoStagedChanges() {
+function assertGitQuiet(values, message) {
   try {
-    execFileSync("git", ["diff", "--cached", "--quiet"], { stdio: "ignore" });
+    execFileSync("git", values, { stdio: "ignore" });
   } catch (error) {
-    if (error && error.status === 1) {
-      throw new Error("staged changes would be overwritten; commit or unstage them before running --merge");
-    }
+    if (error && error.status === 1) throw new Error(message);
     throw error;
   }
 }
 
 function stagedChanges(baseRef) {
-  return changesFromRawEntries(rawDiffEntries(baseRef, true), (entry) => git("show", ":0:" + entry.path));
+  return changesFromRawEntries(parseRawDiff(git("diff", "--cached", "--no-renames", "--raw", "--no-abbrev", "-z", baseRef)), (entry) => git("show", ":0:" + entry.path));
 }
 
 function changesFromRawEntries(entries, readContents) {
@@ -349,7 +237,11 @@ function changesFromRawEntries(entries, readContents) {
   const deletions = [];
   for (const entry of entries) {
     if (entry.status === "A" || entry.status === "M" || entry.status === "T") {
-      assertSupportedMode(entry.path, entry.oldMode, entry.newMode);
+      const addsRegularFile = entry.oldMode === "000000" && entry.newMode === "100644";
+      const keepsRegularMode = entry.oldMode === entry.newMode && (entry.newMode === "100644" || entry.newMode === "100755");
+      if (!addsRegularFile && !keepsRegularMode) {
+        throw new Error("cannot safely publish " + JSON.stringify(entry.path) + " (mode " + entry.oldMode + " -> " + entry.newMode + "); gh-signed-commit adds non-executable regular files and edits regular files without changing their mode. Use native git commit -S with a configured signing key and git push for new executable files, symlinks, submodules, or mode changes. Without a signing key, ask a person to make this change instead of publishing it another way. Your staged changes are preserved.");
+      }
       additions.push({ path: entry.path, contents: readContents(entry).toString("base64") });
     } else if (entry.status === "D") deletions.push({ path: entry.path });
     else if (entry.status === "U") throw new Error("unmerged path: " + entry.path);
@@ -358,36 +250,37 @@ function changesFromRawEntries(entries, readContents) {
   return { additions, deletions };
 }
 
-function assertSupportedMode(path, oldMode, newMode) {
-  const addsRegularFile = oldMode === "000000" && newMode === "100644";
-  const keepsRegularMode = oldMode === newMode && (newMode === "100644" || newMode === "100755");
-  if (!addsRegularFile && !keepsRegularMode) {
-    throw new Error("cannot safely publish " + JSON.stringify(path) + " (mode " + oldMode + " -> " + newMode + "); gh-signed-commit adds non-executable regular files and edits regular files without changing their mode. Use native git commit -S with a configured signing key and git push for new executable files, symlinks, submodules, or mode changes. Without a signing key, ask a person to make this change instead of publishing it another way. Your staged changes are preserved.");
-  }
-}
-
-function rawDiffEntries(baseRef, cached) {
-  const output = cached
-    ? git("diff", "--cached", "--no-renames", "--raw", "--no-abbrev", "-z", baseRef)
-    : git("diff", "--no-renames", "--raw", "--no-abbrev", "-z", baseRef);
-  return parseRawDiff(output);
-}
-
 function rawDiffEntriesBetween(fromRef, toRef, paths) {
-  const output = git("--literal-pathspecs", "diff", "--no-renames", "--raw", "--no-abbrev", "-z", fromRef, toRef, "--", ...paths);
-  return parseRawDiff(output);
+  return parseRawDiff(git("--literal-pathspecs", "diff", "--no-renames", "--raw", "--no-abbrev", "-z", fromRef, toRef, "--", ...paths));
 }
 
 function parseRawDiff(output) {
   const tokens = output.toString().split("\0").filter(Boolean);
   const entries = [];
   for (let index = 0; index < tokens.length; index += 2) {
-    const [oldMode, newMode, oldSha, newSha, status] = tokens[index].slice(1).split(" ");
+    const [oldMode, newMode, , newSha, status] = tokens[index].slice(1).split(" ");
     const path = tokens[index + 1];
     if (!status || !path) throw new Error("unexpected staged diff output");
-    entries.push({ oldMode, newMode, oldSha, newSha, status, path });
+    entries.push({ oldMode, newMode, newSha, status, path });
   }
   return entries;
+}
+
+function treeWith(base, entries) {
+  const env = { ...process.env, GIT_INDEX_FILE: git("rev-parse", "--git-path", "gh-signed-commit-index").toString().trim() };
+  const input = entries.map((entry) => (entry.status === "D" ? "0 " + "0".repeat(40) : entry.newMode + " " + entry.newSha) + "\t" + entry.path + "\0").join("");
+  try {
+    execFileSync("git", ["read-tree", base], { env, stdio: ["ignore", "ignore", "inherit"] });
+    execFileSync("git", ["update-index", "-z", "--index-info"], { env, input, stdio: ["pipe", "ignore", "inherit"] });
+    return execFileSync("git", ["write-tree"], { env, stdio: ["ignore", "pipe", "inherit"] }).toString().trim();
+  } finally {
+    fs.rmSync(env.GIT_INDEX_FILE, { force: true });
+  }
+}
+
+function localCommit(tree, parent) {
+  const identity = { GIT_AUTHOR_NAME: "gh-signed-commit", GIT_AUTHOR_EMAIL: "gh-signed-commit@localhost", GIT_COMMITTER_NAME: "gh-signed-commit", GIT_COMMITTER_EMAIL: "gh-signed-commit@localhost" };
+  return execFileSync("git", ["commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", "prepare merge"], { env: { ...process.env, ...identity }, stdio: ["ignore", "pipe", "inherit"] }).toString().trim();
 }
 
 function diffNameOnly(fromRef, toRef) {
@@ -413,8 +306,7 @@ function tryMergeTree(left, right) {
 
 function isGitRepository() {
   try {
-    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { stdio: "ignore" });
-    return true;
+    return execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() === "true";
   } catch {
     return false;
   }
@@ -432,41 +324,18 @@ function readMergeHead() {
   const file = git("rev-parse", "--git-path", "MERGE_HEAD").toString().trim();
   if (!fs.existsSync(file)) return null;
   const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (lines.length === 0) return null;
   if (lines.length > 1) throw new Error("octopus merges with multiple MERGE_HEAD entries are not supported");
-  return lines[0];
+  return lines[0] || null;
 }
 
 function readMergeHeadline() {
   const file = git("rev-parse", "--git-path", "MERGE_MSG").toString().trim();
   if (!fs.existsSync(file)) return "";
-  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
-  return lines.find((line) => line.trim() && !line.startsWith("#"))?.trim() || "";
-}
-
-function extractTrailers(body) {
-  if (!body) return "";
-  const trimmed = body.trimEnd();
-  if (!trimmed) return "";
-  const trailerLine = /^[A-Za-z0-9][A-Za-z0-9-]*: \S/;
-  const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n/);
-  const last = paragraphs[paragraphs.length - 1].split(/\r?\n/).filter((line) => line.trim());
-  if (last.length > 0 && last.every((line) => trailerLine.test(line))) return last.join("\n");
-  return trimmed.split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
-}
-
-function verifySignature(verification, oid) {
-  if (verification && verification.verified !== true) {
-    throw new Error("GitHub did not verify commit " + oid + " (" + (verification.reason || "unverified") + ")");
-  }
-}
-
-function encodeRef(ref) {
-  return ref.split("/").map(encodeURIComponent).join("/");
+  return fs.readFileSync(file, "utf8").split(/\r?\n/).find((line) => line.trim() && !line.startsWith("#"))?.trim() || "";
 }
 
 async function branchHead(branch) {
-  const response = await fetch(api + "/repos/" + owner + "/" + repo + "/git/ref/" + encodeRef("heads/" + branch), { headers });
+  const response = await fetch(api + "/repos/" + owner + "/" + repo + "/git/ref/" + encodeURIComponent("heads/" + branch), { headers });
   if (response.status === 404) return null;
   const payload = await response.json();
   if (!response.ok) throw new Error("GitHub ref lookup failed: " + response.status);
@@ -476,7 +345,7 @@ async function branchHead(branch) {
 async function request(method, path, body) {
   const response = await fetch(api + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const payload = await response.json();
-  if (!response.ok) throw new Error("GitHub " + method + " " + path + " failed: " + (payload.message || response.status));
+  if (!response.ok) throw new Error("GitHub " + method + " " + path + " failed: " + response.status);
   return payload;
 }
 
