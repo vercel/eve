@@ -46,15 +46,14 @@ import type {
   KernelConfig,
 } from "#harness/types.js";
 import type { InstrumentationStepScope } from "#instrumentation/runtime.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { eventsOf } from "#harness/publication.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
 const environment = process.env.NODE_ENV ?? "unknown";
-const eveVersion = resolveInstalledPackageInfo().version;
 
 export function createKernel(config: KernelConfig): StepFn {
   config.instrumentation?.installAiSdkWarningLogger();
+  const eveVersion = config.runtimeIdentity?.eveVersion ?? "unknown";
 
   async function runStep(
     initialSession: Readonly<Parameters<StepFn>[0]>,
@@ -63,7 +62,9 @@ export function createKernel(config: KernelConfig): StepFn {
     const executeStep = async (scope?: InstrumentationStepScope<HarnessSession>) => {
       const current = scope?.session ?? initialSession;
       const ctx = contextStorage.getStore();
-      if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
+      if (ctx === undefined && config.stepContext === undefined) {
+        throw new Error("A session step runs inside its session's context.");
+      }
       const live = stepProjection(ctx, current.state);
       const generation = new GenerationSteering({
         abortSignal: config.abortSignal,
@@ -86,7 +87,7 @@ export function createKernel(config: KernelConfig): StepFn {
   }
 
   async function executeStepBody(
-    ctx: AlsContext,
+    ctx: AlsContext | undefined,
     initialSession: HarnessSession,
     generation: GenerationSteering,
     live: StepProjection,

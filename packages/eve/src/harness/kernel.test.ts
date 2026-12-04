@@ -51,11 +51,27 @@ async function runInContext(
 }
 
 describe("createKernel", () => {
-  it("throws when invoked outside a session context", async () => {
+  it("throws when invoked outside a session context without stepContext", async () => {
     const step = createKernel(baseConfig());
     await expect(step(baseSession())).rejects.toThrow(
       "A session step runs inside its session's context.",
     );
+  });
+
+  it("runs with zero AsyncLocalStorage when explicit stepContext is provided", async () => {
+    const compactHistory = vi.fn(async (step) => ({ next: null, session: step.session }));
+    const step = createKernel(
+      baseConfig({
+        compactOnly: true,
+        compaction: { ...NOOP_COMPACTION_PORT, compactHistory },
+        stepContext: { hasDelegatedCaller: false, isScheduled: false },
+      }),
+    );
+
+    const result = await step(baseSession());
+
+    expect(compactHistory).toHaveBeenCalledTimes(1);
+    expect(result.next).toBeNull();
   });
 
   it("routes compactOnly exclusively to compaction.compactHistory without invoking modelPort", async () => {

@@ -153,12 +153,19 @@ export type HandleEventFn = (
   messages?: readonly import("ai").ModelMessage[],
 ) => Promise<void>;
 
+export interface KernelStepContext {
+  readonly hasDelegatedCaller?: boolean;
+  readonly isScheduled?: boolean;
+  readonly predecessor?: { readonly sessionId: string };
+}
+
 export interface KernelConfig {
   readonly attachments?: AttachmentPort;
   readonly compaction?: CompactionPort;
   readonly hitl?: HitlPort;
   readonly modelPort?: ModelPort;
   readonly policy?: PolicyPort;
+  readonly stepContext?: KernelStepContext;
   readonly toolPort?: ToolPort;
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;

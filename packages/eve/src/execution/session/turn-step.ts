@@ -58,11 +58,11 @@ import {
 } from "#harness/session-machine/current.js";
 import {
   commitTransitions,
-  saveTransition,
   dropClosedRecords,
   sessionView,
 } from "#harness/session-machine/commit.js";
-import { matchSignIns, receive } from "#harness/session-machine/transitions.js";
+import { applyMatchedSignIns } from "#harness/session-machine/enter-step.js";
+import { receive } from "#harness/session-machine/transitions.js";
 import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { coalesceTurnInputs, validateHarnessModelMessages } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, StepInput, StepResult } from "#harness/types.js";
@@ -294,10 +294,7 @@ async function runSessionStepBody(
         );
       }
       ctx.set(PendingAuthorizationResultKey, authResults);
-      const view = sessionView(checkpointProjection, durableSession.state);
-      const transition = matchSignIns(view, { attemptIds: matchedAttemptIds });
-      if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
-      durableSession = saveTransition(durableSession, transition);
+      durableSession = applyMatchedSignIns(durableSession, checkpointProjection, matchedAttemptIds);
       completedAuths = matches;
       if (remainingPayloads.length === 0) delivery = undefined;
     }

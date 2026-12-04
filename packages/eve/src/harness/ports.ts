@@ -224,6 +224,7 @@ export interface HitlPort {
   answerFromText(text: string, request: InteractionRow): Answer | undefined;
   callsBackFor(step: Step): CallsBack | undefined;
   notifyEndedSignIns(step: Step, change: Transition): Promise<void>;
+  isModelSignInName(name: string): boolean;
 }
 
 export const NOOP_HITL_PORT: HitlPort = {
@@ -237,4 +238,7 @@ export const NOOP_HITL_PORT: HitlPort = {
     return undefined;
   },
   async notifyEndedSignIns() {},
+  isModelSignInName() {
+    return false;
+  },
 };

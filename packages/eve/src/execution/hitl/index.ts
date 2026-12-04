@@ -9,6 +9,7 @@ import {
 import { isAuthorizationSignal } from "#harness/authorization.js";
 import type { HitlPort, ResponderDecision, WeighResponderInput } from "#harness/ports.js";
 import type { HarnessToolLookup } from "#harness/types.js";
+import { isModelSignInName } from "#models/definition.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import { isSteeredApprovalPolicy } from "#tools/approval/policies.js";
@@ -24,6 +25,7 @@ export function createExecutionHitlPort(): HitlPort {
   return {
     answerFromText,
     callsBackFor: stepCallsBack,
+    isModelSignInName,
     notifyEndedSignIns,
     weighResponder,
   };

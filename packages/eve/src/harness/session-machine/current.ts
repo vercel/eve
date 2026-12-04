@@ -160,13 +160,14 @@ export interface StepProjection {
 }
 
 export function stepProjection(
-  ctx: ContextReader,
+  ctx: ContextReader | undefined,
   state: SessionStateMap | undefined,
 ): StepProjection {
-  ensureSessionProjection(ctx, state);
+  const key = ctx ?? ({} as ContextReader);
+  ensureSessionProjection(key, state);
   return {
-    read: () => currentProjection(ctx),
-    record: (publication) => foldPublication(ctx, publication),
+    read: () => currentProjection(key),
+    record: (publication) => foldPublication(key, publication),
   };
 }
 

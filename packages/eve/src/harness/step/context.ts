@@ -88,7 +88,7 @@ export function stepReference(step: Pick<Step, "model">): RuntimeModelReference 
 
 export function createStep(input: {
   readonly config: KernelConfig;
-  readonly ctx: AlsContext;
+  readonly ctx: AlsContext | undefined;
   readonly emit: HarnessEmitFn | undefined;
   readonly instrumentation: InstrumentationStepScope<HarnessSession> | undefined;
   readonly live: StepProjection;
@@ -97,8 +97,11 @@ export function createStep(input: {
   readonly session: HarnessSession;
 }): Step {
   const { ctx, live } = input;
+  const stepContext = input.config.stepContext;
   const hasDelegatedCaller =
-    ctx?.get(ParentSessionKey) !== undefined || ctx?.get(SessionCallbackKey) !== undefined;
+    stepContext?.hasDelegatedCaller ??
+    (ctx?.get(ParentSessionKey) !== undefined || ctx?.get(SessionCallbackKey) !== undefined);
+  const isScheduled = stepContext?.isScheduled ?? ctx?.get(ScheduleIdKey) !== undefined;
   const step: Step = {
     session: input.session,
     frameworkToolNames: new Set(),
@@ -109,13 +112,13 @@ export function createStep(input: {
     policy: input.config.policy ?? NOOP_POLICY_PORT,
     toolPort: input.config.toolPort ?? NOOP_TOOL_PORT,
     config: input.config,
-    ctx,
+    ctx: ctx as AlsContext,
     runStep: input.runStep,
     publish: input.publish,
     emit: input.emit,
     instrumentation: input.instrumentation,
     hasDelegatedCaller,
-    finalReplyOnly: hasDelegatedCaller || ctx?.get(ScheduleIdKey) !== undefined,
+    finalReplyOnly: hasDelegatedCaller || isScheduled,
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
     view: () => sessionView(live.read(), step.session.state),
     position: () => turnPosition(live.read()),
@@ -152,7 +155,7 @@ export async function openTurn(
     await step.apply(
       receive(step.view(), {
         deliveries: opened.deliveries,
-        predecessor: ctx?.get(SessionPredecessorKey),
+        predecessor: config.stepContext?.predecessor ?? ctx?.get(SessionPredecessorKey),
         runtime: config.runtimeIdentity,
         trace,
       }),
