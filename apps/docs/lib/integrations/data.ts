@@ -2875,6 +2875,44 @@ The allowlist limits the connection to Context7's two read-only documentation to
     keywords: ["mcp", "treasury", "cash", "payments", "accounting", "oauth", "connect"],
     authModes: ["user"],
   },
+  exa: {
+    logo: "exa",
+    docsHref: "https://docs.exa.ai/reference/exa-mcp",
+    keywords: ["mcp", "web search", "search", "web fetch", "crawl", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "exa/exa", service: "exa", name: "exa" } },
+    quickStart: `Create \`agent/connections/exa.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/exa.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+  description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+  auth: connect("exa"),
+
+  // For a single-account Exa API key, replace the auth line above with:
+  // headers: () => ({ "x-api-key": process.env.EXA_API_KEY! }),
+
+  tools: { allow: ["web_search_exa", "web_fetch_exa"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Exa's two read-only search and fetch tools (\`web_search_exa\` and \`web_fetch_exa\`), keeping usage-based tools such as \`agent_run\` out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create exa --name exa --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Exa account. For a single-account setup without Vercel Connect, replace \`auth: connect("exa")\` with \`headers: () => ({ "x-api-key": process.env.EXA_API_KEY! })\` using an API key from the [Exa dashboard](https://dashboard.exa.ai/api-keys).
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have built-in Exa-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents; on a Gateway agent, adding both exposes two search tools. Add \`approval: always()\` if you want user confirmation before billed Exa queries. See the [Exa MCP docs](https://docs.exa.ai/reference/exa-mcp) and [Connections docs](/docs/connections).`,
+  },
   firecrawl: {
     logo: "firecrawl",
     docsHref: "https://docs.firecrawl.dev/mcp-server",
@@ -3507,34 +3545,45 @@ export default otelIntegration({
   },
   raindrop: {
     logo: "raindrop",
-    docsHref: "/docs/observability/otel",
-    keywords: ["otel", "opentelemetry", "tracing", "observability", "ai issues", "otlp"],
-    install: `Add Raindrop instrumentation from eve's registry. Raindrop ingests OTLP directly:
+    docsHref: "https://www.raindrop.ai/docs/integrations/eve",
+    keywords: [
+      "otel",
+      "opentelemetry",
+      "tracing",
+      "observability",
+      "ai issues",
+      "events",
+      "raindrop",
+    ],
+    install: `Add Raindrop instrumentation from eve's registry. This installs \`@raindrop-ai/eve\` and writes both the OpenTelemetry destination and the turn lifecycle provider:
 
 \`\`\`bash
 eve add instrumentation/raindrop
 \`\`\``,
 
-    quickStart: `Create \`agent/instrumentation/raindrop.ts\` and send traces to Raindrop's OTLP endpoint with your write key:
+    quickStart: `Create \`agent/instrumentation/raindrop.ts\` for Raindrop's OpenTelemetry exporter and AI SDK telemetry integration:
 
 \`\`\`ts
 // agent/instrumentation/raindrop.ts
-import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { defineRaindropInstrumentation } from "@raindrop-ai/eve";
 import { otelIntegration } from "eve/instrumentation/otel";
 
-export default otelIntegration({
-  exportPolicy: {
-    span: () => ({ redact: true, inputs: true, outputs: true }),
-  },
-  traceExporter: new OTLPHttpProtoTraceExporter({
-    url: "https://api.raindrop.ai/v1/traces",
-    headers: {
-      Authorization: \`Bearer \${process.env.RAINDROP_WRITE_KEY}\`,
-    },
-  }),
+export default defineRaindropInstrumentation({
+  otelIntegration,
+  writeKey: process.env.RAINDROP_WRITE_KEY,
 });
+\`\`\`
+
+Add \`agent/instrumentation/raindrop-lifecycle.ts\` so Raindrop receives eve's turn lifecycle events (\`turn.started\` and \`turn.settled\`):
+
+\`\`\`ts
+// agent/instrumentation/raindrop-lifecycle.ts
+import { defineRaindropLifecycle } from "@raindrop-ai/eve";
+import { defineInstrumentation } from "eve/instrumentation";
+
+export default defineRaindropLifecycle({ defineInstrumentation });
 \`\`\``,
-    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Raindrop's Vercel AI SDK integration picks up the AI SDK spans eve emits on every turn. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Passing \`otelIntegration\` and \`defineInstrumentation\` explicitly ensures \`eve build\` bundles the integration without runtime \`node_modules\`. Inputs and outputs are redacted by default; set \`recordInputs: true\` or \`recordOutputs: true\` on \`defineRaindropInstrumentation\` only when you want full prompt and response content captured. See the [Raindrop eve integration docs](https://www.raindrop.ai/docs/integrations/eve) and the [OpenTelemetry guide](/docs/observability/otel).`,
   },
   oodle: {
     logo: "oodle",
