@@ -379,6 +379,53 @@ export default defineTool({
       if (heldPort2000) {
         await new Promise<void>((resolve) => holder.close(() => resolve()));
       }
+      resetOtel();
+    }
+
+    const dotenvProbe = createNetServer();
+    await new Promise<void>((resolve) => dotenvProbe.listen(0, "127.0.0.1", resolve));
+    const dotenvAddress = dotenvProbe.address();
+    const dotenvPort =
+      typeof dotenvAddress === "object" && dotenvAddress !== null ? dotenvAddress.port : 0;
+    await new Promise<void>((resolve) => dotenvProbe.close(() => resolve()));
+
+    const dotenvApp = await createAppRoot("eve-in-process-dev-dotenv-port-", {
+      files: {
+        ".env.local": `PORT=${dotenvPort}\n`,
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "Dotenv port test instructions.\n",
+      },
+    });
+    const previousPort = process.env.PORT;
+    delete process.env.PORT;
+    const dotenvServer = createInProcessDevelopmentServer(dotenvApp.appRoot, {
+      existing: "attach-if-unconfigured",
+      interactiveClient: true,
+    });
+    try {
+      const dotenvHandle = await dotenvServer.start();
+      expect(dotenvHandle.kind).toBe("started");
+      expect(new URL(dotenvHandle.url).port).toBe(String(dotenvPort));
+      await dotenvServer.ready;
+
+      const secondDotenvServer = createInProcessDevelopmentServer(dotenvApp.appRoot, {
+        existing: "attach-if-unconfigured",
+        interactiveClient: true,
+      });
+      const activePatchedPort = process.env.PORT;
+      delete process.env.PORT;
+      try {
+        await expect(secondDotenvServer.start()).rejects.toThrow(
+          /A dev server is already running for this app/,
+        );
+      } finally {
+        if (activePatchedPort !== undefined) process.env.PORT = activePatchedPort;
+        await secondDotenvServer.close();
+      }
+    } finally {
+      await dotenvServer.close();
+      if (previousPort === undefined) delete process.env.PORT;
+      else process.env.PORT = previousPort;
     }
   });
 });

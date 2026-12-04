@@ -613,33 +613,35 @@ export class EveTUIRunner {
       });
       initialDraft = completed.initialDraft;
       prompt = completed.prompt;
-      if (
-        this.#initialSessionId !== undefined &&
-        !startupOutcome?.cancelled &&
-        !startupOutcome?.failed
-      ) {
-        this.#renderer.setSessionId?.(this.#initialSessionId);
-        try {
-          if (this.#client !== undefined) {
-            const probeController = new AbortController();
-            const probe = this.#client.sessions.attach(this.#initialSessionId).stream({
-              follow: false,
-              reconnect: false,
-              signal: probeController.signal,
-              startIndex: 0,
-            });
-            const iterator = probe[Symbol.asyncIterator]();
-            try {
-              await iterator.next();
-            } finally {
-              probeController.abort();
-              await iterator.return?.().catch(() => undefined);
-            }
-          }
-          await this.#store.resume();
-        } catch (error) {
-          this.#renderer.renderError?.("Session unavailable", this.#formatTransportError(error));
+      if (this.#initialSessionId !== undefined && !this.#isStopped()) {
+        if (startupOutcome?.cancelled || startupOutcome?.failed) {
           this.#resetConversation();
+        } else {
+          try {
+            if (this.#client !== undefined) {
+              for await (const _ of this.#client.sessions.attach(this.#initialSessionId).stream({
+                follow: false,
+                reconnect: false,
+                signal: this.#lifecycle?.signal,
+                startIndex: 0,
+              })) {
+                break;
+              }
+            }
+            if (this.#isStopped()) return;
+            await this.#store.resume();
+            if (this.#isStopped()) return;
+            this.#renderer.setSessionId?.(this.#initialSessionId);
+          } catch (error) {
+            if (this.#isStopped() || isAbortError(error)) return;
+            if (error !== this.#reportedError) {
+              this.#renderer.renderError?.(
+                "Session unavailable",
+                this.#formatTransportError(error),
+              );
+            }
+            this.#resetConversation();
+          }
         }
       }
     }

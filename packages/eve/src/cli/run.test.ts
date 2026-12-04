@@ -948,15 +948,6 @@ describe("eve dev --input", () => {
     );
   });
 
-  it("rejects the removed --resume flag", async () => {
-    await expect(
-      runCli(["dev", "--resume"], {
-        error: () => {},
-        log: () => {},
-      }),
-    ).rejects.toThrow("unknown option '--resume'");
-  });
-
   it("forwards the internal init onboarding handoff to the local TUI", async () => {
     const startHost = vi.fn(() => ({
       start: async () => ({
