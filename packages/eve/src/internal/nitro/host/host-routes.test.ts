@@ -27,7 +27,11 @@ function channel(method: ChannelRouteMethod, urlPath: string): CompiledChannelDe
 
 function manifest(
   input: {
-    readonly connections?: readonly { connectionName: string; experimental_events?: true }[];
+    readonly connections?: readonly {
+      connectionName: string;
+      experimental_events?: true;
+      static_events?: { readonly methods: readonly ("POST" | "GET")[] };
+    }[];
     readonly effective?: readonly CompiledChannelDefinition[];
     readonly preflight?: readonly string[];
     readonly vercelScheduleCollection?: boolean;
@@ -168,12 +172,17 @@ describe("createHostRouteTable", () => {
           manifest: manifest({
             connections: [
               { connectionName: "issues", experimental_events: true },
+              { connectionName: "jira", static_events: { methods: ["POST", "GET"] } },
               { connectionName: "docs" },
             ],
           }),
         }).routes,
       ).filter((route) => route.startsWith("connection-event")),
-    ).toEqual(["connection-event POST /eve/v1/hooks/issues"]);
+    ).toEqual([
+      "connection-event POST /eve/v1/hooks/issues",
+      "connection-event POST /eve/v1/hooks/jira",
+      "connection-event GET /eve/v1/hooks/jira",
+    ]);
 
     expect(() =>
       table({

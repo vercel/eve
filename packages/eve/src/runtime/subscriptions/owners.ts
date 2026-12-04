@@ -1,5 +1,6 @@
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import type { StaticConnectionEventDispatchInput } from "#runtime/subscriptions/static-delivery.js";
 import type {
   OpenedSubscription,
   SubscriptionBinding,
@@ -29,4 +30,5 @@ export interface SubscriptionOwners {
     occurrence: SubscriptionOccurrence,
     source: RuntimeCompiledArtifactsSource,
   ): Promise<boolean>;
+  deliverStatic?(input: StaticConnectionEventDispatchInput): Promise<void>;
 }

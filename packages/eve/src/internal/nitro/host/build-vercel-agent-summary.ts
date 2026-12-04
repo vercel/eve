@@ -153,6 +153,19 @@ function toConnectionEntry(
     };
   }
 
+  if (connection.static_events !== undefined) {
+    entry = {
+      ...entry,
+      static_events: {
+        methods: [...connection.static_events.methods],
+        urlPath: joinEveRoutePath(
+          normalizePublicRoutePrefix(publicRoutePrefix) ?? "",
+          connectionEventRoute(connection.connectionName),
+        ),
+      },
+    };
+  }
+
   if (connection.vercelConnect !== undefined) {
     return {
       ...entry,

@@ -1,4 +1,8 @@
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
+import type {
+  ConnectionEventMethod,
+  StaticConnectionEvents,
+} from "#public/definitions/connections/events.js";
 import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
 import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
 import type {
@@ -18,6 +22,7 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "approval",
   "auth",
   "description",
+  "events",
   "forwardPrincipal",
   "experimental",
   "headers",
@@ -32,12 +37,15 @@ const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "auth",
   "baseUrl",
   "description",
+  "events",
   "headers",
   "instanceKey",
   "operations",
   "spec",
   "toolCall",
 ] as const;
+const KNOWN_STATIC_EVENTS_KEYS = ["methods", "onEvent", "verify"] as const;
+const VALID_STATIC_EVENT_METHODS = new Set<ConnectionEventMethod>(["POST", "GET"]);
 const KNOWN_AUTHORIZATION_KEYS = [
   "completeAuthorization",
   "credentialOwner",
@@ -119,6 +127,16 @@ export function normalizeMcpClientConnectionDefinition(
         onTerminated: events.onTerminated as Events["onTerminated"],
       },
     };
+  }
+
+  const staticEvents = normalizeStaticConnectionEvents(record.events, message);
+  if (staticEvents !== undefined) {
+    if (result.experimental?.events !== undefined) {
+      throw new Error(
+        `${message} A connection cannot set both "events" and "experimental.events".`,
+      );
+    }
+    result.events = staticEvents;
   }
 
   if (record.protocolVersionDiscovery !== undefined) {
@@ -271,11 +289,64 @@ export function normalizeOpenApiConnectionDefinition(
     result.operations = operations;
   }
 
+  const staticEvents = normalizeStaticConnectionEvents(record.events, message);
+  if (staticEvents !== undefined) {
+    result.events = staticEvents;
+  }
+
   if (record.approval !== undefined) {
     result.approval = normalizeApproval(record.approval, message);
   }
 
   return result;
+}
+
+export function normalizeStaticConnectionEvents(
+  value: unknown,
+  message: string,
+): StaticConnectionEvents | undefined {
+  if (value === undefined) return undefined;
+  const events = expectObjectRecord(value, `${message} The "events" field must be a plain object.`);
+  expectOnlyKnownKeys(events, KNOWN_STATIC_EVENTS_KEYS, `${message} The "events" field`);
+  if (typeof events.verify !== "function") {
+    throw new Error(`${message} The "events.verify" field must be a function.`);
+  }
+  if (typeof events.onEvent !== "function") {
+    throw new Error(`${message} The "events.onEvent" field must be a function.`);
+  }
+  let methods: readonly ConnectionEventMethod[] | undefined;
+  if (events.methods !== undefined) {
+    if (!Array.isArray(events.methods) || events.methods.length === 0) {
+      throw new Error(
+        `${message} The "events.methods" field must be a non-empty array of "POST" or "GET".`,
+      );
+    }
+    const deduped: ConnectionEventMethod[] = [];
+    for (const entry of events.methods) {
+      if (
+        typeof entry !== "string" ||
+        !VALID_STATIC_EVENT_METHODS.has(entry as ConnectionEventMethod)
+      ) {
+        throw new Error(
+          `${message} The "events.methods" field only accepts "POST" and "GET", got ${JSON.stringify(entry)}.`,
+        );
+      }
+      if (!deduped.includes(entry as ConnectionEventMethod)) {
+        deduped.push(entry as ConnectionEventMethod);
+      }
+    }
+    methods = deduped;
+  }
+  const normalized: {
+    methods?: readonly ConnectionEventMethod[];
+    verify: StaticConnectionEvents["verify"];
+    onEvent: StaticConnectionEvents["onEvent"];
+  } = {
+    verify: events.verify as StaticConnectionEvents["verify"],
+    onEvent: events.onEvent as StaticConnectionEvents["onEvent"],
+  };
+  if (methods !== undefined) normalized.methods = methods;
+  return normalized;
 }
 
 function validateSpec(record: Record<string, unknown>, message: string): void {

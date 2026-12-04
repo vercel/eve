@@ -8,6 +8,7 @@ import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ConnectionEventMethod } from "#public/definitions/connections/events.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,
@@ -54,7 +55,7 @@ type HostRoute =
     }
   | {
       readonly kind: "connection-event";
-      readonly method: "POST";
+      readonly method: ConnectionEventMethod;
       readonly path: string;
       readonly connectionName: string;
     }
@@ -87,7 +88,10 @@ interface HostRouteTableInput {
   readonly manifest: Pick<CompiledAgentManifest, "channelRoutes"> & {
     readonly config: Pick<CompiledAgentManifest["config"], "name" | "experimental">;
     readonly connections?: ReadonlyArray<
-      Pick<CompiledAgentManifest["connections"][number], "connectionName" | "experimental_events">
+      Pick<
+        CompiledAgentManifest["connections"][number],
+        "connectionName" | "experimental_events" | "static_events"
+      >
     >;
   } & Partial<Pick<CompiledAgentManifest, "scheduleCollections">>;
   readonly mode: "development" | "production";
@@ -114,16 +118,24 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
     })),
   ];
   for (const connection of manifest.connections ?? []) {
-    if (connection.experimental_events !== true) continue;
+    const methods: readonly ConnectionEventMethod[] | undefined =
+      connection.static_events !== undefined
+        ? connection.static_events.methods
+        : connection.experimental_events === true
+          ? ["POST"]
+          : undefined;
+    if (methods === undefined) continue;
     const path = connectionEventRoute(connection.connectionName);
     if (routes.some((route) => route.path === path))
       throw new Error(`Connection event receiver conflicts with an existing route: ${path}`);
-    routes.push({
-      kind: "connection-event",
-      method: "POST",
-      path,
-      connectionName: connection.connectionName,
-    });
+    for (const method of methods) {
+      routes.push({
+        kind: "connection-event",
+        method,
+        path,
+        connectionName: connection.connectionName,
+      });
+    }
   }
   if (development) {
     routes.push(
@@ -303,7 +315,7 @@ export async function renderHostRoutes(
         break;
       case "connection-event":
         addVirtualHandler(
-          `route${route.path}`,
+          route.method === "POST" ? `route${route.path}` : `route/${route.method}${route.path}`,
           renderHostHandler({
             context: { connectionName: route.connectionName },
             handlerExport: "handleConnectionEventRequest",

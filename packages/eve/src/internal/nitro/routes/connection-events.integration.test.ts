@@ -3,14 +3,15 @@ import { eventTracing } from "#internal/testing/event-tracing.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { handleConnectionEventRequest } from "#internal/nitro/routes/connection-events.js";
 
-const { verify, deliver, load } = vi.hoisted(() => ({
+const { verify, deliver, deliverStatic, load } = vi.hoisted(() => ({
   verify: vi.fn(),
   deliver: vi.fn(),
+  deliverStatic: vi.fn(),
   load: vi.fn(),
 }));
 vi.mock("#execution/hosts.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  installedDurableHost: () => ({ subscriptions: { deliver } }),
+  installedDurableHost: () => ({ subscriptions: { deliver, deliverStatic } }),
 }));
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: load,
@@ -37,6 +38,7 @@ function request() {
 beforeEach(() => {
   verify.mockResolvedValue(envelope);
   deliver.mockResolvedValue(true);
+  deliverStatic.mockResolvedValue(undefined);
   load.mockResolvedValue({
     compiledArtifactsSource: artifacts,
     resolvedAgent: {
@@ -179,4 +181,95 @@ it("keeps unverified identifiers and error content out of request spans while pr
     logging.mockRestore();
     await tracing.close();
   }
+});
+
+it("handles static connection webhooks: verify, batch fan-out, GET handshake respond, rejections, and bounds", async () => {
+  const staticVerify = vi.fn();
+  const staticInput = {
+    artifactsConfig: { kind: "production" as const, sandboxScope: "fixture" },
+    connectionName: "stripe",
+  };
+  load.mockResolvedValue({
+    compiledArtifactsSource: artifacts,
+    resolvedAgent: {
+      connections: [
+        {
+          connectionName: "stripe",
+          static_events: {
+            methods: ["POST", "GET"],
+            callbacks: { verify: staticVerify, onEvent: vi.fn() },
+          },
+        },
+      ],
+    },
+  });
+
+  const methodDenied = await handleConnectionEventRequest(
+    staticInput,
+    new Request("https://agent.example/eve/v1/hooks/stripe", { method: "DELETE" }),
+  );
+  expect(methodDenied.status).toBe(405);
+  expect(methodDenied.headers.get("Allow")).toBe("POST, GET");
+
+  staticVerify.mockResolvedValueOnce({
+    ok: true,
+    respond: new Response("challenge-ok", { status: 200 }),
+  });
+  const challenge = await handleConnectionEventRequest(
+    staticInput,
+    new Request("https://agent.example/eve/v1/hooks/stripe?challenge=abc", { method: "GET" }),
+  );
+  expect(challenge.status).toBe(200);
+  expect(await challenge.text()).toBe("challenge-ok");
+  expect(deliverStatic).not.toHaveBeenCalled();
+
+  staticVerify.mockResolvedValueOnce({ ok: false, status: 403 });
+  const rejected = await handleConnectionEventRequest(
+    staticInput,
+    new Request("https://agent.example/eve/v1/hooks/stripe", { method: "POST" }),
+  );
+  expect(rejected.status).toBe(403);
+  expect(deliverStatic).not.toHaveBeenCalled();
+
+  staticVerify.mockResolvedValueOnce({
+    ok: true,
+    deliveries: [
+      { deliveryId: "evt_1", name: "invoice.paid", data: { amount: 100 } },
+      { deliveryId: "evt_2", name: "invoice.failed", data: { amount: 200 }, auth: null },
+    ],
+  });
+  const accepted = await handleConnectionEventRequest(
+    staticInput,
+    new Request("https://agent.example/eve/v1/hooks/stripe", { method: "POST", body: "{}" }),
+  );
+  expect(accepted.status).toBe(202);
+  expect(deliverStatic).toHaveBeenCalledTimes(2);
+  expect(deliverStatic.mock.calls[0]?.[0]).toMatchObject({
+    connectionName: "stripe",
+    deliveryId: "evt_1",
+    auth: undefined,
+    event: { eventId: "evt_1", name: "invoice.paid", data: { amount: 100 }, cursor: null },
+  });
+  expect(deliverStatic.mock.calls[1]?.[0]).toMatchObject({
+    connectionName: "stripe",
+    deliveryId: "evt_2",
+    auth: null,
+    event: { eventId: "evt_2", name: "invoice.failed", data: { amount: 200 }, cursor: null },
+  });
+
+  deliverStatic.mockClear();
+  staticVerify.mockResolvedValueOnce({
+    ok: true,
+    deliveries: Array.from({ length: 101 }, (_, i) => ({
+      deliveryId: `evt_${i}`,
+      name: "bulk",
+      data: {},
+    })),
+  });
+  const oversized = await handleConnectionEventRequest(
+    staticInput,
+    new Request("https://agent.example/eve/v1/hooks/stripe", { method: "POST" }),
+  );
+  expect(oversized.status).toBe(400);
+  expect(deliverStatic).not.toHaveBeenCalled();
 });

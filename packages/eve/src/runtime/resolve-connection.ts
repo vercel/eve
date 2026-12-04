@@ -4,6 +4,7 @@ import { normalizeApproval } from "#internal/authored-definition/approval.js";
 import {
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
+  normalizeStaticConnectionEvents,
 } from "#internal/authored-definition/connection.js";
 import {
   connectionDefinitionKey,
@@ -91,6 +92,24 @@ export function hydrateResolvedConnection(
     };
   }
 
+  let staticEvents: ResolvedConnectionDefinition["static_events"];
+  if (definition.static_events !== undefined) {
+    const callbacks = normalizeStaticConnectionEvents(
+      record.events,
+      `Connection "${definition.connectionName}":`,
+    );
+    if (callbacks === undefined) {
+      throw new ResolveAgentError(
+        `Connection "${definition.connectionName}": missing static webhook "events" definition at runtime.`,
+        { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
+      );
+    }
+    staticEvents = {
+      callbacks,
+      methods: callbacks.methods ?? definition.static_events.methods,
+    };
+  }
+
   const filter = definition.protocol === "openapi" ? record.operations : record.tools;
   return omitUndefined({
     approval:
@@ -123,6 +142,7 @@ export function hydrateResolvedConnection(
       definition.protocol === "openapi"
         ? (record.spec as ResolvedConnectionDefinition["spec"])
         : undefined,
+    static_events: staticEvents,
     toolCall: record.toolCall as Readonly<ConnectionToolCallDefinition> | undefined,
     tools: filter as Readonly<ToolFilterDefinition> | undefined,
     url: definition.url,
@@ -173,6 +193,11 @@ export function resolveDynamicConnectionValue(
 
   if (protocol === "openapi") {
     const n = normalizeOpenApiConnectionDefinition(value, message);
+    if (n.events !== undefined) {
+      throw new Error(
+        `${message} events requires a statically authored connection so eve can mount its receiver at build time.`,
+      );
+    }
     assertAuthenticatedDynamicInstanceKey(n.auth, n.instanceKey, message);
     return omitUndefined({
       approval: n.approval,
@@ -203,6 +228,11 @@ export function resolveDynamicConnectionValue(
   if (n.experimental?.events !== undefined) {
     throw new Error(
       `${message} experimental_events requires a statically authored connection so eve can mount its receiver at build time.`,
+    );
+  }
+  if (n.events !== undefined) {
+    throw new Error(
+      `${message} events requires a statically authored connection so eve can mount its receiver at build time.`,
     );
   }
   assertAuthenticatedDynamicInstanceKey(n.auth, n.instanceKey, message);

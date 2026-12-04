@@ -6,7 +6,12 @@ import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
+import {
+  dispatchStaticConnectionEvent,
+  type StaticConnectionEventDispatchInput,
+} from "#runtime/subscriptions/static-delivery.js";
 import {
   sourceRef,
   type OpenedSubscription,
@@ -89,6 +94,29 @@ export function createInProcessSubscriptionOwners(): {
       if (owner.kind !== from.kind || owner.name !== from.name) return false;
       await deliverToEntry(entry, occurrence, source);
       return true;
+    },
+
+    async deliverStatic(input: StaticConnectionEventDispatchInput): Promise<void> {
+      const bundle =
+        input.bundle ??
+        (await getCompiledRuntimeAgentBundle({
+          compiledArtifactsSource: input.compiledArtifactsSource,
+        }));
+      await dispatchStaticConnectionEvent(
+        {
+          kind: "static-connection-event",
+          connectionName: input.connectionName,
+          deliveryId: input.deliveryId,
+          event: input.event,
+          auth: input.auth,
+          requestTraceContext: input.requestTraceContext,
+          origin: {
+            compiledArtifactsSource: input.compiledArtifactsSource,
+            deploymentId: "in-process",
+          },
+        },
+        bundle,
+      );
     },
 
     async emit(

@@ -16,7 +16,7 @@ import {
   publishSubscriptionOwnerStep,
   retireOwnersStep,
   startSubscriptionDeliveryStep,
-  type SubscriptionDeliveryInput,
+  type DeliveryWorkflowInput,
 } from "#runtime/subscriptions/steps.js";
 import {
   SESSION_KEY_SOURCE,
@@ -156,9 +156,7 @@ export async function subscriptionKeyWorkflow(input: {
   await disposeHook(hook);
 }
 
-export async function subscriptionDeliveryWorkflow(
-  input: SubscriptionDeliveryInput,
-): Promise<void> {
+export async function subscriptionDeliveryWorkflow(input: DeliveryWorkflowInput): Promise<void> {
   "use workflow";
   await dispatchSubscriptionStep(input);
 }

@@ -1071,6 +1071,12 @@ class AgentGraphCompiler {
             ) {
               throw new Error("experimental_events currently requires a root-agent connection.");
             }
+            if (
+              result.definition.static_events !== undefined &&
+              input.nodeId !== ROOT_COMPILED_AGENT_NODE_ID
+            ) {
+              throw new Error("Connection static webhook events require a root-agent connection.");
+            }
             connections.push(result.definition);
           } else definitions.push(withExtensionNamespace(result.definition, candidate.owner));
           state.evaluation.requireRuntimeEntry(candidate.sourceId);

@@ -1,4 +1,7 @@
-import type { ConnectionEvents } from "#public/definitions/connections/events.js";
+import type {
+  ConnectionEvents,
+  StaticConnectionEvents,
+} from "#public/definitions/connections/events.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
@@ -26,6 +29,8 @@ import {
  * servers that require no authentication (e.g. localhost).
  */
 export interface McpClientConnectionDefinition {
+  /** Opt-in static webhook receiver mounted at `/eve/v1/hooks/<connectionName>`. */
+  readonly events?: StaticConnectionEvents;
   /** Opt-in Connect webhook callbacks. Enabling this does not subscribe. */
   readonly experimental?: { readonly events?: ConnectionEvents };
   /**

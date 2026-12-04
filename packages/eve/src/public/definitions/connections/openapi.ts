@@ -1,3 +1,4 @@
+import type { StaticConnectionEvents } from "#public/definitions/connections/events.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
@@ -38,6 +39,8 @@ export type OpenAPISpecSource = string | Record<string, unknown>;
  * that require no authentication.
  */
 export interface OpenAPIConnectionDefinition {
+  /** Opt-in static webhook receiver mounted at `/eve/v1/hooks/<connectionName>`. */
+  readonly events?: StaticConnectionEvents;
   /**
    * The OpenAPI 3.x or Swagger 2.0 document. Pass an HTTPS URL to fetch
    * and parse at runtime, or an inline parsed object.

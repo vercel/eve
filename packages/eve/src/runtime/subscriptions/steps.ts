@@ -19,6 +19,11 @@ import { bindingContext } from "#runtime/subscriptions/owner.js";
 import { readFirstPublished } from "#runtime/subscriptions/published-outcome.js";
 import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
 import {
+  dispatchStaticConnectionEvent,
+  isStaticConnectionEventDeliveryInput,
+  type StaticConnectionEventDeliveryInput,
+} from "#runtime/subscriptions/static-delivery.js";
+import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,
   SUBSCRIPTION_OUTCOME_NAMESPACE,
@@ -196,8 +201,17 @@ export async function startSubscriptionDeliveryStep(
   );
 }
 
-export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput): Promise<void> {
+export type DeliveryWorkflowInput = SubscriptionDeliveryInput | StaticConnectionEventDeliveryInput;
+
+export async function dispatchSubscriptionStep(input: DeliveryWorkflowInput): Promise<void> {
   "use step";
+  if (isStaticConnectionEventDeliveryInput(input)) {
+    const bundle = await getCompiledRuntimeAgentBundle({
+      compiledArtifactsSource: input.origin.compiledArtifactsSource,
+    });
+    await dispatchStaticConnectionEvent(input, bundle);
+    return;
+  }
   const { binding, event } = input;
   const bundle = await getCompiledRuntimeAgentBundle({
     compiledArtifactsSource: event.origin.compiledArtifactsSource,

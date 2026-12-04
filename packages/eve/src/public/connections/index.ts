@@ -28,6 +28,15 @@ export type {
   Occurrence,
   SessionFrame,
 } from "#dynamic/definition.js";
+export type {
+  ConnectionEvent,
+  ConnectionEventMethod,
+  InboundConnectionEvent,
+  StaticConnectionEventContext,
+  StaticConnectionEvents,
+  VerifyConnectionEventContext,
+  VerifyConnectionEventResult,
+} from "#public/definitions/connections/events.js";
 export {
   defineMcpClientConnection,
   type McpClientConnectionDefinition,

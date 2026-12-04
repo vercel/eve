@@ -1,4 +1,8 @@
-import type { ConnectionEvents } from "#public/definitions/connections/events.js";
+import type {
+  ConnectionEventMethod,
+  ConnectionEvents,
+  StaticConnectionEvents,
+} from "#public/definitions/connections/events.js";
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
@@ -89,8 +93,14 @@ export interface ResolvedConnectionEvents {
   readonly backend: ConnectionEventsBackend;
 }
 
+export interface ResolvedStaticConnectionEvents {
+  readonly methods: readonly ConnectionEventMethod[];
+  readonly callbacks: StaticConnectionEvents;
+}
+
 export interface ResolvedConnectionDefinition extends ResolvedModuleSourceRef {
   readonly experimental_events?: ResolvedConnectionEvents;
+  readonly static_events?: ResolvedStaticConnectionEvents;
   readonly protocolVersionDiscovery?: boolean;
   readonly forwardPrincipal?: boolean;
   readonly approval?: Approval;

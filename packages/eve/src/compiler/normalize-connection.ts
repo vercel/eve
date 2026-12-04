@@ -55,16 +55,24 @@ export function compileConnectionValue(
       protocol: "openapi",
       url: normalized.baseUrl ?? "",
     };
+    if (normalized.events !== undefined) {
+      compiled.static_events = { methods: [...(normalized.events.methods ?? ["POST"])] };
+    }
     auth = normalized.auth;
   } else {
     const normalized = normalizeMcpClientConnectionDefinition(loaded, message);
     compiled = {
       ...shared,
       description: normalized.description,
-      ...(normalized.experimental?.events !== undefined && { experimental_events: true as const }),
       protocol: "mcp",
       url: normalized.url,
     };
+    if (normalized.experimental?.events !== undefined) {
+      compiled.experimental_events = true;
+    }
+    if (normalized.events !== undefined) {
+      compiled.static_events = { methods: [...(normalized.events.methods ?? ["POST"])] };
+    }
     auth = normalized.auth;
   }
 

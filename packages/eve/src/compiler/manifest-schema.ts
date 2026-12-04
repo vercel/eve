@@ -437,6 +437,12 @@ export const compiledConnectionDefinitionSchema = z
     description: z.string(),
     experimental_events: z.literal(true).optional(),
     protocol: z.enum(["mcp", "openapi"]).default("mcp"),
+    static_events: z
+      .object({
+        methods: z.array(z.enum(["POST", "GET"])).min(1),
+      })
+      .strict()
+      .optional(),
     url: z.string(),
     vercelConnect: compiledVercelConnectMetadataSchema.optional(),
   })
