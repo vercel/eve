@@ -1,0 +1,9 @@
+{
+  "tool": "Get Track Lyrics",
+  "arguments": {
+    "id": "123abc"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "schemaParameters": ["id"]
+}

@@ -204,7 +204,7 @@ test("a template recorded for another configuration fails before any sandbox is 
   const status = await f.backend.status(parent.job);
   assert.equal(
     status?.error,
-    `Template snap_kept was built for a different configuration (recorded key ${"f".repeat(64)}, this run needs ${fixtureKey}). The key covers the runner revision, agent source, harness, eve, model, reasoning, task selection, vCPUs, and image; one of them differs. Drop --template, or pass a template kept for this configuration.`,
+    `Template snap_kept was built for a different configuration (recorded key ${"f".repeat(64)}, this run needs ${fixtureKey}). The key covers the runner revision, agent source, harness, eve, model, reasoning, compaction, task selection, vCPUs, and image; one of them differs. Drop --template, or pass a template kept for this configuration.`,
   );
   assert.equal(f.all.length, 0);
   assert.equal(f.snapshotDeletes(), 0);

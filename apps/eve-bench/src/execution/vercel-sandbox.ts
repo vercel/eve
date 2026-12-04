@@ -196,7 +196,7 @@ export interface TemplateInfo {
 export const TEMPLATE_KEY_TAG = "eve-bench-template-key";
 export const TEMPLATE_SNAPSHOT_TAG = "eve-bench-template-snapshot";
 const TEMPLATE_KEY_INPUTS =
-  "The key covers the runner revision, agent source, harness, eve, model, reasoning, task selection, vCPUs, and image; one of them differs.";
+  "The key covers the runner revision, agent source, harness, eve, model, reasoning, compaction, task selection, vCPUs, and image; one of them differs.";
 
 export interface KeptTemplate {
   readonly sandbox: string;

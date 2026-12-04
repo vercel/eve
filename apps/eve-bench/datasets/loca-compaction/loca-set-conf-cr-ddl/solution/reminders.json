@@ -1,0 +1,386 @@
+[
+  {
+    "summary": "SR1 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-09-30T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-09-30T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for SR1 (main-track): 2025-09-30T23:59:00-12:00"
+  },
+  {
+    "summary": "KG camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-02T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-02T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for KG (tutorial): 2025-10-02T23:59:00-12:00"
+  },
+  {
+    "summary": "GC4 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-04T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-04T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for GC4 (tutorial): 2025-10-04T23:59:00-12:00"
+  },
+  {
+    "summary": "GC2 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-09T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-09T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for GC2 (poster): 2025-10-09T23:59:00-12:00"
+  },
+  {
+    "summary": "OC camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-11T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-11T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for OC (industry): 2025-10-11T23:59:00-12:00"
+  },
+  {
+    "summary": "WT1 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-13T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-13T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for WT1 (short-paper): 2025-10-13T23:59:00-12:00"
+  },
+  {
+    "summary": "DLNN camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-15T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-15T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for DLNN (main-track): 2025-10-15T23:59:00-12:00"
+  },
+  {
+    "summary": "EI camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-14T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-14T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for EI (short-paper): 2025-10-14T23:59:00-12:00"
+  },
+  {
+    "summary": "SC4 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-19T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-19T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for SC4 (demo): 2025-10-19T23:59:00-12:00"
+  },
+  {
+    "summary": "NO4 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-21T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-21T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for NO4 (main-track): 2025-10-21T23:59:00-12:00"
+  },
+  {
+    "summary": "SA camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-20T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-20T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for SA (demo): 2025-10-20T23:59:00-12:00"
+  },
+  {
+    "summary": "WC camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-25T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-25T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for WC (workshop): 2025-10-25T23:59:00-12:00"
+  },
+  {
+    "summary": "AD camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-24T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-24T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for AD (industry): 2025-10-24T23:59:00-12:00"
+  },
+  {
+    "summary": "SC2 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-26T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-26T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for SC2 (demo): 2025-10-26T23:59:00-12:00"
+  },
+  {
+    "summary": "SA2 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-10-28T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-10-28T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for SA2 (tutorial): 2025-10-28T23:59:00-12:00"
+  },
+  {
+    "summary": "AR camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-02T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-02T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for AR (application): 2025-11-02T23:59:00-12:00"
+  },
+  {
+    "summary": "CV camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-04T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-04T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for CV (workshop): 2025-11-04T23:59:00-12:00"
+  },
+  {
+    "summary": "MC camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-06T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-06T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for MC (poster): 2025-11-06T23:59:00-12:00"
+  },
+  {
+    "summary": "SC5 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-05T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-05T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for SC5 (tutorial): 2025-11-05T23:59:00-12:00"
+  },
+  {
+    "summary": "DM1 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-07T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-07T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for DM1 (poster): 2025-11-07T23:59:00-12:00"
+  },
+  {
+    "summary": "RL2 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-09T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-09T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for RL2 (poster): 2025-11-09T23:59:00-12:00"
+  },
+  {
+    "summary": "KM camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-14T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-14T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for KM (workshop): 2025-11-14T23:59:00-12:00"
+  },
+  {
+    "summary": "DF camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-16T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-16T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for DF (tutorial): 2025-11-16T23:59:00-12:00"
+  },
+  {
+    "summary": "TI camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-18T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-18T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for TI (main-track): 2025-11-18T23:59:00-12:00"
+  },
+  {
+    "summary": "PP camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-17T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-17T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for PP (demo): 2025-11-17T23:59:00-12:00"
+  },
+  {
+    "summary": "RL camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-19T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-19T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for RL (poster): 2025-11-19T23:59:00-12:00"
+  },
+  {
+    "summary": "DL camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-24T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-24T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for DL (application): 2025-11-24T23:59:00-12:00"
+  },
+  {
+    "summary": "MIR1 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-23T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-23T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for MIR1 (poster): 2025-11-23T23:59:00-12:00"
+  },
+  {
+    "summary": "HPC camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-25T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-25T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for HPC (short-paper): 2025-11-25T23:59:00-12:00"
+  },
+  {
+    "summary": "GENO camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-11-30T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-11-30T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for GENO (short-paper): 2025-11-30T23:59:00-12:00"
+  },
+  {
+    "summary": "ES1 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-12-02T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-12-02T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for ES1 (industry): 2025-12-02T23:59:00-12:00"
+  },
+  {
+    "summary": "OE2 camera-ready deadline reminder",
+    "start": {
+      "dateTime": "2025-12-01T20:59:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "end": {
+      "dateTime": "2025-12-01T21:29:00-12:00",
+      "timeZone": "Etc/GMT+12"
+    },
+    "description": "Camera-ready deadline for OE2 (main-track): 2025-12-01T23:59:00-12:00"
+  }
+]

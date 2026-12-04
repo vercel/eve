@@ -1,0 +1,9 @@
+{
+  "tool": "getVideoDetails",
+  "arguments": {
+    "id": "7lCDEYXw3mM"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "schemaParameters": ["id"]
+}

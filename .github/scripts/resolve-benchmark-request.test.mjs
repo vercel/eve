@@ -6,12 +6,14 @@ import {
   BENCHMARK_DATASETS,
   BENCHMARK_HARNESSES,
   BENCHMARK_MODEL_FAMILIES,
+  COMPACTION_STRATEGIES,
   DEFAULT_DATASET,
   DEFAULT_HARNESSES,
   DEFAULT_MODEL_FAMILY,
   SCHEDULES,
   resolveBenchmarkRequest,
 } from "./resolve-benchmark-request.mjs";
+import { COMPACTION_STRATEGIES as BENCH_COMPACTION_STRATEGIES } from "../../apps/eve-bench/src/core/harness.ts";
 
 const models = {
   anthropic: "anthropic/claude-sonnet-5.5",
@@ -22,9 +24,16 @@ const models = {
 const anthropic = { family: "anthropic", model: models.anthropic };
 const openai = { family: "openai", model: models.openai };
 const google = { family: "google", model: models.google };
-const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3", eve: "" };
-const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3", eve: "" };
-const authoring = { dataset: "authoring", reasoning: "high", attempts: "3" };
+const noCompaction = { compaction: "", contextWindow: "", compactionThreshold: "" };
+const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3", eve: "", ...noCompaction };
+const deepsweLean = {
+  dataset: "deepswe-lean",
+  reasoning: "high",
+  attempts: "3",
+  eve: "",
+  ...noCompaction,
+};
+const authoring = { dataset: "authoring", reasoning: "high", attempts: "3", ...noCompaction };
 const defaults = {
   harness: "eve,opencode,pi,fx",
   slug: "eve+opencode+pi+fx",
@@ -338,8 +347,65 @@ test("manual dispatch can publish a deepswe-lean result and rejects unknown data
   input.context.payload.inputs.dataset = "terminal-bench";
   await assert.rejects(
     resolve(input),
-    /Supported benchmark datasets: swe-lean, deepswe-lean, authoring/u,
+    /Supported benchmark datasets: swe-lean, deepswe-lean, authoring, loca-compaction, mem2act-unichat/u,
   );
+});
+
+test("manual dispatch runs the compaction datasets with their calibrated settings", async () => {
+  for (const [dataset, reasoning] of [
+    ["loca-compaction", "high"],
+    ["mem2act-unichat", "low"],
+  ]) {
+    const input = fixture({ eventName: "workflow_dispatch" });
+    input.context.payload.inputs = { dataset };
+    const result = await resolve(input);
+    assert.equal(result.dataset, dataset);
+    assert.equal(result.reasoning, reasoning);
+    assert.equal(result.attempts, "3");
+  }
+});
+
+test("manual dispatch passes compaction inputs to eve runs and rejects the combinations eve-bench rejects", async () => {
+  const dispatch = async (inputs) => {
+    const input = fixture({ eventName: "workflow_dispatch" });
+    input.context.payload.inputs = inputs;
+    return resolve(input);
+  };
+  const result = await dispatch({
+    dataset: "loca-compaction",
+    compaction: "text-bottom",
+    "context-window": "64000",
+    "compaction-threshold": "0.75",
+  });
+  assert.deepEqual(
+    [result.compaction, result.contextWindow, result.compactionThreshold],
+    ["text-bottom", "64000", "0.75"],
+  );
+  assert.deepEqual(COMPACTION_STRATEGIES, BENCH_COMPACTION_STRATEGIES);
+  for (const [inputs, message] of [
+    [
+      { compaction: "bogus" },
+      /compaction must be one of default, text, text-bottom, reference, native/u,
+    ],
+    [{ "context-window": "1000" }, /require compaction/u],
+    [{ "compaction-threshold": "0.5" }, /require compaction/u],
+    [{ compaction: "text", "context-window": "0" }, /context-window must be a positive integer/u],
+    [{ compaction: "text", "compaction-threshold": "1.5" }, /greater than 0 and at most 1/u],
+    [{ compaction: "text", harness: "pi,opencode" }, /compaction only applies to eve/u],
+  ])
+    await assert.rejects(dispatch(inputs), message, JSON.stringify(inputs));
+});
+
+test("manual dispatch offers the compaction inputs the request job forwards to the action", async () => {
+  const source = await workflow();
+  for (const name of ["compaction", "context-window", "compaction-threshold"]) {
+    assert.match(source, new RegExp(`\\n {6}${name}:\\n {8}description:`, "u"), name);
+    assert.match(
+      source,
+      new RegExp(`\\n {10}${name}: \\$\\{\\{ needs\\.request\\.outputs\\.${name} \\}\\}`, "u"),
+      name,
+    );
+  }
 });
 
 test("authoring runs use installed eve with agentSource and pin the commit tarball for peer-only runs", async () => {

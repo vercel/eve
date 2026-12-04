@@ -1,0 +1,12 @@
+{
+  "name": "loca-compaction",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "long-context/compaction",
+      "kind": "path",
+      "dir": "datasets/loca-compaction",
+      "tasks": ["loca-ab-testing", "loca-set-conf-cr-ddl", "loca-academic-warning"]
+    }
+  ]
+}

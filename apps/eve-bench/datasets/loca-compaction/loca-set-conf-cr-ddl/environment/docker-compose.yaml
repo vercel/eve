@@ -1,0 +1,42 @@
+x-loca: &loca
+  build:
+    context: .
+    dockerfile: loca/Dockerfile
+  expose:
+    - "8000"
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+    interval: 2s
+    timeout: 5s
+    retries: 30
+    start_period: 5s
+
+services:
+  main:
+    depends_on:
+      email:
+        condition: service_healthy
+      calendar:
+        condition: service_healthy
+
+  email:
+    <<: *loca
+    command:
+      - --server
+      - /opt/loca-bench/mcp_convert/mcps/email/server.py:EmailMCPServer
+      - --server-kwargs
+      - '{"email": "swright@mcp.com", "password": "scotaW1MyWaw"}'
+
+  calendar:
+    <<: *loca
+    command:
+      - --server
+      - /opt/loca-bench/mcp_convert/mcps/calendar/server.py:CalendarMCPServer
+      - --eval-cmd
+      - python /opt/loca-bench/gem/envs/set_conf_cr_ddl_s2l/evaluation/main.py --agent_workspace /task/agent_workspace --groundtruth_workspace /task/groundtruth_workspace --task-root /task
+      - --eval-token
+      - loca-eval

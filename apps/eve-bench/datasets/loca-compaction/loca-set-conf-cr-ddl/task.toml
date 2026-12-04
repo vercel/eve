@@ -1,0 +1,39 @@
+schema_version = "1.4"
+
+[task]
+name = "loca-compaction/loca-set-conf-cr-ddl"
+version = "1.0.0"
+description = "LOCA-bench conference reminder task at the 64K setting: read camera-ready deadline emails from a 219-email mailbox and create a calendar reminder 3 hours before each of 32 deadlines."
+authors = []
+keywords = ["loca-bench", "mcp", "compaction", "long-context", "email", "calendar"]
+
+[metadata]
+suite = "loca-compaction"
+source_task = "set_conf_cr_ddl_s2l"
+context_setting = "64K"
+seed = 42
+
+[verifier]
+timeout_sec = 180.0
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 900.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096
+
+[[environment.mcp_servers]]
+name = "email"
+transport = "streamable-http"
+url = "http://email:8000/mcp"
+args = []
+
+[[environment.mcp_servers]]
+name = "calendar"
+transport = "streamable-http"
+url = "http://calendar:8000/mcp"
+args = []

@@ -18,13 +18,19 @@ export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
  * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
  * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
  * whole-dataset results with matching attempts, so changing either count needs fresh
- * baselines for every harness.
+ * baselines for every harness. loca-compaction (3 long-horizon tasks) runs at high
+ * reasoning; mem2act-unichat (5 multi-turn tool-calling tasks) at low, like swe-lean.
  */
 export const BENCHMARK_DATASETS = {
   "swe-lean": { reasoning: "low", attempts: "3" },
   "deepswe-lean": { reasoning: "high", attempts: "3" },
   authoring: { reasoning: "high", attempts: "3" },
+  "loca-compaction": { reasoning: "high", attempts: "3" },
+  "mem2act-unichat": { reasoning: "low", attempts: "3" },
 };
+
+/** Compaction strategies of eve's `--compaction`; src/core/harness.ts holds the same list. */
+export const COMPACTION_STRATEGIES = ["default", "text", "text-bottom", "reference", "native"];
 
 /** The dataset of every automatic run and of a request that names none. */
 export const DEFAULT_DATASET = "swe-lean";
@@ -56,11 +62,38 @@ export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai", "google"];
 
 export const DEFAULT_MODEL_FAMILY = BENCHMARK_MODEL_FAMILIES[0];
 
+const NO_COMPACTION = { compaction: "", contextWindow: "", compactionThreshold: "" };
+
 function parseDataset(value) {
   if (!Object.hasOwn(BENCHMARK_DATASETS, value)) {
     throw new Error(`Supported benchmark datasets: ${Object.keys(BENCHMARK_DATASETS).join(", ")}.`);
   }
   return value;
+}
+
+/**
+ * Compaction inputs of a manual dispatch as the strings the action takes ("" when unset),
+ * under the rules of eve-bench's `--compaction`, `--context-window`, and
+ * `--compaction-threshold` flags.
+ */
+function parseCompaction(
+  { compaction = "", contextWindow = "", compactionThreshold = "" },
+  harnesses,
+) {
+  if (!compaction) {
+    if (contextWindow || compactionThreshold)
+      throw new Error("context-window and compaction-threshold require compaction.");
+    return { compaction, contextWindow, compactionThreshold };
+  }
+  if (!COMPACTION_STRATEGIES.includes(compaction))
+    throw new Error(`compaction must be one of ${COMPACTION_STRATEGIES.join(", ")}.`);
+  if (!harnesses.includes("eve")) throw new Error("compaction only applies to eve.");
+  if (contextWindow && !/^[1-9]\d*$/u.test(contextWindow))
+    throw new Error("context-window must be a positive integer.");
+  const threshold = Number(compactionThreshold);
+  if (compactionThreshold && !(threshold > 0 && threshold <= 1))
+    throw new Error("compaction-threshold must be greater than 0 and at most 1.");
+  return { compaction, contextWindow, compactionThreshold };
 }
 
 function parseFamily(value) {
@@ -105,10 +138,11 @@ function parseSelection(value) {
     dataset: datasets[0] ?? DEFAULT_DATASET,
     harnesses: harnesses.length ? parseHarnesses(harnesses) : DEFAULT_HARNESSES,
     families: [family],
+    compaction: NO_COMPACTION,
   };
 }
 
-function request({ dataset, harnesses, families }, models, sha, pr) {
+function request({ dataset, harnesses, families, compaction }, models, sha, pr) {
   const agentSource = harnesses.includes("eve");
   return {
     harness: harnesses.join(","),
@@ -123,6 +157,7 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
     eve: dataset === "authoring" && !agentSource ? `https://pkg.eve.dev/${sha}/eve.tgz` : "",
     dataset,
     ...BENCHMARK_DATASETS[dataset],
+    ...compaction,
     models: families.map((family) => {
       const model = models?.[family];
       if (typeof model !== "string" || !model) throw new Error(`No model is set for ${family}.`);
@@ -144,6 +179,7 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
     dataset: DEFAULT_DATASET,
     harnesses: DEFAULT_HARNESSES,
     families: BENCHMARK_MODEL_FAMILIES,
+    compaction: NO_COMPACTION,
   };
   let number = payload.pull_request?.number;
 
@@ -168,12 +204,21 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
     selection.families = [DEFAULT_MODEL_FAMILY];
   } else if (eventName === "workflow_dispatch") {
     const model = payload.inputs?.model || "all";
+    const harnesses = payload.inputs?.harness
+      ? parseHarnesses(splitNames(payload.inputs.harness))
+      : DEFAULT_HARNESSES;
     selection = {
       dataset: parseDataset(payload.inputs?.dataset || DEFAULT_DATASET),
-      harnesses: payload.inputs?.harness
-        ? parseHarnesses(splitNames(payload.inputs.harness))
-        : DEFAULT_HARNESSES,
+      harnesses,
       families: model === "all" ? BENCHMARK_MODEL_FAMILIES : [parseFamily(model)],
+      compaction: parseCompaction(
+        {
+          compaction: payload.inputs?.compaction,
+          contextWindow: payload.inputs?.["context-window"],
+          compactionThreshold: payload.inputs?.["compaction-threshold"],
+        },
+        harnesses,
+      ),
     };
   } else if (eventName === "schedule") {
     const scheduled = SCHEDULES[payload.schedule];

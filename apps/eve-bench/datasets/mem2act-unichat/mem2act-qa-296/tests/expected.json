@@ -1,0 +1,9 @@
+{
+  "tool": "states",
+  "arguments": {
+    "states": "NY"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": ["states"],
+  "schemaParameters": ["states"]
+}
