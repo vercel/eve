@@ -78,6 +78,16 @@ const finish = (
   usage,
 });
 
+const streamTerminatedError: StreamPart = {
+  error: {
+    code: "gateway_stream_terminated",
+    message: "Upstream stream ended before terminal chunk",
+    origin: "gateway",
+    upstream_finish_received: false,
+  },
+  type: "error",
+};
+
 const replyStream = (text: string): StreamResult =>
   streamOf([
     { type: "stream-start", warnings: [] },
@@ -542,15 +552,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     });
     await Promise.all([firstStarted.promise, secondSettled.promise]);
 
-    stream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Upstream stream ended before terminal chunk",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    stream.enqueue(streamTerminatedError);
     stream.close();
 
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -710,15 +712,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     });
     await callSettled.promise;
 
-    stream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Upstream stream ended before terminal chunk",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    stream.enqueue(streamTerminatedError);
     stream.close();
 
     await stepPromise;
@@ -804,15 +798,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     await authReturned.promise;
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    stream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Upstream stream ended before terminal chunk",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    stream.enqueue(streamTerminatedError);
     stream.close();
 
     const step = await stepPromise;
@@ -1117,15 +1103,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     await promotedReady.promise;
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    stream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Upstream stream ended before terminal chunk",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    stream.enqueue(streamTerminatedError);
     stream.close();
 
     const step = await stepPromise;
@@ -1487,155 +1465,6 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     });
   });
 
-  it("preserves completed reasoning, narration text, and providerOptions when carrying eager calls across retry", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    const stream = controlledStream();
-    const callSettled = deferred();
-    const events: SessionEvent[] = [];
-
-    const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
-      .mockResolvedValueOnce(stream.result)
-      .mockResolvedValueOnce(replyStream("Carried metadata preserved."));
-
-    const runStep = createTestKernel({
-      eagerToolExecution: true,
-      agent: { model: { id: "m" } },
-      handleEvent: eachEvent(async (event) => {
-        events.push(event);
-        if (event.type === "call.settled" && event.data.callId === "call_signed") {
-          callSettled.resolve();
-        }
-      }),
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
-      tools: new Map([
-        [
-          "post_update",
-          {
-            description: "Posts an update.",
-            execute: async () => ({ posted: true }),
-            inputSchema: jsonSchema({ type: "object" }),
-            name: "post_update",
-          },
-        ],
-        [
-          "finish_later",
-          {
-            description: "Excluded endsTurn tool.",
-            endsTurn: true,
-            execute: async () => "never",
-            inputSchema: jsonSchema({ type: "object" }),
-            name: "finish_later",
-          },
-        ],
-      ]),
-    });
-
-    const stepPromise = runStep(session("eager-reasoning-metadata"), {
-      message: "Post update with thinking.",
-    });
-
-    stream.enqueue({ type: "stream-start", warnings: [] });
-    stream.enqueue({ id: "r_signed", type: "reasoning-start" });
-    stream.enqueue({ delta: "Plan: post the update.", id: "r_signed", type: "reasoning-delta" });
-    stream.enqueue({
-      delta: "",
-      id: "r_signed",
-      providerMetadata: { anthropic: { signature: "sig_anthropic_1" } },
-      type: "reasoning-delta",
-    });
-    stream.enqueue({ id: "r_signed", type: "reasoning-end" });
-    stream.enqueue({
-      id: "r_redacted",
-      providerMetadata: { anthropic: { redactedData: "redacted_blob" } },
-      type: "reasoning-start",
-    });
-    stream.enqueue({ id: "r_redacted", type: "reasoning-end" });
-    stream.enqueue({ id: "t_intro", type: "text-start" });
-    stream.enqueue({ delta: "Posting now.", id: "t_intro", type: "text-delta" });
-    stream.enqueue({ id: "t_intro", type: "text-end" });
-    stream.enqueue({
-      input: "{}",
-      providerMetadata: { google: { thoughtSignature: "sig_gemini_1" } },
-      toolCallId: "call_signed",
-      toolName: "post_update",
-      type: "tool-call",
-    });
-    await callSettled.promise;
-
-    stream.enqueue({
-      input: "{}",
-      toolCallId: "call_unrun",
-      toolName: "finish_later",
-      type: "tool-call",
-    });
-    stream.enqueue({ id: "r_unclosed", type: "reasoning-start" });
-    stream.enqueue({ delta: "Interrupted thought", id: "r_unclosed", type: "reasoning-delta" });
-    stream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Upstream stream ended before terminal chunk",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
-    stream.close();
-
-    const step = await stepPromise;
-    expect(step.next).toBeNull();
-    expect(doStream).toHaveBeenCalledTimes(2);
-
-    const retryPrompt = doStream.mock.calls[1]?.[0]?.prompt ?? [];
-    const carriedAssistant = retryPrompt.find(
-      (message) =>
-        message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        message.content.some(
-          (part) => part.type === "tool-call" && part.toolCallId === "call_signed",
-        ),
-    );
-    expect(carriedAssistant?.content).toEqual([
-      {
-        providerOptions: { anthropic: { signature: "sig_anthropic_1" } },
-        text: "Plan: post the update.",
-        type: "reasoning",
-      },
-      {
-        providerOptions: { anthropic: { redactedData: "redacted_blob" } },
-        text: "",
-        type: "reasoning",
-      },
-      {
-        text: "Posting now.",
-        type: "text",
-      },
-      {
-        input: {},
-        providerOptions: { google: { thoughtSignature: "sig_gemini_1" } },
-        toolCallId: "call_signed",
-        toolName: "post_update",
-        type: "tool-call",
-      },
-    ]);
-
-    const projected = conversationOf(events.map((event, index) => stampTestEvent(event, index)));
-    const visibleCallIds = projected.messages
-      .filter((message) => message.role === "assistant")
-      .flatMap((message) => message.parts)
-      .filter((part) => part.type === "tool")
-      .map((part) => part.callId);
-    expect(visibleCallIds).toEqual(["call_signed"]);
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        data: expect.objectContaining({ callId: "call_unrun", outcome: "abandoned" }),
-        type: "call.settled",
-      }),
-    );
-  });
-
   it("serializes carried history cleanly through real Anthropic, Gemini 3, and OpenAI Responses providers", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1718,15 +1547,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
       type: "tool-call",
     });
     await anthropicSettled.promise;
-    anthropicStream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Stream dropped",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    anthropicStream.enqueue(streamTerminatedError);
     anthropicStream.close();
     await anthropicStep;
 
@@ -1762,10 +1583,12 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
 
     const geminiStream = controlledStream();
     const geminiSettled = deferred();
+    const geminiEvents: SessionEvent[] = [];
     const runGemini = createTestKernel({
       eagerToolExecution: true,
       agent: { model: { id: "google/gemini-3-pro-preview" } },
       handleEvent: eachEvent(async (event) => {
+        geminiEvents.push(event);
         if (event.type === "call.settled" && event.data.callId === "call_g2") {
           geminiSettled.resolve();
         }
@@ -1810,15 +1633,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
       type: "tool-call",
     });
     await geminiSettled.promise;
-    geminiStream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Stream dropped",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    geminiStream.enqueue(streamTerminatedError);
     geminiStream.close();
     await geminiStep;
 
@@ -1830,6 +1645,21 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
         thoughtSignature: "sig_gemini_batch",
       }),
     ]);
+    const geminiProjected = conversationOf(
+      geminiEvents.map((event, index) => stampTestEvent(event, index)),
+    );
+    const visibleGeminiCallIds = geminiProjected.messages
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool")
+      .map((part) => part.callId);
+    expect(visibleGeminiCallIds).toEqual(["call_g2"]);
+    expect(geminiEvents).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({ callId: "call_g1", outcome: "abandoned" }),
+        type: "call.settled",
+      }),
+    );
 
     const openaiBodies: { input: Record<string, unknown>[] }[] = [];
     const openaiRetry = createOpenAI({
@@ -1905,15 +1735,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
       type: "tool-call",
     });
     await openaiSettled.promise;
-    openaiStream.enqueue({
-      error: {
-        code: "gateway_stream_terminated",
-        message: "Stream dropped",
-        origin: "gateway",
-        upstream_finish_received: false,
-      },
-      type: "error",
-    });
+    openaiStream.enqueue(streamTerminatedError);
     openaiStream.close();
     await openaiStep;
 

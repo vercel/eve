@@ -6,7 +6,6 @@ import {
   type LanguageModelCallEndEvent,
   type LanguageModelCallStartEvent,
   type ModelMessage,
-  type ProviderMetadata,
   type TelemetryOptions,
   ToolLoopAgent,
   type ToolSet,
@@ -28,13 +27,7 @@ import {
   stageToolResultMedia,
 } from "#harness/attachment-staging.js";
 import { emitStreamContent } from "#harness/emission.js";
-import {
-  createRawAssistantStreamRecorder,
-  historyCallNames,
-  type RecordedAssistantStreamPart,
-  toEntryStep,
-  toEntryStream,
-} from "#harness/execute-call.js";
+import { historyCallNames, toEntryStep, toEntryStream } from "#harness/execute-call.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
@@ -112,14 +105,17 @@ import { withUniqueCallIds } from "./unique-call-ids.js";
 import { modelCallErrorInfo } from "./failure.js";
 import { frameworkToolNames, prepareModelTools } from "./tools.js";
 import {
-  createEagerInlineCalls,
-  type EagerInlineCalls,
   executeInlineCalls,
   type InlineCallResults,
   NO_INLINE_CALLS,
   settleFailedCall,
-  type SettledEagerCall,
 } from "#harness/call-executor.js";
+import {
+  createEagerInlineCalls,
+  type EagerInlineCalls,
+  type SettledEagerCall,
+} from "#harness/eager-inline-calls.js";
+import { type CarriedHistoryRecorder, createCarriedHistoryRecorder } from "./carried-history.js";
 import { extractGatewayCostUsd } from "./usage.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
@@ -173,8 +169,7 @@ export class ModelCaller {
   private retryBlocked = false;
   private attemptIndex = 0;
   private started: number | undefined;
-  private acceptedOutput = false;
-  private carriedAttemptWork = false;
+  private attemptOutput: "none" | "accepted" | "carried" = "none";
   private lastMaxOutputTokens: number | undefined;
 
   private readonly step: Step;
@@ -247,7 +242,7 @@ export class ModelCaller {
         if (
           !options.compactedAfterOverflow &&
           this.prompt.messages.length > 1 &&
-          !this.acceptedOutput &&
+          this.attemptOutput === "none" &&
           isContextOverflowError(error)
         ) {
           await this.prepareRetry(error);
@@ -314,9 +309,9 @@ export class ModelCaller {
     this.started = undefined;
     const usage = this.takeUnkeptUsage();
     if (runId === undefined) return;
-    if (this.acceptedOutput) {
-      const ending = this.carriedAttemptWork ? "carried" : "retried";
-      this.carriedAttemptWork = false;
+    if (this.attemptOutput !== "none") {
+      const ending = this.attemptOutput === "carried" ? "carried" : "retried";
+      this.attemptOutput = "none";
       await step.apply(
         discardAttempt(step.view(), {
           ending,
@@ -325,7 +320,6 @@ export class ModelCaller {
           usage,
         }),
       );
-      this.acceptedOutput = false;
       this.input.generation.discardAttempt();
       await this.input.newRun();
       return;
@@ -363,8 +357,9 @@ export class ModelCaller {
   private async discard(ending: "retried" | "steered"): Promise<readonly ModelMessage[]> {
     const { step } = this;
     step.ctx.set(HistoryStateKey, this.request.historyState);
-    const resolvedEnding = ending === "retried" && this.carriedAttemptWork ? "carried" : ending;
-    this.carriedAttemptWork = false;
+    const resolvedEnding =
+      ending === "retried" && this.attemptOutput === "carried" ? "carried" : ending;
+    this.attemptOutput = "none";
     const runId = step.position().runId;
     if (runId !== undefined) {
       await step.apply(
@@ -628,7 +623,7 @@ export class ModelCaller {
     let attemptAbandoned = false;
     const publish: typeof step.publish = async (publication, published) => {
       if (attemptAbandoned) return;
-      this.acceptedOutput = true;
+      if (this.attemptOutput === "none") this.attemptOutput = "accepted";
       await step.publish(publication, published);
     };
     const eager =
@@ -643,16 +638,15 @@ export class ModelCaller {
             tools: catalog,
           })
         : undefined;
-    const rawAssistant = eager === undefined ? undefined : createRawAssistantStreamRecorder();
+    const carriedHistory = eager === undefined ? undefined : createCarriedHistoryRecorder();
     try {
+      const interrupted = interruptStreamOnFailure(streamResult.fullStream, generation.signal);
+      const rawStream =
+        carriedHistory === undefined ? interrupted : carriedHistory.wrap(interrupted);
       const { invalidInputToolCallIds, trailingInlineToolResultParts } = await emitStreamContent(
         publish,
         step.position(),
-        toEntryStream(
-          interruptStreamOnFailure(streamResult.fullStream, generation.signal),
-          catalog.resolve,
-          rawAssistant === undefined ? undefined : (part) => rawAssistant.observe(part),
-        ),
+        toEntryStream(rawStream, catalog.resolve),
         {
           excludedActionToolNames,
           held: step.finalReplyOnly && workingTaskIds(step.session).length > 0,
@@ -723,7 +717,7 @@ export class ModelCaller {
             turnId: step.position().turnId,
           });
         }
-        await this.commitCarriedEagerWork(settled.calls, rawAssistant?.parts ?? []);
+        await this.commitCarriedEagerWork(settled.calls, carriedHistory!);
       } catch (settleError) {
         if (hadStarted) {
           this.retryBlocked = true;
@@ -741,103 +735,13 @@ export class ModelCaller {
 
   private async commitCarriedEagerWork(
     calls: readonly SettledEagerCall[],
-    rawParts: readonly RecordedAssistantStreamPart[],
+    recorder: CarriedHistoryRecorder,
   ): Promise<void> {
-    const carried = calls.filter((entry) => entry.outcome.settled.length > 0);
-    if (carried.length === 0) return;
-    const carriedIds = new Set(carried.map(({ call }) => call.toolCallId));
-    const rawToolNames = new Map<string, string>();
-    let lastCarriedIndex = -1;
-    for (let i = 0; i < rawParts.length; i++) {
-      const part = rawParts[i]!;
-      if (part.type === "tool-call" && carriedIds.has(part.toolCallId)) {
-        rawToolNames.set(part.toolCallId, part.toolName);
-        lastCarriedIndex = i;
-      }
-    }
-    type AssistantPart = Exclude<
-      Extract<ModelMessage, { role: "assistant" }>["content"],
-      string
-    >[number];
-    const assistantContent: AssistantPart[] = [];
-    const emittedIds = new Set<string>();
-    let pendingReasoningCount = 0;
-    let droppedToolAfterPendingReasoning = false;
-    let droppedThoughtSignatures: Record<string, { thoughtSignature: string }> | undefined;
-    for (let i = 0; i <= lastCarriedIndex; i++) {
-      const part = rawParts[i]!;
-      if (part.type === "reasoning") {
-        if (!part.ended) continue;
-        if (droppedToolAfterPendingReasoning && pendingReasoningCount > 0) {
-          assistantContent.splice(assistantContent.length - pendingReasoningCount);
-          pendingReasoningCount = 0;
-          droppedToolAfterPendingReasoning = false;
-        }
-        assistantContent.push({
-          ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
-          text: part.text,
-          type: "reasoning",
-        });
-        pendingReasoningCount += 1;
-      } else if (part.type === "text") {
-        if (!part.ended || (part.text.length === 0 && part.providerMetadata === undefined))
-          continue;
-        pendingReasoningCount = 0;
-        droppedToolAfterPendingReasoning = false;
-        assistantContent.push({
-          ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
-          text: part.text,
-          type: "text",
-        });
-      } else if (
-        part.type === "tool-call" &&
-        carriedIds.has(part.toolCallId) &&
-        !emittedIds.has(part.toolCallId)
-      ) {
-        emittedIds.add(part.toolCallId);
-        pendingReasoningCount = 0;
-        droppedToolAfterPendingReasoning = false;
-        const providerOptions =
-          emittedIds.size === 1
-            ? inheritThoughtSignatures(part.providerMetadata, droppedThoughtSignatures)
-            : part.providerMetadata;
-        droppedThoughtSignatures = undefined;
-        assistantContent.push({
-          input: part.input,
-          ...(providerOptions !== undefined && { providerOptions }),
-          toolCallId: part.toolCallId,
-          toolName: part.toolName,
-          type: "tool-call",
-        });
-      } else if (part.type === "tool-call") {
-        if (pendingReasoningCount > 0) droppedToolAfterPendingReasoning = true;
-        if (emittedIds.size === 0 && part.providerMetadata !== undefined) {
-          droppedThoughtSignatures = collectThoughtSignatures(
-            droppedThoughtSignatures,
-            part.providerMetadata,
-          );
-        }
-      }
-    }
-    for (const { call } of carried) {
-      if (emittedIds.has(call.toolCallId)) continue;
-      assistantContent.push({
-        input: call.input,
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        type: "tool-call",
-      });
-    }
-    const toolContent = carried.flatMap(({ call, outcome }) => {
-      const toolName = rawToolNames.get(call.toolCallId) ?? call.toolName;
-      return outcome.settled.map(({ part }) => ({ ...part, toolName }));
-    });
-    const staged = await stageToolResultMedia([
-      { content: assistantContent, role: "assistant" },
-      { content: toolContent, role: "tool" },
-    ]);
+    const carried = recorder.buildMessages(calls);
+    if (carried === undefined) return;
+    const staged = await stageToolResultMedia(carried);
     const nextHistory = [...this.request.history, ...staged];
-    this.carriedAttemptWork = true;
+    this.attemptOutput = "carried";
     this.prompt.messages = nextHistory;
     this.projectedMessages = projectPrompt(this.prompt);
     this.request = { ...this.request, history: nextHistory };
@@ -976,44 +880,4 @@ function extractReasoningTail(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
-}
-
-function collectThoughtSignatures(
-  existing: Record<string, { thoughtSignature: string }> | undefined,
-  metadata: ProviderMetadata,
-): Record<string, { thoughtSignature: string }> | undefined {
-  let result = existing;
-  for (const [provider, value] of Object.entries(metadata)) {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-    const signature = Reflect.get(value, "thoughtSignature");
-    if (typeof signature !== "string" || signature.length === 0) continue;
-    result ??= {};
-    result[provider] ??= { thoughtSignature: signature };
-  }
-  return result;
-}
-
-function inheritThoughtSignatures(
-  metadata: ProviderMetadata | undefined,
-  inherited: Record<string, { thoughtSignature: string }> | undefined,
-): ProviderMetadata | undefined {
-  if (inherited === undefined) return metadata;
-  const merged: Record<string, ProviderMetadata[string]> =
-    metadata === undefined ? {} : { ...metadata };
-  for (const [provider, entry] of Object.entries(inherited)) {
-    const existing = merged[provider];
-    if (
-      existing !== undefined &&
-      existing !== null &&
-      typeof existing === "object" &&
-      !Array.isArray(existing)
-    ) {
-      if (Reflect.get(existing, "thoughtSignature") === undefined) {
-        merged[provider] = { ...existing, thoughtSignature: entry.thoughtSignature };
-      }
-    } else if (existing === undefined) {
-      merged[provider] = { thoughtSignature: entry.thoughtSignature };
-    }
-  }
-  return merged;
 }
