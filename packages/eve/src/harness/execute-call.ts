@@ -1,4 +1,4 @@
-import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
+import type { ModelMessage, ProviderMetadata, TextStreamPart, ToolSet } from "ai";
 
 import type { HarnessStepResult } from "#harness/step-hooks.js";
 import type { CallResolver, ResolvedCall, ToolCallLike } from "#harness/types.js";
@@ -51,16 +51,148 @@ export function toEntryStep<T extends ModelMessage>(
   return [entryStep, [...responseMessages]];
 }
 
-export interface RawModelToolCall {
-  readonly input: unknown;
-  readonly toolCallId: string;
-  readonly toolName: string;
+export type RecordedAssistantStreamPart =
+  | {
+      readonly ended: boolean;
+      readonly providerMetadata?: ProviderMetadata;
+      readonly text: string;
+      readonly type: "reasoning" | "text";
+    }
+  | {
+      readonly input: unknown;
+      readonly providerMetadata?: ProviderMetadata;
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly type: "tool-call";
+    };
+
+type MutableTextPart = {
+  ended: boolean;
+  providerMetadata?: ProviderMetadata;
+  text: string;
+  readonly type: "reasoning" | "text";
+};
+
+export interface RawAssistantStreamRecorder {
+  observe(part: TextStreamPart<ToolSet>): void;
+  readonly parts: readonly RecordedAssistantStreamPart[];
+}
+
+export function createRawAssistantStreamRecorder(): RawAssistantStreamRecorder {
+  const parts: (MutableTextPart | Extract<RecordedAssistantStreamPart, { type: "tool-call" }>)[] =
+    [];
+  const activeReasoning = new Map<string, MutableTextPart>();
+  const activeText = new Map<string, MutableTextPart>();
+
+  const upsertText = (
+    active: Map<string, MutableTextPart>,
+    type: "reasoning" | "text",
+    id: string,
+    providerMetadata: ProviderMetadata | undefined,
+  ): MutableTextPart => {
+    let entry = active.get(id);
+    if (entry === undefined) {
+      entry = {
+        ended: false,
+        ...(providerMetadata !== undefined && { providerMetadata }),
+        text: "",
+        type,
+      };
+      active.set(id, entry);
+      parts.push(entry);
+    } else if (providerMetadata !== undefined) {
+      entry.providerMetadata = mergeProviderMetadata(entry.providerMetadata, providerMetadata);
+    }
+    return entry;
+  };
+
+  return {
+    observe(part) {
+      switch (part.type) {
+        case "reasoning-start":
+          upsertText(activeReasoning, "reasoning", part.id, part.providerMetadata);
+          return;
+        case "reasoning-delta": {
+          const entry = upsertText(activeReasoning, "reasoning", part.id, part.providerMetadata);
+          entry.text += part.text;
+          return;
+        }
+        case "reasoning-end": {
+          const entry = activeReasoning.get(part.id);
+          if (entry === undefined) return;
+          if (part.providerMetadata !== undefined) {
+            entry.providerMetadata = mergeProviderMetadata(
+              entry.providerMetadata,
+              part.providerMetadata,
+            );
+          }
+          entry.ended = true;
+          activeReasoning.delete(part.id);
+          return;
+        }
+        case "text-start":
+          upsertText(activeText, "text", part.id, part.providerMetadata);
+          return;
+        case "text-delta": {
+          const entry = upsertText(activeText, "text", part.id, part.providerMetadata);
+          entry.text += part.text;
+          return;
+        }
+        case "text-end": {
+          const entry = activeText.get(part.id);
+          if (entry === undefined) return;
+          if (part.providerMetadata !== undefined) {
+            entry.providerMetadata = mergeProviderMetadata(
+              entry.providerMetadata,
+              part.providerMetadata,
+            );
+          }
+          entry.ended = true;
+          activeText.delete(part.id);
+          return;
+        }
+        case "tool-call":
+          if (part.providerExecuted === true) return;
+          parts.push({
+            input: part.input,
+            ...(part.providerMetadata !== undefined && { providerMetadata: part.providerMetadata }),
+            toolCallId: part.toolCallId,
+            toolName: part.toolName,
+            type: "tool-call",
+          });
+          return;
+        default:
+          return;
+      }
+    },
+    parts,
+  };
+}
+
+function mergeProviderMetadata(
+  existing: ProviderMetadata | undefined,
+  incoming: ProviderMetadata,
+): ProviderMetadata {
+  if (existing === undefined) return incoming;
+  const merged: Record<string, ProviderMetadata[string]> = { ...existing };
+  for (const [provider, value] of Object.entries(incoming)) {
+    const prev = merged[provider];
+    merged[provider] =
+      prev !== undefined &&
+      typeof prev === "object" &&
+      prev !== null &&
+      typeof value === "object" &&
+      value !== null
+        ? { ...prev, ...value }
+        : value;
+  }
+  return merged;
 }
 
 export async function* toEntryStream(
   stream: AsyncIterable<TextStreamPart<ToolSet>>,
   resolve: CallResolver,
-  onRawToolCall?: (call: RawModelToolCall) => void,
+  onRawPart?: (part: TextStreamPart<ToolSet>) => void,
 ): AsyncIterable<TextStreamPart<ToolSet>> {
   const executeInputs = new Set<string>();
   for await (const part of stream) {
@@ -73,13 +205,7 @@ export async function* toEntryStream(
     }
     if (part.type === "tool-input-delta" && executeInputs.has(part.id)) continue;
     if (part.type === "tool-input-end" && executeInputs.delete(part.id)) continue;
-    if (part.type === "tool-call" && part.providerExecuted !== true) {
-      onRawToolCall?.({
-        input: part.input,
-        toolCallId: part.toolCallId,
-        toolName: part.toolName,
-      });
-    }
+    onRawPart?.(part);
     yield toEntryPart(part, resolve);
   }
 }

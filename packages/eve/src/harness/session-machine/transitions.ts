@@ -278,23 +278,30 @@ export function discardAttempt(
   view: SessionView,
   input: {
     readonly runId: string;
-    readonly ending: "retried" | "steered";
+    readonly ending: "carried" | "retried" | "steered";
     readonly usage?: Usage;
   },
 ): Transition {
   const tables = view.projection.view;
   const ref = { family: "run" as const, id: input.runId };
-  const work = input.ending === "steered" ? closeUnder(tables, ref, "steered") : [];
+  const work =
+    input.ending === "steered"
+      ? closeUnder(tables, ref, "steered")
+      : input.ending === "carried"
+        ? closeUnder(tables, ref, "model-call-retried", { superseded: true })
+        : [];
   if (!isOpen(tables, ref)) return unchanged(view, work);
   const run =
     input.ending === "retried"
       ? { outcome: "abandoned" as const, runId: input.runId, usage: input.usage }
-      : {
-          finishReason: "other",
-          outcome: "completed" as const,
-          runId: input.runId,
-          usage: input.usage,
-        };
+      : input.ending === "carried"
+        ? { outcome: "interrupted" as const, runId: input.runId, usage: input.usage }
+        : {
+            finishReason: "other",
+            outcome: "completed" as const,
+            runId: input.runId,
+            usage: input.usage,
+          };
   return unchanged(view, [...work, ...runSettledFacts(run)]);
 }
 

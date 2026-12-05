@@ -317,6 +317,14 @@ describe("closing what a turn leaves open", () => {
       "model.settled:test_turn_0_0": "abandoned",
     });
 
+    const carried = committed(viewOf(busyTurn()), (view) =>
+      discardAttempt(view, { ending: "carried", runId }),
+    );
+    expect(settledBy(carried)).toMatchObject({
+      "call.settled:tool": "abandoned",
+      "model.settled:test_turn_0_0": "interrupted",
+    });
+
     const steered = committed(viewOf(busyTurn()), (view) =>
       discardAttempt(view, { ending: "steered", runId }),
     );

@@ -90,10 +90,15 @@ function stamped(view: SessionView, event: SessionEvent): SessionEvent {
   return Object.keys(scope).length === 0 ? event : ({ ...event, scope } as SessionEvent);
 }
 
-export function closeUnder(view: SessionView, owner: Ref, reason: string): SessionEvent[] {
+export function closeUnder(
+  view: SessionView,
+  owner: Ref,
+  reason: string,
+  options?: { readonly superseded?: boolean },
+): SessionEvent[] {
   const scratch = copyView(view);
   return openUnder(scratch, owner).map((ref) => {
-    const fact = closing(scratch, ref, { reason, superseded: false }, false);
+    const fact = closing(scratch, ref, { reason, superseded: options?.superseded === true }, false);
     foldReceivedEvent(scratch, { ...fact, meta: { endOfLine: false } });
     return fact;
   });

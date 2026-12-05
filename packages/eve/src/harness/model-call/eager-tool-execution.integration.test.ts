@@ -2,6 +2,7 @@ import { jsonSchema, type ModelMessage } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { conversationOf } from "#client/conversation.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { requestAuthorization } from "#harness/authorization.js";
@@ -9,6 +10,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessSession } from "#harness/types.js";
+import { stampTestEvent } from "#internal/testing/events.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -576,7 +578,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
 
     const modelSettled = events.filter((e) => e.type === "model.settled");
     expect(modelSettled.map((e) => ({ outcome: e.data.outcome, runId: e.data.runId }))).toEqual([
-      { outcome: "abandoned", runId: "run_0" },
+      { outcome: "interrupted", runId: "run_0" },
       { outcome: "completed", runId: "run_1" },
     ]);
     const call1Settled = events.filter(
@@ -585,6 +587,13 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     );
     expect(call1Settled).toHaveLength(1);
     expect(call1Settled[0]?.data.outcome).toBe("completed");
+
+    const projected = conversationOf(events.map((event, index) => stampTestEvent(event, index)));
+    const toolParts = projected.messages
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool");
+    expect(toolParts.map((part) => part.callId)).toEqual(["call_1", "call_2"]);
   });
 
   it("persists carried-forward eager work on session history when a step fails terminally", async () => {
@@ -1404,5 +1413,154 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
       },
       toolCallId: "call_promoted",
     });
+  });
+
+  it("preserves completed reasoning, narration text, and providerOptions when carrying eager calls across retry", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const stream = controlledStream();
+    const callSettled = deferred();
+    const events: SessionEvent[] = [];
+
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockResolvedValueOnce(stream.result)
+      .mockResolvedValueOnce(replyStream("Carried metadata preserved."));
+
+    const runStep = createTestKernel({
+      eagerToolExecution: true,
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async (event) => {
+        events.push(event);
+        if (event.type === "call.settled" && event.data.callId === "call_signed") {
+          callSettled.resolve();
+        }
+      }),
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      tools: new Map([
+        [
+          "post_update",
+          {
+            description: "Posts an update.",
+            execute: async () => ({ posted: true }),
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "post_update",
+          },
+        ],
+        [
+          "finish_later",
+          {
+            description: "Excluded endsTurn tool.",
+            endsTurn: true,
+            execute: async () => "never",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "finish_later",
+          },
+        ],
+      ]),
+    });
+
+    const stepPromise = runStep(session("eager-reasoning-metadata"), {
+      message: "Post update with thinking.",
+    });
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({ id: "r_signed", type: "reasoning-start" });
+    stream.enqueue({ delta: "Plan: post the update.", id: "r_signed", type: "reasoning-delta" });
+    stream.enqueue({
+      delta: "",
+      id: "r_signed",
+      providerMetadata: { anthropic: { signature: "sig_anthropic_1" } },
+      type: "reasoning-delta",
+    });
+    stream.enqueue({ id: "r_signed", type: "reasoning-end" });
+    stream.enqueue({
+      id: "r_redacted",
+      providerMetadata: { anthropic: { redactedData: "redacted_blob" } },
+      type: "reasoning-start",
+    });
+    stream.enqueue({ id: "r_redacted", type: "reasoning-end" });
+    stream.enqueue({ id: "t_intro", type: "text-start" });
+    stream.enqueue({ delta: "Posting now.", id: "t_intro", type: "text-delta" });
+    stream.enqueue({ id: "t_intro", type: "text-end" });
+    stream.enqueue({
+      input: "{}",
+      providerMetadata: { google: { thoughtSignature: "sig_gemini_1" } },
+      toolCallId: "call_signed",
+      toolName: "post_update",
+      type: "tool-call",
+    });
+    await callSettled.promise;
+
+    stream.enqueue({
+      input: "{}",
+      toolCallId: "call_unrun",
+      toolName: "finish_later",
+      type: "tool-call",
+    });
+    stream.enqueue({ id: "r_unclosed", type: "reasoning-start" });
+    stream.enqueue({ delta: "Interrupted thought", id: "r_unclosed", type: "reasoning-delta" });
+    stream.enqueue({
+      error: {
+        code: "gateway_stream_terminated",
+        message: "Upstream stream ended before terminal chunk",
+        origin: "gateway",
+        upstream_finish_received: false,
+      },
+      type: "error",
+    });
+    stream.close();
+
+    const step = await stepPromise;
+    expect(step.next).toBeNull();
+    expect(doStream).toHaveBeenCalledTimes(2);
+
+    const retryPrompt = doStream.mock.calls[1]?.[0]?.prompt ?? [];
+    const carriedAssistant = retryPrompt.find(
+      (message) =>
+        message.role === "assistant" &&
+        Array.isArray(message.content) &&
+        message.content.some(
+          (part) => part.type === "tool-call" && part.toolCallId === "call_signed",
+        ),
+    );
+    expect(carriedAssistant?.content).toEqual([
+      {
+        providerOptions: { anthropic: { signature: "sig_anthropic_1" } },
+        text: "Plan: post the update.",
+        type: "reasoning",
+      },
+      {
+        providerOptions: { anthropic: { redactedData: "redacted_blob" } },
+        text: "",
+        type: "reasoning",
+      },
+      {
+        text: "Posting now.",
+        type: "text",
+      },
+      {
+        input: {},
+        providerOptions: { google: { thoughtSignature: "sig_gemini_1" } },
+        toolCallId: "call_signed",
+        toolName: "post_update",
+        type: "tool-call",
+      },
+    ]);
+
+    const projected = conversationOf(events.map((event, index) => stampTestEvent(event, index)));
+    const visibleCallIds = projected.messages
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool")
+      .map((part) => part.callId);
+    expect(visibleCallIds).toEqual(["call_signed"]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({ callId: "call_unrun", outcome: "abandoned" }),
+        type: "call.settled",
+      }),
+    );
   });
 });

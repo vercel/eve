@@ -118,6 +118,7 @@ export async function executeToolCall(
   const { definition } = input;
   const settled: CallResult[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
+  let clearance: Clearance;
   try {
     throwIfTurnAborted(input.abortSignal);
     const validation =
@@ -174,9 +175,9 @@ export async function executeToolCall(
       );
       return { settled: [...settled, ...denial.settled], toolResults };
     }
-    const clearance = approved ?? decision.clearance;
-    if (clearance === undefined) throw new Error(`Call "${callId}" has no clearance to run.`);
-    return await runClearedToolCall({ ...call, input: args }, input, approval, clearance);
+    const resolved = approved ?? decision.clearance;
+    if (resolved === undefined) throw new Error(`Call "${callId}" has no clearance to run.`);
+    clearance = resolved;
   } catch (error) {
     throwIfSessionStreamDead(error);
     if (input.abortSignal?.aborted === true) {
@@ -190,6 +191,7 @@ export async function executeToolCall(
     await input.publish(settleCall(failed.result));
     return { settled: [{ part: failed.part }], toolResults };
   }
+  return await runClearedToolCall({ ...call, input: args }, input, approval, clearance);
 }
 
 async function runClearedToolCall(
@@ -625,12 +627,11 @@ export function createEagerInlineCalls(input: {
       : AbortSignal.any([input.abortSignal, attemptAbort.signal]);
   const gateSignal = AbortSignal.any([executionSignal, gateAbort.signal]);
   let abandoned = false;
-  let noNewStarts = false;
   let deadStreamError: SessionStreamWriteError | undefined;
 
   return {
     observe(toolCall, streamPublish) {
-      if (abandoned || noNewStarts || executionSignal.aborted) return;
+      if (abandoned || gateSignal.aborted) return;
       if (toolCall.providerExecuted === true || isInvalidToolCall(toolCall)) return;
       if (entries.has(toolCall.toolCallId)) return;
       const definition = input.tools.get(toolCall.toolName);
@@ -646,7 +647,6 @@ export function createEagerInlineCalls(input: {
           if (dead !== undefined) {
             deadStreamError ??= dead;
             abandoned = true;
-            noNewStarts = true;
             if (!gateAbort.signal.aborted) gateAbort.abort(dead);
             if (!attemptAbort.signal.aborted) attemptAbort.abort(dead);
           }
@@ -658,7 +658,7 @@ export function createEagerInlineCalls(input: {
       const promise = (async (): Promise<EagerCallResolution> => {
         try {
           if (deadStreamError !== undefined) throw deadStreamError;
-          if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
+          if (gateSignal.aborted || abandoned) return { kind: "aborted" };
           const decision = await raceAbort(
             decideApproval(definition, {
               abortSignal: gateSignal,
@@ -669,7 +669,7 @@ export function createEagerInlineCalls(input: {
             gateSignal,
           );
           if (deadStreamError !== undefined) throw deadStreamError;
-          if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
+          if (gateSignal.aborted || abandoned) return { kind: "aborted" };
           if (decision.awaitsPerson === true || decision.denied) {
             return { kind: "decided", decision };
           }
@@ -733,7 +733,6 @@ export function createEagerInlineCalls(input: {
     },
 
     async settleStarted(fallbackPublish) {
-      noNewStarts = true;
       if (!gateAbort.signal.aborted) gateAbort.abort(new Error("Model stream stopped."));
       const remaining = [...entries.values()];
       entries.clear();
@@ -788,7 +787,6 @@ export function createEagerInlineCalls(input: {
 
     async abort(reason) {
       abandoned = true;
-      noNewStarts = true;
       const remaining = [...entries.values()];
       entries.clear();
       if (remaining.length === 0) return deadStreamError;

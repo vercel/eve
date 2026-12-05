@@ -28,8 +28,9 @@ import {
 } from "#harness/attachment-staging.js";
 import { emitStreamContent } from "#harness/emission.js";
 import {
+  createRawAssistantStreamRecorder,
   historyCallNames,
-  type RawModelToolCall,
+  type RecordedAssistantStreamPart,
   toEntryStep,
   toEntryStream,
 } from "#harness/execute-call.js";
@@ -172,6 +173,7 @@ export class ModelCaller {
   private attemptIndex = 0;
   private started: number | undefined;
   private acceptedOutput = false;
+  private carriedAttemptWork = false;
   private lastMaxOutputTokens: number | undefined;
 
   private readonly step: Step;
@@ -312,7 +314,9 @@ export class ModelCaller {
     const usage = this.takeUnkeptUsage();
     if (runId === undefined) return;
     if (this.acceptedOutput) {
-      await step.apply(discardAttempt(step.view(), { ending: "retried", runId, usage }));
+      const ending = this.carriedAttemptWork ? "carried" : "retried";
+      this.carriedAttemptWork = false;
+      await step.apply(discardAttempt(step.view(), { ending, runId, usage }));
       this.acceptedOutput = false;
       this.input.generation.discardAttempt();
       await this.input.newRun();
@@ -351,10 +355,16 @@ export class ModelCaller {
   private async discard(ending: "retried" | "steered"): Promise<readonly ModelMessage[]> {
     const { step } = this;
     step.ctx.set(HistoryStateKey, this.request.historyState);
+    const resolvedEnding = ending === "retried" && this.carriedAttemptWork ? "carried" : ending;
+    this.carriedAttemptWork = false;
     const runId = step.position().runId;
     if (runId !== undefined) {
       await step.apply(
-        discardAttempt(step.view(), { ending, runId, usage: this.takeUnkeptUsage() }),
+        discardAttempt(step.view(), {
+          ending: resolvedEnding,
+          runId,
+          usage: this.takeUnkeptUsage(),
+        }),
       );
     }
     return this.request.history;
@@ -607,7 +617,6 @@ export class ModelCaller {
     const { generation } = this.input;
     const excludedActionToolNames = new Set([REPLY_TOOL_NAME]);
     const streamResult = await agent.stream({ abortSignal: generation.signal, messages });
-    const rawToolCalls = new Map<string, RawModelToolCall>();
     let attemptAbandoned = false;
     const publish: typeof step.publish = async (publication, published) => {
       if (attemptAbandoned) return;
@@ -626,6 +635,7 @@ export class ModelCaller {
             tools: catalog,
           })
         : undefined;
+    const rawAssistant = eager === undefined ? undefined : createRawAssistantStreamRecorder();
     try {
       const { invalidInputToolCallIds, trailingInlineToolResultParts } = await emitStreamContent(
         publish,
@@ -633,11 +643,7 @@ export class ModelCaller {
         toEntryStream(
           interruptStreamOnFailure(streamResult.fullStream, generation.signal),
           catalog.resolve,
-          eager === undefined
-            ? undefined
-            : (raw) => {
-                rawToolCalls.set(raw.toolCallId, raw);
-              },
+          rawAssistant === undefined ? undefined : (part) => rawAssistant.observe(part),
         ),
         {
           excludedActionToolNames,
@@ -700,10 +706,24 @@ export class ModelCaller {
       try {
         const settled = await eager.settleStarted(step.publish);
         attemptAbandoned = true;
-        if (settled.hasSignIn || settled.hasPromoted) this.retryBlocked = true;
-        await this.commitCarriedEagerWork(settled.calls, rawToolCalls);
+        if (settled.hasSignIn || settled.hasPromoted) {
+          this.retryBlocked = true;
+          log.warn("suppressing model retry after eager tool side effect", {
+            hasPromoted: settled.hasPromoted,
+            hasSignIn: settled.hasSignIn,
+            sessionId: step.session.sessionId,
+            turnId: step.position().turnId,
+          });
+        }
+        await this.commitCarriedEagerWork(settled.calls, rawAssistant?.parts ?? []);
       } catch (settleError) {
-        if (hadStarted) this.retryBlocked = true;
+        if (hadStarted) {
+          this.retryBlocked = true;
+          log.warn("suppressing model retry after eager settlement failure", {
+            sessionId: step.session.sessionId,
+            turnId: step.position().turnId,
+          });
+        }
         await abandonEager(settleError);
         throwIfTurnAborted(step.config.abortSignal);
       }
@@ -713,21 +733,69 @@ export class ModelCaller {
 
   private async commitCarriedEagerWork(
     calls: readonly SettledEagerCall[],
-    rawToolCalls: ReadonlyMap<string, RawModelToolCall>,
+    rawParts: readonly RecordedAssistantStreamPart[],
   ): Promise<void> {
     const carried = calls.filter((entry) => entry.outcome.settled.length > 0);
     if (carried.length === 0) return;
-    const assistantContent = carried.map(({ call }) => {
-      const raw = rawToolCalls.get(call.toolCallId);
-      return {
-        input: raw === undefined ? call.input : raw.input,
+    const carriedIds = new Set(carried.map(({ call }) => call.toolCallId));
+    const rawToolNames = new Map<string, string>();
+    let lastCarriedIndex = -1;
+    for (let i = 0; i < rawParts.length; i++) {
+      const part = rawParts[i]!;
+      if (part.type === "tool-call" && carriedIds.has(part.toolCallId)) {
+        rawToolNames.set(part.toolCallId, part.toolName);
+        lastCarriedIndex = i;
+      }
+    }
+    type AssistantPart = Exclude<
+      Extract<ModelMessage, { role: "assistant" }>["content"],
+      string
+    >[number];
+    const assistantContent: AssistantPart[] = [];
+    const emittedIds = new Set<string>();
+    for (let i = 0; i <= lastCarriedIndex; i++) {
+      const part = rawParts[i]!;
+      if (part.type === "reasoning") {
+        if (!part.ended) continue;
+        assistantContent.push({
+          ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
+          text: part.text,
+          type: "reasoning",
+        });
+      } else if (part.type === "text") {
+        if (!part.ended || (part.text.length === 0 && part.providerMetadata === undefined))
+          continue;
+        assistantContent.push({
+          ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
+          text: part.text,
+          type: "text",
+        });
+      } else if (
+        part.type === "tool-call" &&
+        carriedIds.has(part.toolCallId) &&
+        !emittedIds.has(part.toolCallId)
+      ) {
+        emittedIds.add(part.toolCallId);
+        assistantContent.push({
+          input: part.input,
+          ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          type: "tool-call",
+        });
+      }
+    }
+    for (const { call } of carried) {
+      if (emittedIds.has(call.toolCallId)) continue;
+      assistantContent.push({
+        input: call.input,
         toolCallId: call.toolCallId,
-        toolName: raw === undefined ? call.toolName : raw.toolName,
-        type: "tool-call" as const,
-      };
-    });
+        toolName: call.toolName,
+        type: "tool-call",
+      });
+    }
     const toolContent = carried.flatMap(({ call, outcome }) => {
-      const toolName = rawToolCalls.get(call.toolCallId)?.toolName ?? call.toolName;
+      const toolName = rawToolNames.get(call.toolCallId) ?? call.toolName;
       return outcome.settled.map(({ part }) => ({ ...part, toolName }));
     });
     const staged = await stageToolResultMedia([
@@ -735,6 +803,7 @@ export class ModelCaller {
       { content: toolContent, role: "tool" },
     ]);
     const nextHistory = [...this.request.history, ...staged];
+    this.carriedAttemptWork = true;
     this.prompt.messages = nextHistory;
     this.projectedMessages = projectPrompt(this.prompt);
     this.request = { ...this.request, history: nextHistory };

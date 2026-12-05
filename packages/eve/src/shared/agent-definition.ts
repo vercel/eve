@@ -237,9 +237,12 @@ export interface AgentExperimentalDefinition {
    *
    * Tools that require approval, are denied, declare `endsTurn`, promote to
    * background tasks, or run as workflow tools continue waiting for stream
-   * completion. When a model attempt fails mid-stream after an eager call has
-   * already started, eve settles in-flight calls and commits their call and
-   * result into history so retries do not repeat completed side effects.
+   * completion. Because execution begins before the finish reason is known,
+   * auto-approved inline tool calls emitted before a response ends early
+   * (`length`, `content-filter`, or a mid-stream failure) may already have
+   * executed. When an attempt fails mid-stream after an eager call has started,
+   * eve settles in-flight calls and commits their call and result into history
+   * so retries do not repeat completed side effects.
    *
    * @default false
    */
