@@ -43,7 +43,7 @@ Deploy to Vercel so your channel webhooks and `/dashboard` are live:
 pnpm exec eve deploy
 ```
 
-Set `ORDER_WEBHOOK_SECRET` in your Vercel project's environment variables (required in production for `POST /eve/v1/orders/events`), and optionally connect a private [Vercel Blob](https://vercel.com/docs/vercel-blob) store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist across requests.
+Set `DASHBOARD_SECRET` and `ORDER_WEBHOOK_SECRET` in your Vercel project's environment variables (both fail closed outside `eve dev` — sign in to `/dashboard` using any username with `DASHBOARD_SECRET` as the password), and optionally connect a private [Vercel Blob](https://vercel.com/docs/vercel-blob) store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist across requests.
 
 ### 2. Try it end to end
 
@@ -96,7 +96,7 @@ This template ships with a simple mock commerce system and helpdesk/CRM backed b
 - **Store policy:** Update the cancel and return eligibility rules in `agent/lib/policy.ts` (supports sync or `async` checks).
 - **Demo UI & backing store:** Delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` to remove `/dashboard`, and delete `agent/lib/demo-store.ts` once your adapters point at real backends.
 
-In production, `POST /eve/v1/orders/events` requires `ORDER_WEBHOOK_SECRET` (via `x-order-webhook-secret` or `Authorization: Bearer`) and fails closed when unset outside `eve dev`.
+In production, `/dashboard` and `/dashboard/*` require `DASHBOARD_SECRET` (HTTP Basic Auth password, `Authorization: Bearer`, or `x-dashboard-secret`) and `POST /eve/v1/orders/events` requires `ORDER_WEBHOOK_SECRET` (`x-order-webhook-secret` or `Authorization: Bearer`); both fail closed outside `eve dev`.
 
 ## Functionality out of the box
 
