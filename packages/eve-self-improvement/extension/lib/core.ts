@@ -1,4 +1,6 @@
 export type {
+  AccessOperation,
+  AccessRequest,
   Candidate,
   ChangeProof,
   Check,

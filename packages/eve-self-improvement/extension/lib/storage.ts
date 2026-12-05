@@ -19,4 +19,6 @@ export interface Storage {
   release(lease: Lease): Promise<void>;
   active(): Promise<Active | null>;
   purge(options?: { recordsOnly?: boolean }): Promise<number>;
+  /** This ledger's pseudonymization key, created at random on first use and never expired. */
+  secret(): Promise<string>;
 }
