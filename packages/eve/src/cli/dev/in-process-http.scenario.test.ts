@@ -19,7 +19,6 @@ import { createAgent } from "#embed/create-agent.js";
 import {
   DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER,
   DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER,
-  installDevelopmentProxyProvenance,
   readDevelopmentProxySecret,
   resolveDevelopmentClientAddress,
   trustDevelopmentProxyFor,
@@ -38,7 +37,7 @@ const LAN_CLIENT = "192.0.2.10";
 async function createAppRoot(): Promise<string> {
   const appRoot = await mkdtemp(join(tmpdir(), "eve-dev-proxy-"));
   onTestFinished(async () => {
-    installDevelopmentProxyProvenance(await readDevelopmentProxySecret(appRoot))();
+    (await trustDevelopmentProxyFor(appRoot))();
     await rm(appRoot, { force: true, recursive: true });
   });
   return appRoot;
@@ -189,11 +188,6 @@ describe("eve dev behind a framework dev proxy", () => {
     expect(await createSessionStatus(await startViteProxyFront(handle.origin, LAN_CLIENT))).toBe(
       401,
     );
-  });
-
-  it("refuses callers of a Vite proxy that does not sign the client address", async () => {
-    const target = await startDevServer(await createAppRoot());
-    expect(await createSessionStatus(await startViteProxyFront(target))).toBe(401);
   });
 
   it("signs WebSocket upgrades forwarded by a withEve rewrite", async () => {

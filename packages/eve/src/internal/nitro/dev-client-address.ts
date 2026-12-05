@@ -7,9 +7,6 @@ import { isLoopbackHostname } from "#shared/network-address.js";
 
 export const DEVELOPMENT_CLIENT_ADDRESS_HEADER = "x-eve-dev-client-address";
 export const DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER = "x-eve-dev-client-address-signature";
-export const DEVELOPMENT_CLIENT_UNVERIFIED_HEADER = "x-eve-dev-client-unverified";
-
-const UNVERIFIED_CLIENT_PAYLOAD = "unverified proxied client";
 
 export type DevelopmentClientAddress = string | null | undefined;
 
@@ -20,47 +17,35 @@ export function stampDevelopmentClientAddress(
 ): void {
   deleteHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER);
   deleteHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
-  deleteHeader(headers, DEVELOPMENT_CLIENT_UNVERIFIED_HEADER);
-  if (address === undefined || address === "" || secret === undefined || secret.length === 0) {
+  if (address === undefined || secret === undefined || secret.length === 0) {
     return;
   }
-  if (address === null) {
-    setHeader(headers, DEVELOPMENT_CLIENT_UNVERIFIED_HEADER, "1");
-  } else {
-    setHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER, address);
-  }
+  setHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER, address ?? "");
   setHeader(
     headers,
     DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
-    signClientAddress(address ?? UNVERIFIED_CLIENT_PAYLOAD, secret),
+    signClientAddress(address ?? "", secret),
   );
-}
-
-export function readTrustedDevelopmentClient(
-  headers: Headers,
-  secret: string | undefined,
-): DevelopmentClientAddress {
-  const signature = headers.get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
-  if (signature === null) return undefined;
-  const address = headers.get(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
-  if (address !== null) {
-    return isTrustedDevelopmentClientAddress(address, signature, secret) ? address : undefined;
-  }
-  return headers.get(DEVELOPMENT_CLIENT_UNVERIFIED_HEADER) === "1" &&
-    isTrustedDevelopmentClientAddress(UNVERIFIED_CLIENT_PAYLOAD, signature, secret)
-    ? null
-    : undefined;
 }
 
 export function readTrustedDevelopmentClientAddress(
   headers: Headers,
   secret: string | undefined,
-): string | undefined {
-  return readTrustedDevelopmentClient(headers, secret) ?? undefined;
+): DevelopmentClientAddress {
+  const address = headers.get(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
+  const signature = headers.get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
+  if (
+    address === null ||
+    signature === null ||
+    !isTrustedDevelopmentClientAddress(address, signature, secret)
+  ) {
+    return undefined;
+  }
+  return address === "" ? null : address;
 }
 
 export function readTrustedDevelopmentPeer(headers: Headers): "local" | "remote" | undefined {
-  const address = readTrustedDevelopmentClient(
+  const address = readTrustedDevelopmentClientAddress(
     headers,
     process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
   );
@@ -85,7 +70,6 @@ export function isTrustedDevelopmentClientAddress(
   secret: string | undefined,
 ): boolean {
   return (
-    address.length > 0 &&
     signature.length > 0 &&
     secret !== undefined &&
     secret.length > 0 &&

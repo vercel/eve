@@ -11,6 +11,8 @@ import {
   timingSafeEqualStrings,
 } from "#internal/nitro/dev-client-address.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { isErrnoCode } from "#shared/guards.js";
+import { readOptionalFile } from "#shared/read-optional-file.js";
 
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER = "x-eve-dev-proxy-client-address";
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER =
@@ -27,23 +29,10 @@ const FORWARDING_HEADERS = [
   "x-real-ip",
 ];
 
-function isNodeErrorWithCode(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
-}
-
-async function readOptionalSecret(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if (isNodeErrorWithCode(error, "ENOENT")) return undefined;
-    throw error;
-  }
-}
-
 export async function readDevelopmentProxySecret(appRoot: string): Promise<string> {
   const directory = resolveDevelopmentStateDirectory(appRoot);
   const path = join(directory, PROXY_SECRET_FILE_NAME);
-  const existing = await readOptionalSecret(path);
+  const existing = await readOptionalFile(path);
   if (existing !== undefined) return existing;
 
   await mkdir(directory, { recursive: true });
@@ -52,7 +41,7 @@ export async function readDevelopmentProxySecret(appRoot: string): Promise<strin
   try {
     await link(candidate, path);
   } catch (error) {
-    if (!isNodeErrorWithCode(error, "EEXIST")) await rename(candidate, path);
+    if (!isErrnoCode(error, "EEXIST")) await rename(candidate, path);
   } finally {
     await rm(candidate, { force: true });
   }
@@ -115,7 +104,7 @@ export function stampProxyClientAddress(
 ): void {
   if (secrets.size === 0) return;
   const address = resolveDevelopmentClientAddress(headers, peer, secrets);
-  if (address === null || address === undefined || address.length === 0) return;
+  if (address === null || address === undefined) return;
   headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER] = address;
   headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER] = [...secrets]
     .map((secret) => signProxyClientAddress(address, secret))
@@ -127,7 +116,8 @@ interface ProxyProvenanceState {
   readonly secrets: Set<string>;
 }
 
-export function installDevelopmentProxyProvenance(secret: string): () => void {
+export async function trustDevelopmentProxyFor(appRoot: string): Promise<() => void> {
+  const secret = await readDevelopmentProxySecret(appRoot);
   const state = eveGlobal<ProxyProvenanceState>("eve.dev.proxyProvenance", () => ({
     installed: false,
     secrets: new Set(),
@@ -153,8 +143,4 @@ export function installDevelopmentProxyProvenance(secret: string): () => void {
   return () => {
     state.secrets.delete(secret);
   };
-}
-
-export async function trustDevelopmentProxyFor(appRoot: string): Promise<() => void> {
-  return installDevelopmentProxyProvenance(await readDevelopmentProxySecret(appRoot));
 }

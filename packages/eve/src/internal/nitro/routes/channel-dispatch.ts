@@ -17,7 +17,7 @@ import {
 } from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { readTrustedDevelopmentClient } from "#internal/nitro/dev-client-address.js";
+import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import {
   type NitroArtifactsConfig,
@@ -345,7 +345,7 @@ function channelsByRouteKey(
 
 function extractRequestIp(event: H3Event, config: NitroArtifactsConfig): string | null {
   if (config.kind === "development") {
-    const trusted = readTrustedDevelopmentClient(
+    const trusted = readTrustedDevelopmentClientAddress(
       event.req.headers,
       process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
     );

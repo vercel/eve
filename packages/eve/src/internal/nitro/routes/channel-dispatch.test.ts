@@ -31,7 +31,6 @@ import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
-import { resolveDevelopmentClientAddress } from "#internal/nitro/dev-proxy-provenance.js";
 import { localDev } from "#public/channels/auth.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
@@ -651,13 +650,8 @@ describe("dispatchChannelRequest", () => {
   it("reports a null requestIp for an unverified proxied hop that localDev() treats as remote", async () => {
     vi.stubEnv("EVE_DEV", "1");
     vi.stubEnv(DEVELOPMENT_WORKFLOW_SECRET_ENV, "transport-secret");
-    const proxied = { "x-forwarded-for": "127.0.0.1" };
     const headers = new Headers();
-    stampDevelopmentClientAddress(
-      headers,
-      resolveDevelopmentClientAddress(proxied, "127.0.0.1", new Set()),
-      "transport-secret",
-    );
+    stampDevelopmentClientAddress(headers, null, "transport-secret");
     let capturedArgs: RouteHandlerArgs | undefined;
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
       agentName: "test-agent",
