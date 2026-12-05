@@ -4,8 +4,14 @@ import { z } from "zod";
 import extension from "../extension.js";
 import { digest, hmacSecret, namespace, permitted, type Config } from "./config.js";
 import { requesterKey } from "./delegation.js";
-import { ensurePseudonymKey } from "./observe.js";
-import { rankFindings, summarizeUsage } from "./analyze.js";
+import { ensurePseudonymKey, pseudonym } from "./observe.js";
+import {
+  describeFinding,
+  overview,
+  rankFindings,
+  summarizeUsage,
+  telemetryGaps,
+} from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
@@ -32,6 +38,11 @@ export type Action = {
   report?: Report;
   prefix?: string;
 };
+const noAction = z.object({
+  findingId: z.string(),
+  decision: z.literal("no-action"),
+  reason: z.string().min(1).max(4000),
+});
 const hypothesis = z.object({
   findingId: z.string(),
   hypothesis: z.string().min(1).max(4000),
@@ -317,7 +328,14 @@ export async function prepare(
       }
     }
     stage = "rank-and-save";
-    const findings = rankFindings(evidence, baseline, extraFindings);
+    const history = await db.list<Experiment>("experiment:", 100);
+    const excludedRoots = new Set(history.map((e) => pseudonym(c, e.rootSession)));
+    const gaps = telemetryGaps(evidence.observations);
+    if (gaps > 0)
+      evidence.reasons.push(
+        `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
+      );
+    const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
     const base = await new GitHub(c).main();
     let selected;
     for (const finding of findings)
@@ -348,7 +366,7 @@ export async function prepare(
         {
           name: "UX/turn evidence",
           status: evidence.observationsComplete ? "passed" : "unavailable",
-          reason: `${observations.values.length} minimized observations; absence of feedback is not proof of task success`,
+          reason: `${observations.values.length} minimized observations${gaps ? `, ${gaps} unwritten` : ""}; absence of feedback is not proof of task success`,
         },
       ];
       if (signalsCheck) reportChecks.push(signalsCheck);
@@ -368,6 +386,7 @@ export async function prepare(
       window: evidence.window,
       base,
       finding: selected,
+      evidence: describeFinding(evidence, selected, baseline, excludedRoots),
       attempts: 0,
       checks: [],
     };
@@ -386,8 +405,12 @@ export async function prepare(
           window: evidence.window,
           complete: evidence.complete,
           observationsComplete: evidence.observationsComplete,
+          reasons: evidence.reasons,
+          checks: signalsCheck ? [signalsCheck] : [],
         },
-        history: (await db.list<Experiment>("experiment:", 100)).map((e) => ({
+        overview: overview(evidence, excludedRoots),
+        otherFindings: findings.filter((f) => f.id !== selected.id),
+        history: history.map((e) => ({
           id: e.id,
           finding: e.finding,
           status: e.status,
@@ -433,7 +456,17 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
   const c = extension.config,
     active = await current(c, lease),
     e = active.experiment;
-  const plan = hypothesis.parse(parseJson(text));
+  const parsed = parseJson(text);
+  const declined = noAction.safeParse(parsed);
+  if (declined.success) {
+    if (declined.data.findingId !== e.finding.id)
+      throw new Error("Analyst decision names a different finding");
+    e.status = "rejected";
+    e.reason = `No change justified by the evidence: ${declined.data.reason}`;
+    await save(c, active);
+    return { action: "done", lease };
+  }
+  const plan = hypothesis.parse(parsed);
   if (plan.findingId !== e.finding.id)
     throw new Error("Analyst hypothesis names a different finding");
   e.hypothesis = plan;

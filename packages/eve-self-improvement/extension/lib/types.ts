@@ -26,13 +26,15 @@ export interface Run {
   scheduled: boolean;
   usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number };
 }
+/** Content-free facts about one call, such as an exit code, status or subcommand. */
+export type ObservationAttributes = Record<string, string | number | boolean>;
 export interface Observation {
   id: string;
   at: number;
   session: string;
   turn: string;
   principal: string;
-  kind: "tool" | "turn" | "reply" | "feedback";
+  kind: "tool" | "turn" | "reply" | "feedback" | "gap";
   target: string;
   outcome?: string;
   durationMs?: number;
@@ -40,6 +42,59 @@ export interface Observation {
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
   revision?: string;
+  error?: { name?: string; code: string };
+  attributes?: ObservationAttributes;
+  degraded?: boolean;
+  delegated?: { parent: string; root: string };
+  count?: number;
+}
+/** What `telemetry.classify` sees about one settled tool call. Inputs and outputs never leave the hook. */
+export interface ToolCallFacts {
+  name: string;
+  outcome: string;
+  input?: unknown;
+  output?: unknown;
+  error?: { name?: string; code: string };
+  delegated: boolean;
+}
+/** Content-free attributes for one call, and whether its returned result reports a failure. */
+export interface ToolCallClassification {
+  attributes?: ObservationAttributes;
+  degraded?: boolean;
+}
+/** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
+export interface FindingEvidence {
+  target: string;
+  metric: Metric;
+  window: Window;
+  samples: number;
+  failures: number;
+  sessions: number;
+  turns: number;
+  principals: number;
+  delegated: { calls: number; failures: number };
+  outcomes: Record<string, number>;
+  errors: { key: string; count: number }[];
+  attributes: Record<string, { value: string; calls: number; failures: number }[]>;
+  concentration: { topSessionShare: number; topPrincipalShare: number };
+  turnImpact: Record<string, number>;
+  recovery: { recoveredInTurn: number; retriedSameInput: number; unrecovered: number };
+  revisions: { revision: string; calls: number; failures: number }[];
+  hourly: { hour: string; calls: number; failures: number }[];
+  latencyMs?: { p50: number; p95: number; max: number };
+  feedback: { corrections: number; failures: number; successes: number };
+  baseline?: { window: Window; samples: number; failures: number };
+  telemetryGaps: number;
+  examples: {
+    at: string;
+    outcome?: string;
+    error?: string;
+    attributes?: ObservationAttributes;
+    durationMs?: number;
+    delegated?: true;
+    turnOutcome?: string;
+    recovered?: boolean;
+  }[];
 }
 export interface Evidence {
   window: Window;
@@ -184,6 +239,7 @@ export interface Experiment {
     | "rolled-back";
   base: string;
   finding: Finding;
+  evidence?: FindingEvidence;
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;
@@ -324,6 +380,18 @@ export interface SelfImprovementOptions {
 
   /** Optional host-provided findings (for example thumbs-down feedback or online evals) merged into ranking. */
   signals?: (window: Window) => Promise<Finding[]>;
+
+  telemetry?: {
+    /**
+     * Derives content-free attributes for each settled tool call, such as a subcommand, exit
+     * code, status or error category, and whether its returned result reports a failure. Return
+     * only short enums, identifiers of capabilities and counts; never prompts, arguments, outputs,
+     * file paths, messages or personal data. Runs synchronously in the observation hook; it must
+     * not perform I/O. Without it, a numeric `exitCode` and short `status` in the output are kept,
+     * and a non-zero `exitCode` marks the call degraded.
+     */
+    classify?: (call: ToolCallFacts) => ToolCallClassification | undefined;
+  };
 
   /** Reports through the host bot/connector with a stable idempotency ID and confirmed receipt. */
   report?: (report: Report) => Promise<Receipt>;

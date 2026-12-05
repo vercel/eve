@@ -55,8 +55,13 @@ export function pseudonymizeObservation(
     principal: string;
   },
 ): Observation {
+  const delegated = value.delegated && {
+    parent: pseudonym(c, value.delegated.parent),
+    root: pseudonym(c, value.delegated.root),
+  };
   return {
     ...value,
+    ...(delegated && { delegated }),
     id: pseudonym(c, value.id),
     session: pseudonym(c, value.session),
     turn: pseudonym(c, value.turn),

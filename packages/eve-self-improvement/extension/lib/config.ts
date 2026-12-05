@@ -148,6 +148,14 @@ export const configSchema = z
       })
       .default({}),
     signals: callback<NonNullable<SelfImprovementOptions["signals"]>>().optional(),
+    telemetry: z
+      .object({
+        classify:
+          callback<
+            NonNullable<NonNullable<SelfImprovementOptions["telemetry"]>["classify"]>
+          >().optional(),
+      })
+      .default({}),
     report: callback<NonNullable<SelfImprovementOptions["report"]>>().optional(),
   })
   .superRefine((c, ctx) => {

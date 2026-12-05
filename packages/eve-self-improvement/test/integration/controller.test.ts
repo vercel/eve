@@ -136,7 +136,7 @@ mock.module("../../extension/lib/verify.js", {
     },
   },
 });
-const { prepare, advance, acceptReview, isSubDailyCron, finish } =
+const { prepare, advance, acceptAnalysis, acceptReview, isSubDailyCron, finish } =
   await import("../../extension/lib/controller.js");
 const ctx = {
   toolName: "self-improvement__cycle",
@@ -1086,4 +1086,73 @@ test("host signals callback merges validated findings and degrades cleanly when 
   } finally {
     c.signals = originalSignals;
   }
+});
+
+test("a selected finding carries its pseudonymous breakdown into the ledger and analyst payload", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [
+      ...[0, 1, 2].map((i) =>
+        observation(i, {
+          at: now - 1000 + i,
+          session: "s",
+          turn: "t",
+          target: "git__gh",
+          outcome: "completed",
+          degraded: true,
+          attributes: { subcommand: "pr checks", exitCode: 8 },
+        }),
+      ),
+      observation(3, {
+        at: now - 900,
+        session: "s",
+        turn: "t",
+        target: "git__gh",
+        outcome: "failed",
+        error: { code: "ACCESS_DENIED" },
+      }),
+      observation(4, { at: now - 800, session: "s", turn: "t", target: "git__gh" }),
+      observation(5, { at: now - 700, session: "s", turn: "t", kind: "turn", target: "agent" }),
+      observation(6, { at: now - 600, kind: "gap", target: "telemetry", count: 4 }),
+    ],
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  const e = active.experiment!;
+  assert.equal(e.finding.target, "git__gh");
+  assert.match(e.finding.summary, /4\/5 .*3 returned a failure result/);
+  assert.equal(e.evidence?.failures, 4);
+  assert.equal(e.evidence?.telemetryGaps, 4);
+  assert.deepEqual(e.evidence?.errors[0], { key: "degraded:8", count: 3 });
+  assert.equal(e.evidence?.attributes.subcommand?.[0]?.failures, 3);
+  assert.equal(e.evidence?.recovery.recoveredInTurn, 4);
+  assert.deepEqual(e.evidence?.turnImpact, { completed: 1 });
+  const payload = JSON.parse(result.payload!);
+  assert.equal(payload.overview.tools[0].target, "git__gh");
+  assert.match(payload.source.reasons.join(" "), /4 observation\(s\) could not be written/);
+});
+
+test("the analyst can close a finding without inventing a change", async () => {
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  const result = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: "failure-fixture",
+      decision: "no-action",
+      reason: "Failures are expected pending-check exits",
+    }),
+  );
+  assert.equal(result.action, "done");
+  assert.equal(active.experiment!.status, "rejected");
+  assert.match(active.experiment!.reason!, /No change justified.*pending-check/);
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: "other", decision: "no-action", reason: "x" }),
+    ),
+  );
 });
