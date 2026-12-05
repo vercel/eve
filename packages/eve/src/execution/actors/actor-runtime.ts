@@ -226,9 +226,10 @@ function requestWake(host: ActorSessionHost, actorId: string): void {
     void host.wake(actorId).catch(() => undefined);
     return;
   }
-  void wakeActorSession(host, actorId).catch((error: unknown) =>
+  const task = wakeActorSession(host, actorId).catch((error: unknown) =>
     console.error(`[eve] waking ${actorId} failed`, error),
   );
+  host.keepAlive?.(task);
 }
 
 export async function wakeActorSession(host: ActorSessionHost, actorId: string): Promise<void> {

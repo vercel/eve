@@ -138,6 +138,20 @@ export function defineActorsConformanceSuite(name: string, createActors: () => A
       expect(await actors.activate("leased", async () => {}, lease(1_200))).toBe(true);
     });
 
+    it("makes lines queued without waiting durable before the next checkpoint lands", async () => {
+      const actors = createActors();
+      await actors.activate<{ n: number }>("queued", async (act) => {
+        void act.flushLines([utf8Bytes("one")]);
+        void act.flushLines([utf8Bytes("two"), utf8Bytes("three")]);
+        await act.checkpoint({ state: { n: 1 }, consumedThrough: 0 });
+        expect((await actors.readStream("queued")).map(utf8String)).toEqual([
+          "one",
+          "two",
+          "three",
+        ]);
+      });
+    });
+
     it("assigns every concurrent delivery its own contiguous seq", async () => {
       const actors = createActors();
       const delivered = await Promise.all(
