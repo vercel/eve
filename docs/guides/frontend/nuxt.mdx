@@ -51,6 +51,12 @@ export default defineNuxtConfig({
 });
 ```
 
+### Select a named agent
+
+Use [`useEveAgent({ agent: "support" })`](./use-eve-agent-vue) to call a workspace member mounted at `/eve/support/v1/*`. The `agent` option selects an existing route; it does not mount one. Unlike [`eve/next`](./nextjs#use-multiple-agents), the Nuxt module has no explicit `agents` map or `servicePrefix` option.
+
+For an independently deployed agent, use `baseUrl` instead of `agent`. For cookie authentication, route through a [same-origin reverse proxy](../deployment/self-hosted-operations#add-a-peer-frontend) and pass its mount path. To connect directly to another origin, pass its absolute URL, allow the frontend origin in the agent's [CORS policy](../../channels/eve#cors), and use `auth` or `headers` accepted by the agent's route policy.
+
 ## Call the composable
 
 `useEveAgent` (`eve/vue`) is auto-imported, so a component calls it without an explicit import and without passing `baseUrl`:
