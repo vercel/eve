@@ -1,8 +1,8 @@
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { readInProcessRun } from "#execution/hosts.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
-import { isMissingRun } from "#internal/invocation/owned-run.js";
-import { getRun, getWorld } from "#internal/workflow/runtime.js";
+import { readWorldRun } from "#internal/invocation/owned-run.js";
+import { getRun } from "#internal/workflow/runtime.js";
 import { EVE_ATTRIBUTE_VALUE_MAX_BYTES } from "#runtime/attributes/normalize.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_members";
@@ -53,22 +53,8 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
       append: async (key) => void grants.push(key),
     });
   }
-  let world: Awaited<ReturnType<typeof getWorld>>;
-  try {
-    world = await getWorld();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("@workflow/core createWorld()")) {
-      return undefined;
-    }
-    throw error;
-  }
-  let run: Awaited<ReturnType<typeof world.runs.get>>;
-  try {
-    run = await world.runs.get(sessionId, { resolveData: "none" });
-  } catch (error) {
-    if (isMissingRun(error)) return undefined;
-    throw error;
-  }
+  const run = await readWorldRun(sessionId, { resolveData: "none" });
+  if (run === undefined) return undefined;
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
   if (attribute === undefined) return undefined;
   const expired = run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now();

@@ -5,7 +5,7 @@ import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import {
   descendantStreamResponse,
-  descendantUnavailableResponse,
+  unavailable as descendantUnavailableResponse,
 } from "#eve-channel/descendant-stream.js";
 import { admitToSession } from "#eve-channel/session-access.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
@@ -189,6 +189,18 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       sessionId,
       unavailable,
     });
+  const openSession = async (
+    request: Request,
+    params: Readonly<Record<string, string>>,
+    unavailable: () => Response,
+  ) => {
+    const authResult = await routeAuth(request, input.auth);
+    if (authResult instanceof Response) return authResult;
+    const sessionId = requireSessionId(params);
+    if (sessionId instanceof Response) return sessionId;
+    const admitted = await admit(request, sessionId, authResult, unavailable);
+    return admitted instanceof Response ? admitted : { authResult, sessionId };
+  };
 
   const channel = defineChannel<undefined, EveEventContext>({
     cors: input.cors,
@@ -598,12 +610,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       POST(EVE_SESSION_CANCEL_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
-        const admitted = await admit(req, sessionId, authResult, sessionNotActiveResponse);
-        if (admitted instanceof Response) return admitted;
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { authResult, sessionId } = opened;
         const body = await parseCancelTurnBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["cancel"]>>;
@@ -625,12 +634,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       POST(EVE_SESSION_COMPACT_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
-        const admitted = await admit(req, sessionId, authResult, sessionNotActiveResponse);
-        if (admitted instanceof Response) return admitted;
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { authResult, sessionId } = opened;
         const body = await parseSessionControlBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["compact"]>>;
@@ -651,12 +657,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       POST(EVE_SESSION_CLEAR_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
-        const admitted = await admit(req, sessionId, authResult, sessionNotActiveResponse);
-        if (admitted instanceof Response) return admitted;
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { authResult, sessionId } = opened;
         const body = await parseSessionControlBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["clear"]>>;
@@ -678,12 +681,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
 
       ...[EVE_SESSION_END_ROUTE_PATTERN, EVE_SESSION_RESET_ROUTE_PATTERN].map((path) =>
         POST(path, async (req, { attachSession, params }) => {
-          const authResult = await routeAuth(req, input.auth);
-          if (authResult instanceof Response) return authResult;
-          const sessionId = requireSessionId(params);
-          if (sessionId instanceof Response) return sessionId;
-          const admitted = await admit(req, sessionId, authResult, sessionNotActiveResponse);
-          if (admitted instanceof Response) return admitted;
+          const opened = await openSession(req, params, sessionNotActiveResponse);
+          if (opened instanceof Response) return opened;
+          const { authResult, sessionId } = opened;
           const body = await parseResetBody(req);
           if (body instanceof Response) return body;
           let result: Awaited<ReturnType<Session["end"]>>;
@@ -741,25 +741,17 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       GET(EVE_SESSION_STREAM_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
-        const admitted = await admit(req, sessionId, authResult, sessionNotFoundResponse);
-        if (admitted instanceof Response) return admitted;
-        return await createSessionStreamResponse(req, attachSession(sessionId));
+        const opened = await openSession(req, params, sessionNotFoundResponse);
+        if (opened instanceof Response) return opened;
+        return await createSessionStreamResponse(req, attachSession(opened.sessionId));
       }),
 
       GET(EVE_DESCENDANT_STREAM_ROUTE_PATTERN, async (req, args) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(args.params);
-        if (sessionId instanceof Response) return sessionId;
-        const admitted = await admit(req, sessionId, authResult, descendantUnavailableResponse);
-        if (admitted instanceof Response) return admitted;
+        const opened = await openSession(req, args.params, descendantUnavailableResponse);
+        if (opened instanceof Response) return opened;
         return descendantStreamResponse({
           request: req,
-          root: args.attachSession(sessionId),
+          root: args.attachSession(opened.sessionId),
           attachSession: args.attachSession,
           resolveHeaders: readRemoteAgentStreamHeadersResolver(args),
         });

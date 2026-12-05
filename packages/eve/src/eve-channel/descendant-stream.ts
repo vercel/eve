@@ -49,10 +49,10 @@ export async function descendantStreamResponse(input: {
     for (const [index, hop] of children.entries()) {
       const childId = hop.sessionId;
       const opened = await recordedChild(parent, hop, signal);
-      if (opened === undefined) return descendantUnavailableResponse();
+      if (opened === undefined) return unavailable();
       const remaining = children.slice(index + 1);
       if (opened.stream === createEveSessionStreamRoutePath(childId)) {
-        if (ancestry.has(childId)) return descendantUnavailableResponse("cycle", 422);
+        if (ancestry.has(childId)) return unavailable("cycle", 422);
         ancestry.add(childId);
         parent = input.attachSession(childId);
         if (remaining.length !== 0) continue;
@@ -77,7 +77,7 @@ export async function descendantStreamResponse(input: {
         binding.earlierProtocol !== undefined ||
         input.resolveHeaders === undefined
       )
-        return descendantUnavailableResponse("unsupported", 422);
+        return unavailable("unsupported", 422);
       const headers = await waitWithSignal(input.resolveHeaders(binding), signal);
       const route =
         remaining.length === 0
@@ -101,7 +101,7 @@ export async function descendantStreamResponse(input: {
       );
       if (upstream.status >= 300 && upstream.status < 400) {
         void upstream.body?.cancel().catch(() => {});
-        return descendantUnavailableResponse("unsupported", 422);
+        return unavailable("unsupported", 422);
       }
       const response = proxyStreamResponse(upstream);
       if (response.ok) {
@@ -111,7 +111,7 @@ export async function descendantStreamResponse(input: {
             : upstream.headers.get(EVE_OBSERVATION_KEY_HEADER);
         if (key === null || key.length > 8192) {
           void upstream.body?.cancel().catch(() => {});
-          return descendantUnavailableResponse("unsupported", 422);
+          return unavailable("unsupported", 422);
         }
         response.headers.set(
           EVE_OBSERVATION_KEY_HEADER,
@@ -121,12 +121,12 @@ export async function descendantStreamResponse(input: {
       return response;
     }
   } catch (error) {
-    if (isRunExpired(error)) return descendantUnavailableResponse("session_expired", 410);
-    return descendantUnavailableResponse();
+    if (isRunExpired(error)) return unavailable("session_expired", 410);
+    return unavailable();
   } finally {
     clearTimeout(timeout);
   }
-  return descendantUnavailableResponse();
+  return unavailable();
 }
 
 function parseDescendantPath(value: unknown): DescendantHop[] | undefined {
@@ -163,10 +163,7 @@ async function resolvedResponse(
   return await waitWithSignal(pending, signal);
 }
 
-export function descendantUnavailableResponse(
-  code = "descendant_unavailable",
-  status = 404,
-): Response {
+export function unavailable(code = "descendant_unavailable", status = 404): Response {
   return Response.json(
     { ok: false, code, error: "Descendant history is unavailable." },
     { status },
