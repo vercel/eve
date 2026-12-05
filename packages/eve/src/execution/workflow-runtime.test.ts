@@ -1,3 +1,4 @@
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { context as apiContext } from "@opentelemetry/api";
@@ -1014,8 +1015,7 @@ describe("createWorkflowRuntime#createSession trace seed allocation", () => {
   }
 
   afterEach(() => {
-    const global = globalThis as Record<symbol, unknown>;
-    delete global[Symbol.for("eve.instrumentation-runtime")];
+    resetTestInstrumentation();
   });
 
   it.each<{

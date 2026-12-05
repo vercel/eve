@@ -8,7 +8,7 @@ import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#execution/session-line-store.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
-import { eveGlobal } from "#shared/eve-global.js";
+import { builtInHosts } from "#runtime/app.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
 
 export interface HostedRoute {
@@ -49,7 +49,7 @@ export interface InProcessRunRecord {
   readonly status: "completed" | "running";
 }
 
-interface Hosts {
+export interface ProcessHosts {
   readonly routes: Set<HostedRoute>;
   readonly remoteBindings: Map<string, unknown>;
   readonly runs: Map<string, () => InProcessRunRecord>;
@@ -59,13 +59,25 @@ interface Hosts {
   subscriptions?: SubscriptionOwners;
 }
 
-function hosts(): Hosts {
-  return eveGlobal("eve.hosts", () => ({
+export function createProcessHosts(): ProcessHosts {
+  return {
     remoteBindings: new Map(),
     routes: new Set(),
     runs: new Map(),
     streams: new Map(),
-  }));
+  };
+}
+
+export function stepAttemptOfHosts(state: ProcessHosts): number | undefined {
+  for (const route of state.routes) {
+    const attempt = route.stepAttempt?.();
+    if (attempt !== undefined) return attempt;
+  }
+  return state.durable?.stepAttempt();
+}
+
+function hosts(): ProcessHosts {
+  return builtInHosts();
 }
 
 export function registerInProcessRemoteBinding(
@@ -172,11 +184,7 @@ export function isRetriedStep(): boolean {
 }
 
 function stepAttempt(): number | undefined {
-  for (const route of hosts().routes) {
-    const attempt = route.stepAttempt?.();
-    if (attempt !== undefined) return attempt;
-  }
-  return hosts().durable?.stepAttempt();
+  return stepAttemptOfHosts(hosts());
 }
 
 export async function deliverToHostedHook(token: string, payload: unknown): Promise<boolean> {

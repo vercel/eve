@@ -1,4 +1,5 @@
 // @linux-only: decide spans
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { context, trace, SpanStatusCode } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -64,7 +65,7 @@ function useRuntime(
   stateStore: AgentTraceStateStore = new ContextAgentTraceStateStore(),
   authored: readonly InstrumentationProviderDefinition[] = [],
 ) {
-  delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.instrumentation-runtime")];
+  resetTestInstrumentation();
   const agent = createAgentOtelInstrumentation({
     environment: "production",
     frameworkVersion: "test",
@@ -144,7 +145,7 @@ afterEach(async () => {
   await provider.shutdown();
   trace.disable();
   context.disable();
-  delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.instrumentation-runtime")];
+  resetTestInstrumentation();
   vi.unstubAllGlobals();
 });
 
