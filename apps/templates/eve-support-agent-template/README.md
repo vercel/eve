@@ -60,13 +60,29 @@ Open `/dashboard` (`http://localhost:2000/dashboard` locally, or `https://<your-
 
    Once the agent responds, try changing the order's shipping status to **Delivered** in the dashboard.
 
+   <picture>
+     <source media="(prefers-color-scheme: dark)" srcset=".github/step-status-dark.png">
+     <img width="547" alt="FM-1042's status dropdown in the dashboard with Delivered selected, after which Return Eligible shows Yes" src=".github/step-status-light.png">
+   </picture>
+
+   <picture>
+     <source media="(prefers-color-scheme: dark)" srcset=".github/step-update-dark.png">
+     <img width="520" alt="FM-1042's chat in the dashboard: the customer asks about the order, the agent replies, and after the Delivered update the agent messages the customer that it arrived" src=".github/step-update-light.png">
+   </picture>
+
 2. **Test automated tools.** Ask the agent to cancel your order, or start a return. The agent will refuse requests that go against policy.
+
+   <picture>
+     <source media="(prefers-color-scheme: dark)" srcset=".github/step-cancel-dark.png">
+     <img width="520" alt="The customer asks to cancel FM-1042 and the agent explains it was already delivered and offers a return instead" src=".github/step-cancel-light.png">
+   </picture>
+
 3. **Escalate and take over as a human specialist.** Mention that your order arrived damaged, and that you'd like a replacement. You should see the order appear in the escalation queue — try opening the transcript and sending a reply, which will take over chat from the bot. Mark the ticket resolved to hand back control.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/takeover-dark.png">
-  <img alt="Escalation SUP-1049 open in the dashboard drawer, showing the customer, eve agent, and specialist messages with Take over support switched on" src=".github/takeover-light.png">
-</picture>
+   <picture>
+     <source media="(prefers-color-scheme: dark)" srcset=".github/step-takeover-dark.png">
+     <img width="520" alt="Escalation SUP-1049 in the dashboard: the customer, eve agent, and specialist messages, with Take over support switched on" src=".github/step-takeover-light.png">
+   </picture>
 
 To run the included eval suite:
 
