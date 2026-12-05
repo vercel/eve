@@ -6,6 +6,7 @@ import {
   LEASE_WAIT_MS,
   releaseSandboxLeaseLock,
   SandboxLeaseTimeoutError,
+  type LeaseAcquisition,
 } from "./sandbox-lease-lock.ts";
 
 export type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
@@ -21,6 +22,7 @@ interface LeaseEntry {
 }
 
 interface SessionLeaseGroup {
+  acquired?: LeaseAcquisition;
   attemptAbort?: AbortController;
   readonly broker: GitHubConfig["broker"];
   readonly cleanupPaths: string[];
@@ -168,7 +170,7 @@ function createGroup(
         group.attemptAbort = attemptAbort;
         const remainingMs = Math.max(0, driver.deadlineMs - Date.now());
         try {
-          await acquireSandboxLeaseLock(
+          group.acquired = await acquireSandboxLeaseLock(
             driver.sandbox,
             group.owner,
             attemptAbort.signal,
@@ -275,9 +277,16 @@ async function finishGroupRelease(
       }
     : undefined;
   try {
-    await releaseSandboxLeaseLock(sandbox, group.owner, clear, paths, () => {
-      removed = true;
-    });
+    await releaseSandboxLeaseLock(
+      sandbox,
+      group.owner,
+      clear,
+      paths,
+      () => {
+        removed = true;
+      },
+      group.acquired,
+    );
   } finally {
     if (!removed && paths.length > 0) {
       await Promise.allSettled(

@@ -2398,3 +2398,58 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
   t.mock.timers.tick(250);
   assert.equal((await callB).exitCode, 0);
 });
+
+test("skips beginReleaseCommand when a freshly acquired lease finishes within the fast-release window", async () => {
+  const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-fast-release-"));
+  const lockPath = join(lockRoot, "lease.lock");
+  const lockCommands: string[] = [];
+  let cleanedWhileHeld = "";
+  try {
+    const sandboxFake: Pick<SandboxSession, "run"> = {
+      async run(input) {
+        lockCommands.push(input.command);
+        return await runLockCommand(input.command, lockPath);
+      },
+    };
+    await withSandboxLeaseLock(sandboxFake as SandboxSession, "fresh-holder", async () => "ok", {
+      cleanup: async () => {
+        cleanedWhileHeld = execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" });
+      },
+    });
+    assert.equal(lockCommands.length, 2);
+    assert.equal(cleanedWhileHeld, "fresh-holder");
+    assert.equal(execFileSync("ls", ["-A", lockRoot], { encoding: "utf8" }), "");
+  } finally {
+    rmSync(lockRoot, { recursive: true, force: true });
+  }
+});
+
+test("falls back to beginReleaseCommand once a lease exceeds the fast-release window", async () => {
+  const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-slow-release-"));
+  const lockPath = join(lockRoot, "lease.lock");
+  const lockCommands: string[] = [];
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    const sandboxFake: Pick<SandboxSession, "run"> = {
+      async run(input) {
+        lockCommands.push(input.command);
+        return await runLockCommand(input.command, lockPath);
+      },
+    };
+    await withSandboxLeaseLock(
+      sandboxFake as SandboxSession,
+      "long-holder",
+      async () => {
+        now += 6 * 60 * 1_000;
+      },
+      { cleanup: async () => undefined },
+    );
+    assert.equal(lockCommands.length, 3);
+    assert.equal(execFileSync("ls", ["-A", lockRoot], { encoding: "utf8" }), "");
+  } finally {
+    Date.now = realNow;
+    rmSync(lockRoot, { recursive: true, force: true });
+  }
+});
