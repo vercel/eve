@@ -152,14 +152,14 @@ the budget is cut and marked `[truncated]`.
 <task_result id="deploy-4hd8sa" tool="deploy" status="completed">{"url":"https://…"}</task_result>
 ```
 
-**`eve__task_wait({ timeoutSeconds? })`** controls when the model replies. The model calls it only
-to withhold a message from the user while waiting for a result. Tasks keep running, and their
+**`eve__task_wait({ mode?, timeoutSeconds? })`** controls when the model replies. The model calls it only
+to withhold a message from the user while waiting for results. Tasks keep running, and their
 results reach the model without it.
 
-The call pauses the turn until any task has a result, a new message arrives, or `timeoutSeconds`
-(a whole number of at least 1) pass. It returns at once when a result is already waiting, and it
-never stops a task. The model reads which tasks finished and which are still working, and, while
-a task works, that it should wait again if its reply needs the rest:
+The call pauses the turn until every working task has a result, a new message arrives, or
+`timeoutSeconds` (a whole number of at least 1) pass. With `mode: "any"`, it returns at the first
+result instead. It never stops a task. The model reads which tasks finished and which are still
+working, and, while a task works, that it should wait again if its reply needs the rest:
 
 ```text
 deploy-4hd8sa completed; its result follows. 1 task is still working: researcher-7k2m9q. If your reply needs its result, call eve__task_wait again before replying.
@@ -193,7 +193,7 @@ An `eve__reply` call made while tasks are working returns an error that names th
 ## Turns wait for their tasks
 
 No turn ends while any task is working. When the model ends a turn early, eve waits as
-`eve__task_wait` does. The turn waits until a task finishes or a steering message ends the wait. eve
+`eve__task_wait({ mode: "any" })` does. The turn waits until a task finishes or a steering message ends the wait. eve
 then adds the results and calls the model again in the same turn. No result ever starts a turn on
 its own. An idle resumable task doesn't hold the turn.
 

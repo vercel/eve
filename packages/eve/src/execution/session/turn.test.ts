@@ -1289,7 +1289,9 @@ describe("SessionExecution checkpoints", () => {
           ...callsPause({
             callIds: ["wait-call"],
             dispatch: false,
-            taskToolCalls: [{ callId: "wait-call", kind: "eve__task_wait", timeoutMs: 1_800_000 }],
+            taskToolCalls: [
+              { callId: "wait-call", kind: "eve__task_wait", mode: "all", timeoutMs: 1_800_000 },
+            ],
           }),
           serializedContext: {},
           sessionState,
@@ -1846,7 +1848,9 @@ describe("SessionExecution checkpoints", () => {
           ...callsPause({
             callIds: ["wait-call"],
             dispatch: false,
-            taskToolCalls: [{ callId: "wait-call", kind: "eve__task_wait", timeoutMs: 30_000 }],
+            taskToolCalls: [
+              { callId: "wait-call", kind: "eve__task_wait", mode: "all", timeoutMs: 30_000 },
+            ],
           }),
           serializedContext: {},
           sessionState,
@@ -1925,7 +1929,9 @@ describe("SessionExecution checkpoints", () => {
           ...callsPause({
             callIds: ["wait-call"],
             dispatch: false,
-            taskToolCalls: [{ callId: "wait-call", kind: "eve__task_wait", timeoutMs: 1_800_000 }],
+            taskToolCalls: [
+              { callId: "wait-call", kind: "eve__task_wait", mode: "all", timeoutMs: 1_800_000 },
+            ],
           }),
           serializedContext: {},
           sessionState,

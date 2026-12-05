@@ -3,7 +3,10 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";
 
-export const TASK_WAIT_DESCRIPTION = `Wait silently until a running task produces a <task_result>, a new message arrives, or timeoutSeconds pass (never stops a task). Call sparingly—only when withholding a reply while waiting; otherwise reply now and results still arrive automatically.`;
+export const TASK_WAIT_DESCRIPTION = `Wait silently until every running task has produced a <task_result>, a new message arrives, or timeoutSeconds pass (never stops a task). Call sparingly—only when withholding a reply while waiting; otherwise reply now and results still arrive automatically.`;
+
+export const TASK_WAIT_MODE_DESCRIPTION =
+  '"all" (default) waits for every running task; "any" returns when the first result arrives.';
 
 export const TASK_WAIT_TIMEOUT_DESCRIPTION =
   "Optional max wait in seconds (default 1800, no upper limit). Omit unless waiting >30m; don't poll with short timeouts.";
@@ -29,7 +32,7 @@ const TASK_SYSTEM_BLOCK_CLOSING = [
 
 export const TASK_SYSTEM_BLOCK = [
   ...TASK_SYSTEM_BLOCK_OPENING,
-  `- If the person asked for the result, or you have nothing to tell them until it arrives, call ${TASK_WAIT_TOOL_NAME}. Start every independent task first, then wait; do not send an interim confirmation in place of the requested result.`,
+  `- If the person asked for the result, or you have nothing to tell them until it arrives, call ${TASK_WAIT_TOOL_NAME}. Start every independent task first, then wait once: it returns when every running task has finished. Do not send an interim confirmation in place of the requested result.`,
   "- If the person should hear from you now, for example to confirm work is underway when they don't need the result yet, reply. When results arrive, report them without repeating yourself.",
   ...TASK_SYSTEM_BLOCK_CLOSING,
 ].join("\n");

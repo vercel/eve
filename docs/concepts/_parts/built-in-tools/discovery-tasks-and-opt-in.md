@@ -62,7 +62,7 @@ The tools eve adds itself live in the `eve` namespace: `eve__search`, `eve__tool
 
 eve adds `eve__task_wait` and `eve__task_cancel` when the agent has a tool that runs or promotes calls as [tasks](/docs/tools/tasks) (the built-in `agent` and `bash` tools, declared subagents, remote agents, `agentRouter()`, the `workflow` tool, or authored `task`/`serve` workflow tools). Task guidance is appended once the session starts its first task. There is no add command.
 
-- `eve__task_wait({ timeoutSeconds? })` waits until any task has a result, a new message arrives, or `timeoutSeconds` pass. It returns at once when a result is already waiting. The turn stays running, not paused, because `turn.paused` only reports approvals, questions, and other requests for input. Results arrive in a `<task_result>` message right after it returns. Waiting never stops a task.
+- `eve__task_wait({ mode?, timeoutSeconds? })` waits until every working task has a result, a new message arrives, or `timeoutSeconds` pass. With `mode: "any"` it returns at the first result instead. The turn stays running, not paused, because `turn.paused` only reports approvals, questions, and other requests for input. Results arrive in a `<task_result>` message right after it returns. Waiting never stops a task.
 - `eve__task_cancel({ taskId })` stops a task's current work and says so. When the task already finished or is an idle [resumable task](/docs/tools/workflows#resumable-tasks-serve), it says the task had no work to stop. An id that names no task fails with `UNKNOWN_TASK`. Cancelling an agent task ends it; other resumable tasks stay available after a cancel.
 
 ### `eve__subscribe` and `eve__subscription_stop`

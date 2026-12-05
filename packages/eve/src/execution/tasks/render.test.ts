@@ -5,6 +5,8 @@ import {
   renderModelOutputText,
   renderTaskResults,
   renderTaskWaitResult,
+  TASK_WAIT_DESCRIPTION,
+  TASK_WAIT_MODE_DESCRIPTION,
 } from "#execution/tasks/render.js";
 
 describe("renderTaskResults", () => {
@@ -66,6 +68,26 @@ describe("renderTaskWaitResult", () => {
       1000,
     );
     expect(text).toBe("a completed; its result follows.");
+  });
+});
+
+describe("renderTaskWaitResult when the wait ends early", () => {
+  it("says how many tasks still work after a timeout", () => {
+    const text = renderTaskWaitResult({ status: "timeout", working: ["a", "b"] }, 5000);
+    expect(text).toContain("2 tasks are still working");
+    expect(text).toContain("Their results arrive before your turn ends");
+  });
+
+  it("says how many tasks still work after an interrupt", () => {
+    const text = renderTaskWaitResult({ status: "interrupt", working: ["a"] }, 5000);
+    expect(text).toContain("1 task is still working");
+  });
+});
+
+describe("task wait descriptions", () => {
+  it("tell the model the wait covers every running task unless mode is any", () => {
+    expect(TASK_WAIT_DESCRIPTION).toContain("every running task");
+    expect(TASK_WAIT_MODE_DESCRIPTION).toContain("any");
   });
 });
 

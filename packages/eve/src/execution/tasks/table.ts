@@ -1,4 +1,4 @@
-import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
+import type { TaskCancelResult, TaskWaitMode, TaskWaitResult } from "#execution/tasks/calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
@@ -133,14 +133,19 @@ export function tasksWithResults(table: TaskTable): readonly TaskRecord[] {
 
 export function taskWaitResult(
   table: TaskTable,
-  wake: { readonly interrupted: boolean; readonly timedOut: boolean },
+  wake: {
+    readonly interrupted: boolean;
+    readonly mode: TaskWaitMode;
+    readonly timedOut: boolean;
+  },
 ): TaskWaitResult | undefined {
   const settled = tasksWithResults(table).map((record) => ({
     id: record.id,
     status: record.results.at(-1)!.status,
   }));
   const working = workingTasks(table).map((record) => record.id);
-  if (settled.length > 0 || working.length === 0) return { settled, status: "settled", working };
+  const woken = wake.mode === "any" && settled.length > 0;
+  if (woken || working.length === 0) return { settled, status: "settled", working };
   if (wake.interrupted) return { status: "interrupt", working };
   if (wake.timedOut) return { status: "timeout", working };
   return undefined;

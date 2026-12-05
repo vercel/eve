@@ -11,7 +11,7 @@ import type {
 } from "#execution/coordination-dispatch-shared.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
-import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
+import { taskToolResult, type TaskToolCall, type TaskWaitMode } from "#execution/tasks/calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
@@ -312,8 +312,11 @@ export class SessionExecution {
       }
       if (
         paused.on === "tasks" &&
-        taskWaitResult(sessionTaskTable(this.input.cursor), { interrupted, timedOut: false }) !==
-          undefined
+        taskWaitResult(sessionTaskTable(this.input.cursor), {
+          interrupted,
+          mode: "any",
+          timedOut: false,
+        }) !== undefined
       ) {
         return await this.withSteering(turn, {});
       }
@@ -507,7 +510,11 @@ class CallWait {
     const table = sessionTaskTable(this.cursor);
     const waiting: TaskWait[] = [];
     for (const wait of this.taskWaits) {
-      const result = taskWaitResult(table, { interrupted, timedOut: wait.timedOut });
+      const result = taskWaitResult(table, {
+        interrupted,
+        mode: wait.mode,
+        timedOut: wait.timedOut,
+      });
       if (result === undefined) {
         waiting.push(wait);
         continue;
@@ -521,6 +528,7 @@ class CallWait {
 
 interface TaskWait {
   readonly callId: string;
+  readonly mode: TaskWaitMode;
   readonly startedAtMs: number;
   readonly timer?: Promise<string>;
   timedOut: boolean;
@@ -531,11 +539,12 @@ function startTaskWait(
   startedAtMs: number,
   until: SessionTurnHost["until"],
 ): TaskWait {
-  const { callId, timeoutMs } = call;
+  const { callId, mode, timeoutMs } = call;
   const timer =
     timeoutMs === undefined ? undefined : until(startedAtMs + timeoutMs).then(() => callId);
   return {
     callId,
+    mode,
     startedAtMs,
     timedOut: timeoutMs === 0,
     timer,

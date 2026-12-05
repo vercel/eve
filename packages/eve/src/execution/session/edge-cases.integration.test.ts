@@ -2512,6 +2512,75 @@ describe("work delegated to a child session", () => {
     expect(turnOutcomes(events)).toEqual(["turn_0:cancelled", "turn_1:completed"]);
     expect(prompts.at(-1)).not.toContain("Child deployed.");
   });
+  const threeParallelChildren = (
+    mode: "all" | "any",
+    gates: Record<string, ReturnType<typeof gate<void>>>,
+  ) => {
+    const wakes: number[] = [];
+    const model = scriptedModel((_prompt, raw) => {
+      const prompt = JSON.stringify(raw);
+      const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+      const child = /CHILD:(\w)/u.exec(first)?.[1];
+      if (child !== undefined) return heldReply(`Child ${child} done.`, gates[child]!.wait);
+      if (!prompt.includes('"toolName":"agent"'))
+        return ["a", "b", "c"].map((id) => ({
+          input: { message: `CHILD:${id}` },
+          toolCallId: `call_${id}`,
+          toolName: "agent",
+        }));
+      const waits = prompt.split('"toolName":"eve__task_wait"').length - 1;
+      const delivered = prompt.split("<task_result ").length - 1;
+      if (waits > 0) wakes.push(delivered);
+      if (mode === "any" && waits > 0) {
+        gates.b!.open();
+        gates.c!.open();
+      }
+      if (delivered < 3 && waits === 0)
+        return [{ input: { mode }, toolCallId: "call_wait", toolName: "eve__task_wait" }];
+      if (delivered < 3) return [{ input: { mode }, toolName: "eve__task_wait" }];
+      return "All three are done.";
+    });
+    return { model, wakes };
+  };
+
+  it("wakes the parent once with every result when eve__task_wait waits for all tasks", async () => {
+    const gates = { a: gate(), b: gate(), c: gate() };
+    const { model, wakes } = threeParallelChildren("all", gates);
+    gates.a.open();
+    gates.b.open();
+    const { events } = await withSession(
+      "edge-task-wait-all",
+      { message: "Run three children.", model, tools: [] },
+      async (session) => {
+        let ended = 0;
+        await session.until("two children ended", (event) => {
+          if (event.type === "call.settled" && event.data.callId.startsWith("call_")) ended += 1;
+          return ended === 2;
+        });
+        gates.c.open();
+        await session.until("parent settles", (event) => event.type === "turn.settled");
+      },
+    );
+
+    expect(wakes).toEqual([3]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
+  it("wakes the parent on the first result when eve__task_wait asks for any task", async () => {
+    const gates = { a: gate(), b: gate(), c: gate() };
+    const { model, wakes } = threeParallelChildren("any", gates);
+    gates.a.open();
+    const { events } = await withSession(
+      "edge-task-wait-any",
+      { message: "Run three children.", model, tools: [] },
+      async (session) => {
+        await session.until("parent settles", (event) => event.type === "turn.settled");
+      },
+    );
+
+    expect(wakes[0]).toBe(1);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
 });
 
 describe("deliveries a child session reads", () => {

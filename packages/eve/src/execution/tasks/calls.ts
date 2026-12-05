@@ -6,10 +6,13 @@ import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools
 
 export const TASK_WAIT_DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000;
 
+export type TaskWaitMode = "all" | "any";
+
 export type TaskToolCall =
   | {
       readonly callId: string;
       readonly kind: typeof TASK_WAIT_TOOL_NAME;
+      readonly mode: TaskWaitMode;
       readonly timeoutMs: number;
     }
   | {
@@ -40,6 +43,7 @@ export function pendingTaskToolCalls(messages: readonly ModelMessage[]): TaskToo
         calls.push({
           callId: part.toolCallId,
           kind: TASK_WAIT_TOOL_NAME,
+          mode: Reflect.get(input, "mode") === "any" ? "any" : "all",
           timeoutMs:
             typeof timeoutSeconds === "number"
               ? timeoutSeconds * 1_000
