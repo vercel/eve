@@ -32,9 +32,14 @@ describe("kernel/principal", () => {
   it("tracks steeredBy principals and clears when the caller resumes", () => {
     const alice = auth("alice");
     const bob = auth("bob");
+    const anonymous = auth("anon", "anonymous");
     const steered = steeredByAfter([], alice, bob);
     expect(steered).toEqual([bob]);
-    expect(steeredByAfter(steered, alice, bob)).toEqual([bob]);
+    expect(steeredByAfter(steered, alice, undefined)).toBe(steered);
+    expect(steeredByAfter(steered, alice, null)).toBe(steered);
+    expect(steeredByAfter(steered, null, anonymous)).toBe(steered);
+    expect(steeredByAfter(steered, anonymous, anonymous)).toBe(steered);
+    expect(steeredByAfter(steered, alice, bob)).toBe(steered);
     expect(steeredByAfter(steered, alice, alice)).toEqual([]);
   });
 

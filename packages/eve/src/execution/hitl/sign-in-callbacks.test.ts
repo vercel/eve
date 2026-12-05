@@ -1,22 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { ContextContainer } from "#context/container.js";
+import type { SessionStore } from "#execution/step-session.js";
 import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
 import { interactionSettled } from "#harness/interaction-facts.js";
 import { transition } from "#harness/session-machine/commit.js";
+import type { SessionView } from "#harness/session-machine/view.js";
+import type { HarnessSession } from "#harness/types.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
+import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import { applyEndingSignIns, ResumeSignInKey } from "./sign-in-callbacks.js";
+import { applyEndingSignIns, ResumeSignInKey, type ResumeSignIn } from "./sign-in-callbacks.js";
 
 const resumed: { token: string; params: unknown }[] = [];
-const resume = vi.fn(
-  async (
-    token: string,
-    payload: { payloads: { authorizationCallback: { callback: { params: unknown } } }[] },
-  ) => {
-    resumed.push({ token, params: payload.payloads[0]!.authorizationCallback.callback.params });
-  },
-);
+const resume = vi.fn<ResumeSignIn>(async (token, payload) => {
+  const first = payload.payloads[0] as
+    | { authorizationCallback?: { callback?: { params?: unknown } } }
+    | undefined;
+  resumed.push({ token, params: first?.authorizationCallback?.callback?.params });
+});
 
 const OWN = "https://v.example";
 
@@ -52,20 +55,30 @@ function parentStep() {
     ...emptySessionView(),
     interactions: Object.fromEntries(rows.map((row) => [row.interactionId, row])),
   };
-  const apply = vi.fn(async () => {});
+  const ctx = new ContextContainer();
+  ctx.set(CallbackBaseUrlKey, OWN);
+  ctx.setVirtualContext(ResumeSignInKey, resume);
+  const apply = vi.fn<SessionStore["apply"]>(async () => {});
+  const session = {
+    compaction: {},
+    continuationToken: "ct",
+    history: [],
+    sessionId: "parent",
+  } satisfies HarnessSession;
+  const sessionView: SessionView = {
+    projection: { ...initialSessionProjection(), view },
+    relayedRequestIds: new Set(),
+    responders: {},
+    signIns: [],
+    turn: { remembered: {}, suspended: [] },
+  };
   return {
-    ctx: {
-      get: (key: unknown) => (key === CallbackBaseUrlKey ? OWN : undefined),
-      require: (key: unknown) => {
-        if (key !== ResumeSignInKey) throw new Error("unexpected key");
-        return resume;
-      },
-    },
+    ctx,
     store: {
       apply,
-      session: () => ({ sessionId: "parent" }),
-      view: () => ({ projection: { view } }),
-    },
+      session: () => session,
+      view: () => sessionView,
+    } satisfies Pick<SessionStore, "apply" | "session" | "view">,
   };
 }
 
@@ -81,7 +94,7 @@ describe("applyEndingSignIns", () => {
         events: [interactionSettled("shown", outcome, { reason })],
         turn: { remembered: {}, suspended: [] },
       });
-      await applyEndingSignIns(ctx as never, store as never, change);
+      await applyEndingSignIns(ctx, store, change);
       expect(resumed, outcome).toEqual([
         { params: { error: reason }, token: authHookToken("child-a") },
         { params: { error: reason }, token: authHookToken("child-b") },
@@ -95,8 +108,8 @@ describe("applyEndingSignIns", () => {
       resumed.length = 0;
       const { ctx, store } = parentStep();
       await applyEndingSignIns(
-        ctx as never,
-        store as never,
+        ctx,
+        store,
         transition({
           events: [interactionSettled("shown", outcome)],
           turn: { remembered: {}, suspended: [] },

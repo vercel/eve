@@ -1,5 +1,4 @@
 import { cascade } from "#harness/session-machine/cascade.js";
-import { linesOf } from "#protocol/session-lines.js";
 import { viewOfEvents } from "#protocol/session-projection/fold.js";
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -13,15 +12,9 @@ import { saveTransition, sessionView } from "#harness/session-machine/commit.js"
 import { writeHitlState, type HitlStateChange } from "#harness/hitl/requests.js";
 import { readTurnState, writeTurnState } from "#harness/session-machine/state.js";
 import { eventsOf } from "#harness/publication.js";
+import { ensureSessionProjection, foldPublication } from "#harness/session-machine/current.js";
+import { foldEvents, saveProjection, SESSION_PROJECTION_STATE_KEY } from "#kernel/projection.js";
 import {
-  advance,
-  checkFoldedLine,
-  ensureSessionProjection,
-  foldPublication,
-  saveProjection,
-} from "#harness/session-machine/current.js";
-import {
-  SESSION_PROJECTION_STATE_KEY,
   storedProjection,
   suspendedSteps,
   turnPosition,
@@ -43,13 +36,8 @@ export function withPublished(
   session: HarnessSession,
   events: readonly SessionEvent[],
 ): HarnessSession {
-  let projection = storedProjection(session.state);
-  for (const line of linesOf(cascade(projection.view, events), new Date().toISOString())) {
-    const folded = "facts" in line ? line.facts : [line.progress];
-    checkFoldedLine(projection.view, line, projection.view.position);
-    projection = advance(projection, line, projection.view.position, folded);
-  }
-  return saveProjection(session, projection);
+  const projection = storedProjection(session.state);
+  return saveProjection(session, foldEvents(projection, cascade(projection.view, events)));
 }
 
 export function withOpenTurn(

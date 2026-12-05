@@ -28,10 +28,29 @@ describe("kernel/admission", () => {
   const turn = { callerCallId: "call_1", principal: principalOf(alice) };
 
   it("blocks subscription and MCP event channels from steering even when held on person", () => {
-    const sub = delivery({ deliveryMetadata: [{ channelKind: "channel-subscriptions" }] });
-    const mcp = delivery({ deliveryMetadata: [{ channelKind: "mcp-events" }] });
-    expect(isSteeringDelivery(sub, turn, { heldOnPerson: true })).toBe(false);
-    expect(isSteeringDelivery(mcp, turn, { heldOnPerson: true })).toBe(false);
+    const sub = delivery({
+      deliveryMetadata: [{ channelKind: "channel-subscriptions" }],
+      turnPolicy: "queue",
+    });
+    const mcp = delivery({
+      deliveryMetadata: [{ channelKind: "mcp-events" }],
+      turnPolicy: "queue",
+    });
+    expect(
+      isSteeringDelivery(delivery({ turnPolicy: "queue" }), turn, { heldOnPerson: true }),
+    ).toBe(true);
+    expect(
+      isSteeringDelivery(
+        delivery({ deliveryMetadata: [{ channelKind: "slack" }], turnPolicy: "queue" }),
+        turn,
+        { heldOnPerson: true },
+      ),
+    ).toBe(true);
+    for (const eventDelivery of [sub, mcp]) {
+      expect(isSteeringDelivery(eventDelivery, turn, { heldOnPerson: true })).toBe(false);
+      expect(isSteeringDelivery(eventDelivery, turn)).toBe(false);
+      expect(isSteeringDelivery({ ...eventDelivery, turnPolicy: undefined }, turn)).toBe(false);
+    }
   });
 
   it("lets another authenticated principal steer with retain policy unless paused", () => {

@@ -38,6 +38,10 @@ describe("decideAfterModel", () => {
       kind: "continue",
       rejectFinalOutput: false,
     });
+    expect(decideAfterModel(base({ endsTurn: true, lastResponseRoleIsTool: true }))).toEqual({
+      deliverFinalOutput: false,
+      kind: "settle_turn",
+    });
   });
 
   it("rejects premature final output while background tasks are still working", () => {
