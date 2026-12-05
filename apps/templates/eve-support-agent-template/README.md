@@ -1,22 +1,12 @@
 # eve Support Agent Template
 
-A channel-agnostic customer support agent built with [eve](https://eve.dev). It runs out of the box locally with `eve dev` and plugs into any messaging channel — iMessage/SMS, email, Telegram, or web chat — with a single `eve add channel/<name>` command.
+A customer support agent built with [eve](https://eve.dev). It runs out of the box locally with `eve dev`. Hook it up to any out-of-the-box eve channel — [iMessage](https://eve.dev/docs/channels/photon) / [SMS](https://eve.dev/docs/channels/linq), [email](https://eve.dev/docs/channels/chat-sdk), [Telegram](https://eve.dev/docs/channels/telegram), [Discord](https://eve.dev/docs/channels/discord), [web chat](https://eve.dev/docs/channels/eve), [and more](https://eve.dev/docs/channels) — with a single `eve add channel/<name>` command.
 
 ![Fieldmade support threads in iMessage: a proactive delivery update, a policy-gated return with a prepaid label, and a human specialist taking over a damaged-item ticket](.github/imessage.png)
 
-## What this template demonstrates
-
-- **Session-bound verification (`defineState`):** `lookup_order` verifies order ownership with order number + email (or trusts verified channel auth attributes when present) and binds the verified customer and active order to durable session state so follow-up turns never need re-verification.
-- **Harness-enforced policy gating (`defineDynamic`):** Self-service tools only enter the model's toolset when the verified order qualifies under store policy:
-  - `list_orders` appears only after customer verification.
-  - `cancel_order` appears only while the active order is still `processing` (unshipped).
-  - `request_return` appears only when the active order is `delivered`, within the 30-day return window, has returnable (non-final-sale) items, and has no open return.
-- **Proactive order updates (`experimental.subscriptions`):** `agent/channels/orders.ts` exposes an `order.updated` event and a demo webhook (`POST /eve/v1/orders/events`). After verifying an order, the agent can subscribe with `eve__subscribe` (checked by `onSubscribe` against verified session ownership) and deliver live shipment updates back into the customer's existing thread on any channel.
-- **Idempotent human handoff, verbatim replies & human takeover (`defineHook`):** `escalate_to_human` creates at most one support ticket per order (`SUP-<number>`) and records the customer's active session. Specialists can reply verbatim from `/dashboard` (routed deterministically in `agent/agent.ts` with `defineDynamic` on `model`), automatically enabling **Take over support** — `agent/hooks/human-takeover.ts` checks `delivery(ctx.view, id).source.channel` on `delivery.consumed` and calls `ctx.cancel(...)` before any model call on customer messages (keeping customer messages recorded in the live transcript while still allowing specialist replies and mechanical `order.updated` status relays) until the specialist marks the ticket **Resolved** or toggles takeover off.
-- **Clean production seams & removable Store Ops Dashboard (`/dashboard`):** External dependencies are isolated behind focused async adapters (`agent/lib/orders.ts` for commerce, `agent/lib/helpdesk.ts` for CRM/ticketing, and `agent/lib/policy.ts` for cancel/return eligibility rules). The demo UI (`agent/channels/home.ts`, `agent/lib/dashboard.ts`) and backing store (`agent/lib/demo-store.ts`, private `@vercel/blob` with `.eve/support-store.json` local fallback) can be removed independently.
-- **Skills & evals:** Store policies live in `agent/skills/refund-policy.md` and `agent/skills/shipping-policy.md`, with repeatable `eve eval` cases in `evals/`.
-
 ## Getting started
+
+### 1. Run locally
 
 Install dependencies and start the local dev server:
 
@@ -25,7 +15,7 @@ pnpm install
 pnpm dev
 ```
 
-Open `http://localhost:2000/dashboard` (or your `eve dev` port) to manipulate orders and answer escalations while chatting with the agent.
+Chat with the agent in the `eve dev` terminal while opening `http://localhost:2000/dashboard` (or your `eve dev` port) to manipulate orders and answer escalations.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/dashboard-dark.png">
@@ -39,7 +29,43 @@ Click an escalation to read the customer's conversation and reply as a specialis
   <img alt="Escalation SUP-1049 open in the dashboard drawer, showing the customer, eve agent, and specialist messages with Take over support switched on" src=".github/takeover-light.png">
 </picture>
 
-Or run evals:
+### 2. Add a channel
+
+Attach any supported messaging channel and follow the guided setup prompts:
+
+```sh
+# iMessage (Photon)
+pnpm dlx eve add channel/photon
+
+# iMessage & SMS (Linq)
+pnpm dlx eve add channel/linq
+
+# Email (Resend via Chat SDK)
+pnpm dlx eve add channel/chat-sdk-resend
+
+# Telegram
+pnpm dlx eve add channel/telegram
+
+# Discord
+pnpm dlx eve add channel/discord
+
+# Web Chat
+pnpm dlx eve add channel/eve
+```
+
+### 3. Deploy and test end to end
+
+Deploy to Vercel so your channel webhooks and `/dashboard` are live:
+
+```sh
+pnpm exec eve deploy
+```
+
+Set `ORDER_WEBHOOK_SECRET` in your Vercel project's environment variables (required in production for `POST /eve/v1/orders/events`), and optionally connect a private [Vercel Blob](https://vercel.com/docs/vercel-blob) store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist across serverless requests.
+
+Once deployed, open `https://<your-deployment>/dashboard` alongside your connected channel (iMessage, Telegram, email, Discord, or web chat) to try order lookups, live carrier delivery updates, policy-gated cancellations and returns, and human takeover end to end.
+
+To run the included eval suite:
 
 ```sh
 pnpm eval:list
@@ -48,7 +74,7 @@ pnpm eval
 
 ## Demo store data
 
-The template ships with an in-memory seeded store (**Fieldmade**) so you can test every workflow with no database setup:
+The template ships with a seeded store (**Fieldmade**) backed by `.eve/support-store.json` locally (or private `@vercel/blob` when `BLOB_READ_WRITE_TOKEN` is set) so you can exercise every workflow with no database setup:
 
 | Order     | Customer     | Email               | Status                                 | Exercises                                                                  |
 | --------- | ------------ | ------------------- | -------------------------------------- | -------------------------------------------------------------------------- |
@@ -62,10 +88,10 @@ The template ships with an in-memory seeded store (**Fieldmade**) so you can tes
 
 1. Start `pnpm dev` and ask the agent:
    > "Can you check order FM-1042 for maya@example.com and let me know when it gets delivered?"
-2. Once the agent verifies `FM-1042` and subscribes via `eve__subscribe`, trigger a simulated carrier webhook (replace `3000` with your `eve dev` port if different):
+2. Once the agent verifies `FM-1042` and subscribes via `eve__subscribe`, trigger a simulated carrier webhook (or change the order's status in `/dashboard`):
 
 ```sh
-curl -X POST http://localhost:3000/eve/v1/orders/events \
+curl -X POST http://localhost:2000/eve/v1/orders/events \
   -H "content-type: application/json" \
   -d '{
     "orderId": "FM-1042",
@@ -74,36 +100,26 @@ curl -X POST http://localhost:3000/eve/v1/orders/events \
   }'
 ```
 
-The update lands in your active conversation, the agent notifies you on whichever channel you used, and `request_return` becomes available for `FM-1042` on the next turn.
+The update lands in the customer's active conversation, the agent notifies them on whichever channel they used, and `request_return` becomes available for `FM-1042` on the next turn.
 
-Set `ORDER_WEBHOOK_SECRET` in production — `POST /eve/v1/orders/events` fails closed when `ORDER_WEBHOOK_SECRET` is unset outside `eve dev`, and requires a matching `x-order-webhook-secret` (or `Authorization: Bearer`) header.
+`POST /eve/v1/orders/events` fails closed outside `eve dev` when `ORDER_WEBHOOK_SECRET` is unset, and requires a matching `x-order-webhook-secret` (or `Authorization: Bearer`) header in production.
 
-## Add a channel
-
-Add any supported messaging channel directly to this template:
-
-```sh
-# iMessage & SMS (Linq)
-pnpm dlx eve add channel/linq
-
-# Email (Resend via Chat SDK)
-pnpm dlx eve add channel/chat-sdk-resend
-
-# Telegram
-pnpm dlx eve add channel/telegram
-
-# Web Chat UI
-pnpm dlx eve add channel/web
-```
-
-### Adapting to your own store
+## Adapting to your own store
 
 All external state and business rules sit behind four isolated modules so `eve` orchestration (`agent.ts`, `session.ts`, `tools/`, `hooks/`, `channels/orders.ts`) stays untouched:
 
 1. **Swap policy rules:** Edit `agent/lib/policy.ts` (`canCancelOrder`, `canReturnOrder`). Both functions accept sync or `async` checks, so you can drop in your own eligibility logic or API lookup without editing any tool.
 2. **Plug in your commerce backend:** Replace the async functions in `agent/lib/orders.ts` (`findCustomerByEmail/Phone/Id`, `getOrder`, `listOrdersForCustomer`, `cancelOrder`, `createReturn`, `recordCarrierUpdate`) with calls to Shopify, Stripe, or Postgres.
-3. **Plug in your helpdesk / CRM:** Replace the async functions in `agent/lib/helpdesk.ts` (`upsertTicket`, `isSessionUnderHumanTakeover`, `onCustomerMessage`, `addSpecialistReply`, `setTicketResolved`, `setTicketHumanTakeover`) and update `SPECIALIST_CHANNEL` to match your Zendesk, Gorgias, Front, or Linear webhook channel.
+3. **Plug in your helpdesk / CRM:** Replace the async functions in `agent/lib/helpdesk.ts` (`upsertTicket`, `isSessionUnderHumanTakeover`, `onCustomerMessage`, `addSpecialistReply`, `setTicketResolved`, `setTicketHumanTakeover`) and update `SPECIALIST_CHANNEL` to match your Zendesk, Gorgias, Front, HubSpot, or Linear webhook channel.
 4. **Remove the demo UI and backing store:** Delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` at any time; delete `agent/lib/demo-store.ts` once `orders.ts` and `helpdesk.ts` talk to your real backends.
+
+## Functionality out of the box
+
+- **Harness-enforced policy gating:** The agent can only use tools when the verified order qualifies under completely customizable store policy (`list_orders` after verification, `cancel_order` only while unshipped, `request_return` only for eligible delivered orders).
+- **Proactive order updates:** The agent automatically updates the user when there are status updates to their order.
+- **Human support handoff:** The agent can autonomously escalate to a human, creating a support ticket and relaying support messages to the existing chat.
+- **Easily plugs in to existing tools:** Clear seams to plug into your existing CRM or ticketing system, commerce backend, and customer support tools.
+- **Skills and evals:** Ensure your agent is knowledgeable and behaves consistently with built-in skills and evals.
 
 ## Project structure
 
