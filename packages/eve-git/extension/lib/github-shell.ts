@@ -148,6 +148,8 @@ interface GitHubShellDependencies {
   readonly abortSignal?: AbortSignal;
 }
 
+export const GITHUB_ISOLATION_UNSUPPORTED =
+  "`github.isolation` is not supported: a dedicated sandbox user can't keep GitHub credentials from the agent on Vercel Sandbox, where the agent user keeps root access. Remove the option, and run untrusted code in a separate sandbox.";
 const MAX_OUTPUT_BYTES = 100_000;
 const leaseQueues = new Map<string, Promise<void>>();
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
@@ -205,6 +207,7 @@ export async function executeGitHubShell(
   dependencies: GitHubShellDependencies,
 ): Promise<GitHubShellOutput> {
   if (!config) throw new Error("GitHub command access is not configured for this agent.");
+  if ("isolation" in config) throw new Error(GITHUB_ISOLATION_UNSUPPORTED);
   const {
     argv,
     target: { owner, repository, name },

@@ -92,6 +92,23 @@ test("github config without authorize is rejected, so brokered access never defa
   );
 });
 
+test("github config refuses the unreleased isolation option and other unknown keys", () => {
+  const base = { connector: "github/acme-bot", broker: async () => {}, authorize: () => true };
+  for (const principalType of ["app", "user"]) {
+    assert.throws(
+      () =>
+        extension({
+          github: { ...base, principalType, isolation: { user: "eve-github" } },
+        } as never),
+      /`github\.isolation` is not supported/u,
+    );
+  }
+  assert.throws(
+    () => extension({ github: { ...base, principalType: "app", authorise: () => true } } as never),
+    /authorise/u,
+  );
+});
+
 test("with a user principal, guidance describes the caller's token instead of repository scope", async () => {
   extension({
     github: {

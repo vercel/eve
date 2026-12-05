@@ -1582,6 +1582,21 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
     );
   }
 });
+test("refuses the unreleased isolation option before minting a token or opening the sandbox", async () => {
+  await assert.rejects(
+    executeGitHubShell(READ, { ...CONFIG, isolation: { user: "eve-github" } } as never, {
+      sessionId: "session-1",
+      async getConnectToken() {
+        throw new Error("minted a token");
+      },
+      async getSandbox() {
+        throw new Error("opened the sandbox");
+      },
+    }),
+    /`github\.isolation` is not supported/u,
+  );
+});
+
 test("keeps the credential placeholder out of the lock owner, temp paths, and argv", async () => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
   const lockCommands: string[] = [];
