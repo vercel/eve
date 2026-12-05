@@ -642,3 +642,66 @@ test("a capture of exactly the inline limit is inlined", async () => {
   assert.ok(output.imageDataUrl.startsWith("data:image/png;base64,"));
   resetConfig();
 });
+
+test("a host desktop runs agent-desktop with no Linux session setup", async () => {
+  resetConfig({ manageDesktop: false, display: null });
+  const sandbox = fakeSandbox({ respond: () => ({ stdout: OK({ apps: [] }) }) });
+  await tools.list_apps.execute({}, ctx(sandbox));
+  const command = sandbox.commands.at(-1);
+  assert.match(command, /^'agent-desktop' /);
+  for (const linuxOnly of [
+    "xdpyinfo",
+    "Xvfb",
+    "DISPLAY=",
+    "GTK_MODULES",
+    "QT_LINUX_ACCESSIBILITY_ALWAYS_ON",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+  ]) {
+    for (const spawned of sandbox.commands) {
+      assert.ok(!spawned.includes(linuxOnly), `${linuxOnly} in: ${spawned}`);
+    }
+  }
+  resetConfig();
+});
+
+test("a managed desktop needs a display", () => {
+  assert.throws(() => extension({ manageDesktop: true, display: null }), /display must be set/);
+  resetConfig();
+});
+
+test("callTimeoutMs must be a positive integer", () => {
+  for (const callTimeoutMs of [0, -10, 1.5]) {
+    assert.throws(() => extension({ callTimeoutMs }), undefined, `accepted ${callTimeoutMs}`);
+  }
+  resetConfig();
+});
+
+test("callTimeoutMs bounds a hanging tool call and kills its command", async () => {
+  resetConfig({ callTimeoutMs: 100 });
+  let killed = false;
+  let exited;
+  const exit = new Promise((resolve) => (exited = resolve));
+  const sandbox = {
+    sessionId: "timeout-session",
+    commands: [],
+    async spawn({ command }) {
+      this.commands.push(command);
+      return {
+        stdout: new ReadableStream({ start() {} }),
+        stderr: new ReadableStream({ start() {} }),
+        wait: () => exit.then(() => ({ exitCode: 143 })),
+        async kill() {
+          killed = true;
+          exited();
+        },
+      };
+    },
+  };
+  await assert.rejects(
+    () => tools.list_apps.execute({}, ctx(sandbox)),
+    /ran out of its 0\.1s budget/,
+  );
+  assert.equal(killed, true);
+  resetConfig();
+});
