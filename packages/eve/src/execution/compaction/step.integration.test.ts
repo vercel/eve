@@ -363,6 +363,40 @@ describe("compaction summary call", () => {
     expect(gatewayOptions.gateway.caching).toBe("auto");
   });
 
+  it.each([
+    { compactionModel: undefined, label: "turn model" },
+    { compactionModel: { id: "compaction-model" }, label: "compaction model" },
+  ])("turns reasoning off on a summary call to the $label", async ({ compactionModel }) => {
+    const reasoning: unknown[] = [];
+    const model = new MockLanguageModelV3({
+      doStream: async (options) => {
+        reasoning.push((options as { reasoning?: unknown }).reasoning);
+        return summaryStream();
+      },
+    });
+
+    await createTestKernel({
+      agent: {
+        compactionModel,
+        model: { id: "turn-model", reasoning: "high" },
+        reasoning: "high",
+      },
+      compactOnly: true,
+      resolveModel: async () => model,
+      tools: new Map(),
+    })(
+      {
+        compaction: {},
+        continuationToken: "http:compaction-reasoning",
+        history: COMPACT_HISTORY,
+        sessionId: "compaction-reasoning",
+      },
+      {},
+    );
+
+    expect(reasoning).toEqual(["none"]);
+  });
+
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());
