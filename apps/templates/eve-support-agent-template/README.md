@@ -34,7 +34,7 @@ pnpm dlx eve add channel/telegram
 pnpm dlx eve add channel/discord
 
 # Web Chat
-pnpm dlx eve add channel/eve
+pnpm dlx eve add channel/web
 ```
 
 Deploy to Vercel so your channel webhooks and `/dashboard` are live:
