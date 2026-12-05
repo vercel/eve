@@ -6,32 +6,16 @@ A customer support agent built with [eve](https://eve.dev). It runs out of the b
 
 ## Getting started
 
-### 1. Run locally
+### 1. Install, add a channel, and deploy
 
-Install dependencies and start the local dev server:
+Install dependencies and try the agent locally first, or go straight to attaching a channel and deploying:
 
 ```sh
 pnpm install
 pnpm dev
 ```
 
-Chat with the agent in the `eve dev` terminal while opening `http://localhost:2000/dashboard` (or your `eve dev` port) to manipulate orders and answer escalations.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/dashboard-dark.png">
-  <img alt="Store Ops Dashboard listing the Fieldmade demo orders with cancel and return eligibility, shipping status, linked support chats, and the escalation queue" src=".github/dashboard-light.png">
-</picture>
-
-Click an escalation to read the customer's conversation and reply as a specialist. Replying turns on **Take over support**, so the agent stops answering on its own until the ticket is resolved.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/takeover-dark.png">
-  <img alt="Escalation SUP-1049 open in the dashboard drawer, showing the customer, eve agent, and specialist messages with Take over support switched on" src=".github/takeover-light.png">
-</picture>
-
-### 2. Add a channel
-
-Attach any supported messaging channel and follow the guided setup prompts:
+Add any supported messaging channel and follow the guided setup prompts:
 
 ```sh
 # iMessage (Photon)
@@ -53,17 +37,31 @@ pnpm dlx eve add channel/discord
 pnpm dlx eve add channel/eve
 ```
 
-### 3. Deploy and test end to end
-
 Deploy to Vercel so your channel webhooks and `/dashboard` are live:
 
 ```sh
 pnpm exec eve deploy
 ```
 
-Set `ORDER_WEBHOOK_SECRET` in your Vercel project's environment variables (required in production for `POST /eve/v1/orders/events`), and optionally connect a private [Vercel Blob](https://vercel.com/docs/vercel-blob) store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist across serverless requests.
+Set `ORDER_WEBHOOK_SECRET` in your Vercel project's environment variables (required in production for `POST /eve/v1/orders/events`), and optionally connect a private [Vercel Blob](https://vercel.com/docs/vercel-blob) store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist across requests.
 
-Once deployed, open `https://<your-deployment>/dashboard` alongside your connected channel (iMessage, Telegram, email, Discord, or web chat) to try order lookups, live carrier delivery updates, policy-gated cancellations and returns, and human takeover end to end.
+### 2. Try it end to end
+
+Open `/dashboard` (`http://localhost:2000/dashboard` locally, or `https://<your-deployment>/dashboard`) alongside your chat channel — text your connected number, message your Telegram or Discord bot, open web chat, or chat in the `eve dev` terminal.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/dashboard-dark.png">
+  <img alt="Store Ops Dashboard listing the Fieldmade demo orders with cancel and return eligibility, shipping status, linked support chats, and the escalation queue" src=".github/dashboard-light.png">
+</picture>
+
+1. **Start a chat and watch live status updates:** Message the agent with an order ID and email from the Orders table — for example, _"Can you check on order FM-1042 for maya@example.com and let me know when it gets delivered?"_ Once the agent verifies the order and subscribes, change `FM-1042`'s **Shipping Status** to **Delivered** in the dashboard. The agent automatically pushes the delivery update into your active chat, and `FM-1042` becomes eligible for returns on the next turn.
+2. **Test policy-gated self-service tools:** Ask the agent to cancel `FM-1055` (still `processing`, so `cancel_order` is available) or start a return on `FM-1038` (delivered within 30 days, so `request_return` issues `RMA-1038`). Then try requesting a return on `FM-1019` (delivered 47 days ago) or `FM-1049` (final sale) — the harness hides `request_return` and the agent explains why under store policy.
+3. **Escalate and take over as a human specialist:** Start a chat as `devon@example.com` and say _"My order FM-1049 arrived damaged — can someone help?"_ Because `FM-1049` is final sale, self-service returns stay locked and the agent creates escalation ticket `SUP-1049`. Click `SUP-1049` in the dashboard's **Escalation Queue** to open the live transcript and send a reply. Replying turns on **Take over support**, relays your message straight into the customer's chat, and pauses independent AI replies until you mark the ticket **Resolved**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/takeover-dark.png">
+  <img alt="Escalation SUP-1049 open in the dashboard drawer, showing the customer, eve agent, and specialist messages with Take over support switched on" src=".github/takeover-light.png">
+</picture>
 
 To run the included eval suite:
 
@@ -72,46 +70,16 @@ pnpm eval:list
 pnpm eval
 ```
 
-## Demo store data
+## Integrating with your platform
 
-The template ships with a seeded store (**Fieldmade**) backed by `.eve/support-store.json` locally (or private `@vercel/blob` when `BLOB_READ_WRITE_TOKEN` is set) so you can exercise every workflow with no database setup:
+This template ships with a simple mock commerce system and helpdesk/CRM backed by `.eve/support-store.json` locally (or private `@vercel/blob` when `BLOB_READ_WRITE_TOKEN` is set) so you can try every workflow with no external setup. All external state and business rules sit behind four isolated modules, leaving `eve` orchestration (`agent.ts`, `session.ts`, `tools/`, `hooks/`, `channels/orders.ts`) untouched:
 
-| Order     | Customer     | Email               | Status                                 | Exercises                                                                  |
-| --------- | ------------ | ------------------- | -------------------------------------- | -------------------------------------------------------------------------- |
-| `FM-1055` | Maya Lin     | `maya@example.com`  | `processing`                           | `cancel_order` dynamically enabled                                         |
-| `FM-1042` | Maya Lin     | `maya@example.com`  | `in_transit` (4 business days delayed) | `shipping-policy`, `eve__subscribe`, `cancel_order` hidden                 |
-| `FM-1038` | Maya Lin     | `maya@example.com`  | `delivered` (6 days ago)               | `request_return` dynamically enabled (`RMA-1038`)                          |
-| `FM-1019` | Devon Brooks | `devon@example.com` | `delivered` (47 days ago)              | `request_return` hidden (outside 30-day window), cross-customer isolation  |
-| `FM-1049` | Devon Brooks | `devon@example.com` | `delivered` (4 days ago, final sale)   | `request_return` hidden (final sale), damaged-item escalation (`SUP-1049`) |
+- **Commerce:** Replace the functions in `agent/lib/orders.ts` with calls to your commerce backend (Shopify, Stripe, Postgres, etc.).
+- **Helpdesk / CRM:** Replace the functions in `agent/lib/helpdesk.ts` and update `SPECIALIST_CHANNEL` to connect Zendesk, Gorgias, Front, HubSpot, or Linear.
+- **Store policy:** Update the cancel and return eligibility rules in `agent/lib/policy.ts` (supports sync or `async` checks).
+- **Demo UI & backing store:** Delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` to remove `/dashboard`, and delete `agent/lib/demo-store.ts` once your adapters point at real backends.
 
-### Try proactive shipment updates locally
-
-1. Start `pnpm dev` and ask the agent:
-   > "Can you check order FM-1042 for maya@example.com and let me know when it gets delivered?"
-2. Once the agent verifies `FM-1042` and subscribes via `eve__subscribe`, trigger a simulated carrier webhook (or change the order's status in `/dashboard`):
-
-```sh
-curl -X POST http://localhost:2000/eve/v1/orders/events \
-  -H "content-type: application/json" \
-  -d '{
-    "orderId": "FM-1042",
-    "status": "delivered",
-    "note": "Delivered — left at front porch"
-  }'
-```
-
-The update lands in the customer's active conversation, the agent notifies them on whichever channel they used, and `request_return` becomes available for `FM-1042` on the next turn.
-
-`POST /eve/v1/orders/events` fails closed outside `eve dev` when `ORDER_WEBHOOK_SECRET` is unset, and requires a matching `x-order-webhook-secret` (or `Authorization: Bearer`) header in production.
-
-## Adapting to your own store
-
-All external state and business rules sit behind four isolated modules so `eve` orchestration (`agent.ts`, `session.ts`, `tools/`, `hooks/`, `channels/orders.ts`) stays untouched:
-
-1. **Swap policy rules:** Edit `agent/lib/policy.ts` (`canCancelOrder`, `canReturnOrder`). Both functions accept sync or `async` checks, so you can drop in your own eligibility logic or API lookup without editing any tool.
-2. **Plug in your commerce backend:** Replace the async functions in `agent/lib/orders.ts` (`findCustomerByEmail/Phone/Id`, `getOrder`, `listOrdersForCustomer`, `cancelOrder`, `createReturn`, `recordCarrierUpdate`) with calls to Shopify, Stripe, or Postgres.
-3. **Plug in your helpdesk / CRM:** Replace the async functions in `agent/lib/helpdesk.ts` (`upsertTicket`, `isSessionUnderHumanTakeover`, `onCustomerMessage`, `addSpecialistReply`, `setTicketResolved`, `setTicketHumanTakeover`) and update `SPECIALIST_CHANNEL` to match your Zendesk, Gorgias, Front, HubSpot, or Linear webhook channel.
-4. **Remove the demo UI and backing store:** Delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` at any time; delete `agent/lib/demo-store.ts` once `orders.ts` and `helpdesk.ts` talk to your real backends.
+In production, `POST /eve/v1/orders/events` requires `ORDER_WEBHOOK_SECRET` (via `x-order-webhook-secret` or `Authorization: Bearer`) and fails closed when unset outside `eve dev`.
 
 ## Functionality out of the box
 
