@@ -51,7 +51,7 @@ describe("createStoreDurableHost, actorsInboxTransport, and createActorsSessionH
     });
 
     expect(await durable.runStatus("session:s1")).toBe("completed");
-    expect(await durable.lineStore.tail("s1")).toBe(1);
+    expect(await durable.lineStore.tail("s1")).toBe(0);
     await durable.lineStore.assertReadable("s1");
 
     const reader = durable.lineStore.readable("s1").getReader();

@@ -1,3 +1,5 @@
+import type { Actors } from "#execution/actors/types.js";
+import type { HistoryChunkStore } from "#execution/session/record.js";
 import type { JWTPayload } from "#compiled/jose/index.js";
 import type {
   ResolvedOidcAuthStrategy,
@@ -131,6 +133,12 @@ export function usesPlatformOutput(build: Build): boolean {
   return (build as { readonly [PLATFORM_OUTPUT]?: () => boolean })[PLATFORM_OUTPUT]?.() === true;
 }
 
+export interface Sessions {
+  readonly actors: Actors;
+  readonly chunks: HistoryChunkStore;
+  wake?(actorId: string, options?: { readonly at?: number }): Promise<void>;
+}
+
 export interface ModelCredentials {
   resolve(rejectedToken?: string): Promise<DevelopmentModelCredential>;
 }
@@ -144,6 +152,7 @@ interface MadeEntities {
   readonly network: Network;
   readonly telemetry: Telemetry;
   readonly models: ModelCredentials | undefined;
+  readonly sessions: Sessions | undefined;
 }
 
 export interface Entities extends MadeEntities {
@@ -165,6 +174,7 @@ const ENTITY_NAMES = [
   "network",
   "telemetry",
   "models",
+  "sessions",
 ] as const satisfies readonly EntityName[];
 
 const DEFAULT_ENTITIES: { readonly [Name in EntityName]: () => MadeEntities[Name] } = {
@@ -178,6 +188,7 @@ const DEFAULT_ENTITIES: { readonly [Name in EntityName]: () => MadeEntities[Name
   network: () => ({}),
   telemetry: () => ({}),
   models: () => undefined,
+  sessions: () => undefined,
 };
 
 const DEFAULT_SANDBOX_PROVIDER_NAMES = new Set(["default", "docker", "just-bash"]);

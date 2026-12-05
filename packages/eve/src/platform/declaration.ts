@@ -6,6 +6,7 @@ import type {
   ModelCredentials,
   Network,
   PlatformApp,
+  Sessions,
   Storage,
   Telemetry,
   Triggers,
@@ -21,6 +22,7 @@ export interface PlatformFields<Context> {
   network?(app: PlatformApp, context: Context): Network;
   telemetry?(app: PlatformApp, context: Context): Telemetry;
   models?(app: PlatformApp, context: Context): ModelCredentials;
+  sessions?(app: PlatformApp, context: Context): Sessions;
   build?: Build;
 }
 

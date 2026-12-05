@@ -17,11 +17,21 @@ export interface KvActorStoreOptions {
   readonly pollIntervalMs: number;
 }
 
+const ALARM_PREFIX = "alarms/";
 const headKey = (actorId: string) => `actors/${actorId}/head`;
+const alarmKey = (actorId: string) => `${ALARM_PREFIX}${actorId}`;
 const inboxKey = (actorId: string, seq: number) =>
   `actors/${actorId}/inbox/${String(seq).padStart(SEQ_PAD_WIDTH, "0")}`;
 const streamKey = (actorId: string, index: number) =>
   `actors/${actorId}/stream/${String(index).padStart(SEQ_PAD_WIDTH, "0")}`;
+
+function dueAtOf<TState>(head: ActorHead<TState>): number | undefined {
+  const alarmAt = head.alarm?.at;
+  const leaseAt = head.leaseUntil;
+  if (alarmAt === undefined) return leaseAt;
+  if (leaseAt === undefined) return alarmAt;
+  return Math.min(alarmAt, leaseAt);
+}
 
 function sameBytes(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
@@ -33,6 +43,7 @@ const range = (from: number, to: number) =>
 
 export function kvActorStore(storage: SessionStorage, options: KvActorStoreOptions): ActorStore {
   const locks = new Map<string, Promise<unknown>>();
+  const indexed = storage.list !== undefined;
 
   function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
     const previous = locks.get(key) ?? Promise.resolve();
@@ -95,6 +106,11 @@ export function kvActorStore(storage: SessionStorage, options: KvActorStoreOptio
     async writeHead(actorId, expected, next) {
       const encoded = encodeWireBytes(next);
       const key = headKey(actorId);
+      const nextDue = dueAtOf(next);
+      const prevDue = expected === undefined ? undefined : dueAtOf(expected.head);
+      if (indexed && nextDue !== undefined) {
+        await storage.put(alarmKey(actorId), encodeWireBytes(nextDue));
+      }
       const previous = expected?.version as Uint8Array | undefined;
       const { compareAndSet } = storage;
       const written =
@@ -105,7 +121,11 @@ export function kvActorStore(storage: SessionStorage, options: KvActorStoreOptio
               await storage.put(key, encoded);
               return true;
             });
-      return written ? { head: next, version: encoded } : undefined;
+      if (!written) return undefined;
+      if (indexed && nextDue === undefined && prevDue !== undefined) {
+        await storage.delete(alarmKey(actorId));
+      }
+      return { head: next, version: encoded };
     },
 
     async appendInbox(actorId, item) {
@@ -136,6 +156,24 @@ export function kvActorStore(storage: SessionStorage, options: KvActorStoreOptio
     readStream(actorId, afterIndex, knownEnd) {
       return readSlots((index) => streamKey(actorId, index), afterIndex, knownEnd);
     },
+
+    ...(indexed && {
+      async markDue(actorId: string, at: number) {
+        await storage.put(alarmKey(actorId), encodeWireBytes(at));
+      },
+      async dueAlarms(asOf: number) {
+        const keys = (await storage.list!(ALARM_PREFIX)).filter((key) =>
+          key.startsWith(ALARM_PREFIX),
+        );
+        const values = await getMany(keys);
+        return keys.flatMap((key, index) => {
+          const raw = values[index];
+          return raw !== undefined && decodeWireBytes<number>(raw) <= asOf
+            ? [key.slice(ALARM_PREFIX.length)]
+            : [];
+        });
+      },
+    }),
 
     watch(actorId, target, signal): ActorWatch {
       if (signal?.aborted) return { wait: () => Promise.resolve(), cancel: () => {} };
