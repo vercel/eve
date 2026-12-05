@@ -1,6 +1,6 @@
 # eve Support Agent Template
 
-A customer support agent built with [eve](https://eve.dev). It runs out of the box locally with `eve dev`. Hook it up to any out-of-the-box eve channel — [iMessage](https://eve.dev/docs/channels/photon) / [SMS](https://eve.dev/docs/channels/linq), [email](https://eve.dev/docs/channels/chat-sdk), [Telegram](https://eve.dev/docs/channels/telegram), [Discord](https://eve.dev/docs/channels/discord), [web chat](https://eve.dev/docs/channels/eve), [and more](https://eve.dev/docs/channels) — with a single `eve add channel/<name>` command.
+A customer support agent built with [eve](https://eve.dev). It runs out of the box locally with `eve dev`. Hook it up to any out-of-the-box eve channel, including [iMessage](https://eve.dev/docs/channels/photon) / [SMS](https://eve.dev/docs/channels/linq), [email](https://eve.dev/docs/channels/chat-sdk), [Telegram](https://eve.dev/docs/channels/telegram), [Discord](https://eve.dev/docs/channels/discord), [web chat](https://eve.dev/docs/channels/eve), [and more](https://eve.dev/docs/channels).
 
 ![Fieldmade support threads in iMessage: a proactive delivery update, a policy-gated return with a prepaid label, and a human specialist taking over a damaged-item ticket](.github/imessage.png)
 
