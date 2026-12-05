@@ -5,6 +5,7 @@ export interface SessionStorage {
   put(key: string, value: Uint8Array): Promise<void>;
   delete(key: string): Promise<void>;
   getMany?(keys: readonly string[]): Promise<readonly (Uint8Array | undefined)[]>;
+  list?(prefix: string): Promise<readonly string[]>;
   compareAndSet?(key: string, expected: Uint8Array | undefined, next: Uint8Array): Promise<boolean>;
   subscribe?(channel: string, onMessage: () => void): () => void;
 }
@@ -13,6 +14,7 @@ export interface MemorySessionStorageOptions {
   readonly cas?: boolean;
   readonly subscribe?: boolean;
   readonly getMany?: boolean;
+  readonly list?: boolean;
 }
 
 function bytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
@@ -69,6 +71,10 @@ export function createMemorySessionStorage(
     };
   }
 
+  if (options.list !== false) {
+    base.list = async (prefix) =>
+      [...entries.keys()].filter((key) => key.startsWith(prefix)).toSorted();
+  }
   if (options.getMany !== false) {
     base.getMany = async (keys) => await Promise.all(keys.map((key) => base.get(key)));
   }

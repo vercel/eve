@@ -7,6 +7,7 @@ export interface ActorHead<TState = unknown> {
   readonly status: ActorStatus;
   readonly state?: TState;
   readonly alarm?: ActorAlarm;
+  readonly leaseUntil?: number;
 }
 
 export interface VersionedHead<TState = unknown> {
@@ -37,4 +38,6 @@ export interface ActorStore {
   appendStream(actorId: string, afterIndex: number, lines: readonly Uint8Array[]): Promise<boolean>;
   readStream(actorId: string, afterIndex: number, knownEnd: number): Promise<readonly Uint8Array[]>;
   watch(actorId: string, target: ActorWatchTarget, signal?: AbortSignal): ActorWatch;
+  markDue?(actorId: string, at: number): Promise<void>;
+  dueAlarms?(asOf: number): Promise<readonly string[]>;
 }
