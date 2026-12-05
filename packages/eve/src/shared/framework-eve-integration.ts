@@ -65,19 +65,19 @@ export async function resolveEveAgentDevServer(
   host: EveFrameworkHost,
   timeoutMs: number | undefined,
 ): Promise<EveProcessHandle> {
-  await trustDevelopmentProxyFor(agent.appRoot);
   const configuredOrigin = readEveBaseUrlOrigin();
-  if (configuredOrigin !== undefined) {
-    return { origin: configuredOrigin };
-  }
-
-  return resolveSharedEveDevServer({
-    appRoot: agent.appRoot,
-    host,
-    logLabel: agent.name,
-    timeoutMs,
-    workspaceAgentName: agent.name,
-  });
+  const handle =
+    configuredOrigin === undefined
+      ? await resolveSharedEveDevServer({
+          appRoot: agent.appRoot,
+          host,
+          logLabel: agent.name,
+          timeoutMs,
+          workspaceAgentName: agent.name,
+        })
+      : { origin: configuredOrigin };
+  await trustDevelopmentProxyFor(agent.appRoot);
+  return handle;
 }
 
 export async function addEveVercelServices(
