@@ -41,6 +41,7 @@ import chat from "./chat.mjs";
 import chokidar from "./chokidar.mjs";
 import commander from "./commander.mjs";
 import croner from "./croner.mjs";
+import devalue from "./devalue.mjs";
 import eventsourceParserStream from "./eventsource-parser-stream.mjs";
 import envRunner from "./env-runner.mjs";
 import immer from "./immer.mjs";
@@ -69,6 +70,7 @@ export const MODULES = [
   chokidar,
   commander,
   croner,
+  devalue,
   eventsourceParserStream,
   envRunner,
   eveCatalog,
