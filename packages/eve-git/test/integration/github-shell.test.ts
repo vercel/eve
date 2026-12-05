@@ -1609,44 +1609,48 @@ test("keeps the credential placeholder out of the lock owner, temp paths, and ar
   assert.notEqual(first!.GH_CONFIG_DIR, second!.GH_CONFIG_DIR);
 });
 
-test("creates a private GitHub config directory and refuses one that already exists", async () => {
-  const workDir = mkdtempSync(join(tmpdir(), "eve-git-config-"));
-  try {
-    const run = (precreate: boolean) =>
-      executeGitHubShell({ ...READ, workingDirectory: "missing" }, CONFIG, {
-        sessionId: "session-config",
-        async getConnectToken() {
-          return "secret-token";
-        },
-        async getSandbox() {
-          return {
-            ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
-            resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
-            async run(input: Parameters<SandboxSession["run"]>[0]) {
-              if (input.command.includes(LEASE_LOCK_PATH)) {
-                return { exitCode: 0, stdout: "", stderr: "" };
-              }
-              const configDir = join(workDir, "gh-config");
-              if (precreate) mkdirSync(configDir);
-              const result = await runShell(input.command, {
-                ...process.env,
-                ...input.env,
-                GH_CONFIG_DIR: configDir,
-              });
-              const created = existsSync(configDir) ? statSync(configDir).mode & 0o777 : null;
-              rmSync(configDir, { recursive: true, force: true });
-              return { ...result, stdout: String(created) };
-            },
-          } as SandboxSession;
-        },
-      });
-    const fresh = await run(false);
-    assert.equal(fresh.stdout, String(0o700));
-    assert.doesNotMatch(fresh.stderr, /File exists/u);
-    const existing = await run(true);
-    assert.notEqual(existing.exitCode, 0);
-    assert.match(existing.stderr, /File exists/u);
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
-});
+test(
+  "creates a private GitHub config directory and refuses one that already exists",
+  { skip: process.platform === "win32" && "POSIX paths and directory modes" },
+  async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "eve-git-config-"));
+    try {
+      const run = (precreate: boolean) =>
+        executeGitHubShell({ ...READ, workingDirectory: "missing" }, CONFIG, {
+          sessionId: "session-config",
+          async getConnectToken() {
+            return "secret-token";
+          },
+          async getSandbox() {
+            return {
+              ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+              resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
+              async run(input: Parameters<SandboxSession["run"]>[0]) {
+                if (input.command.includes(LEASE_LOCK_PATH)) {
+                  return { exitCode: 0, stdout: "", stderr: "" };
+                }
+                const configDir = join(workDir, "gh-config");
+                if (precreate) mkdirSync(configDir);
+                const result = await runShell(input.command, {
+                  ...process.env,
+                  ...input.env,
+                  GH_CONFIG_DIR: configDir,
+                });
+                const created = existsSync(configDir) ? statSync(configDir).mode & 0o777 : null;
+                rmSync(configDir, { recursive: true, force: true });
+                return { ...result, stdout: String(created) };
+              },
+            } as SandboxSession;
+          },
+        });
+      const fresh = await run(false);
+      assert.equal(fresh.stdout, String(0o700));
+      assert.doesNotMatch(fresh.stderr, /File exists/u);
+      const existing = await run(true);
+      assert.notEqual(existing.exitCode, 0);
+      assert.match(existing.stderr, /File exists/u);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
