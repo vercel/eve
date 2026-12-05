@@ -67,6 +67,15 @@ inputs:
   reasoning:
     description: Reasoning level for eve, opencode, pi, codex, and fx (low, medium, or high)
     default: "high"
+  compaction:
+    description: Compaction strategy for eve (default, text, text-bottom, reference, or native); empty keeps the agent's own
+    default: ""
+  context-window:
+    description: Context window in tokens the compaction budgets against; needs compaction
+    default: ""
+  compaction-threshold:
+    description: Fraction of the window that triggers compaction, above 0 and at most 1; needs compaction
+    default: ""
   gateway-key:
     description: AI Gateway credential exposed only to benchmark execution
     required: true
@@ -203,6 +212,9 @@ runs:
         INPUT_VCPUS: ${{ inputs.vcpus }}
         INPUT_NATIVE_BUILD: ${{ inputs.native-build }}
         INPUT_REASONING: ${{ inputs.reasoning }}
+        INPUT_COMPACTION: ${{ inputs.compaction }}
+        INPUT_CONTEXT_WINDOW: ${{ inputs.context-window }}
+        INPUT_COMPACTION_THRESHOLD: ${{ inputs.compaction-threshold }}
         OUTPUT_DIR: ${{ inputs.output }}
         INPUT_EVE: ${{ inputs.eve }}
         INPUT_TASK: ${{ inputs.task }}
@@ -238,6 +250,9 @@ runs:
         if [ -n "$INPUT_AGENT_REF" ]; then args+=(--agent-ref "$INPUT_AGENT_REF"); fi
         if [ -n "$INPUT_AGENT_PATHS" ]; then args+=(--agent-paths "$INPUT_AGENT_PATHS"); fi
         if [ -n "$INPUT_TEMPLATE" ]; then args+=(--template "$INPUT_TEMPLATE"); fi
+        if [ -n "$INPUT_COMPACTION" ]; then args+=(--compaction "$INPUT_COMPACTION"); fi
+        if [ -n "$INPUT_CONTEXT_WINDOW" ]; then args+=(--context-window "$INPUT_CONTEXT_WINDOW"); fi
+        if [ -n "$INPUT_COMPACTION_THRESHOLD" ]; then args+=(--compaction-threshold "$INPUT_COMPACTION_THRESHOLD"); fi
         if [ -n "$INPUT_CONTENDERS" ]; then args+=(--contenders "$INPUT_CONTENDERS"); fi
         if [ -n "$INPUT_EVE" ]; then args+=(--eve "$INPUT_EVE"); fi
         if [ -n "$INPUT_TASK" ]; then args+=(--task "$INPUT_TASK"); fi

@@ -1,0 +1,12 @@
+{
+  "tool": "findNearestGasStation",
+  "arguments": {
+    "location": "San Ramon"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {
+    "location": ["San Ramon, CA"]
+  },
+  "schemaParameters": ["location"]
+}

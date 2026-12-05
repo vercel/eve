@@ -35,13 +35,25 @@ on:
       dataset:
         description: eve-bench dataset to run
         type: choice
-        options: [swe-lean, deepswe-lean, authoring]
+        options: [swe-lean, deepswe-lean, authoring, loca-compaction, mem2act-unichat]
         default: swe-lean
       model:
         description: Model family to benchmark
         type: choice
         options: [all, anthropic, openai, google]
         default: all
+      compaction:
+        description: Compaction strategy for eve (default, text, text-bottom, reference, or native); empty keeps the agent's own
+        type: string
+        default: ""
+      context-window:
+        description: Context window in tokens the compaction budgets against (needs compaction)
+        type: string
+        default: ""
+      compaction-threshold:
+        description: Fraction of the window that triggers compaction, above 0 and at most 1 (needs compaction)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -64,6 +76,9 @@ jobs:
       dataset: ${{ steps.request.outputs.dataset }}
       reasoning: ${{ steps.request.outputs.reasoning }}
       attempts: ${{ steps.request.outputs.attempts }}
+      compaction: ${{ steps.request.outputs.compaction }}
+      context-window: ${{ steps.request.outputs.contextWindow }}
+      compaction-threshold: ${{ steps.request.outputs.compactionThreshold }}
       models: ${{ steps.request.outputs.models }}
       agent-source: ${{ steps.request.outputs.agentSource }}
       eve: ${{ steps.canary.outputs.eve || steps.request.outputs.eve }}
@@ -192,6 +207,9 @@ jobs:
           # .github/scripts/resolve-benchmark-request.mjs.
           reasoning: ${{ needs.request.outputs.reasoning }}
           attempts: ${{ needs.request.outputs.attempts }}
+          compaction: ${{ needs.request.outputs.compaction }}
+          context-window: ${{ needs.request.outputs.context-window }}
+          compaction-threshold: ${{ needs.request.outputs.compaction-threshold }}
           # The action's maximum; each contender's tasks x attempts run in waves.
           concurrency: "16"
           native-build: "false"
@@ -211,12 +229,14 @@ jobs:
     name: Refresh docs benchmark results
     needs: [request, benchmark]
     # Refresh the docs snapshot after any weekly or manually dispatched deepswe-lean
-    # run on main, merging every model family that produced a report artifact.
+    # run on main, merging every model family that produced a report artifact. A run with
+    # a compaction override measures an experiment, never the public default.
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.request.outputs.dataset == 'deepswe-lean'
+      needs.request.outputs.dataset == 'deepswe-lean' &&
+      needs.request.outputs.compaction == ''
     concurrency:
       group: eve-docs-snapshot
       cancel-in-progress: false

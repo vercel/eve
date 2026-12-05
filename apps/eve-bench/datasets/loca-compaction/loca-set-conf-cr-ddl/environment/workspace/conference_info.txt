@@ -1,0 +1,42 @@
+Conference Tracking Note
+========================
+
+You have submitted papers to multiple conferences:
+  • SR1 (main-track)
+  • KG (tutorial)
+  • GC4 (tutorial)
+  • GC2 (poster)
+  • OC (industry)
+  • WT1 (short-paper)
+  • DLNN (main-track)
+  • EI (short-paper)
+  • SC4 (demo)
+  • NO4 (main-track)
+  • SA (demo)
+  • WC (workshop)
+  • AD (industry)
+  • SC2 (demo)
+  • SA2 (tutorial)
+  • AR (application)
+  • CV (workshop)
+  • MC (poster)
+  • SC5 (tutorial)
+  • DM1 (poster)
+  • RL2 (poster)
+  • KM (workshop)
+  • DF (tutorial)
+  • TI (main-track)
+  • PP (demo)
+  • RL (poster)
+  • DL (application)
+  • MIR1 (poster)
+  • HPC (short-paper)
+  • GENO (short-paper)
+  • ES1 (industry)
+  • OE2 (main-track)
+
+Please check your recent emails for the camera-ready deadline notifications.
+
+Remember to:
+1. Find the latest camera-ready submission deadline(s) from emails
+2. Set calendar reminder(s) 3 hours before each deadline

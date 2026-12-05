@@ -1,0 +1,25 @@
+services:
+  main:
+    depends_on:
+      loca:
+        condition: service_healthy
+
+  # One sidecar serves both MCP servers: the evaluator reads the Snowflake database and the
+  # mailboxes together, and sidecars share no filesystem.
+  loca:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    expose:
+      - "8000"
+      - "8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/healthz', timeout=3) for p in (8000, 8001)]"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s

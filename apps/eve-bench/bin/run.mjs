@@ -45,7 +45,7 @@ export const USAGE = `Usage: eve-bench run -a <harness[,harness]> --model <provi
   --execution <mode>         local (Docker on this machine, default; one harness only) or vercel-sandbox
   --task <name>              one swe-lean task instead of the whole dataset
   --reasoning <level>        ${REASONING_LEVELS.join(", ")} (default high); applies to eve, opencode, pi, codex, and fx
-  --compaction <strategy>    ${COMPACTION_STRATEGIES.join(", ")} (default the agent's own); applies to eve; local execution only
+  --compaction <strategy>    ${COMPACTION_STRATEGIES.join(", ")} (default the agent's own); applies to eve
   --context-window <tokens>  context window the compaction budgets against (needs --compaction)
   --compaction-threshold <fraction> fraction of the window that triggers compaction, above 0 and at most 1 (needs --compaction)
   --vcpus <n>                vCPUs per sandbox, 1-8 (default 4; vercel-sandbox only)
@@ -161,8 +161,6 @@ export function parseRunArgs(argv) {
     problems.push("--contenders applies to the vercel-sandbox runner's report.");
   if (!REASONING_LEVELS.includes(options.reasoning))
     problems.push(`--reasoning must be one of ${REASONING_LEVELS.join(", ")}.`);
-  if (compaction && options.execution !== "local")
-    problems.push("--compaction requires --execution local.");
   if (compaction && !options.usesAgent) problems.push("--compaction only applies to eve.");
   problems.push(...leftoverProblems(args, options.execution));
   if (options.agentDir && !options.usesAgent)
@@ -448,6 +446,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "false",
       "--reasoning",
       reasoning,
+      ...(compaction ? ["--compaction", compaction.strategy] : []),
+      ...(compaction?.contextWindowTokens
+        ? ["--context-window", String(compaction.contextWindowTokens)]
+        : []),
+      ...(compaction?.threshold ? ["--compaction-threshold", String(compaction.threshold)] : []),
       "--output",
       output,
       "--runner-revision",

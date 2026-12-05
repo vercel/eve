@@ -203,8 +203,5 @@ test("run flags combine into one compaction option and reject bad values", () =>
       parse("--compaction", "text", "--compaction-threshold", bad).problems.join("\n"),
       /--compaction-threshold must be greater than 0/u,
     );
-  assert.match(
-    parse("--compaction", "text", "--execution", "vercel-sandbox").problems.join("\n"),
-    /--compaction requires --execution local/u,
-  );
+  assert.deepEqual(parse("--compaction", "text", "--execution", "vercel-sandbox").problems, []);
 });

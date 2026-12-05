@@ -72,6 +72,22 @@ test("the CLI plans one named dataset from the checked-in locks", () => {
   assert.ok(trials.every((trial) => trial.dataset === "deepswe-lean" && !trial.task.includes("/")));
 });
 
+test("the compaction datasets ship reference solutions, so every task is planned", () => {
+  for (const [dataset, count] of [
+    ["loca-compaction", 6],
+    ["mem2act-unichat", 5],
+  ]) {
+    const output = execFileSync(
+      process.execPath,
+      [new URL("./dataset-oracle.mjs", import.meta.url).pathname],
+      { env: { ...process.env, DATASET: dataset }, encoding: "utf8" },
+    );
+    const trials = JSON.parse(output.replace(/^trials=/u, ""));
+    assert.equal(trials.length, count, dataset);
+    assert.ok(trials.every((trial) => trial.dataset === dataset));
+  }
+});
+
 test("path-backed datasets without solution/solve.sh are skipped only for explicitly exempt datasets", () => {
   const output = execFileSync(
     process.execPath,
