@@ -2,6 +2,7 @@ import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { controlCommand, type SessionControlOptions } from "#channel/types.js";
+import { installedInProcessRuntime } from "#execution/hosts.js";
 import { readSessionEventHistory, streamSessionEvents } from "#execution/session-event-stream.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
 import {
@@ -67,7 +68,11 @@ export const sessions = {
    */
   async end(sessionId: string, options?: SessionEndOptions): Promise<Delivery> {
     const command = controlCommand({ kind: "reset", reason: options?.reason }, options);
-    const result = await dispatchWorkflowSessionCommand({ command, sessionId });
+    const inProcess = installedInProcessRuntime();
+    const result =
+      inProcess !== undefined
+        ? await inProcess.dispatchSession({ command, sessionId })
+        : await dispatchWorkflowSessionCommand({ command, sessionId });
     if (result.status !== "reset") {
       throw new SessionNotActiveError();
     }
@@ -107,15 +112,17 @@ export const sessions = {
     options?: SessionEmitDataOptions,
   ): Promise<void> {
     buildDataPublication({ kind, value, options });
-    const result = await dispatchWorkflowSessionCommand({
-      command: {
-        kind: "emit-data",
-        dataKind: kind,
-        value,
-        ...(options?.id !== undefined && { id: options.id }),
-      },
-      sessionId,
-    });
+    const command = {
+      kind: "emit-data" as const,
+      dataKind: kind,
+      value,
+      ...(options?.id !== undefined && { id: options.id }),
+    };
+    const inProcess = installedInProcessRuntime();
+    const result =
+      inProcess !== undefined
+        ? await inProcess.dispatchSession({ command, sessionId })
+        : await dispatchWorkflowSessionCommand({ command, sessionId });
     if (result.status !== "accepted") {
       throw new SessionNotActiveError();
     }

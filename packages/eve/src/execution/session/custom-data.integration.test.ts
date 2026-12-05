@@ -7,6 +7,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { conversationOf } from "#client/conversation.js";
+import { registerInProcessRuntime } from "#execution/hosts.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -24,6 +25,7 @@ import {
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
+import { sessions } from "#public/server/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -83,8 +85,14 @@ describe("custom data events integration", () => {
 
     const titleHook = defineHook({
       events: {
-        "delivery.consumed": (_event, ctx) => {
+        "delivery.consumed": async (_event, ctx) => {
           ctx.emitData("session-title", { title: "Hook title" }, { id: "current" });
+          await sessions.emitData(
+            ctx.session.id,
+            "background-tag",
+            { tag: "from-eve-server" },
+            { id: "tag" },
+          );
         },
         "*": (event) => {
           wildcardSeen.push(event.type);
@@ -112,6 +120,7 @@ describe("custom data events integration", () => {
       const runtime = createTestInProcessRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
+      const unregisterRuntime = registerInProcessRuntime(runtime);
       try {
         const channelAddress = createChannelAddress({
           adapter: { kind: "http" },
@@ -159,6 +168,7 @@ describe("custom data events integration", () => {
 
         const view = foldEvents(emptySessionView(), events);
         expect(latestData(view, "session-title")).toEqual({ title: "Updated server title" });
+        expect(latestData(view, "background-tag")).toEqual({ tag: "from-eve-server" });
         expect(data(view, { kind: "session-title" })).toHaveLength(1);
 
         expect(callCount).toBe(2);
@@ -188,6 +198,7 @@ describe("custom data events integration", () => {
           SessionNotActiveError,
         );
       } finally {
+        unregisterRuntime();
         await runtime.dispose();
       }
     });
