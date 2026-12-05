@@ -89,6 +89,7 @@ function buildResultLine(result: EveEvalResult): Record<string, unknown> {
     assertions: result.assertions,
     error: result.error,
     skipReason: result.skipReason,
+    spendUsd: result.spendUsd,
     startedAt: result.startedAt,
     completedAt: result.completedAt,
     traceContexts: result.result.traceContexts,
@@ -117,6 +118,7 @@ function buildEvalArtifact(result: EveEvalResult): Record<string, unknown> {
     assertions: result.assertions,
     error: result.error,
     skipReason: result.skipReason,
+    spendUsd: result.spendUsd,
     startedAt: result.startedAt,
     completedAt: result.completedAt,
   };

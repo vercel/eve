@@ -38,30 +38,42 @@ export class RunSpendLedger {
   }
 }
 
-export class EvalSpendMeter {
+export interface SessionSpendObserver {
+  sessionUsage(sessionId: string, key: string, usd: number): void;
+  childOpened(sessionId: string): void;
+}
+
+function isSpendUsd(usd: number): boolean {
+  return Number.isFinite(usd) && usd >= 0;
+}
+
+export class EvalSpendMeter implements SessionSpendObserver {
   readonly #ledger: RunSpendLedger | undefined;
   readonly #seenSessionUsage = new Set<string>();
+  readonly #sessionUsd = new Map<string, number>();
+  readonly #openedChildren = new Set<string>();
   #directUsd: number | undefined;
   #judgeUsd: number | undefined;
-  #sessionUsd: number | undefined;
+  #settledSessionsUsd: number | undefined;
 
   constructor(ledger?: RunSpendLedger) {
     this.#ledger = ledger;
   }
 
   get spendUsd(): number | undefined {
+    const sessionsUsd = this.#sessionsUsd();
     if (
       this.#directUsd === undefined &&
       this.#judgeUsd === undefined &&
-      this.#sessionUsd === undefined
+      sessionsUsd === undefined
     ) {
       return undefined;
     }
-    return (this.#directUsd ?? 0) + (this.#judgeUsd ?? 0) + (this.#sessionUsd ?? 0);
+    return (this.#directUsd ?? 0) + (this.#judgeUsd ?? 0) + (sessionsUsd ?? 0);
   }
 
   recordDirect(usd: number): void {
-    if (!Number.isFinite(usd) || usd < 0) {
+    if (!isSpendUsd(usd)) {
       throw new Error("recordSpend() requires a non-negative finite number of USD.");
     }
     this.#directUsd = (this.#directUsd ?? 0) + usd;
@@ -69,21 +81,40 @@ export class EvalSpendMeter {
   }
 
   recordJudge(usd: number): void {
+    if (!isSpendUsd(usd)) return;
     this.#judgeUsd = (this.#judgeUsd ?? 0) + usd;
     this.#ledger?.adjust(usd);
   }
 
-  observeSessionUsage(key: string, usd: number): void {
-    if (this.#seenSessionUsage.has(key)) return;
-    this.#seenSessionUsage.add(key);
-    this.#sessionUsd = (this.#sessionUsd ?? 0) + usd;
-    this.#ledger?.adjust(usd);
+  sessionUsage(sessionId: string, key: string, usd: number): void {
+    const usageKey = `${sessionId}:${key}`;
+    if (this.#seenSessionUsage.has(usageKey)) return;
+    this.#seenSessionUsage.add(usageKey);
+    if (!isSpendUsd(usd)) return;
+    this.#sessionUsd.set(sessionId, (this.#sessionUsd.get(sessionId) ?? 0) + usd);
+    if (!this.#openedChildren.has(sessionId)) this.#ledger?.adjust(usd);
+  }
+
+  childOpened(sessionId: string): void {
+    if (this.#openedChildren.has(sessionId)) return;
+    this.#openedChildren.add(sessionId);
+    this.#ledger?.adjust(-(this.#sessionUsd.get(sessionId) ?? 0));
   }
 
   settleSessions(finalUsd: number | undefined): void {
-    const before = this.#sessionUsd ?? 0;
-    this.#sessionUsd = finalUsd ?? this.#sessionUsd;
-    this.#ledger?.adjust((this.#sessionUsd ?? 0) - before);
+    if (finalUsd === undefined || !isSpendUsd(finalUsd)) return;
+    const before = this.#sessionsUsd() ?? 0;
+    this.#settledSessionsUsd = finalUsd;
+    this.#ledger?.adjust(finalUsd - before);
+  }
+
+  #sessionsUsd(): number | undefined {
+    if (this.#settledSessionsUsd !== undefined) return this.#settledSessionsUsd;
+    let total: number | undefined;
+    for (const [sessionId, usd] of this.#sessionUsd) {
+      if (!this.#openedChildren.has(sessionId)) total = (total ?? 0) + usd;
+    }
+    return total;
   }
 }
 

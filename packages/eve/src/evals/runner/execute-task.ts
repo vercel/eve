@@ -59,7 +59,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     collector,
     devRoutes: target.capabilities?.devRoutes === true,
     onSessionStart: options.onSessionStart,
-    onUsageCost: (key, costUsd) => meter.observeSessionUsage(key, costUsd),
+    spend: meter,
     signal,
   });
   const targetForRun = scopeEvalTargetHandle(target, {
@@ -113,7 +113,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     turn: manager.lastTurnSession()?.lastTurn,
   });
   const assertions = await collector.finalize(result);
-  meter.settleSessions(result.derived.usage?.costUsd);
+  if (!signal.aborted) meter.settleSessions(result.derived.usage?.costUsd);
 
   return { result, assertions, error, skipReason, spendUsd: meter.spendUsd };
 }

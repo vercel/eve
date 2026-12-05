@@ -1,10 +1,15 @@
+import { resolve } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { isTargetlessEvalRun, runEvalCommand } from "#evals/cli/eval.js";
+import { runEvalCommand } from "#evals/cli/eval.js";
 import type { EveEval } from "#evals/types.js";
 
 vi.mock("#internal/application/paths.js", () => ({
   resolveApplicationRoot: vi.fn(() => "/app"),
+}));
+vi.mock("#internal/project-context.js", () => ({
+  resolveEveProjectContext: vi.fn(async () => ({ kind: "standalone" })),
 }));
 vi.mock("#cli/dev/environment.js", () => ({
   loadDevelopmentEnvironmentFiles: vi.fn(),
@@ -41,6 +46,7 @@ const { discoverAndImportEvals, discoverEvalConfig } = vi.mocked(
   await import("#evals/runner/discover.js"),
   { partial: true },
 );
+const { resolveEveProjectContext } = vi.mocked(await import("#internal/project-context.js"));
 const { runEvals } = vi.mocked(await import("#evals/runner/run-evals.js"));
 const { createInProcessDevelopmentServer } = vi.mocked(await import("#cli/dev/in-process-dev.js"));
 const { createEvalClient } = vi.mocked(await import("#evals/cli/eval-client.js"));
@@ -197,6 +203,35 @@ describe("runEvalCommand exit codes", () => {
     expect(process.exitCode).toBe(3);
   });
 
+  it("keeps exit code 3 when teardown fails after the cap stopped the run", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({
+      teardown: async () => {
+        throw new Error("teardown failed");
+      },
+    } as never);
+    resolveSummary({
+      spend: { capExceeded: true, skippedDueToCap: 1, totalUsd: 2, unpricedEvals: 0 },
+    });
+    const logger = createLogger();
+
+    await runEvalCommand([], {}, logger, "/app");
+
+    expect(logger.error).toHaveBeenCalledWith("Eval cleanup failed: teardown failed");
+    expect(process.exitCode).toBe(3);
+  });
+
+  it("exits 1 when teardown fails after an otherwise passing run", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({
+      teardown: async () => {
+        throw new Error("teardown failed");
+      },
+    } as never);
+
+    await runEvalCommand([], {}, createLogger(), "/app");
+
+    expect(process.exitCode).toBe(1);
+  });
+
   it("exits 1 without a gate when an eval failed", async () => {
     resolveSummary({ failed: 1 });
     await runEvalCommand([], {}, createLogger(), "/app");
@@ -281,11 +316,24 @@ describe("runEvalCommand with target none", () => {
     );
   });
 
-  it("reports whether a run needs an agent", async () => {
+  it("needs no agent project when the config sets target none", async () => {
     discoverEvalConfig.mockResolvedValueOnce({ target: "none" } as never);
-    await expect(isTargetlessEvalRun("/app")).resolves.toBe(true);
-    discoverEvalConfig.mockResolvedValueOnce({} as never);
-    await expect(isTargetlessEvalRun("/app")).resolves.toBe(false);
+
+    await runEvalCommand([], {}, createLogger(), "/app");
+
+    expect(resolveEveProjectContext).not.toHaveBeenCalled();
+    expect(runEvals).toHaveBeenCalled();
+  });
+
+  it("fails before starting a server when an agent run has no agent project", async () => {
+    resolveEveProjectContext.mockRejectedValueOnce(new Error("No eve project contains /app."));
+
+    await expect(runEvalCommand([], {}, createLogger(), "/app")).rejects.toThrow(
+      "No eve project contains /app.",
+    );
+
+    expect(createInProcessDevelopmentServer).not.toHaveBeenCalled();
+    expect(runEvals).not.toHaveBeenCalled();
   });
 });
 
@@ -305,7 +353,8 @@ describe("runEvalCommand --evals-dir", () => {
 
     await runEvalCommand([], { evalsDir: "suites/x" }, createLogger(), "/app");
 
-    expect(discoverAndImportEvals).toHaveBeenCalledWith("/app", undefined, "/app/suites/x");
-    expect(discoverEvalConfig).toHaveBeenCalledWith("/app", "/app/suites/x");
+    const evalsDir = resolve("suites/x");
+    expect(discoverAndImportEvals).toHaveBeenCalledWith("/app", undefined, evalsDir);
+    expect(discoverEvalConfig).toHaveBeenCalledWith("/app", evalsDir);
   });
 });

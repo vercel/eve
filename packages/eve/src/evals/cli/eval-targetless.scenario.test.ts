@@ -53,7 +53,7 @@ it("exits 3 and records the cap in summary.json when spend reaches --max-spend",
 
   expect(result.exitCode, result.stderr).toBe(3);
   const report = JSON.parse(result.stdout) as TargetlessReport;
-  expect(report.spend).toMatchObject({ capExceeded: true, totalUsd: 2 });
+  expect(report.spend).toMatchObject({ capExceeded: true, totalUsd: 2, skippedDueToCap: 0 });
   expect(report.gate).toBeUndefined();
 
   const runsDir = join(appRoot, ".eve", "evals");
@@ -62,6 +62,37 @@ it("exits 3 and records the cap in summary.json when spend reaches --max-spend",
     await readFile(join(runsDir, runDir!, "summary.json"), "utf8"),
   ) as TargetlessReport;
   expect(summary.spend?.capExceeded).toBe(true);
+});
+
+it("fails an eval that opens a session when there is no agent", async () => {
+  const appRoot = await createTargetlessApp({
+    gate: "undefined",
+    spendUsd: 0,
+    configGate: "undefined",
+    testBody: "await t.session();",
+  });
+
+  const result = await runEvalCli(appRoot, ["--json"]);
+
+  expect(result.exitCode, result.stderr).toBe(1);
+  const report = JSON.parse(result.stdout) as {
+    readonly results: readonly { readonly error?: string }[];
+  };
+  expect(report.results[0]?.error).toContain('target: "none"');
+});
+
+it("reads .env files before it evaluates the config", async () => {
+  const appRoot = await createTargetlessApp({
+    gate: '{ passed: process.env.EVE_TARGETLESS_GATE === "open" }',
+    spendUsd: 0,
+    configPrelude: "const probe = process.env.EVE_TARGETLESS_GATE;",
+    configGate: '() => ({ passed: probe === "open" })',
+  });
+  await writeFile(join(appRoot, ".env"), "EVE_TARGETLESS_GATE=open\n");
+
+  const result = await runEvalCli(appRoot, ["--json"]);
+
+  expect(result.exitCode, result.stderr).toBe(0);
 });
 
 it("reads evals and config from --evals-dir", async () => {
@@ -80,6 +111,9 @@ async function createTargetlessApp(input: {
   readonly dir?: string;
   readonly gate: string;
   readonly spendUsd: number;
+  readonly testBody?: string;
+  readonly configPrelude?: string;
+  readonly configGate?: string;
 }): Promise<string> {
   const appRoot = await createScratchDirectory("eve-eval-targetless-");
   const evalsDir = join(appRoot, input.dir ?? "evals");
@@ -95,6 +129,7 @@ async function createTargetlessApp(input: {
       '  _tag: "EveEval",',
       "  async test(t) {",
       `    t.recordSpend(${input.spendUsd});`,
+      ...(input.testBody === undefined ? [] : [`    ${input.testBody}`]),
       "  },",
       "};",
       "",
@@ -103,10 +138,11 @@ async function createTargetlessApp(input: {
   await writeFile(
     join(evalsDir, "evals.config.ts"),
     [
+      input.configPrelude ?? "",
       "export default {",
       '  _tag: "EveEvalConfig",',
       '  target: "none",',
-      `  gate: () => (${input.gate}),`,
+      `  gate: ${input.configGate ?? `() => (${input.gate})`},`,
       "};",
       "",
     ].join("\n"),

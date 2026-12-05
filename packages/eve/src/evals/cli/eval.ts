@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
+import { resolveEveProjectContext } from "#internal/project-context.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import {
   EVE_DEV_STATE_DIR_ENV,
@@ -138,6 +139,8 @@ export async function runEvalCommand(
     return;
   }
 
+  if (!targetless && options.url === undefined) await resolveEveProjectContext(appRoot);
+
   let devServer: DevelopmentServer | undefined;
   let devStateDirectory: string | undefined;
   let target: EveEvalTargetHandle;
@@ -244,7 +247,7 @@ export async function runEvalCommand(
         logger.error(
           `Eval cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
         );
-        process.exitCode = 1;
+        if (process.exitCode !== 3) process.exitCode = 1;
       }
     }
   }
@@ -260,17 +263,8 @@ function evalRunExitCode(summary: EveEvalRunSummary, strict: boolean): number {
   return summary.failed > 0 || (strict && summary.scored > 0) ? 1 : 0;
 }
 
-export async function isTargetlessEvalRun(appRoot: string, evalsDir?: string): Promise<boolean> {
-  try {
-    const config = await discoverEvalConfig(appRoot, resolveEvalsDir(appRoot, evalsDir));
-    return config.target === "none";
-  } catch {
-    return false;
-  }
-}
-
 function resolveEvalsDir(appRoot: string, evalsDir: string | undefined): string {
-  return evalsDir === undefined ? join(appRoot, "evals") : resolve(appRoot, evalsDir);
+  return evalsDir === undefined ? join(appRoot, "evals") : resolve(evalsDir);
 }
 
 async function flushStandardStreams(): Promise<void> {

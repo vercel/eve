@@ -11,6 +11,7 @@ import { EvalSessionDriver, type EvalSessionStartedEvent } from "#evals/session.
 import { cleanupEvalSessions } from "#evals/session-cleanup.js";
 import type { EveEvalSessionOptions, EveEvalSessionResult } from "#evals/types.js";
 import { createEveSessionStubsRoutePath, EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
+import type { SessionSpendObserver } from "#evals/spend.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 
@@ -25,7 +26,7 @@ export class EvalSessionManager {
   readonly #signal: AbortSignal | undefined;
   readonly #collector: AssertionCollector;
   readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
-  readonly #onUsageCost: ((key: string, costUsd: number) => void) | undefined;
+  readonly #spend: SessionSpendObserver | undefined;
   readonly #sessions: EvalSessionDriver[] = [];
   readonly #stubbedSessions: {
     readonly sessionId: string;
@@ -39,14 +40,14 @@ export class EvalSessionManager {
     readonly collector?: AssertionCollector;
     readonly devRoutes?: boolean;
     readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
-    readonly onUsageCost?: (key: string, costUsd: number) => void;
+    readonly spend?: SessionSpendObserver;
     readonly signal?: AbortSignal;
   }) {
     this.#client = input.client;
     this.#devRoutes = input.devRoutes ?? false;
     this.#collector = input.collector ?? new AssertionCollector();
     this.#onSessionStart = input.onSessionStart;
-    this.#onUsageCost = input.onUsageCost;
+    this.#spend = input.spend;
     this.#signal = input.signal;
   }
 
@@ -187,7 +188,7 @@ export class EvalSessionManager {
       collector: this.#collector,
       history,
       onSessionStart: this.#onSessionStart,
-      onUsageCost: this.#onUsageCost,
+      spend: this.#spend,
       onTurn: (completed) => {
         this.#lastTurnSession = completed;
       },

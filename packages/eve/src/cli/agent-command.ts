@@ -45,7 +45,7 @@ export function agentCommand(
     if (!(await requirement(actionCommand))) {
       if (requestedName !== undefined) {
         throw new Error(
-          '--agent cannot be combined with a target that has no local agent (a remote URL, or target: "none" in evals.config.ts).',
+          "--agent cannot be combined with --url, or used where no agent project exists.",
         );
       }
       return;

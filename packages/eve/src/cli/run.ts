@@ -28,7 +28,11 @@ import {
   parseReasoningOption,
 } from "#cli/option-parsers.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { findEveProjectContext, resolveEveProjectContext } from "#internal/project-context.js";
+import {
+  findEveProjectContext,
+  MissingAgentFilesError,
+  resolveEveProjectContext,
+} from "#internal/project-context.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { registerEveTelemetryCommands } from "#cli/telemetry/command.js";
@@ -364,10 +368,13 @@ export function createCliProgram(
     });
 
   agentCommand(program.command("eval"), applicationContext, async (command) => {
-    const { url, evalsDir } = command.opts<EvalCliOptions>();
-    if (url !== undefined) return false;
-    const { isTargetlessEvalRun } = await import("#evals/cli/eval.js");
-    return !(await isTargetlessEvalRun(applicationContext.root, evalsDir));
+    if (command.opts<EvalCliOptions>().url !== undefined) return false;
+    try {
+      return (await findEveProjectContext(applicationContext.root)) !== undefined;
+    } catch (error) {
+      if (error instanceof MissingAgentFilesError) return false;
+      throw error;
+    }
   })
     .description("Run evals against an eve agent.")
     .argument(

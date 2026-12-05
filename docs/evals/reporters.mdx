@@ -157,7 +157,7 @@ A subagent runs in its own session. Its models appear only when the eval attache
 
 Braintrust and Datadog metadata use `eveStatus`, `eveAwaitingInput`, and `eveSessionEnded`. Use `eveSessionEnded` to tell a finished request from an ended session.
 
-`target.kind` is `"local"`, `"remote"`, or `"none"` for a run with [no agent](./targets#evals-without-an-agent). `summary.gate` holds the [suite gate](./running#suite-gate) verdict when the config defines one. `summary.spend` and each result's `spendUsd` report [spend](./running#spend-cap).
+`target.kind` is `"local"`, `"remote"`, or `"none"` for a run with [no agent](./targets#evals-without-an-agent). `summary.gate` holds the [suite gate](./running#suite-gate) verdict when the config defines one, and is absent when the spend cap stopped the run. `summary.spend` and each result's `spendUsd` report [spend](./running#spend-cap).
 
 `derived.usage` is the token usage and cost a session recorded in its `usage.recorded` events. It includes subagents' spend and compaction summaries. On a turn, it is the session's total so far.
 

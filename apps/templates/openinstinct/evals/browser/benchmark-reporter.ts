@@ -308,6 +308,12 @@ function benchmarkTaskStatus(
 async function buildBenchmark(
   summary: EveEvalRunSummary
 ): Promise<BrowserBenchmark> {
+  const { target } = summary;
+  if (target.kind === "none") {
+    throw new Error(
+      'The browser benchmark needs an agent; `target: "none"` is not supported.'
+    );
+  }
   const tasks = summary.results.map(
     (result) =>
       completedTasks.get(result.id) ??
@@ -389,8 +395,8 @@ async function buildBenchmark(
           : measuredCosts.reduce((total, cost) => total + cost, 0),
     },
     target: {
-      kind: summary.target.kind,
-      url: summary.target.url,
+      kind: target.kind,
+      url: target.url,
     },
     tasks,
     version: 1,
