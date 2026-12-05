@@ -3,12 +3,17 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createServer } from "vite";
+import { createServer, resolveConfig } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createEveVitePlugin } from "./vite-eve-plugin.js";
 
-const state = { origin: "", previousHome: new Map<string, string | undefined>(), root: "" };
+const state = {
+  deny: [] as string[],
+  origin: "",
+  previousHome: new Map<string, string | undefined>(),
+  root: "",
+};
 const close: (() => Promise<void>)[] = [];
 
 beforeAll(async () => {
@@ -31,6 +36,7 @@ beforeAll(async () => {
     server: { host: "127.0.0.1", port: 0 },
   });
   close.push(async () => await vite.close());
+  state.deny = vite.config.server.fs.deny;
   await vite.listen();
   state.origin = `http://127.0.0.1:${String((vite.httpServer!.address() as AddressInfo).port)}`;
 });
@@ -52,6 +58,11 @@ async function status(path: string): Promise<number> {
 }
 
 describe("eve Vite plugin dev server", () => {
+  it("adds the eve state directory to Vite's default denied files", async () => {
+    const defaults = await resolveConfig({ configFile: false, root: state.root }, "serve");
+    expect(state.deny).toEqual([...defaults.server.fs.deny, "**/.eve/**"]);
+  });
+
   it("serves ordinary project files", async () => {
     expect(await status("/hello.txt")).toBe(200);
   });

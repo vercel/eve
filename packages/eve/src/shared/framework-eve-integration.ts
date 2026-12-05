@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { trustDevelopmentProxyFor } from "#internal/nitro/dev-proxy-provenance.js";
+import { trustDevelopmentProxy } from "#internal/nitro/dev-proxy-provenance.js";
 import { findEveProjectContext } from "#internal/project-context.js";
 import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
 import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
@@ -89,7 +89,7 @@ export async function resolveEveAgentDevServer(
           workspaceAgentName: agent.name,
         })
       : { origin: configuredOrigin };
-  await trustDevelopmentProxyFor(agent.appRoot);
+  await trustDevelopmentProxy();
   return handle;
 }
 

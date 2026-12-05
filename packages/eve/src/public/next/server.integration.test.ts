@@ -12,7 +12,7 @@ vi.mock("node:child_process", () => ({
 }));
 
 vi.mock("#internal/nitro/dev-proxy-provenance.js", () => ({
-  trustDevelopmentProxyFor: vi.fn(async () => () => {}),
+  trustDevelopmentProxy: vi.fn(async () => {}),
 }));
 
 import { ensureEveProductionServer, resolveEveDestinationPrefix } from "./server.js";

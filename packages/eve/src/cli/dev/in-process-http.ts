@@ -448,13 +448,11 @@ export async function startInProcessHttpServer(
 
     mountedState = await buildRouterState(getAgent());
 
-    const proxySecrets = new Set(
-      options.appRoot === undefined ? [] : [await readDevelopmentProxySecret(options.appRoot)],
-    );
+    const proxySecret = await readDevelopmentProxySecret();
     const stampClientAddress = (req: IncomingMessage): void => {
       stampDevelopmentClientAddress(
         req.headers,
-        resolveDevelopmentClientAddress(req.headers, req.socket.remoteAddress, proxySecrets),
+        resolveDevelopmentClientAddress(req.headers, req.socket.remoteAddress, proxySecret),
         process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
       );
     };

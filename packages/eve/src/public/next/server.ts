@@ -1,4 +1,4 @@
-import { trustDevelopmentProxyFor } from "#internal/nitro/dev-proxy-provenance.js";
+import { trustDevelopmentProxy } from "#internal/nitro/dev-proxy-provenance.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
@@ -68,7 +68,7 @@ export async function resolveEveDestinationPrefix(input: {
     return input.productionDestinationPrefix;
   }
 
-  await trustDevelopmentProxyFor(input.appRoot);
+  await trustDevelopmentProxy();
   if (configuredEveBaseUrl !== undefined) {
     return configuredEveBaseUrl;
   }

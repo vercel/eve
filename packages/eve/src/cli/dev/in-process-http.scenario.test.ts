@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import {
   createServer,
   request as httpRequest,
@@ -17,11 +17,13 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import {
-  DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER,
-  DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER,
+  DEVELOPMENT_CLIENT_ADDRESS_HEADER,
+  DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+} from "#internal/nitro/dev-client-address.js";
+import {
   readDevelopmentProxySecret,
   resolveDevelopmentClientAddress,
-  trustDevelopmentProxyFor,
+  trustDevelopmentProxy,
 } from "#internal/nitro/dev-proxy-provenance.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
@@ -54,10 +56,7 @@ afterAll(async () => {
 
 async function createAppRoot(): Promise<string> {
   const appRoot = await mkdtemp(join(tmpdir(), "eve-dev-proxy-"));
-  onTestFinished(async () => {
-    (await trustDevelopmentProxyFor(appRoot))();
-    await rm(appRoot, { force: true, recursive: true });
-  });
+  onTestFinished(async () => await rm(appRoot, { force: true, recursive: true }));
   return appRoot;
 }
 
@@ -157,7 +156,7 @@ describe("eve dev behind a framework dev proxy", () => {
   it("admits a local browser and refuses a LAN client through a withEve rewrite", async () => {
     const appRoot = await createAppRoot();
     const target = await startDevServer(appRoot);
-    await trustDevelopmentProxyFor(appRoot);
+    await trustDevelopmentProxy();
     expect(await createSessionStatus(await startNextRewriteFront(target))).toBe(202);
     expect(await createSessionStatus(await startNextRewriteFront(target, LAN_CLIENT))).toBe(401);
   });
@@ -165,19 +164,21 @@ describe("eve dev behind a framework dev proxy", () => {
   it("refuses provenance a LAN client forges, including duplicated headers", async () => {
     const appRoot = await createAppRoot();
     const target = await startDevServer(appRoot);
-    await trustDevelopmentProxyFor(appRoot);
+    await trustDevelopmentProxy();
     const front = await startNextRewriteFront(target, LAN_CLIENT);
     expect(
       await createSessionStatus(front, {
-        [DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER]: ["127.0.0.1", "127.0.0.1"],
-        [DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER]: ["forged", "forged"],
+        [DEVELOPMENT_CLIENT_ADDRESS_HEADER]: ["127.0.0.1", "127.0.0.1"],
+        [DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER]: ["forged", "forged"],
         "x-forwarded-for": "127.0.0.1",
       }),
     ).toBe(401);
   });
 
   it("refuses every caller of a rewrite that does not sign the client address", async () => {
-    const target = await startDevServer(await createAppRoot());
+    const appRoot = await createAppRoot();
+    for (const name of USER_HOME_VARIABLES) vi.stubEnv(name, appRoot);
+    const target = await startDevServer(appRoot);
     expect(await createSessionStatus(await startNextRewriteFront(target))).toBe(401);
   });
 
@@ -209,18 +210,13 @@ describe("eve dev behind a framework dev proxy", () => {
   });
 
   it("signs WebSocket upgrades forwarded by a withEve rewrite", async () => {
-    const appRoot = await createAppRoot();
-    const secret = await readDevelopmentProxySecret(appRoot);
-    await trustDevelopmentProxyFor(appRoot);
+    const secret = await readDevelopmentProxySecret();
+    await trustDevelopmentProxy();
     const upstream = createServer();
     const resolved = new Promise<string | null | undefined>((resolve) => {
       upstream.on("upgrade", (request, socket: Socket) => {
         resolve(
-          resolveDevelopmentClientAddress(
-            request.headers,
-            request.socket.remoteAddress,
-            new Set([secret]),
-          ),
+          resolveDevelopmentClientAddress(request.headers, request.socket.remoteAddress, secret),
         );
         socket.destroy();
       });
@@ -231,22 +227,14 @@ describe("eve dev behind a framework dev proxy", () => {
     expect(await resolved).toBe(LAN_CLIENT);
   });
 
-  it("keeps one owner-only provenance secret per app outside the app", async () => {
-    const appRoot = await createAppRoot();
-    await mkdir(join(appRoot, ".eve"), { recursive: true });
-    await writeFile(join(appRoot, ".eve", "dev-proxy-secret"), "exposed-legacy-secret");
-    const secrets = await Promise.all([1, 2, 3].map(() => readDevelopmentProxySecret(appRoot)));
+  it("keeps one owner-only provenance secret outside the app", async () => {
+    const home = await createAppRoot();
+    for (const name of USER_HOME_VARIABLES) vi.stubEnv(name, home);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const secrets = await Promise.all([1, 2, 3].map(() => readDevelopmentProxySecret()));
     expect(new Set(secrets).size).toBe(1);
-    expect(secrets[0]).not.toBe("exposed-legacy-secret");
-    expect(await readDevelopmentProxySecret(appRoot)).toBe(secrets[0]);
-    expect(await readdir(join(appRoot, ".eve"))).toEqual([]);
-    const secretDirectory = join(userHome.directory, ".eve", "dev-proxy");
-    const files = await readdir(secretDirectory);
-    const contents = await Promise.all(
-      files.map(async (file) => await readFile(join(secretDirectory, file), "utf8")),
-    );
-    const secretPath = join(secretDirectory, files[contents.indexOf(secrets[0] ?? "")] ?? "");
-    expect(contents).toContain(secrets[0]);
+    const secretPath = join(home, ".eve", "dev-proxy-secret");
+    expect(await readFile(secretPath, "utf8")).toBe(secrets[0]);
     if (process.platform !== "win32") {
       expect((await stat(secretPath)).mode & 0o777).toBe(0o600);
     }

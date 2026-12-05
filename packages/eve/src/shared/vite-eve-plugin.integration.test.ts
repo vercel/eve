@@ -20,7 +20,7 @@ vi.mock("#shared/framework-eve-server.js", async (importOriginal) => ({
 const resolveSharedEveDevServerMock = vi.mocked(resolveSharedEveDevServer);
 
 vi.mock("#internal/nitro/dev-proxy-provenance.js", () => ({
-  trustDevelopmentProxyFor: vi.fn(async () => () => {}),
+  trustDevelopmentProxy: vi.fn(async () => {}),
 }));
 const createTemporaryDirectory = useTemporaryDirectories();
 

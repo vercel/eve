@@ -29,14 +29,14 @@ export function stampDevelopmentClientAddress(
 }
 
 export function readTrustedDevelopmentClientAddress(
-  headers: Headers,
+  headers: Headers | IncomingHttpHeaders,
   secret: string | undefined,
 ): DevelopmentClientAddress {
-  const address = headers.get(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
-  const signature = headers.get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
+  const address = getHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER);
+  const signature = getHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
   if (
-    address === null ||
-    signature === null ||
+    address === undefined ||
+    signature === undefined ||
     !isTrustedDevelopmentClientAddress(address, signature, secret)
   ) {
     return undefined;
@@ -85,6 +85,11 @@ export function timingSafeEqualStrings(a: string, b: string): boolean {
 
 function signClientAddress(address: string, secret: string): string {
   return createHmac("sha256", secret).update(address).digest("base64url");
+}
+
+function getHeader(headers: Headers | IncomingHttpHeaders, name: string): string | undefined {
+  const value = headers instanceof Headers ? headers.get(name) : headers[name];
+  return typeof value === "string" ? value : undefined;
 }
 
 function deleteHeader(headers: Headers | IncomingHttpHeaders, name: string): void {
