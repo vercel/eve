@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Base64Url } from "#shared/digest.js";
 import type { ModelMessage } from "ai";
 
 import type { HistoryState } from "#context/keys.js";
@@ -13,10 +13,7 @@ export interface Announcement {
 }
 
 export function announcementDigest(kind: unknown, content: unknown): string {
-  return createHash("sha256")
-    .update(JSON.stringify([kind, content]))
-    .digest("base64url")
-    .slice(0, 22);
+  return sha256Base64Url(JSON.stringify([kind, content])).slice(0, 22);
 }
 
 export function keptAnnouncements(

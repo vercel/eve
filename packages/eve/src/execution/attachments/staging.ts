@@ -1,5 +1,9 @@
-import { createHash } from "node:crypto";
-import { basename, dirname, extname } from "node:path";
+import {
+  basenamePosix as basename,
+  dirnamePosix as dirname,
+  extnamePosix as extname,
+} from "#runtime-env/posix-path.js";
+import { sha256Hex } from "#shared/digest.js";
 import type { FilePart, ModelMessage, TextPart, ToolResultPart, UserContent } from "ai";
 
 import { buildAdapterContext } from "#channel/adapter-context.js";
@@ -608,7 +612,7 @@ function reconstitueFilePartUrls(
 }
 
 function sha256Prefix(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex").slice(0, SHA_PREFIX_LENGTH);
+  return sha256Hex(bytes).slice(0, SHA_PREFIX_LENGTH);
 }
 
 function safeFilename(provided: string | undefined, sha: string, mediaType: string): string {

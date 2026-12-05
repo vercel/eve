@@ -34,7 +34,7 @@ import {
   readParentLineage,
 } from "#execution/eve-workflow-attributes.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { installedEvePackage } from "#runtime-env/package-info.js";
 import { createLogger } from "#internal/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
@@ -94,7 +94,7 @@ import {
   StrandedSessionOwnerError,
 } from "#execution/session-inbox/owner.js";
 import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
-const EVE_PACKAGE_INFO = resolveInstalledPackageInfo();
+const EVE_PACKAGE_INFO = installedEvePackage();
 
 const log = createLogger("execution.workflow-runtime");
 

@@ -1,4 +1,4 @@
-import { posix } from "node:path";
+import { isAbsolutePosix, resolvePosix } from "#runtime-env/posix-path.js";
 
 import type { SandboxConnection } from "#sandbox/provider.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
@@ -42,12 +42,12 @@ export function createConnectionSession<Extensions extends object>(
     if (cacheScope !== undefined) evictCachedRefs(cacheScope, paths);
   };
   const workspaceRoot = connection.workspaceRoot ?? WORKSPACE_ROOT;
-  if (!posix.isAbsolute(workspaceRoot)) {
+  if (!isAbsolutePosix(workspaceRoot)) {
     throw new Error(
       `Sandbox connection workspaceRoot must be an absolute path, but received "${workspaceRoot}".`,
     );
   }
-  const resolveSandboxPath = (path: string) => posix.resolve(workspaceRoot, path);
+  const resolveSandboxPath = (path: string) => resolvePosix(workspaceRoot, path);
   async function read(options: { readonly signal?: AbortSignal; readonly path: string }) {
     return await connection.readFile({
       signal: options.signal,
@@ -192,12 +192,12 @@ export function createConnectionSession<Extensions extends object>(
   const connectionRunFast = fastPaths?.runFast;
   const connectionSkillsRoot = fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
-  if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
+  if (connectionJobsRoot !== undefined && !isAbsolutePosix(connectionJobsRoot)) {
     throw new Error(
       `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
     );
   }
-  if (connectionSkillsRoot !== undefined && !posix.isAbsolute(connectionSkillsRoot)) {
+  if (connectionSkillsRoot !== undefined && !isAbsolutePosix(connectionSkillsRoot)) {
     throw new Error(
       `Sandbox connection skillsRoot must be an absolute path, but received "${connectionSkillsRoot}".`,
     );

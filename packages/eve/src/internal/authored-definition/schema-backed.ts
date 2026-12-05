@@ -4,7 +4,7 @@ import {
   type WorkflowToolEntryPoint,
 } from "#tools/workflow-definition.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { randomUUID } from "node:crypto";
+import { randomUUID } from "#runtime-env/uuid.js";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import { TASK_ID_INPUT, withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import { isObject } from "#shared/guards.js";

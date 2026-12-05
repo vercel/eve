@@ -10,7 +10,7 @@ import {
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
-import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
+import { loadCompiledSessionAgent } from "#runtime-env/compiled-agents.js";
 import {
   type BundleReference,
   resolveHeldSessionAgent,
