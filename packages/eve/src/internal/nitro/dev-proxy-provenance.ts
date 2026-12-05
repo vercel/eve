@@ -1,8 +1,9 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { Server as HttpServer, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { Server as HttpsServer } from "node:https";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 
 import { resolveDevelopmentStateDirectory } from "#internal/application/dev-environment.js";
 import {
@@ -18,7 +19,7 @@ export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER = "x-eve-dev-proxy-client-a
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER =
   "x-eve-dev-proxy-client-address-signature";
 
-const PROXY_SECRET_FILE_NAME = "dev-proxy-secret";
+const LEGACY_PROXY_SECRET_FILE_NAME = "dev-proxy-secret";
 
 const FORWARDING_HEADERS = [
   "forwarded",
@@ -30,12 +31,19 @@ const FORWARDING_HEADERS = [
 ];
 
 export async function readDevelopmentProxySecret(appRoot: string): Promise<string> {
-  const directory = resolveDevelopmentStateDirectory(appRoot);
-  const path = join(directory, PROXY_SECRET_FILE_NAME);
+  await rm(join(resolveDevelopmentStateDirectory(appRoot), LEGACY_PROXY_SECRET_FILE_NAME), {
+    force: true,
+  }).catch(() => {});
+  const canonicalAppRoot = await realpath(appRoot).catch(() => resolve(appRoot));
+  const directory = join(homedir(), ".eve", "dev-proxy");
+  const path = join(
+    directory,
+    createHash("sha256").update(canonicalAppRoot).digest("hex").slice(0, 32),
+  );
   const existing = await readOptionalFile(path);
   if (existing !== undefined) return existing;
 
-  await mkdir(directory, { recursive: true });
+  await mkdir(directory, { recursive: true, mode: 0o700 });
   const candidate = `${path}.${randomUUID()}`;
   await writeFile(candidate, randomBytes(32).toString("base64url"), { mode: 0o600 });
   try {
@@ -92,9 +100,13 @@ export function resolveDevelopmentClientAddress(
   delete headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER];
   delete headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER];
   if (peer === undefined || !isLocalMachineAddress(peer)) return peer;
-  if (signed !== undefined) return signed;
-  if (!FORWARDING_HEADERS.some((name) => headers[name] !== undefined)) return peer;
-  return process.env.__VERCEL_DEV_RUNNING === "1" ? readAppendedForwardedFor(headers) : null;
+  const forwarded = FORWARDING_HEADERS.some((name) => headers[name] !== undefined);
+  const appended =
+    forwarded && process.env.__VERCEL_DEV_RUNNING === "1"
+      ? readAppendedForwardedFor(headers)
+      : null;
+  if (appended !== null && !isLocalMachineAddress(appended)) return appended;
+  return signed ?? (forwarded ? appended : peer);
 }
 
 export function stampProxyClientAddress(

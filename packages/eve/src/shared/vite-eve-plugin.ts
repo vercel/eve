@@ -13,6 +13,7 @@ import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
+  eveStateFsDeny,
   readEveBaseUrlOrigin,
   resolveEveAgentDevServer,
   resolveEveAgents,
@@ -248,7 +249,10 @@ export function createEveVitePlugin(input: {
         if (isPreview) {
           return { preview: { proxy } };
         }
-        return { nitro: { routeRules }, server: { proxy } };
+        return {
+          nitro: { routeRules },
+          server: { fs: { deny: eveStateFsDeny(config.server?.fs?.deny) }, proxy },
+        };
       },
     },
     configResolved() {

@@ -11,6 +11,10 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
+vi.mock("#internal/nitro/dev-proxy-provenance.js", () => ({
+  trustDevelopmentProxyFor: vi.fn(async () => () => {}),
+}));
+
 import { ensureEveProductionServer, resolveEveDestinationPrefix } from "./server.js";
 
 const tempRoots: string[] = [];

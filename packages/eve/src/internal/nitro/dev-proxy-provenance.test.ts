@@ -89,5 +89,8 @@ describe("development proxy provenance", () => {
     expect(resolve("127.0.0.1, 192.0.2.10")).toBe("192.0.2.10");
     expect(resolve("192.0.2.10, 127.0.0.1")).toBe("192.0.2.10");
     expect(resolve(undefined)).toBeNull();
+
+    const forged = stamped("127.0.0.1", { "x-forwarded-for": "127.0.0.1, 192.0.2.10" });
+    expect(resolveDevelopmentClientAddress(forged, "127.0.0.1", SECRETS)).toBe("192.0.2.10");
   });
 });

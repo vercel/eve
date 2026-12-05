@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import {
   createServer,
   request as httpRequest,
@@ -12,7 +12,7 @@ import { parse as parseUrl } from "node:url";
 
 import { MockLanguageModelV4 } from "ai/test";
 import { createServer as createViteServer } from "vite";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
@@ -33,6 +33,24 @@ import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { resolveEveAgentDevServer } from "#shared/framework-eve-integration.js";
 
 const LAN_CLIENT = "192.0.2.10";
+const USER_HOME_VARIABLES = ["HOME", "USERPROFILE"] as const;
+const userHome = { directory: "", previous: new Map<string, string | undefined>() };
+
+beforeAll(async () => {
+  userHome.directory = await mkdtemp(join(tmpdir(), "eve-dev-proxy-home-"));
+  for (const name of USER_HOME_VARIABLES) {
+    userHome.previous.set(name, process.env[name]);
+    process.env[name] = userHome.directory;
+  }
+});
+
+afterAll(async () => {
+  for (const [name, value] of userHome.previous) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  await rm(userHome.directory, { force: true, recursive: true });
+});
 
 async function createAppRoot(): Promise<string> {
   const appRoot = await mkdtemp(join(tmpdir(), "eve-dev-proxy-"));
@@ -213,13 +231,24 @@ describe("eve dev behind a framework dev proxy", () => {
     expect(await resolved).toBe(LAN_CLIENT);
   });
 
-  it("shares one owner-only provenance secret per app", async () => {
+  it("keeps one owner-only provenance secret per app outside the app", async () => {
     const appRoot = await createAppRoot();
+    await mkdir(join(appRoot, ".eve"), { recursive: true });
+    await writeFile(join(appRoot, ".eve", "dev-proxy-secret"), "exposed-legacy-secret");
     const secrets = await Promise.all([1, 2, 3].map(() => readDevelopmentProxySecret(appRoot)));
     expect(new Set(secrets).size).toBe(1);
+    expect(secrets[0]).not.toBe("exposed-legacy-secret");
     expect(await readDevelopmentProxySecret(appRoot)).toBe(secrets[0]);
+    expect(await readdir(join(appRoot, ".eve"))).toEqual([]);
+    const secretDirectory = join(userHome.directory, ".eve", "dev-proxy");
+    const files = await readdir(secretDirectory);
+    const contents = await Promise.all(
+      files.map(async (file) => await readFile(join(secretDirectory, file), "utf8")),
+    );
+    const secretPath = join(secretDirectory, files[contents.indexOf(secrets[0] ?? "")] ?? "");
+    expect(contents).toContain(secrets[0]);
     if (process.platform !== "win32") {
-      expect((await stat(join(appRoot, ".eve", "dev-proxy-secret"))).mode & 0o777).toBe(0o600);
+      expect((await stat(secretPath)).mode & 0o777).toBe(0o600);
     }
   });
 });

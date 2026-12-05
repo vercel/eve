@@ -22,6 +22,10 @@ const spawnMock = vi.hoisted(() =>
   vi.fn<(command: string, args: readonly string[], options: SpawnOptions) => EventEmitter>(),
 );
 
+vi.mock("#internal/nitro/dev-proxy-provenance.js", () => ({
+  trustDevelopmentProxyFor: vi.fn(async () => () => {}),
+}));
+
 vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
