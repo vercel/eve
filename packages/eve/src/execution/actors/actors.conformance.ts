@@ -119,6 +119,25 @@ export function defineActorsConformanceSuite(name: string, createActors: () => A
       expect((await actors.readState("stream-actor"))?.alarm).toBeUndefined();
     });
 
+    it("skips a claim while another holder's lease is live and claims once it lapses", async () => {
+      const actors = createActors();
+      const lease = (now: number) => ({ lease: { token: "lease", now, until: now + 100 } });
+      expect(await actors.activate("leased", async () => {}, lease(1_000))).toBe(true);
+      expect((await actors.readState("leased"))?.alarm).toBeUndefined();
+      let ran = false;
+      expect(
+        await actors.activate(
+          "leased",
+          async () => {
+            ran = true;
+          },
+          lease(1_050),
+        ),
+      ).toBe(false);
+      expect(ran).toBe(false);
+      expect(await actors.activate("leased", async () => {}, lease(1_200))).toBe(true);
+    });
+
     it("assigns every concurrent delivery its own contiguous seq", async () => {
       const actors = createActors();
       const delivered = await Promise.all(

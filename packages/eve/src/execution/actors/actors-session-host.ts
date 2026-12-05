@@ -8,6 +8,7 @@ import {
   type SessionRecordHead,
 } from "#execution/session/record.js";
 import type { SessionTurnHost } from "#execution/session/turn.js";
+import type { SessionCheckpoint } from "#execution/session/checkpoint.js";
 import { delay } from "#runtime-env/delay.js";
 
 export interface ActorsSessionHostInput {
@@ -15,6 +16,7 @@ export interface ActorsSessionHostInput {
   readonly activation: ActorActivation<SessionRecordHead>;
   readonly chunks: HistoryChunkStore;
   readonly getObservedSeq: () => number;
+  readonly capabilities?: SessionCheckpoint["capabilities"];
   readonly sessionTimeoutMs: number | false;
   readonly admittedDeliveryKeys: () => readonly string[];
   readonly turnHost: Pick<SessionTurnHost, "runTurnStep" | "dispatchRuns" | "applyRunMessages">;
@@ -62,6 +64,7 @@ export function createActorsSessionHost(input: ActorsSessionHostInput): SessionH
         chunks: input.chunks,
         checkpoint: {
           version: SESSION_CHECKPOINT_VERSION,
+          ...(input.capabilities !== undefined && { capabilities: input.capabilities }),
           admittedDeliveryKeys: [...input.admittedDeliveryKeys()],
           history: write.values.history,
           serializedContext: write.values.serializedContext,

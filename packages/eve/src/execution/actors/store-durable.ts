@@ -44,7 +44,7 @@ export function createStoreLineStore(actors: Actors): SessionLineStore {
     },
     async tail(sessionId) {
       const lines = await actors.readStream(`session:${sessionId}`, 0);
-      return lines.length;
+      return lines.length - 1;
     },
     async assertReadable(sessionId) {
       const state = await actors.readState(`session:${sessionId}`);
