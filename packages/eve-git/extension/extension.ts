@@ -1,13 +1,12 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import {
-  GITHUB_ISOLATION_UNSUPPORTED,
-  type GitHubAppAuthorizeRequest,
-  type GitHubAttribution,
-  type GitHubAuthorize,
-  type GitHubConfig,
-  type GitHubUserAuthorizeRequest,
+import type {
+  GitHubAppAuthorizeRequest,
+  GitHubAttribution,
+  GitHubAuthorize,
+  GitHubConfig,
+  GitHubUserAuthorizeRequest,
 } from "./lib/github-shell.ts";
 
 export type { GitHubLeaseRule } from "./lib/github-shell.ts";
@@ -26,12 +25,6 @@ export type GitHubLeaseBroker = GitHubConfig["broker"];
 export type { GitHubAttribution } from "./lib/github-shell.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function");
-const githubKeys = {
-  error: (issue: { code?: string; keys?: readonly string[] }) =>
-    issue.code === "unrecognized_keys" && issue.keys?.includes("isolation")
-      ? GITHUB_ISOLATION_UNSUPPORTED
-      : undefined,
-};
 
 const githubBase = {
   connector: z.string().min(1),
@@ -58,43 +51,37 @@ export default defineExtension({
      */
     github: z
       .discriminatedUnion("principalType", [
-        z.strictObject(
-          {
-            ...githubBase,
-            /**
-             * The agent's only GitHub access control. Called before each `gh`
-             * command with the parsed argv, the caller, the declared owner and
-             * repository, and the installation token. Return `true` to run it.
-             */
-            authorize: fn<GitHubAuthorize<GitHubAppAuthorizeRequest>>(),
-            /**
-             * Installation permissions each minted token carries, such as
-             * `"contents:write"`. Omit it for every permission the App holds.
-             */
-            permissions: z.array(z.string().min(1)).min(1).optional(),
-            /** `"app"` mints GitHub App installation tokens. */
-            principalType: z.literal("app"),
-          },
-          githubKeys,
-        ),
-        z.strictObject(
-          {
-            ...githubBase,
-            /**
-             * The agent's only GitHub access control. Called before each `gh`
-             * command with the parsed argv, the caller, the declared repository,
-             * and the caller's token. Return `true` to run it.
-             */
-            authorize: fn<GitHubAuthorize<GitHubUserAuthorizeRequest>>(),
-            /**
-             * `"user"` uses the caller's own GitHub token, as in `connect({
-             * connector, principalType: "user" })`: eve signs them in when needed
-             * and again when GitHub rejects the token.
-             */
-            principalType: z.literal("user"),
-          },
-          githubKeys,
-        ),
+        z.strictObject({
+          ...githubBase,
+          /**
+           * The agent's only GitHub access control. Called before each `gh`
+           * command with the parsed argv, the caller, the declared owner and
+           * repository, and the installation token. Return `true` to run it.
+           */
+          authorize: fn<GitHubAuthorize<GitHubAppAuthorizeRequest>>(),
+          /**
+           * Installation permissions each minted token carries, such as
+           * `"contents:write"`. Omit it for every permission the App holds.
+           */
+          permissions: z.array(z.string().min(1)).min(1).optional(),
+          /** `"app"` mints GitHub App installation tokens. */
+          principalType: z.literal("app"),
+        }),
+        z.strictObject({
+          ...githubBase,
+          /**
+           * The agent's only GitHub access control. Called before each `gh`
+           * command with the parsed argv, the caller, the declared repository,
+           * and the caller's token. Return `true` to run it.
+           */
+          authorize: fn<GitHubAuthorize<GitHubUserAuthorizeRequest>>(),
+          /**
+           * `"user"` uses the caller's own GitHub token, as in `connect({
+           * connector, principalType: "user" })`: eve signs them in when needed
+           * and again when GitHub rejects the token.
+           */
+          principalType: z.literal("user"),
+        }),
       ])
       .optional(),
   }),
