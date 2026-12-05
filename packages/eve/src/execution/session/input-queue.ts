@@ -219,12 +219,14 @@ export class SessionInputQueue {
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
     const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
+    if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];
       if (
         next?.kind !== "delivery" ||
         principal === ANONYMOUS_PRINCIPAL ||
+        next.delivery.reply === true ||
         principalOf(next.delivery.auth) !== principal ||
         (callId !== undefined &&
           next.delivery.caller !== undefined &&
@@ -262,6 +264,7 @@ export function isSteeringDelivery(
 ): boolean {
   if (delivery.deliveryMetadata?.some(({ channelKind }) => isEventChannelKind(channelKind)))
     return false;
+  if (delivery.reply === true) return false;
   const paused = options?.paused === true || options?.heldOnPerson === true;
   return (
     (options?.heldOnPerson === true || (delivery.turnPolicy ?? "steer") === "steer") &&

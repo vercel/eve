@@ -30,6 +30,7 @@ import { splitGitHubCommentBody } from "#public/channels/github/limits.js";
 import type { SessionContext } from "#public/definitions/callback-context.js";
 import type { RuntimeSandboxSession } from "#shared/sandbox-session.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 const log = createLogger("github.defaults");
 
@@ -105,8 +106,9 @@ export function createDefaultEvents(options: GitHubDefaultEventOptions = {}): Gi
       signIns: gitHubSignIns,
     }),
 
-    async "turn.started"(_event, ctx) {
+    async "turn.started"(event, ctx) {
       const { channel } = ctx;
+      if (startsReplyTurn(event, ctx.view)) return;
       if (options.progress?.reactions !== false) {
         try {
           await channel.thread.react("eyes");

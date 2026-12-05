@@ -43,6 +43,7 @@ function createFixedSession(overrides: Partial<Session> = {}): Session {
     id: "wrun_A",
     stream: async function* () {},
     send: vi.fn().mockResolvedValue(receipt),
+    reply: vi.fn().mockResolvedValue(receipt),
     respond: vi.fn().mockResolvedValue(receipt),
     cancel: vi.fn().mockResolvedValue(receipt),
     prewarm: vi.fn().mockResolvedValue({ status: "accepted" }),

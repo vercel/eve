@@ -72,6 +72,9 @@ export function encodeLegacyCommand(command: Command, declaredVersion: unknown):
   if (command.kind !== "send" && command.kind !== "deliver") {
     return { ...command, version };
   }
+  if (command.reply === true) {
+    throw new Error("This session predates Session.reply() and can't post a direct reply.");
+  }
   const payloads = command.kind === "send" ? [command.payload] : command.payloads;
   const caller = command.caller;
   let deliveryMetadata =

@@ -239,6 +239,33 @@ describe("SessionInputQueue", () => {
     expect(queue.takeNext()).toMatchObject({ sequences: [before] });
   });
 
+  it("gives a direct reply its own turn, never steering or joining another delivery", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "ALICE",
+      principalType: "user" as const,
+    };
+    const queue = new SessionInputQueue([]);
+    const turn = { callerCallId: undefined, principal: principalOf(alice) };
+    const send = (message: string, reply?: true) =>
+      queue.enqueueDelivery({
+        auth: alice,
+        kind: "deliver",
+        payloads: [{ message }],
+        ...(reply && { reply }),
+      })!.sequence;
+
+    const question = send("Where is my refund?");
+    const reply = send("Bob here: it went out today.", true);
+    const thanks = send("Thanks, Bob.");
+
+    expect(queue.takeSteering(new Set([reply]), turn, { heldSince: 0 })).toBeUndefined();
+    expect(queue.takeNext()).toMatchObject({ sequences: [question] });
+    expect(queue.takeNext()).toMatchObject({ sequences: [reply] });
+    expect(queue.takeNext()).toMatchObject({ sequences: [thanks] });
+  });
+
   describe("deliveries from an outside event source", () => {
     const alice = {
       attributes: {},
