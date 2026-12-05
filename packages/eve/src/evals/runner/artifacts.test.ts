@@ -84,6 +84,18 @@ describe("eval artifacts", () => {
     });
   });
 
+  it("persists each eval's spend in the results line and the detail artifact", async () => {
+    const base = skippedSummary();
+    const [result] = base.results;
+    if (result === undefined) throw new Error("expected a result");
+    await writeArtifacts("/tmp/eve-evals", { ...base, results: [{ ...result, spendUsd: 0.25 }] });
+
+    expect(writtenJson("/tmp/eve-evals/results.jsonl")).toMatchObject({ spendUsd: 0.25 });
+    expect(writtenJson("/tmp/eve-evals/evals/runtime/skipped.json")).toMatchObject({
+      spendUsd: 0.25,
+    });
+  });
+
   it("writes each repeated attempt to its own detail and event files", async () => {
     const base = skippedSummary();
     const [result] = base.results;

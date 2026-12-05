@@ -309,7 +309,7 @@ async function buildBenchmark(
   summary: EveEvalRunSummary
 ): Promise<BrowserBenchmark> {
   const { target } = summary;
-  if (target.kind === "none") {
+  if (target.kind !== "local" && target.kind !== "remote") {
     throw new Error(
       'The browser benchmark needs an agent; `target: "none"` is not supported.'
     );

@@ -95,6 +95,41 @@ it("reads .env files before it evaluates the config", async () => {
   expect(result.exitCode, result.stderr).toBe(0);
 });
 
+it.each([
+  ["one agent", ["alpha"]],
+  ["several agents", ["alpha", "beta"]],
+])("runs targetless evals at an agents/ workspace root with %s", async (_label, agents) => {
+  const appRoot = await createTargetlessApp({
+    gate: "{ passed: true }",
+    spendUsd: 0,
+    workspaceAgents: agents,
+  });
+
+  const result = await runEvalCli(appRoot, ["--json"]);
+
+  expect(result.exitCode, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout) as TargetlessReport;
+  expect(report.target.kind).toBe("none");
+});
+
+it("asks for --agent when targeted evals sit at an agents/ workspace root", async () => {
+  const appRoot = await createTargetlessApp({
+    gate: "undefined",
+    spendUsd: 0,
+    configGate: "undefined",
+    workspaceAgents: ["alpha", "beta"],
+  });
+  await writeFile(
+    join(appRoot, "evals", "evals.config.ts"),
+    'export default { _tag: "EveEvalConfig" };\n',
+  );
+
+  const result = await runEvalCli(appRoot, ["--json"]);
+
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr).toContain("--agent");
+});
+
 it("reads evals and config from --evals-dir", async () => {
   const appRoot = await createTargetlessApp({
     dir: "suites/custom",
@@ -114,14 +149,21 @@ async function createTargetlessApp(input: {
   readonly testBody?: string;
   readonly configPrelude?: string;
   readonly configGate?: string;
+  readonly workspaceAgents?: readonly string[];
 }): Promise<string> {
   const appRoot = await createScratchDirectory("eve-eval-targetless-");
+  for (const name of input.workspaceAgents ?? []) {
+    await mkdir(join(appRoot, "agents", name, "agent"), { recursive: true });
+  }
   const evalsDir = join(appRoot, input.dir ?? "evals");
   await mkdir(evalsDir, { recursive: true });
-  await writeFile(
-    join(appRoot, "package.json"),
-    `${JSON.stringify({ name: "eval-targetless-test", private: true, type: "module" })}\n`,
-  );
+  const packageJson: Record<string, unknown> = {
+    name: "eval-targetless-test",
+    private: true,
+    type: "module",
+  };
+  if (input.workspaceAgents !== undefined) packageJson.dependencies = { eve: "*" };
+  await writeFile(join(appRoot, "package.json"), `${JSON.stringify(packageJson)}\n`);
   await writeFile(
     join(evalsDir, "spender.eval.ts"),
     [

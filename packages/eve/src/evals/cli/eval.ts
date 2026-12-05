@@ -139,7 +139,14 @@ export async function runEvalCommand(
     return;
   }
 
-  if (!targetless && options.url === undefined) await resolveEveProjectContext(appRoot);
+  if (!targetless && options.url === undefined) {
+    const context = await resolveEveProjectContext(appRoot);
+    if (context.kind === "workspace") {
+      throw new Error(
+        "These evals need an agent, but this is an agents/ workspace root. Pass --agent <name> or run from an agent directory.",
+      );
+    }
+  }
 
   let devServer: DevelopmentServer | undefined;
   let devStateDirectory: string | undefined;

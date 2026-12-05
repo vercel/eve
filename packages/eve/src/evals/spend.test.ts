@@ -122,6 +122,31 @@ describe("EvalSpendMeter", () => {
     expect(meter.spendUsd).toBeCloseTo(1.1);
   });
 
+  it("keeps the settled total when late usage or a child open arrives after settling", () => {
+    const onCapReached = vi.fn();
+    const meter = new EvalSpendMeter(new RunSpendLedger({ maxSpendUsd: 1, onCapReached }));
+
+    meter.sessionUsage("s", "a", 0.4);
+    meter.settleSessions(0.4);
+    meter.sessionUsage("s", "b", 0.5);
+    meter.childOpened("s");
+    meter.sessionUsage("s", "c", 0.5);
+
+    expect(meter.spendUsd).toBeCloseTo(0.4);
+    expect(onCapReached).not.toHaveBeenCalled();
+  });
+
+  it("keeps live session spend when the run aborts before a final total", () => {
+    const meter = new EvalSpendMeter(
+      new RunSpendLedger({ maxSpendUsd: 1, onCapReached: vi.fn() }),
+    );
+
+    meter.sessionUsage("s", "turn-1", 0.6);
+    meter.sessionUsage("s", "turn-2", 0.5);
+
+    expect(meter.spendUsd).toBeCloseTo(1.1);
+  });
+
   it("trips the run cap from any source", () => {
     const onCapReached = vi.fn();
     const meter = new EvalSpendMeter(new RunSpendLedger({ maxSpendUsd: 1, onCapReached }));

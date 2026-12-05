@@ -90,7 +90,7 @@ export class EvalSpendMeter implements SessionSpendObserver {
     const usageKey = `${sessionId}:${key}`;
     if (this.#seenSessionUsage.has(usageKey)) return;
     this.#seenSessionUsage.add(usageKey);
-    if (!isSpendUsd(usd)) return;
+    if (!isSpendUsd(usd) || this.#settledSessionsUsd !== undefined) return;
     this.#sessionUsd.set(sessionId, (this.#sessionUsd.get(sessionId) ?? 0) + usd);
     if (!this.#openedChildren.has(sessionId)) this.#ledger?.adjust(usd);
   }
@@ -98,6 +98,7 @@ export class EvalSpendMeter implements SessionSpendObserver {
   childOpened(sessionId: string): void {
     if (this.#openedChildren.has(sessionId)) return;
     this.#openedChildren.add(sessionId);
+    if (this.#settledSessionsUsd !== undefined) return;
     this.#ledger?.adjust(-(this.#sessionUsd.get(sessionId) ?? 0));
   }
 

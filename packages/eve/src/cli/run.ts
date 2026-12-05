@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
 import { Command, CommanderError, Option } from "#compiled/commander/index.js";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
 import { resolveApplicationRoot } from "#internal/application/paths.js";
@@ -368,13 +371,22 @@ export function createCliProgram(
     });
 
   agentCommand(program.command("eval"), applicationContext, async (command) => {
-    if (command.opts<EvalCliOptions>().url !== undefined) return false;
+    const { url, evalsDir, agent } = command.opts<EvalCliOptions & { agent?: string }>();
+    if (url !== undefined) return false;
+    let context;
     try {
-      return (await findEveProjectContext(applicationContext.root)) !== undefined;
+      context = await findEveProjectContext(applicationContext.root);
     } catch (error) {
       if (error instanceof MissingAgentFilesError) return false;
       throw error;
     }
+    if (context === undefined) return false;
+    if (context.kind === "workspace" && agent === undefined) {
+      const ownEvalsDir =
+        evalsDir === undefined ? join(applicationContext.root, "evals") : resolve(evalsDir);
+      return (await stat(ownEvalsDir).catch(() => undefined))?.isDirectory() !== true;
+    }
+    return true;
   })
     .description("Run evals against an eve agent.")
     .argument(
