@@ -12,7 +12,8 @@ import {
 import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
-import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
+import { platformBuildOutput } from "#platform/build-output.js";
+import type { PlatformNitroOptions } from "#platform/types.js";
 
 export interface HostMode {
   readonly preset: "vercel" | undefined;
@@ -44,7 +45,7 @@ export interface HostSpec {
   readonly runtime: HostRuntime;
   readonly runtimePlugins: readonly HostRuntimePlugin[];
   readonly skills: readonly string[];
-  readonly vercel: ReturnType<typeof createEveVercelOptions>;
+  readonly vercel: PlatformNitroOptions;
   readonly websocket: boolean;
   readonly locations: HostLocations;
 }
@@ -116,7 +117,7 @@ export function createHostSpec(
     },
     runtimePlugins,
     skills: manifest.skills.map((skill) => skill.name),
-    vercel: createEveVercelOptions({
+    vercel: platformBuildOutput().nitroOptions({
       agentName: manifest.config.name,
       enabled: preset === "vercel",
       publicRoutePrefix: mode.publicRoutePrefix,

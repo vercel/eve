@@ -39,6 +39,7 @@ import type { RuntimeRegisteredSandbox } from "#runtime/sandbox/registry.js";
 import type { SandboxPreparedArtifactEntry } from "#shared/sandbox-prepared-artifacts.js";
 import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import { materializeWorkspaceDirectory } from "#runtime/workspace/seed-files.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
@@ -434,22 +435,11 @@ function formatPrewarmFailureForEnvironment(input: {
   readonly providerName: string;
   readonly error: unknown;
 }): unknown {
-  if (!isVercelEnvironment() || !isLocalSandboxProvider(input.providerName)) {
+  if (!isLocalSandboxProvider(input.providerName)) {
     return input.error;
   }
 
-  return new Error(
-    `The ${input.providerName} sandbox provider is not available when deploying on Vercel. ` +
-      "Vercel build containers cannot run local Docker containers. " +
-      "Use DefaultSandbox.environment() so eve selects Vercel Sandbox on Vercel, or configure " +
-      "VercelSandbox.environment() explicitly. " +
-      `Original ${input.providerName} error: ${toErrorMessage(input.error)}`,
-    { cause: input.error },
-  );
-}
-
-function isVercelEnvironment(): boolean {
-  return Boolean(process.env.VERCEL?.trim());
+  return builtInPlatformBuild().prewarm?.failure?.(input.providerName, input.error) ?? input.error;
 }
 
 function isLocalSandboxProvider(providerName: string): boolean {

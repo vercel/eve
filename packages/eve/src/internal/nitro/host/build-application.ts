@@ -27,11 +27,6 @@ import { stageProductionCompilerArtifacts } from "#internal/application/producti
 import { stageBuildDeploymentId } from "#internal/nitro/host/stage-build-deployment-id.js";
 import { createHostNitro } from "#internal/nitro/host/create-host-nitro.js";
 import { createHostSpec } from "#internal/nitro/host/host-spec.js";
-import {
-  isForwardedVercelServiceRoute,
-  normalizeVercelServiceOutput,
-  stageVercelSandboxTemplates,
-} from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import { emitConnectManifest } from "#internal/external-resources.js";
 import { tryReadExtensionBuildConfig } from "#internal/nitro/host/build-extension.js";
@@ -41,7 +36,9 @@ import {
   refreshProductionCompiledArtifacts,
 } from "#internal/nitro/host/prepare-application-host.js";
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
-import { runVercelBuildPrewarm } from "#internal/nitro/host/vercel-build-prewarm.js";
+import { usesPlatformOutput } from "#platform/entities.js";
+import { platformBuildOutput } from "#platform/build-output.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
 import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
 import type {
   ApplicationBuildOptions,
@@ -96,7 +93,7 @@ async function writeOptionalApplicationBuildProfile(input: {
       createApplicationBuildProfile({
         deploymentId: input.deploymentId,
         output,
-        target: process.env.VERCEL ? "vercel" : "local",
+        target: usesPlatformOutput(builtInPlatformBuild()) ? "vercel" : "local",
         timing,
       }),
     );
@@ -283,7 +280,7 @@ async function buildApplicationInWorkspace(
   const preparedHost = await measureBuildPhase(profiler, "host.prepare", () =>
     prepareProductionApplicationHost(workspace),
   );
-  const isVercelBuild = Boolean(process.env.VERCEL);
+  const isVercelBuild = usesPlatformOutput(builtInPlatformBuild());
 
   const servicePrefix = isVercelBuild
     ? await measureBuildPhase(profiler, "vercel.service-prefix.resolve", () =>
@@ -344,7 +341,7 @@ async function buildApplicationInWorkspace(
       };
       await measureBuildPhase(profiler, "sandbox.prewarm", async () => {
         if (isVercelBuild) {
-          await runVercelBuildPrewarm(prewarmInput);
+          await platformBuildOutput().prewarmSandboxes(prewarmInput);
         } else {
           await prewarmAppSandboxes(prewarmInput);
         }
@@ -354,12 +351,15 @@ async function buildApplicationInWorkspace(
     await buildNitroOutput(nitro, profiler, "nitro");
     if (servicePrefix !== undefined) {
       await measureBuildPhase(profiler, "vercel.functions.normalize", () =>
-        normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
+        platformBuildOutput().normalizeServiceOutput(
+          workspace.publication.output.stagedDir,
+          spec.routes,
+        ),
       );
     }
     if (isVercelBuild && compiledArtifactsSource !== undefined) {
       await measureBuildPhase(profiler, "vercel.sandbox-templates.stage", () =>
-        stageVercelSandboxTemplates({
+        platformBuildOutput().stageSandboxTemplates({
           appRoot: preparedHost.appRoot,
           compiledArtifactsSource,
           outputDir: workspace.publication.output.stagedDir,
@@ -439,7 +439,13 @@ function warnUnreachableVercelServiceChannelRoutes(
   const unreachable = effective.filter((route) => {
     const binding = manifest.bindings[route.sourceId];
     if (binding?.owner.kind === "framework") return false;
-    if (isForwardedVercelServiceRoute(route.urlPath)) return false;
+    const stripped = route.urlPath.replace(/^\/+/, "");
+    if (
+      stripped.startsWith(`${EVE_ROUTE_PREFIX.slice(1)}/`) ||
+      stripped.startsWith(".well-known/workflow/")
+    ) {
+      return false;
+    }
     const prefixed = `${EVE_ROUTE_PREFIX}${route.urlPath.startsWith("/") ? route.urlPath : `/${route.urlPath}`}`;
     if (effectiveBySourceAndMethod.has(`${route.sourceId}\0${route.method}\0${prefixed}`)) {
       return false;

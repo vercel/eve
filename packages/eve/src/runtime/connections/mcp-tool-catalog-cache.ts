@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { createHash } from "node:crypto";
 
 import { type AlsContext, contextStorage } from "#context/container.js";
@@ -205,7 +206,7 @@ async function resolveCatalogKey(
   const revision =
     dynamicVersion ??
     readDefinitionsState(ctx).revision ??
-    process.env.VERCEL_DEPLOYMENT_ID?.trim() ??
+    processPlatformNow().deployment.deploymentId() ??
     "";
   const providedArgs = Object.keys(connection.toolCall?.providedArguments ?? {}).sort();
 

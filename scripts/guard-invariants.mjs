@@ -252,11 +252,20 @@
  *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
  *             `async` modifiers, `await` expressions, `Promise`, and
  *             `PromiseLike` references in all kernel production files.
+ *   rule 72 — Vercel platform knowledge lives in
+ *             `packages/eve/src/platform/`, not in general framework code:
+ *             outside `src/platform/` and the explicit CLI/setup/extension/
+ *             Vercel-entry allowlists, files may not read `VERCEL*` env vars or
+ *             import `#platform/vercel/*` or vendored `@vercel/*` platform SDKs.
+ *   rule 73 — Outside `packages/eve/src/platform/`, eve depends only on the
+ *             platform contract (`#platform/entities.js` and its capability
+ *             modules), plus `#platform/build-output.js` and `#platform/types.js`
+ *             in `src/internal/nitro/host/`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
  * may only shrink (as offenders are removed) — they may never grow.
- * Rules 67 and 68 have no baseline.
+ * Rules 67, 68, 69, 70, 71, 72, and 73 have no baseline.
  */
 import { glob, readFile, readdir, lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -423,6 +432,8 @@ async function scanRepo(state) {
     checkRule47(posix, lines, state.rule47);
     checkRule50(posix, lines, state.rule50);
     checkRule51(posix, content, lines, state.rule51);
+    checkRule72(posix, content, state.rule72);
+    checkRule73(posix, lines, state.rule73);
     if (posix.startsWith("packages/tracing/src/")) {
       for (const [index, line] of lines.entries()) {
         const imports = [...line.matchAll(/(?:from\s+|import\s*\()(["'])([^"']+)\1/g)];
@@ -1408,6 +1419,86 @@ function aliasOfSpecifier(file, specifier) {
   return resolved.startsWith(EVE_SRC) ? `#${resolved.slice(EVE_SRC.length)}` : resolved;
 }
 
+// ---------- Rule 69: Vercel platform access stays in src/platform ----------
+
+const VERCEL_PLATFORM_ACCESS_DIRS = [
+  "packages/eve/src/platform/",
+  "packages/eve/src/cli/",
+  "packages/eve/src/evals/cli/",
+  "packages/eve/src/setup/",
+  "packages/eve/src/services/dev-client/",
+  "packages/eve/src/extensions/code/extension/",
+  "packages/eve/src/extensions/git/extension/",
+  "packages/eve/src/extensions/custom-skills/extension/",
+  "packages/eve/src/computer-use/extension/",
+];
+const VERCEL_PLATFORM_ACCESS_FILES = new Set([
+  "packages/eve/src/execution/sandbox/bindings/host.ts",
+  "packages/eve/src/public/agents/vercel-oidc.ts",
+  "packages/eve/src/public/channels/discord/gateway/relay.ts",
+  "packages/eve/src/public/channels/vercel-oidc.ts",
+  "packages/eve/src/public/experimental/schedules/vercel.ts",
+  "packages/eve/src/public/schedules/vercel.ts",
+  "packages/eve/src/public/memory/file/vercel.ts",
+  "packages/eve/src/public/sandbox/vercel.ts",
+  "packages/eve/src/self-modification/setup.ts",
+]);
+const VERCEL_ENV_READ_RE = /\benv\.VERCEL\w*|["']VERCEL(?:_[A-Z0-9]+)*["']/g;
+const VERCEL_PLATFORM_IMPORT_RE =
+  /["'](?:#compiled\/@vercel\/(?!agent-runs\/|otel\/)[^"']+|[^"']*(?:#|\/)platform\/vercel\/[^"']+)["']/g;
+
+function checkRule72(posixPath, content, current) {
+  if (!posixPath.startsWith("packages/eve/src/") || posixPath.endsWith(".test.ts")) return;
+  if (VERCEL_PLATFORM_ACCESS_DIRS.some((dir) => posixPath.startsWith(dir))) return;
+  if (VERCEL_PLATFORM_ACCESS_FILES.has(posixPath)) return;
+  const count =
+    [...content.matchAll(VERCEL_ENV_READ_RE)].length +
+    [...content.matchAll(VERCEL_PLATFORM_IMPORT_RE)].length;
+  if (count > 0) current.set(posixPath, count);
+}
+
+// ---------- Rule 70: eve depends on the platform contract, not its implementations ----------
+
+const PLATFORM_CONTRACT_MODULES = new Set([
+  "#platform/declaration.js",
+  "#platform/document-store.js",
+  "#platform/entities.js",
+  "#platform/hosted-sandbox.js",
+  "#platform/models.js",
+  "#platform/process.js",
+  "#platform/runtime-spans.js",
+  "#platform/schedules.js",
+  "#platform/selection.js",
+]);
+const PLATFORM_BUILD_HOST_DIR = "packages/eve/src/internal/nitro/host/";
+const PLATFORM_BUILD_HOST_MODULES = new Set(["#platform/build-output.js", "#platform/types.js"]);
+
+function checkRule73(posixPath, lines, violations) {
+  if (!posixPath.startsWith(EVE_SRC) || posixPath.startsWith(`${EVE_SRC}platform/`)) return;
+  if (posixPath.endsWith(".test.ts")) return;
+  for (const [index, line] of lines.entries()) {
+    for (const match of line.matchAll(
+      /(?:from\s+|import\s*\(\s*|^\s*import\s+)(["'])([^"']+)\1/g,
+    )) {
+      const specifier = aliasOfSpecifier(posixPath, match[2]);
+      if (!specifier.startsWith("#platform/") || specifier.startsWith("#platform/vercel/"))
+        continue;
+      if (PLATFORM_CONTRACT_MODULES.has(specifier)) continue;
+      if (
+        posixPath.startsWith(PLATFORM_BUILD_HOST_DIR) &&
+        PLATFORM_BUILD_HOST_MODULES.has(specifier)
+      ) {
+        continue;
+      }
+      violations.push({
+        rule: 70,
+        file: `${posixPath}:${index + 1}`,
+        message: `imports \`${specifier}\`. Outside \`packages/eve/src/platform/\`, eve depends only on the platform contract (\`#platform/entities.js\` and its capability modules), plus the build-output port in the Nitro build host.`,
+      });
+    }
+  }
+}
+
 // ---------- Rule 13: spread-ternary object composition ----------
 
 /** Matches `...(<expr> ? {} : { ... })` or the mirrored form. */
@@ -2294,7 +2385,7 @@ async function checkRule38NoNestedEveBuild() {
  * @param {Set<string>} workspacePackageNames
  * @returns {Promise<Violation[]>}
  */
-async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames) {
+async function checkRule70WorkspacePackagesNotFromRegistry(workspacePackageNames) {
   const content = await readFile(join(REPO_ROOT, "pnpm-lock.yaml"), "utf8");
   /** @type {Violation[]} */
   const violations = [];
@@ -2533,6 +2624,8 @@ async function main() {
     rule66: /** @type {Violation[]} */ ([]),
     rule70: /** @type {Violation[]} */ ([]),
     rule71: /** @type {Violation[]} */ ([]),
+    rule72: /** @type {Map<string, number>} */ (new Map()),
+    rule73: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2670,13 +2763,21 @@ async function main() {
   violations.push(...state.rule66);
   violations.push(...state.rule70);
   violations.push(...state.rule71);
+  violations.push(...state.rule73);
+  for (const [file, count] of state.rule72) {
+    violations.push({
+      rule: 72,
+      file,
+      message: `contains ${count} direct Vercel platform reference${count === 1 ? "" : "s"}. Route Vercel-specific reads and SDK imports through \`packages/eve/src/platform/\`.`,
+    });
+  }
 
   for (const issue of await checkPublicExports()) {
     violations.push({ rule: 55, ...issue });
   }
 
   violations.push(...(await checkComments()));
-  violations.push(...(await checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames)));
+  violations.push(...(await checkRule70WorkspacePackagesNotFromRegistry(workspacePackageNames)));
 
   if (violations.length === 0) {
     process.stdout.write("[eve:guard:invariants] ok — all mechanical lints passed.\n");
