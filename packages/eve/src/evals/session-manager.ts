@@ -16,12 +16,16 @@ import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 const log = createLogger("eve.evals");
 
+const NO_TARGET_SESSION_MESSAGE =
+  'Sessions are unavailable when evals.config.ts sets target: "none": there is no agent to talk to.';
+
 export class EvalSessionManager {
-  readonly #client: Client;
+  readonly #client: Client | undefined;
   readonly #devRoutes: boolean;
   readonly #signal: AbortSignal | undefined;
   readonly #collector: AssertionCollector;
   readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
+  readonly #onUsageCost: ((key: string, costUsd: number) => void) | undefined;
   readonly #sessions: EvalSessionDriver[] = [];
   readonly #stubbedSessions: {
     readonly sessionId: string;
@@ -31,25 +35,33 @@ export class EvalSessionManager {
   #lastTurnSession: EvalSessionDriver | undefined;
 
   constructor(input: {
-    readonly client: Client;
+    readonly client: Client | undefined;
     readonly collector?: AssertionCollector;
     readonly devRoutes?: boolean;
     readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
+    readonly onUsageCost?: (key: string, costUsd: number) => void;
     readonly signal?: AbortSignal;
   }) {
     this.#client = input.client;
     this.#devRoutes = input.devRoutes ?? false;
     this.#collector = input.collector ?? new AssertionCollector();
     this.#onSessionStart = input.onSessionStart;
+    this.#onUsageCost = input.onUsageCost;
     this.#signal = input.signal;
   }
 
+  #requireClient(): Client {
+    if (this.#client === undefined) throw new Error(NO_TARGET_SESSION_MESSAGE);
+    return this.#client;
+  }
+
   async session(options: EveEvalSessionOptions = {}): Promise<EvalSessionDriver> {
+    const client = this.#requireClient();
     const startedAt = Date.now();
     const signal = options.signal ?? this.#signal;
     const session =
       options.history === undefined
-        ? (await this.#client.sessions.create({ ...options, signal })).session
+        ? (await client.sessions.create({ ...options, signal })).session
         : await this.#createDevSession({ ...options, history: options.history, signal });
     const created = { startedAt, notReadyMs: 0, acceptedAt: Date.now() };
     if (options.stubs !== undefined)
@@ -83,7 +95,7 @@ export class EvalSessionManager {
         : options.history,
     };
     if (options.stubs !== undefined) body.stubs = options.stubs;
-    const response = await this.#client.fetch(EVE_DEV_SESSION_ROUTE_PATH, {
+    const response = await this.#requireClient().fetch(EVE_DEV_SESSION_ROUTE_PATH, {
       body: JSON.stringify(body),
       headers,
       method: "POST",
@@ -98,15 +110,18 @@ export class EvalSessionManager {
     if (sessionId === undefined) {
       throw new Error("Dev session creation returned an unexpected response without a sessionId.");
     }
-    return this.#client.sessions.attach(sessionId);
+    return this.#requireClient().sessions.attach(sessionId);
   }
 
   async verifyStubs(): Promise<void> {
     for (const session of this.#stubbedSessions) {
-      const response = await this.#client.fetch(createEveSessionStubsRoutePath(session.sessionId), {
-        headers: session.headers,
-        signal: this.#signal,
-      });
+      const response = await this.#requireClient().fetch(
+        createEveSessionStubsRoutePath(session.sessionId),
+        {
+          headers: session.headers,
+          signal: this.#signal,
+        },
+      );
       if (!response.ok)
         throw new Error(
           `Could not verify tool stubs for session ${session.sessionId} (HTTP ${response.status}).`,
@@ -132,7 +147,7 @@ export class EvalSessionManager {
   }
 
   async send(message: SendTurnInput["message"], options: SendTurnOptions = {}) {
-    const { session, delivery } = await this.#client.sessions.create({
+    const { session, delivery } = await this.#requireClient().sessions.create({
       turnPolicy: "queue",
       ...options,
       message,
@@ -172,6 +187,7 @@ export class EvalSessionManager {
       collector: this.#collector,
       history,
       onSessionStart: this.#onSessionStart,
+      onUsageCost: this.#onUsageCost,
       onTurn: (completed) => {
         this.#lastTurnSession = completed;
       },
@@ -193,7 +209,7 @@ export class EvalSessionManager {
       .flatMap((driver) => driver.events)
       .filter((event) => event.meta.position.line < startIndex);
     return this.#register(
-      this.#client.sessions.attach(sessionId, { streamIndex: startIndex }),
+      this.#requireClient().sessions.attach(sessionId, { streamIndex: startIndex }),
       history,
     );
   }

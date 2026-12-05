@@ -17,6 +17,7 @@ import type {
 } from "#evals/types.js";
 import { createEmptyDerivedFacts, deriveRunFacts } from "#evals/runner/derive-run-facts.js";
 import { EvalSessionManager } from "#evals/session-manager.js";
+import { EvalSpendMeter, type RunSpendLedger } from "#evals/spend.js";
 import type { EvalSessionStartedEvent } from "#evals/session.js";
 import { createEvalContext } from "#evals/context.js";
 import { scopeEvalTargetHandle, targetTools } from "#evals/target.js";
@@ -26,16 +27,19 @@ import { EvalRequirementFailed, EvalSkipped } from "#evals/control-flow.js";
 const EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS = 5_000;
 
 interface ExecuteTaskOptions {
-  readonly client: Client;
+  readonly client: Client | undefined;
   readonly evaluation: EveEval;
   readonly onLog?: (message: string) => void;
   readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
   readonly setupContext?: unknown;
   readonly target: EveEvalTargetHandle;
   readonly timeoutMs?: number;
+  readonly runSignal?: AbortSignal;
+  readonly spend?: RunSpendLedger;
 }
 
 interface ExecuteTaskResult {
+  readonly spendUsd?: number;
   readonly result: EveEvalTaskResult;
   readonly assertions: readonly AssertionResult[];
   readonly error?: string;
@@ -44,13 +48,18 @@ interface ExecuteTaskResult {
 
 export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteTaskResult> {
   const { client, evaluation, target, timeoutMs } = options;
-  const signal = timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : neverAbortSignal();
+  const signal = AbortSignal.any([
+    ...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)]),
+    ...(options.runSignal === undefined ? [] : [options.runSignal]),
+  ]);
+  const meter = new EvalSpendMeter(options.spend);
   const collector = new AssertionCollector(targetTools(target));
   const manager = new EvalSessionManager({
     client,
     collector,
     devRoutes: target.capabilities?.devRoutes === true,
     onSessionStart: options.onSessionStart,
+    onUsageCost: (key, costUsd) => meter.observeSessionUsage(key, costUsd),
     signal,
   });
   const targetForRun = scopeEvalTargetHandle(target, {
@@ -65,6 +74,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     target: targetForRun,
     signal,
     judge: evaluation.judge,
+    meter,
     log: (message) => {
       logs.push(message);
       options.onLog?.(message);
@@ -84,7 +94,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     }
   }
 
-  if (timeoutMs !== undefined && signal.aborted) {
+  if (signal.aborted) {
     const cleanupResults = await manager.cleanup(
       AbortSignal.timeout(EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS),
     );
@@ -92,7 +102,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
       result.status === "rejected" ? [toErrorMessage(result.reason)] : [],
     );
     if (cleanupErrors.length > 0) {
-      const cleanupDetail = `Eval timeout cleanup failed: ${cleanupErrors.join("; ")}`;
+      const cleanupDetail = `Eval abort cleanup failed: ${cleanupErrors.join("; ")}`;
       error = error === undefined ? cleanupDetail : `${error}\n${cleanupDetail}`;
     }
   }
@@ -103,8 +113,9 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     turn: manager.lastTurnSession()?.lastTurn,
   });
   const assertions = await collector.finalize(result);
+  meter.settleSessions(result.derived.usage?.costUsd);
 
-  return { result, assertions, error, skipReason };
+  return { result, assertions, error, skipReason, spendUsd: meter.spendUsd };
 }
 
 function buildTaskResult(input: {
@@ -259,8 +270,4 @@ function extractRuntimeIdentity(
 
 function sum<T>(entries: readonly T[], read: (entry: T) => number): number {
   return entries.reduce((total, entry) => total + read(entry), 0);
-}
-
-function neverAbortSignal(): AbortSignal {
-  return new AbortController().signal;
 }

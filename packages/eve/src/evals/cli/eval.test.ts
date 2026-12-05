@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runEvalCommand } from "#evals/cli/eval.js";
+import { isTargetlessEvalRun, runEvalCommand } from "#evals/cli/eval.js";
 import type { EveEval } from "#evals/types.js";
 
 vi.mock("#internal/application/paths.js", () => ({
@@ -22,7 +22,10 @@ vi.mock("#cli/dev/in-process-dev.js", () => ({
   })),
 }));
 vi.mock("#evals/cli/eval-client.js", () => ({ createEvalClient: vi.fn(async () => ({})) }));
-vi.mock("#evals/target.js", () => ({ resolveEvalTargetHandle: vi.fn(async () => ({})) }));
+vi.mock("#evals/target.js", () => ({
+  createNoTargetHandle: vi.fn(() => ({ kind: "none", url: "" })),
+  resolveEvalTargetHandle: vi.fn(async () => ({})),
+}));
 vi.mock("#evals/runner/run-evals.js", () => ({
   runEvals: vi.fn(async () => ({ failed: 0, scored: 0 })),
 }));
@@ -34,9 +37,13 @@ vi.mock("#execution/sandbox/active-connections.js", () => ({
   shutdownActiveSandboxConnections: vi.fn(async () => {}),
 }));
 
-const { discoverAndImportEvals } = vi.mocked(await import("#evals/runner/discover.js"), {
-  partial: true,
-});
+const { discoverAndImportEvals, discoverEvalConfig } = vi.mocked(
+  await import("#evals/runner/discover.js"),
+  { partial: true },
+);
+const { runEvals } = vi.mocked(await import("#evals/runner/run-evals.js"));
+const { createInProcessDevelopmentServer } = vi.mocked(await import("#cli/dev/in-process-dev.js"));
+const { createEvalClient } = vi.mocked(await import("#evals/cli/eval-client.js"));
 const { removeEvalStateDirectory } = vi.mocked(await import("#evals/cli/eval-state-directory.js"));
 
 function createEval(id: string, tags?: readonly string[]): EveEval {
@@ -149,5 +156,156 @@ describe("runEvalCommand local server state", () => {
       "--keep-state has no effect with --url: the remote server keeps its own state.",
     );
     expect(removeEvalStateDirectory).not.toHaveBeenCalled();
+  });
+});
+
+describe("runEvalCommand exit codes", () => {
+  beforeEach(() => {
+    process.exitCode = undefined;
+    vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    discoverAndImportEvals.mockResolvedValueOnce([createEval("weather")]);
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  function resolveSummary(summary: Record<string, unknown>) {
+    runEvals.mockResolvedValueOnce({ failed: 0, scored: 0, ...summary } as never);
+  }
+
+  it("exits 0 when the gate passes despite failed evals", async () => {
+    resolveSummary({ failed: 2, gate: { passed: true } });
+    await runEvalCommand([], {}, createLogger(), "/app");
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("exits 1 when the gate fails even though no eval failed", async () => {
+    resolveSummary({ gate: { passed: false, reason: "below 90%" } });
+    await runEvalCommand([], {}, createLogger(), "/app");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("exits 3 when the spend cap stopped the run, whatever the gate says", async () => {
+    resolveSummary({
+      gate: { passed: true },
+      spend: { capExceeded: true, skippedDueToCap: 1, totalUsd: 2, unpricedEvals: 0 },
+    });
+    await runEvalCommand([], {}, createLogger(), "/app");
+    expect(process.exitCode).toBe(3);
+  });
+
+  it("exits 1 without a gate when an eval failed", async () => {
+    resolveSummary({ failed: 1 });
+    await runEvalCommand([], {}, createLogger(), "/app");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("exits 2 for an invalid --max-spend", async () => {
+    const logger = createLogger();
+    await runEvalCommand([], { maxSpend: "-1" }, logger, "/app");
+    expect(process.exitCode).toBe(2);
+    expect(logger.error).toHaveBeenCalledWith('--max-spend must be a positive number; got "-1".');
+    expect(runEvals).not.toHaveBeenCalled();
+  });
+
+  it("passes --max-spend to the run", async () => {
+    await runEvalCommand([], { maxSpend: "1.5" }, createLogger(), "/app");
+    expect(runEvals).toHaveBeenCalledWith(expect.objectContaining({ maxSpendUsd: 1.5 }));
+  });
+});
+
+describe("runEvalCommand with target none", () => {
+  beforeEach(() => {
+    process.exitCode = undefined;
+    vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    discoverAndImportEvals.mockResolvedValueOnce([createEval("weather")]);
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    discoverEvalConfig.mockReset();
+    discoverEvalConfig.mockResolvedValue({} as never);
+  });
+
+  it("starts no server and creates no client", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({ target: "none" } as never);
+
+    await runEvalCommand([], {}, createLogger(), "/app");
+
+    expect(createInProcessDevelopmentServer).not.toHaveBeenCalled();
+    expect(createEvalClient).not.toHaveBeenCalled();
+    expect(runEvals).toHaveBeenCalledWith(
+      expect.objectContaining({ client: undefined, target: { kind: "none", url: "" } }),
+    );
+  });
+
+  it("exits 2 when --url is passed", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({ target: "none" } as never);
+    const logger = createLogger();
+
+    await runEvalCommand([], { url: "https://agent.example" }, logger, "/app");
+
+    expect(process.exitCode).toBe(2);
+    expect(logger.error).toHaveBeenCalledWith(
+      '--url cannot be used when evals.config.ts sets target: "none".',
+    );
+    expect(runEvals).not.toHaveBeenCalled();
+  });
+
+  it("exits 2 when targetAuth is configured", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({
+      target: "none",
+      targetAuth: async () => undefined,
+    } as never);
+    const logger = createLogger();
+
+    await runEvalCommand([], {}, logger, "/app");
+
+    expect(process.exitCode).toBe(2);
+    expect(runEvals).not.toHaveBeenCalled();
+  });
+
+  it("warns that --keep-state does nothing", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({ target: "none" } as never);
+    const logger = createLogger();
+
+    await runEvalCommand([], { keepState: true }, logger, "/app");
+
+    expect(logger.error).toHaveBeenCalledWith(
+      '--keep-state has no effect when evals.config.ts sets target: "none".',
+    );
+  });
+
+  it("reports whether a run needs an agent", async () => {
+    discoverEvalConfig.mockResolvedValueOnce({ target: "none" } as never);
+    await expect(isTargetlessEvalRun("/app")).resolves.toBe(true);
+    discoverEvalConfig.mockResolvedValueOnce({} as never);
+    await expect(isTargetlessEvalRun("/app")).resolves.toBe(false);
+  });
+});
+
+describe("runEvalCommand --evals-dir", () => {
+  beforeEach(() => {
+    vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("discovers evals and config in the given directory", async () => {
+    discoverAndImportEvals.mockResolvedValueOnce([createEval("weather")]);
+
+    await runEvalCommand([], { evalsDir: "suites/x" }, createLogger(), "/app");
+
+    expect(discoverAndImportEvals).toHaveBeenCalledWith("/app", undefined, "/app/suites/x");
+    expect(discoverEvalConfig).toHaveBeenCalledWith("/app", "/app/suites/x");
   });
 });

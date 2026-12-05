@@ -13,6 +13,7 @@ import { EvalSessionManager } from "#evals/session-manager.js";
 import type {
   EveEvalScheduleDispatchResult,
   EveEvalSession,
+  EveEvalTarget,
   EveEvalTargetCapabilities,
   EveEvalTargetHandle,
 } from "#evals/types.js";
@@ -51,6 +52,22 @@ export async function resolveEvalTargetHandle(input: {
   return target;
 }
 
+export function createNoTargetHandle(): EveEvalTargetHandle {
+  const unavailable = (method: string): never => {
+    throw new Error(
+      `target.${method}() is unavailable when evals.config.ts sets target: "none": there is no agent.`,
+    );
+  };
+  return {
+    capabilities: { devRoutes: false },
+    kind: "none",
+    url: "",
+    attach: () => unavailable("attach"),
+    dispatchSchedule: async () => unavailable("dispatchSchedule"),
+    fetch: async () => unavailable("fetch"),
+  };
+}
+
 export interface TargetTools {
   readonly dynamic: boolean;
   readonly static: readonly string[];
@@ -83,6 +100,7 @@ export function scopeEvalTargetHandle(
     readonly sessions?: EvalSessionManager;
   },
 ): EveEvalTargetHandle {
+  if (target.kind === "none") return target;
   return createHandle({
     capabilities: target.capabilities,
     client: undefined,
@@ -97,7 +115,7 @@ function createHandle(input: {
   readonly capabilities: EveEvalTargetCapabilities;
   readonly client: Client | undefined;
   readonly delegate?: EveEvalTargetHandle;
-  readonly kind: "local" | "remote";
+  readonly kind: EveEvalTarget["kind"];
   readonly sessions: EvalSessionManager | undefined;
   readonly url: string;
 }): EveEvalTargetHandle {

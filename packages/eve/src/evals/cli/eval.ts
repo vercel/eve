@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
@@ -27,10 +27,12 @@ import { runEvals } from "#evals/runner/run-evals.js";
 import { consoleReporter } from "#evals/runner/reporters/console.js";
 import { junitReporter } from "#evals/runner/reporters/junit.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
-import { resolveEvalTargetHandle } from "#evals/target.js";
-import type { EveEval, EveEvalTargetHandle } from "#evals/types.js";
+import { createNoTargetHandle, resolveEvalTargetHandle } from "#evals/target.js";
+import type { EveEval, EveEvalRunSummary, EveEvalTargetHandle } from "#evals/types.js";
 
 export interface EvalCliOptions {
+  evalsDir?: string;
+  maxSpend?: string;
   url?: string;
   timeout?: string;
   maxConcurrency?: string;
@@ -56,11 +58,12 @@ export async function runEvalCommand(
 ): Promise<void> {
   await loadDevelopmentEnvironmentFiles(appRoot);
 
+  const evalsDir = resolveEvalsDir(appRoot, options.evalsDir);
   const requestedEvalIds = evalIds.length > 0 ? evalIds : undefined;
-  const discovered = await discoverAndImportEvals(appRoot, requestedEvalIds);
+  const discovered = await discoverAndImportEvals(appRoot, requestedEvalIds, evalsDir);
 
   if (discovered.length === 0) {
-    const misplaced = await findMisplacedEvalDirs(appRoot);
+    const misplaced = options.evalsDir === undefined ? await findMisplacedEvalDirs(appRoot) : [];
     if (misplaced.length > 0) {
       logger.error(
         "No evals found under evals/, but eval files are present inside agent/:\n" +
@@ -71,7 +74,9 @@ export async function runEvalCommand(
     } else if (requestedEvalIds) {
       logger.error(`No evals found matching: ${requestedEvalIds.join(", ")}`);
     } else {
-      logger.error("No evals found. Create files under evals/ with the *.eval.ts extension.");
+      logger.error(
+        `No evals found. Create files under ${relative(appRoot, evalsDir) || "."}/ with the *.eval.ts extension.`,
+      );
     }
     process.exitCode = 2;
     return;
@@ -103,10 +108,12 @@ export async function runEvalCommand(
   let maxConcurrency: number | undefined;
   let timeoutMs: number | undefined;
   let repeat: number | undefined;
+  let maxSpendUsd: number | undefined;
   try {
     maxConcurrency = parsePositiveInteger(options.maxConcurrency, "--max-concurrency");
     timeoutMs = parseNonNegativeInteger(options.timeout, "--timeout");
     repeat = parsePositiveInteger(options.repeat, "--repeat");
+    maxSpendUsd = parsePositiveNumber(options.maxSpend, "--max-spend");
   } catch (error) {
     logger.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 2;
@@ -115,9 +122,18 @@ export async function runEvalCommand(
 
   let config;
   try {
-    config = await discoverEvalConfig(appRoot);
+    config = await discoverEvalConfig(appRoot, evalsDir);
   } catch (error) {
     logger.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 2;
+    return;
+  }
+
+  const targetless = config.target === "none";
+  if (targetless && (options.url !== undefined || config.targetAuth !== undefined)) {
+    logger.error(
+      `${options.url === undefined ? "targetAuth" : "--url"} cannot be used when evals.config.ts sets target: "none".`,
+    );
     process.exitCode = 2;
     return;
   }
@@ -125,13 +141,18 @@ export async function runEvalCommand(
   let devServer: DevelopmentServer | undefined;
   let devStateDirectory: string | undefined;
   let target: EveEvalTargetHandle;
-  let client: Awaited<ReturnType<typeof createEvalClient>>;
+  let client: Awaited<ReturnType<typeof createEvalClient>> | undefined;
   let setupContext: unknown;
 
   try {
     setupContext = await config.setup?.();
 
-    if (options.url) {
+    if (targetless) {
+      if (options.keepState === true) {
+        logger.error('--keep-state has no effect when evals.config.ts sets target: "none".');
+      }
+      target = createNoTargetHandle();
+    } else if (options.url) {
       if (options.keepState === true) {
         logger.error(
           "--keep-state has no effect with --url: the remote server keeps its own state.",
@@ -192,6 +213,7 @@ export async function runEvalCommand(
       maxConcurrency,
       timeoutMs,
       repeat,
+      maxSpendUsd,
       onEvalLog:
         options.verbose === true
           ? (evalId, message) => logger.log(`[${evalId}] ${message}`)
@@ -202,11 +224,8 @@ export async function runEvalCommand(
       logger.log(JSON.stringify(summary, null, 2));
     }
 
-    const hasFailures = summary.failed > 0;
-    const hasStrictMisses = options.strict === true && summary.scored > 0;
-    if (hasFailures || hasStrictMisses) {
-      process.exitCode = 1;
-    }
+    const exitCode = evalRunExitCode(summary, options.strict === true);
+    if (exitCode !== 0) process.exitCode = exitCode;
   } finally {
     for (const cleanup of [
       () => devServer?.close(),
@@ -233,6 +252,25 @@ export async function runEvalCommand(
   const exitCode = typeof process.exitCode === "number" ? process.exitCode : 0;
   await flushStandardStreams();
   process.exit(exitCode);
+}
+
+function evalRunExitCode(summary: EveEvalRunSummary, strict: boolean): number {
+  if (summary.spend?.capExceeded === true) return 3;
+  if (summary.gate !== undefined) return summary.gate.passed ? 0 : 1;
+  return summary.failed > 0 || (strict && summary.scored > 0) ? 1 : 0;
+}
+
+export async function isTargetlessEvalRun(appRoot: string, evalsDir?: string): Promise<boolean> {
+  try {
+    const config = await discoverEvalConfig(appRoot, resolveEvalsDir(appRoot, evalsDir));
+    return config.target === "none";
+  } catch {
+    return false;
+  }
+}
+
+function resolveEvalsDir(appRoot: string, evalsDir: string | undefined): string {
+  return evalsDir === undefined ? join(appRoot, "evals") : resolve(appRoot, evalsDir);
 }
 
 async function flushStandardStreams(): Promise<void> {
@@ -265,6 +303,15 @@ function parsePositiveInteger(value: string | undefined, flag: string): number |
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 1) {
     throw new Error(`${flag} must be a positive integer; got "${value}".`);
+  }
+  return parsed;
+}
+
+function parsePositiveNumber(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (value.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`${flag} must be a positive number; got "${value}".`);
   }
   return parsed;
 }

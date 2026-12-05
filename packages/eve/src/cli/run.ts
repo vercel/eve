@@ -363,11 +363,12 @@ export function createCliProgram(
       await printApplicationInfo(logger, applicationContext.root, options);
     });
 
-  agentCommand(
-    program.command("eval"),
-    applicationContext,
-    (command) => command.opts<EvalCliOptions>().url === undefined,
-  )
+  agentCommand(program.command("eval"), applicationContext, async (command) => {
+    const { url, evalsDir } = command.opts<EvalCliOptions>();
+    if (url !== undefined) return false;
+    const { isTargetlessEvalRun } = await import("#evals/cli/eval.js");
+    return !(await isTargetlessEvalRun(applicationContext.root, evalsDir));
+  })
     .description("Run evals against an eve agent.")
     .argument(
       "[evalIds...]",
@@ -381,6 +382,11 @@ export function createCliProgram(
     .option("--timeout <ms>", "Per-eval timeout in milliseconds")
     .option("--max-concurrency <n>", "Max concurrent eval executions")
     .option("--repeat <n>", "Run every eval n times to measure repeatability")
+    .option("--evals-dir <path>", "Directory holding evals.config.ts and the *.eval.ts files")
+    .option(
+      "--max-spend <usd>",
+      "Stop the run once its spend reaches this many US dollars (exit 3)",
+    )
     .option("--json", "Output results as JSON")
     .option("--junit <path>", "Write JUnit XML results to a file")
     .option("--skip-report", "Skip eval-defined reporters (e.g. Braintrust)")

@@ -102,6 +102,7 @@ export class EvalSessionDriver implements EveEvalSession {
   readonly #sends: EveEvalSendTiming[] = [];
   readonly #primary: boolean;
   readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
+  readonly #onUsageCost: ((key: string, costUsd: number) => void) | undefined;
   readonly #traceContexts: TraceContext[] = [];
   readonly #traceKeys = new Set<string>();
   #lastTurn: EvalTurn | undefined;
@@ -111,6 +112,7 @@ export class EvalSessionDriver implements EveEvalSession {
   constructor(input: {
     readonly collector: AssertionCollector;
     readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
+    readonly onUsageCost?: (key: string, costUsd: number) => void;
     readonly primary: boolean;
     readonly session: ClientSession;
     readonly onTurn: (session: EvalSessionDriver) => void;
@@ -120,6 +122,7 @@ export class EvalSessionDriver implements EveEvalSession {
     this.#history = input.history ?? [];
     this.#collector = input.collector;
     this.#onSessionStart = input.onSessionStart;
+    this.#onUsageCost = input.onUsageCost;
     this.#primary = input.primary;
     this.#session = input.session;
     this.#onTurn = input.onTurn;
@@ -365,6 +368,10 @@ export class EvalSessionDriver implements EveEvalSession {
   }
 
   #observeEvent(sessionId: string, event: SessionStreamEvent): void {
+    if (event.type === "usage.recorded" && event.data.usage.costUsd !== undefined) {
+      const { line, index } = event.meta.position;
+      this.#onUsageCost?.(`${sessionId}:${line}:${index}`, event.data.usage.costUsd);
+    }
     if (event.type !== "session.started" && event.type !== "turn.started") return;
     const traceContext = event.data.trace;
     if (traceContext === undefined) return;

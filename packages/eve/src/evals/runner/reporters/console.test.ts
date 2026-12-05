@@ -17,6 +17,71 @@ describe("consoleReporter", () => {
     expect(lines.join("\n")).toContain("1 skipped");
   });
 
+  it("labels a run with no agent as none and prints no URL", () => {
+    const lines: string[] = [];
+    const reporter = consoleReporter({ color: false, log: (line) => lines.push(line) });
+
+    reporter.onRunStart([], { capabilities: { devRoutes: false }, kind: "none", url: "" });
+
+    expect(lines).toContain("target none");
+  });
+
+  it("prints spend against the cap and says when the cap stopped the run", () => {
+    const lines: string[] = [];
+    const reporter = consoleReporter({ color: false, log: (line) => lines.push(line) });
+
+    reporter.onRunComplete({
+      ...summary(skippedResult()),
+      spend: {
+        totalUsd: 1.5,
+        maxSpendUsd: 1.25,
+        capExceeded: true,
+        skippedDueToCap: 3,
+        unpricedEvals: 1,
+      },
+    });
+
+    expect(lines).toContain("Spend: $1.50 of $1.25 cap");
+    expect(lines).toContain(
+      "  Spend cap reached, so the run stopped before every eval finished. 3 evals were skipped.",
+    );
+    expect(lines).toContain("  1 eval reported no cost, so the total may be low.");
+  });
+
+  it("prints no spend line when nothing was spent and no cap is set", () => {
+    const lines: string[] = [];
+    const reporter = consoleReporter({ color: false, log: (line) => lines.push(line) });
+
+    reporter.onRunComplete({
+      ...summary(skippedResult()),
+      spend: { totalUsd: 0, capExceeded: false, skippedDueToCap: 0, unpricedEvals: 0 },
+    });
+
+    expect(lines.join("\n")).not.toContain("Spend");
+  });
+
+  it("prints the suite gate verdict and the reason a gate failed", () => {
+    const passedLines: string[] = [];
+    consoleReporter({ color: false, log: (line) => passedLines.push(line) }).onRunComplete({
+      ...summary(skippedResult()),
+      gate: { passed: true },
+    });
+    expect(passedLines).toContain("Gate: passed");
+
+    const failedLines: string[] = [];
+    consoleReporter({ color: false, log: (line) => failedLines.push(line) }).onRunComplete({
+      ...summary(skippedResult()),
+      gate: { passed: false, reason: "pass rate 60% is below 80%" },
+    });
+    expect(failedLines).toContain("Gate: failed: pass rate 60% is below 80%");
+
+    const absentLines: string[] = [];
+    consoleReporter({ color: false, log: (line) => absentLines.push(line) }).onRunComplete(
+      summary(skippedResult()),
+    );
+    expect(absentLines.join("\n")).not.toContain("Gate:");
+  });
+
   it("indents multiline assertion failure details", () => {
     const lines: string[] = [];
     const reporter = consoleReporter({ color: false, log: (line) => lines.push(line) });

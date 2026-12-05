@@ -67,8 +67,11 @@ Every field is optional:
 | `repeat`            | How many times each eval runs, to measure repeatability. See [Repeat evals](/docs/evals/running#repeat-evals). |
 | `setup`, `teardown` | Run-wide hooks before and after the run. See [Run setup and teardown](#run-setup-and-teardown).                |
 | `targetAuth`        | Credentials for the target. See [Short-lived tokens](/docs/evals/targets#short-lived-tokens).                  |
+| `target`            | `"none"` runs with no agent. See [Evals without an agent](/docs/evals/targets#evals-without-an-agent).         |
+| `maxSpendUsd`       | A spend cap for the run. See [Spend cap](/docs/evals/running#spend-cap).                                       |
+| `gate`              | A suite-level pass or fail decision. See [Suite gate](/docs/evals/running#suite-gate).                         |
 
-CLI flags (`--max-concurrency`, `--timeout`, `--repeat`) and per-eval values take precedence over config defaults.
+CLI flags (`--max-concurrency`, `--timeout`, `--repeat`, `--max-spend`) and per-eval values take precedence over config defaults.
 
 ### Run setup and teardown
 

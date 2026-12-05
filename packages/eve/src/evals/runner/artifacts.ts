@@ -48,6 +48,8 @@ function buildSummaryArtifact(summary: EveEvalRunSummary): Record<string, unknow
     skipped: summary.skipped,
     errored: summary.errored,
     totalEvals: summary.results.length,
+    gate: summary.gate,
+    spend: summary.spend,
     evals: summary.results.map((result) => ({
       id: result.id,
       attempt: result.attempt,
