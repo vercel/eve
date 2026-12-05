@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { loadTask } from "./task.ts";
+import { loadTask, mcpServiceHosts } from "./task.ts";
 
 const root = await mkdtemp(join(tmpdir(), "eve-bench-task-"));
 after(() => rm(root, { recursive: true, force: true }));
@@ -330,4 +330,21 @@ test("collect hooks default to 60 seconds and string artifacts mirror their cont
   const relative = join(root, "verifier-relative-artifact");
   await writeTask(relative, TASK_TOML.replace("artifacts = []", 'artifacts = ["logs/../etc"]'));
   await assert.rejects(loadTask(relative), { message: /must be an absolute path/u });
+});
+
+test("MCP servers that share one compose service resolve to that service once", () => {
+  const server = (name: string, url: string) => ({
+    name,
+    transport: "streamable-http",
+    url,
+    args: [],
+  });
+  assert.deepEqual(
+    mcpServiceHosts([
+      server("snowflake", "http://loca:8000/mcp"),
+      server("email", "http://loca:8001/mcp"),
+      server("calendar", "http://calendar:8000/mcp"),
+    ]),
+    ["loca", "calendar"],
+  );
 });
