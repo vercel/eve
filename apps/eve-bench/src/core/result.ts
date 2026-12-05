@@ -42,6 +42,33 @@ export interface OverheadMetrics {
   readonly toolCalls?: Readonly<Record<string, number>>;
 }
 
+/**
+ * What compaction did in one trial, read from the root session's `context.*`, `usage.recorded` and
+ * `model.*` events. Absent when the harness reports no session events; a trial with no compaction
+ * reports `count: 0`.
+ */
+export interface CompactionMetrics {
+  /** Compactions that completed. */
+  readonly count: number;
+  /** Compactions that settled `failed`. */
+  readonly failed: number;
+  /** The input tokens that triggered each completed compaction, in order. */
+  readonly triggerTokens: readonly number[];
+  /** Milliseconds from `context.started` to `context.settled` of each completed compaction. */
+  readonly latencyMs: readonly number[];
+  /**
+   * Prompt tokens and cache reads over the first 5 completed root model steps after each
+   * completed compaction (steps owned by a turn, not by the compaction itself).
+   */
+  readonly postCompaction: {
+    readonly steps: number;
+    readonly inputTokens: number;
+    readonly cachedTokens: number;
+  };
+  /** Model retries and failed context changes that report the request exceeded the context window. */
+  readonly overflowErrors: number;
+}
+
 /** Model ids the agent's steps actually ran on: the root session and each delegate's child sessions. */
 export interface RecordedModels {
   readonly root: readonly string[];
@@ -62,6 +89,7 @@ export interface TrialResult {
   readonly usage?: Usage;
   readonly sessionMetrics?: readonly SessionMetrics[];
   readonly overhead?: OverheadMetrics;
+  readonly compaction?: CompactionMetrics;
   readonly models?: RecordedModels;
   /**
    * The harness reported completing a model call (result.json `reachedModel: true`); absent when
