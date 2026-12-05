@@ -21,7 +21,7 @@ import { updateConnectionConnectorUid } from "#setup/scaffold/update/update-conn
 import { WizardCancelledError } from "#setup/step.js";
 
 import type { RegistryCommandLogger } from "./registry.js";
-import { serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { writeHeadlessSetupEvent } from "./setup-headless.js";
 
 export interface IntegrationConnectOptions {
   creationType?: string;
@@ -159,14 +159,12 @@ export async function runIntegrationConnectCommand(
     if (client !== undefined) return;
     const prerequisite = setupPrerequisiteOf(error);
     if (options.nonInteractive && prerequisite !== undefined) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "prerequisite_required",
-          prerequisite,
-        }),
-      );
+      writeHeadlessSetupEvent(logger, {
+        version: 1,
+        type: "blocked",
+        status: "prerequisite_required",
+        prerequisite,
+      });
       process.exitCode = 2;
       return;
     }

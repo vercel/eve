@@ -1,3 +1,5 @@
+import { createHeadlessPrompter } from "#setup/headless.js";
+import type { Prompter } from "#setup/prompter.js";
 import type {
   RegistrySetupBlocker,
   RegistrySetupCompletion,
@@ -107,23 +109,79 @@ export function reportHeadlessSetupCompletion(input: {
 }): RegistrySetupCompletion | undefined {
   if (input.completion === false) return undefined;
   if (input.nonInteractive === true) {
-    input.logger.log(
-      serializeHeadlessSetupEvent({
-        version: 1,
-        type: "completed",
-        item: input.item,
-        completedItems: [input.item],
-        ...(input.completion.deploymentRequired === true
-          ? { deploymentRequired: true as const, next: { command: "eve", args: ["deploy"] } }
-          : {}),
-      }),
-    );
+    writeHeadlessSetupEvent(input.logger, {
+      version: 1,
+      type: "completed",
+      item: input.item,
+      completedItems: [input.item],
+      ...(input.completion.deploymentRequired === true
+        ? { deploymentRequired: true as const, next: { command: "eve", args: ["deploy"] } }
+        : {}),
+    });
   }
   return input.completion;
 }
 
-export function serializeHeadlessSetupEvent(
+export function writeHeadlessSetupEvent(
+  logger: { log(message: string): void },
   event: HeadlessSetupEvent | HeadlessIntegrationSetupEvent,
-): string {
-  return JSON.stringify(event);
+): void {
+  logger.log(JSON.stringify(event));
+}
+
+function forwardedHeadlessSetupEvent(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const event = parsed as { version?: unknown; type?: unknown };
+  if (
+    event.version !== 1 ||
+    (event.type !== "external_action" &&
+      event.type !== "external_action_resolved" &&
+      event.type !== "progress")
+  ) {
+    return undefined;
+  }
+  return JSON.stringify(parsed);
+}
+
+export function createHeadlessSetupPrompter(logger: { log(message: string): void }): Prompter {
+  const base = createHeadlessPrompter(() => {});
+  const emitProgress = (message: string, level?: "warning"): void => {
+    if (message.trim().length === 0) return;
+    const event: Extract<HeadlessSetupEvent, { type: "progress" }> = {
+      version: 1,
+      type: "progress",
+      message,
+    };
+    if (level !== undefined) event.level = level;
+    writeHeadlessSetupEvent(logger, event);
+  };
+  return {
+    ...base,
+    note: (message, title, options) =>
+      emitProgress(
+        title ? `${title}: ${message}` : message,
+        options?.tone === "warning" ? "warning" : undefined,
+      ),
+    intro: (title, subtitle) => emitProgress(subtitle ? `${title}: ${subtitle}` : title),
+    outro: (message) => emitProgress(message),
+    log: {
+      message: (text) => emitProgress(text),
+      info: (text) => emitProgress(text),
+      success: (text) => emitProgress(text),
+      warning: (text) => emitProgress(text, "warning"),
+      error: (text) => emitProgress(text, "warning"),
+      commandOutput: (text) => {
+        const event = forwardedHeadlessSetupEvent(text);
+        if (event !== undefined) logger.log(event);
+      },
+    },
+  };
 }

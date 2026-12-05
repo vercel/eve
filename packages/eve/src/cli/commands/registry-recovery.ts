@@ -38,13 +38,14 @@ export async function runRegistryAction<T>(
   logger: RegistryCommandLogger,
   _appRoot: string,
   action: () => Promise<T>,
-  options: { rethrow?: (error: unknown) => boolean } = {},
+  options: { onError?: (error: unknown) => void; rethrow?: (error: unknown) => boolean } = {},
 ): Promise<T | undefined> {
   try {
     return await action();
   } catch (error) {
     if (error instanceof WizardCancelledError) return undefined;
     if (options.rethrow?.(error) === true) throw error;
+    options.onError?.(error);
     logger.error(errorMessage(error));
     process.exitCode = 1;
     return undefined;

@@ -20,7 +20,7 @@ import {
 import { setupQuestionToWire } from "#setup/setup-question-wire.js";
 
 import type { RegistryCommandLogger } from "./registry.js";
-import { serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { writeHeadlessSetupEvent } from "./setup-headless.js";
 
 export interface IntegrationSetupOptions {
   yes?: boolean;
@@ -80,24 +80,20 @@ export async function runIntegrationSetupCommand(
         beginExternalAction: nonInteractive
           ? (action) => {
               const id = `external-action-${crypto.randomUUID()}`;
-              logger.log(
-                serializeHeadlessSetupEvent({
-                  version: 1,
-                  type: "external_action",
-                  id,
-                  blocking: true,
-                  ...action,
-                }),
-              );
+              writeHeadlessSetupEvent(logger, {
+                version: 1,
+                type: "external_action",
+                id,
+                blocking: true,
+                ...action,
+              });
               return {
                 complete() {
-                  logger.log(
-                    serializeHeadlessSetupEvent({
-                      version: 1,
-                      type: "external_action_resolved",
-                      id,
-                    }),
-                  );
+                  writeHeadlessSetupEvent(logger, {
+                    version: 1,
+                    type: "external_action_resolved",
+                    id,
+                  });
                 },
               };
             }
@@ -109,48 +105,42 @@ export async function runIntegrationSetupCommand(
       client?.cancel();
       if (process.env.EVE_SETUP === "1") process.exitCode = 130;
       else if (nonInteractive)
-        logger.error(serializeHeadlessSetupEvent({ version: 1, type: "cancelled", item: kind }));
+        writeHeadlessSetupEvent(logger, { version: 1, type: "cancelled", item: kind });
       return;
     }
     prompter.outro("Integration set up.");
     client?.complete(result.completion);
     if (nonInteractive && client === undefined) {
-      logger.log(serializeHeadlessSetupEvent({ version: 1, type: "completed", item: kind }));
+      writeHeadlessSetupEvent(logger, { version: 1, type: "completed", item: kind });
     }
   } catch (error) {
     client?.fail(error);
     if (client !== undefined) return;
     const prerequisite = setupPrerequisiteOf(error);
     if (options.nonInteractive && error instanceof InteractionRequired) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "input_required",
-          question: setupQuestionToWire(error.question),
-        }),
-      );
+      writeHeadlessSetupEvent(logger, {
+        version: 1,
+        type: "blocked",
+        status: "input_required",
+        question: setupQuestionToWire(error.question),
+      });
       process.exitCode = 2;
     } else if (options.nonInteractive && error instanceof InvalidAnswerError) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "input_required",
-          question: setupQuestionToWire(error.question),
-          issue: { code: "invalid_answer", message: error.message },
-        }),
-      );
+      writeHeadlessSetupEvent(logger, {
+        version: 1,
+        type: "blocked",
+        status: "input_required",
+        question: setupQuestionToWire(error.question),
+        issue: { code: "invalid_answer", message: error.message },
+      });
       process.exitCode = 2;
     } else if (options.nonInteractive && prerequisite !== undefined) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "prerequisite_required",
-          prerequisite,
-        }),
-      );
+      writeHeadlessSetupEvent(logger, {
+        version: 1,
+        type: "blocked",
+        status: "prerequisite_required",
+        prerequisite,
+      });
       process.exitCode = 2;
     } else {
       logger.error(error instanceof Error ? error.message : String(error));

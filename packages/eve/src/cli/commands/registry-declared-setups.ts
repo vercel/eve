@@ -1,4 +1,3 @@
-import { createHeadlessPrompter } from "#setup/headless.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 import { mergeRegistrySetupCompletions } from "#setup/registry-setup-completion.js";
@@ -11,7 +10,11 @@ import {
 
 import type { RegistryCommandLogger, RegistrySetupDependencies } from "./registry.js";
 import type { RegistrySetupCommand } from "./registry-setup-command.js";
-import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import {
+  createHeadlessSetupPrompter,
+  headlessSetupContinuation,
+  writeHeadlessSetupEvent,
+} from "./setup-headless.js";
 
 export class RegistrySetupFailedError extends Error {
   readonly item: string;
@@ -56,7 +59,21 @@ export async function runDeclaredSetups(input: {
   const runSetupCommand = await input.dependencies.loadSetupCommandRunner();
   const prompter =
     input.options.prompter ??
-    (input.options.nonInteractive ? createHeadlessPrompter(input.logger.log) : createPrompter());
+    (input.options.nonInteractive ? createHeadlessSetupPrompter(input.logger) : createPrompter());
+  const emitCancelled = (): void => {
+    if (!input.options.nonInteractive) return;
+    writeHeadlessSetupEvent(input.logger, {
+      version: 1,
+      type: "cancelled",
+      item: input.item,
+      completedItems: [],
+      next: headlessSetupContinuation({
+        item: input.item,
+        installed: true,
+        answers: input.options.answers,
+      }),
+    });
+  };
   try {
     for (const setup of input.setups) {
       const result = await runSetupCommand(
@@ -83,7 +100,10 @@ export async function runDeclaredSetups(input: {
         input.item,
         { prompter, signal: input.options.signal },
       );
-      if (result.kind === "cancelled") return false;
+      if (result.kind === "cancelled") {
+        emitCancelled();
+        return false;
+      }
       if (result.kind === "blocked") {
         if (!input.options.nonInteractive) {
           if (result.blocker.status === "prerequisite_required") {
@@ -91,49 +111,56 @@ export async function runDeclaredSetups(input: {
           }
           throw new Error("Setup requires more input.");
         }
-        input.logger.error(
-          serializeHeadlessSetupEvent({
-            version: 1,
-            type: "blocked",
-            item: input.item,
-            installed: true,
-            completedItems: [],
-            ...result.blocker,
-            next: headlessSetupContinuation({
-              item: input.item,
-              installed: true,
-              answers: input.options.answers,
-              question:
-                result.blocker.status === "input_required" ? result.blocker.question : undefined,
-            }),
-          }),
-        );
-        process.exitCode = 2;
-        return false;
-      }
-      if (input.options.silent !== true)
-        for (const fact of result.facts) input.logger.log(`${fact.label}: ${fact.value}`);
-      completion = mergeRegistrySetupCompletions(completion, result);
-    }
-    return completion;
-  } catch (error) {
-    if (error instanceof WizardCancelledError) return false;
-    const message = error instanceof Error ? error.message : String(error);
-    if (input.options.nonInteractive) {
-      input.logger.error(
-        serializeHeadlessSetupEvent({
+        writeHeadlessSetupEvent(input.logger, {
           version: 1,
-          type: "failed",
+          type: "blocked",
           item: input.item,
+          installed: true,
           completedItems: [],
-          message,
+          ...result.blocker,
           next: headlessSetupContinuation({
             item: input.item,
             installed: true,
             answers: input.options.answers,
+            question:
+              result.blocker.status === "input_required" ? result.blocker.question : undefined,
           }),
+        });
+        process.exitCode = 2;
+        return false;
+      }
+      if (input.options.silent !== true) {
+        for (const fact of result.facts) {
+          const message = `${fact.label}: ${fact.value}`;
+          if (input.options.nonInteractive) {
+            writeHeadlessSetupEvent(input.logger, { version: 1, type: "progress", message });
+          } else {
+            input.logger.log(message);
+          }
+        }
+      }
+      completion = mergeRegistrySetupCompletions(completion, result);
+    }
+    return completion;
+  } catch (error) {
+    if (error instanceof WizardCancelledError) {
+      emitCancelled();
+      return false;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (input.options.nonInteractive) {
+      writeHeadlessSetupEvent(input.logger, {
+        version: 1,
+        type: "failed",
+        item: input.item,
+        completedItems: [],
+        message,
+        next: headlessSetupContinuation({
+          item: input.item,
+          installed: true,
+          answers: input.options.answers,
         }),
-      );
+      });
       process.exitCode = 1;
       return false;
     }
