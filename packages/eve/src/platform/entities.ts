@@ -137,6 +137,7 @@ export interface Sessions {
   readonly actors: Actors;
   readonly chunks: HistoryChunkStore;
   wake?(actorId: string, options?: { readonly at?: number }): Promise<void>;
+  keepAlive?(task: Promise<unknown>): void;
 }
 
 export interface ModelCredentials {

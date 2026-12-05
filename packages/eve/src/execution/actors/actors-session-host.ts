@@ -27,8 +27,8 @@ export function createActorsSessionWritable(
   activation: ActorActivation<SessionRecordHead>,
 ): WritableStream<Uint8Array> {
   return new WritableStream<Uint8Array>({
-    async write(chunk) {
-      await activation.flushLines([chunk]);
+    write(chunk) {
+      activation.flushLines([chunk]).catch(() => undefined);
     },
   });
 }
