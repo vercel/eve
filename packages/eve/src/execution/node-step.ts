@@ -8,7 +8,7 @@ import {
 import type { Runtime } from "#channel/types.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { installedEveVersion } from "#runtime-env/package-info.js";
 import { createLogger } from "#internal/logging.js";
 import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
@@ -46,12 +46,10 @@ export interface RuntimeAgentIdentity {
 }
 
 export function buildRuntimeIdentity(agent: RuntimeAgentIdentity): RuntimeIdentity {
-  const packageInfo = resolveInstalledPackageInfo();
-
   const identity: RuntimeIdentity = {
     agentId: agent.id,
     agentName: agent.name,
-    eveVersion: packageInfo.version,
+    eveVersion: installedEveVersion(),
   };
 
   const revision = ambientPlatform().deployment.revision?.();

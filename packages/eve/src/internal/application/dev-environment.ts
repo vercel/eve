@@ -1,4 +1,6 @@
-import { join, resolve } from "node:path";
+import { ambientPlatform } from "#context/app.js";
+import { readEnv } from "#runtime-env/env.js";
+import { join, resolve } from "#runtime-env/host-path.js";
 
 export const EVE_DEV_ENV_FLAG = "EVE_DEV";
 
@@ -7,7 +9,7 @@ export const EVE_DEV_STATE_DIR_ENV = "EVE_DEV_STATE_DIR";
 export const DEVELOPMENT_WORKER_APP_ROOT_ENV = "EVE_DEV_WORKER_APP_ROOT";
 
 export function resolveDevelopmentStateDirectory(appRoot: string): string {
-  const override = process.env[EVE_DEV_STATE_DIR_ENV];
+  const override = readEnv(EVE_DEV_STATE_DIR_ENV);
   if (!isEveDevEnvironment() || override === undefined || override.length === 0) {
     return join(appRoot, ".eve");
   }
@@ -16,10 +18,8 @@ export function resolveDevelopmentStateDirectory(appRoot: string): string {
 
 type ConversationEnvironment = "development" | "preview" | "production";
 
-import { ambientPlatform } from "#context/app.js";
-
 export function isEveDevEnvironment(): boolean {
-  return process.env[EVE_DEV_ENV_FLAG] === "1";
+  return readEnv(EVE_DEV_ENV_FLAG) === "1";
 }
 
 export function isLocalDevelopmentServer(): boolean {

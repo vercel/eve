@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID } from "#runtime-env/uuid.js";
 import { getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
@@ -12,7 +12,7 @@ import {
   startWorkflowOnDeployment,
 } from "#execution/workflow-runtime.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { loadCompiledBundle } from "#runtime-env/compiled-agents.js";
 import { resumeKey, resumeOwner } from "#runtime/subscriptions/hooks.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import { bindingContext } from "#runtime/subscriptions/owner.js";
@@ -199,7 +199,7 @@ export async function startSubscriptionDeliveryStep(
 export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput): Promise<void> {
   "use step";
   const { binding, event } = input;
-  const bundle = await getCompiledRuntimeAgentBundle({
+  const bundle = await loadCompiledBundle({
     compiledArtifactsSource: event.origin.compiledArtifactsSource,
   });
   const ctx = await deserializeContext(await bindingContext(binding, bundle));

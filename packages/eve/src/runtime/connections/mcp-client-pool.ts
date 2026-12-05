@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveAsyncLocalStorage } from "#runtime-env/async-storage.js";
 
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import type { McpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
@@ -73,7 +73,10 @@ export class McpClientPool {
         return {
           expiresAt: this.#now() + this.#idleMs,
           idleTimer,
-          releaseContext: AsyncLocalStorage.snapshot(),
+          releaseContext:
+            (
+              resolveAsyncLocalStorage() as { snapshot?: () => <R>(fn: () => R) => R } | undefined
+            )?.snapshot?.() ?? ((fn) => fn()),
         };
       },
     });

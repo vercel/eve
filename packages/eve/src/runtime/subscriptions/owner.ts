@@ -7,7 +7,7 @@ import {
   startWorkflowOnCurrentDeployment,
 } from "#execution/workflow-runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
+import { compiledSessionAgent } from "#runtime-env/compiled-agents.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#runtime/subscriptions/hooks.js";
 import {

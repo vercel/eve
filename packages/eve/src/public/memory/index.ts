@@ -1,6 +1,6 @@
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { ConversationContext } from "#shared/conversation-context.js";
-import { createHash } from "node:crypto";
+import { sha256Base64Url } from "#shared/digest.js";
 
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
 
@@ -247,7 +247,7 @@ export function defaultNamespace(context: MemoryNamespaceContext): string {
     return JSON.stringify([
       "eve-memory-default-namespace-v1",
       "local",
-      createHash("sha256").update(context.appRoot).digest("base64url"),
+      sha256Base64Url(context.appRoot),
       context.node,
       context.slot,
     ]);

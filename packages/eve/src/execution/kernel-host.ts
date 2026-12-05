@@ -51,7 +51,7 @@ import type {
   StepResult,
 } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { installedEveVersion } from "#runtime-env/package-info.js";
 import { readClientContext } from "#internal/client-context.js";
 import {
   advance,
@@ -110,7 +110,7 @@ export async function runKernel(
 }
 
 const environment = process.env.NODE_ENV ?? "unknown";
-const eveVersion = resolveInstalledPackageInfo().version;
+const eveVersion = installedEveVersion();
 
 export function createKernel(config: KernelConfig, observer?: KernelRunObserver): StepFn {
   config.instrumentation?.installAiSdkWarningLogger();
