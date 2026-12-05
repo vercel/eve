@@ -9,6 +9,8 @@ const GUARD_PATH = `${LEASE_LOCK_PATH}.guard`;
 
 const STALE_AFTER_SECONDS = 10 * 60;
 const GUARD_STALE_AFTER_SECONDS = 60;
+const FAST_RELEASE_MAX_AGE_MS = 5 * 60 * 1_000;
+const ACQUIRED_MARKER = "acquired";
 export const LEASE_WAIT_MS = 60_000;
 const POLL_MS = 250;
 const BUSY_EXIT_CODE = 75;
@@ -18,7 +20,7 @@ function acquireCommand(owner: string): string {
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; exit 0; fi`,
+    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; printf '%s' ${ACQUIRED_MARKER}; exit 0; fi`,
     `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] || exit ${BUSY_EXIT_CODE}`,
     `if ! mkdir ${guard} 2>/dev/null; then`,
@@ -27,7 +29,7 @@ function acquireCommand(owner: string): string {
     `fi`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] && rm -rf ${lock}`,
     `status=${BUSY_EXIT_CODE}`,
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; status=0; fi`,
+    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; printf '%s' ${ACQUIRED_MARKER}; status=0; fi`,
     `rmdir ${guard}`,
     `exit "$status"`,
   ].join("\n");
@@ -103,15 +105,21 @@ export async function withSandboxLeaseLock<T>(
   const span = trace.getTracer("eve.git").startSpan("agent.github.lease.wait");
   let attempts = 0;
   let outcome: "acquired" | "timed_out" | "cancelled" | "failed" = "failed";
+  let acquired: LeaseAcquisition | undefined;
   try {
     for (;;) {
       signal?.throwIfAborted();
       attempts += 1;
+      const wallMs = Date.now();
+      const monoMs = performance.now();
       const attempt = signal
         ? await sandbox.run({ command, signal })
         : await sandbox.run({ command });
       if (attempt.exitCode === 0) {
         outcome = "acquired";
+        if (attempt.stdout.trim() === ACQUIRED_MARKER) {
+          acquired = { monoMs, wallMs };
+        }
         break;
       }
       if (attempt.exitCode !== BUSY_EXIT_CODE) {
@@ -143,17 +151,43 @@ export async function withSandboxLeaseLock<T>(
   try {
     return await run();
   } finally {
-    await release(sandbox, owner, cleanup, cleanupPaths, onCleanupPathsRemoved);
+    await release(sandbox, owner, acquired, cleanup, cleanupPaths, onCleanupPathsRemoved);
   }
+}
+
+interface LeaseAcquisition {
+  readonly monoMs: number;
+  readonly wallMs: number;
+}
+
+function canSkipBeginRelease(acquired: LeaseAcquisition | undefined): boolean {
+  if (acquired === undefined) return false;
+  const wallElapsed = Date.now() - acquired.wallMs;
+  const monoElapsed = performance.now() - acquired.monoMs;
+  return (
+    wallElapsed >= 0 &&
+    wallElapsed < FAST_RELEASE_MAX_AGE_MS &&
+    monoElapsed >= 0 &&
+    monoElapsed < FAST_RELEASE_MAX_AGE_MS
+  );
 }
 
 async function release(
   sandbox: SandboxSession,
   owner: string,
+  acquired: LeaseAcquisition | undefined,
   cleanup: (() => PromiseLike<void>) | undefined,
   cleanupPaths: readonly string[] | undefined,
   onCleanupPathsRemoved: (() => void) | undefined,
 ): Promise<void> {
+  if (canSkipBeginRelease(acquired)) {
+    try {
+      await cleanup?.();
+    } finally {
+      await runFinishRelease(sandbox, owner, false, cleanupPaths, onCleanupPathsRemoved);
+    }
+    return;
+  }
   let guarded = false;
   let held: boolean | undefined;
   let fresh = false;
@@ -170,13 +204,23 @@ async function release(
   try {
     if (held === undefined || held) await cleanup?.();
   } finally {
-    try {
-      const finished = await sandbox.run({
-        command: finishReleaseCommand(owner, guarded, cleanupPaths),
-      });
-      if (finished.exitCode === 0 && cleanupPaths && cleanupPaths.length > 0) {
-        onCleanupPathsRemoved?.();
-      }
-    } catch {}
+    await runFinishRelease(sandbox, owner, guarded, cleanupPaths, onCleanupPathsRemoved);
   }
+}
+
+async function runFinishRelease(
+  sandbox: SandboxSession,
+  owner: string,
+  guarded: boolean,
+  cleanupPaths: readonly string[] | undefined,
+  onCleanupPathsRemoved: (() => void) | undefined,
+): Promise<void> {
+  try {
+    const finished = await sandbox.run({
+      command: finishReleaseCommand(owner, guarded, cleanupPaths),
+    });
+    if (finished.exitCode === 0 && cleanupPaths && cleanupPaths.length > 0) {
+      onCleanupPathsRemoved?.();
+    }
+  } catch {}
 }
