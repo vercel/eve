@@ -1050,10 +1050,9 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     expect(slowAborted).toBe(true);
   });
 
-  it("allows runtime task promotion during eager execution and cancels promoted work on stream failure", async () => {
+  it("cancels an eagerly promoted task on mid-stream error, commits its cancellation result, and retries", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
 
     const stream = controlledStream();
     const promotedReady = deferred();
@@ -1063,7 +1062,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     const doStream = vi
       .fn<MockLanguageModelV3["doStream"]>()
       .mockResolvedValueOnce(stream.result)
-      .mockResolvedValueOnce(replyStream("Should not retry."));
+      .mockResolvedValueOnce(replyStream("Task was cancelled; continuing."));
 
     const runStep = createTestKernel({
       eagerToolExecution: true,
@@ -1086,6 +1085,7 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
             },
             inputSchema: jsonSchema({ type: "object" }),
             name: "dynamic_job",
+            promotesToTask: true,
           },
         ],
       ]),
@@ -1109,8 +1109,37 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     const step = await stepPromise;
     expect(sawPromotable).toBe(true);
     expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(step.settledTurn?.isError).toBe(true);
-    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(step.next).toBeNull();
+    expect(doStream).toHaveBeenCalledTimes(2);
+    const retryPrompt = doStream.mock.calls[1]?.[0]?.prompt ?? [];
+    expect(retryPrompt).toContainEqual(
+      expect.objectContaining({
+        content: [
+          expect.objectContaining({
+            toolCallId: "call_job",
+            toolName: "dynamic_job",
+            type: "tool-call",
+          }),
+        ],
+        role: "assistant",
+      }),
+    );
+    expect(retryPrompt).toContainEqual(
+      expect.objectContaining({
+        content: [
+          expect.objectContaining({
+            output: {
+              type: "error-text",
+              value: "The background task was cancelled because the model response ended early.",
+            },
+            toolCallId: "call_job",
+            toolName: "dynamic_job",
+            type: "tool-result",
+          }),
+        ],
+        role: "tool",
+      }),
+    );
   });
 
   it("hands off a promotesToTask tool that promotes eagerly during normal stream completion", async () => {

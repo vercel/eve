@@ -108,7 +108,6 @@ import {
   executeInlineCalls,
   type InlineCallResults,
   NO_INLINE_CALLS,
-  settleFailedCall,
 } from "#harness/call-executor.js";
 import {
   createEagerInlineCalls,
@@ -708,11 +707,9 @@ export class ModelCaller {
       try {
         const settled = await eager.settleStarted(step.publish);
         attemptAbandoned = true;
-        if (settled.hasSignIn || settled.hasPromoted) {
+        if (settled.hasSignIn) {
           this.retryBlocked = true;
-          log.warn("suppressing model retry after eager tool side effect", {
-            hasPromoted: settled.hasPromoted,
-            hasSignIn: settled.hasSignIn,
+          log.warn("suppressing model retry after eager authorization signal", {
             sessionId: step.session.sessionId,
             turnId: step.position().turnId,
           });
@@ -780,16 +777,7 @@ export class ModelCaller {
       const parts = [];
       const signIns = [];
       const toolResults = [];
-      for (const { call, outcome } of settled.calls) {
-        if (outcome.promoted !== undefined) {
-          const cancelled = await settleFailedCall(
-            { callId: call.toolCallId, toolName: call.toolName },
-            "The background task was cancelled because the model response ended early.",
-            step.publish,
-          );
-          parts.push(...cancelled.settled.map((result) => result.part));
-          continue;
-        }
+      for (const { outcome } of settled.calls) {
         parts.push(...outcome.settled.map((result) => result.part));
         if (outcome.signIn !== undefined) signIns.push(outcome.signIn);
         toolResults.push(...outcome.toolResults);

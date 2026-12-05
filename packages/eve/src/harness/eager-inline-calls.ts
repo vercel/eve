@@ -47,7 +47,6 @@ export interface SettledEagerCall {
 
 export interface SettledEagerWork {
   readonly calls: readonly SettledEagerCall[];
-  readonly hasPromoted: boolean;
   readonly hasSignIn: boolean;
 }
 
@@ -215,46 +214,54 @@ export function createEagerInlineCalls(input: {
       const remaining = [...entries.values()];
       entries.clear();
       if (remaining.length === 0) {
-        return { calls: [], hasPromoted: false, hasSignIn: false };
+        return { calls: [], hasSignIn: false };
       }
       const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
       const promoted = collectPromoted(settled);
+      if (promoted.length > 0) await cancelPromotedTasks(promoted);
       const calls: SettledEagerCall[] = [];
       let hasSignIn = false;
-      try {
-        for (let i = 0; i < remaining.length; i++) {
-          const entry = remaining[i]!;
-          const result = settled[i]!;
-          const failure =
-            result.status === "rejected"
-              ? result.reason
-              : result.value.kind === "error"
-                ? result.value.error
-                : undefined;
-          if (failure !== undefined) {
-            throwIfSessionStreamDead(failure);
-            throwIfTurnAborted(input.abortSignal);
-            if (!entry.started) continue;
+      for (let i = 0; i < remaining.length; i++) {
+        const entry = remaining[i]!;
+        const result = settled[i]!;
+        const failure =
+          result.status === "rejected"
+            ? result.reason
+            : result.value.kind === "error"
+              ? result.value.error
+              : undefined;
+        if (failure !== undefined) {
+          throwIfSessionStreamDead(failure);
+          throwIfTurnAborted(input.abortSignal);
+          if (!entry.started) continue;
+          calls.push({
+            call: entry.call,
+            outcome: await settleFailedCall(
+              { callId: entry.call.toolCallId, toolName: entry.call.toolName },
+              failure,
+              fallbackPublish,
+            ),
+          });
+          continue;
+        }
+        const resolution = (result as PromiseFulfilledResult<EagerCallResolution>).value;
+        if (resolution.kind === "executed") {
+          if (resolution.outcome.promoted !== undefined) {
             calls.push({
               call: entry.call,
               outcome: await settleFailedCall(
                 { callId: entry.call.toolCallId, toolName: entry.call.toolName },
-                failure,
+                "The background task was cancelled because the model response ended early.",
                 fallbackPublish,
               ),
             });
             continue;
           }
-          const resolution = (result as PromiseFulfilledResult<EagerCallResolution>).value;
-          if (resolution.kind === "executed") {
-            if (resolution.outcome.signIn !== undefined) hasSignIn = true;
-            calls.push({ call: entry.call, outcome: resolution.outcome });
-          }
+          if (resolution.outcome.signIn !== undefined) hasSignIn = true;
+          calls.push({ call: entry.call, outcome: resolution.outcome });
         }
-        return { calls, hasPromoted: promoted.length > 0, hasSignIn };
-      } finally {
-        if (promoted.length > 0) await cancelPromotedTasks(promoted);
       }
+      return { calls, hasSignIn };
     },
 
     async abort(reason) {
