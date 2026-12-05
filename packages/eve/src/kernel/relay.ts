@@ -94,3 +94,52 @@ export function matchesRelayedMirror(
   const subjectTask = taskIdForCall(tables, subjectCallId);
   return targetTask !== undefined && targetTask === subjectTask;
 }
+
+export function isSessionLimitContinuationRequestId(requestId: string): boolean {
+  return (
+    /:limit:(?:usage|input|output):\d+$/u.test(requestId) ||
+    /:limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(requestId)
+  );
+}
+
+export function isStaleRelayedOrBudgetAnswer(
+  tables: SessionTables,
+  interactionId: string,
+): boolean {
+  if (tables.session.status === "new") return false;
+  const row = tables.interactions[interactionId];
+  if (row !== undefined) {
+    return row.status === "settled" && row.request.kind === "budget";
+  }
+  return isSessionLimitContinuationRequestId(interactionId);
+}
+
+export function staleRelayedAnswerReason(
+  interactionIds: readonly string[],
+  tables: SessionTables,
+): string {
+  if (interactionIds.length === 1) {
+    const id = interactionIds[0]!;
+    return tables.interactions[id]?.status === "settled"
+      ? `Interaction "${id}" is already settled.`
+      : `Interaction "${id}" is no longer open.`;
+  }
+  return "The answered interactions are no longer open.";
+}
+
+export function hasDeliverableParentContent(
+  payload:
+    | {
+        readonly answers?: readonly unknown[];
+        readonly history?: readonly unknown[];
+        readonly message?: unknown;
+      }
+    | undefined,
+): boolean {
+  if (payload === undefined) return false;
+  return (
+    payload.message !== undefined ||
+    (payload.answers?.length ?? 0) > 0 ||
+    (payload.history?.length ?? 0) > 0
+  );
+}

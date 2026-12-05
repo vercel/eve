@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { matchesRelayedMirror, resolveRelaySubjectCallId } from "#kernel/relay.js";
+import {
+  hasDeliverableParentContent,
+  isStaleRelayedOrBudgetAnswer,
+  matchesRelayedMirror,
+  resolveRelaySubjectCallId,
+  staleRelayedAnswerReason,
+} from "#kernel/relay.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
@@ -359,5 +365,67 @@ describe("resolveRelaySubjectCallId", () => {
     expect(
       resolveRelaySubjectCallId(tables, { callId: "call_pruned", childSessionId: "child-1" }),
     ).toBe("call_pruned");
+  });
+
+  it("identifies stale relayed/budget answers and refuses metadata-only channel payloads like Slack state", () => {
+    const openSession = tables({
+      interactions: {
+        budget_settled: {
+          interactionId: "budget_settled",
+          introducedAt: 1,
+          request: { kind: "budget", prompt: "Continue?" },
+          startedAt: AT,
+          status: "settled",
+          subject: { turnId: "turn_0" },
+        },
+        relayed_open: {
+          interactionId: "relayed_open",
+          introducedAt: 2,
+          origin: { interactionId: "child_1", sessionId: "child" },
+          request: { kind: "approval", prompt: "Approve?" },
+          startedAt: AT,
+          status: "open",
+          subject: { callId: "call_1" },
+        },
+        relayed_settled: {
+          interactionId: "relayed_settled",
+          introducedAt: 3,
+          origin: { interactionId: "child_2", sessionId: "child" },
+          request: { kind: "budget", prompt: "Continue child?" },
+          startedAt: AT,
+          status: "settled",
+          subject: { callId: "call_1" },
+        },
+        workflow_question_settled: {
+          interactionId: "workflow_question_settled",
+          introducedAt: 4,
+          origin: { interactionId: "ask_1", sessionId: "wrun_1" },
+          request: { kind: "question", prompt: "Which day?" },
+          startedAt: AT,
+          status: "settled",
+          subject: { callId: "call_2" },
+        },
+      },
+      session: { status: "open", turnCount: 1 },
+    });
+
+    expect(isStaleRelayedOrBudgetAnswer(openSession, "budget_settled")).toBe(true);
+    expect(isStaleRelayedOrBudgetAnswer(openSession, "relayed_settled")).toBe(true);
+    expect(isStaleRelayedOrBudgetAnswer(openSession, "workflow_question_settled")).toBe(false);
+    expect(isStaleRelayedOrBudgetAnswer(openSession, "s1:limit:usage:1000")).toBe(true);
+    expect(isStaleRelayedOrBudgetAnswer(openSession, "relayed_open")).toBe(false);
+    expect(isStaleRelayedOrBudgetAnswer(tables({}), "s1:limit:usage:1000")).toBe(false);
+
+    expect(staleRelayedAnswerReason(["budget_settled"], openSession)).toBe(
+      'Interaction "budget_settled" is already settled.',
+    );
+    expect(staleRelayedAnswerReason(["s1:limit:usage:1000"], openSession)).toBe(
+      'Interaction "s1:limit:usage:1000" is no longer open.',
+    );
+
+    expect(hasDeliverableParentContent(undefined)).toBe(false);
+    expect(hasDeliverableParentContent({ state: { slackUser: "U1" } } as never)).toBe(false);
+    expect(hasDeliverableParentContent({ message: "hello" })).toBe(true);
+    expect(hasDeliverableParentContent({ answers: [{}] })).toBe(true);
   });
 });
