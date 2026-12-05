@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { grep } from "#tools/provided/grep.js";
 
 describe("grep.toModelOutput", () => {

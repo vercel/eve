@@ -1,4 +1,4 @@
-import { userPartsOf } from "#harness/user-parts.js";
+import { userPartsOf } from "#execution/attachments/user-parts.js";
 import { selectDeliveryPayloads } from "#harness/messages.js";
 import { routeAnswer } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";

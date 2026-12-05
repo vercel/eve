@@ -49,6 +49,7 @@ export interface AgentSessionReceipt {
 
 export interface AgentSessionMessage {
   readonly auth: SessionAuth;
+  readonly callId?: string;
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
   readonly replyId?: string;
