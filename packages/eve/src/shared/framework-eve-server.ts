@@ -1,14 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
-import {
-  DEVELOPMENT_PROXY_SECRET_ENV,
-  installDevelopmentProxyProvenance,
-} from "#internal/nitro/dev-proxy-provenance.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import { readDevelopmentServerId } from "#services/dev-client/runtime-artifacts.js";
 import { readBuiltServerStartFailure } from "#shared/built-server-start-failure.js";
@@ -32,14 +27,12 @@ export interface EveFrameworkHost {
 export interface EveProcessHandle {
   readonly origin: string;
   readonly process?: ChildProcess;
-  readonly proxySecret?: string;
 }
 
 interface EveDevServerRegistry {
   readonly appRoot: string;
   readonly origin: string;
   readonly pid: number | null;
-  readonly proxySecret?: string;
   readonly updatedAt: string;
 }
 
@@ -103,16 +96,11 @@ function normalizeDevServerRegistry(value: unknown): EveDevServerRegistry | unde
     return undefined;
   }
 
-  if (value.proxySecret !== undefined && typeof value.proxySecret !== "string") {
-    return undefined;
-  }
-
   try {
     return {
       appRoot: value.appRoot,
       origin: normalizeOrigin(value.origin),
       pid: value.pid,
-      proxySecret: value.proxySecret,
       updatedAt: value.updatedAt,
     };
   } catch {
@@ -123,18 +111,13 @@ function normalizeDevServerRegistry(value: unknown): EveDevServerRegistry | unde
 async function readUsableEveDevServerRegistry(
   appRoot: string,
   host: EveFrameworkHost,
-  proxyProvenance: boolean,
-): Promise<EveProcessHandle | undefined> {
+): Promise<string | undefined> {
   try {
     const registry = normalizeDevServerRegistry(
       JSON.parse(await readFile(resolveEveDevServerRegistryPath(appRoot, host), "utf8")) as unknown,
     );
 
-    if (
-      registry === undefined ||
-      registry.appRoot !== appRoot ||
-      (proxyProvenance && registry.proxySecret === undefined)
-    ) {
+    if (registry === undefined || registry.appRoot !== appRoot) {
       return undefined;
     }
 
@@ -149,7 +132,7 @@ async function readUsableEveDevServerRegistry(
       return undefined;
     }
 
-    return { origin: registry.origin, proxySecret: registry.proxySecret };
+    return registry.origin;
   } catch (error) {
     if (isNodeErrorWithCode(error, "ENOENT")) {
       return undefined;
@@ -167,23 +150,19 @@ async function writeEveDevServerRegistry(
   await mkdir(resolveEveCacheDirectory(appRoot), {
     recursive: true,
   });
-  const registryPath = resolveEveDevServerRegistryPath(appRoot, host);
   await writeFile(
-    registryPath,
+    resolveEveDevServerRegistryPath(appRoot, host),
     `${JSON.stringify(
       {
         appRoot,
         origin: handle.origin,
         pid: handle.process?.pid ?? null,
-        proxySecret: handle.proxySecret,
         updatedAt: new Date().toISOString(),
       } satisfies EveDevServerRegistry,
       null,
       2,
     )}\n`,
-    { mode: 0o600 },
   );
-  await chmod(registryPath, 0o600);
 }
 
 async function removeStaleEveDevServerLock(lockPath: string): Promise<void> {
@@ -205,7 +184,6 @@ async function acquireEveDevServerLock(
   appRoot: string,
   host: EveFrameworkHost,
   timeoutMs: number,
-  proxyProvenance: boolean,
 ): Promise<() => Promise<void>> {
   const cacheDirectory = resolveEveCacheDirectory(appRoot);
   const lockPath = resolveEveDevServerLockPath(appRoot, host);
@@ -231,8 +209,8 @@ async function acquireEveDevServerLock(
         throw error;
       }
 
-      const registered = await readUsableEveDevServerRegistry(appRoot, host, proxyProvenance);
-      if (registered !== undefined) {
+      const registeredOrigin = await readUsableEveDevServerRegistry(appRoot, host);
+      if (registeredOrigin !== undefined) {
         return async () => {};
       }
 
@@ -467,7 +445,6 @@ function installProcessShutdown(handle: EveProcessHandle): EveProcessHandle {
 function startEveDevServer(input: {
   readonly appRoot: string;
   readonly logLabel?: string;
-  readonly proxySecret?: string;
   readonly timeoutMs: number;
   readonly workspaceAgentName?: string;
 }): Promise<EveProcessHandle> {
@@ -482,17 +459,9 @@ function startEveDevServer(input: {
     ],
     command: process.execPath,
     cwd: input.appRoot,
-    env:
-      input.proxySecret === undefined
-        ? undefined
-        : { [DEVELOPMENT_PROXY_SECRET_ENV]: input.proxySecret },
     logLabel: input.logLabel,
     timeoutMs: input.timeoutMs,
-  }).then((handle) =>
-    installProcessShutdown(
-      input.proxySecret === undefined ? handle : { ...handle, proxySecret: input.proxySecret },
-    ),
-  );
+  }).then(installProcessShutdown);
 }
 
 export function startEveProductionServer(input: {
@@ -529,55 +498,30 @@ export async function resolveSharedEveDevServer(input: {
   readonly appRoot: string;
   readonly host: EveFrameworkHost;
   readonly logLabel?: string;
-  readonly proxyProvenance?: boolean;
-  readonly timeoutMs?: number;
-  readonly workspaceAgentName?: string;
-}): Promise<EveProcessHandle> {
-  const handle = await resolveOrStartSharedEveDevServer(input);
-  if (handle.proxySecret !== undefined) installDevelopmentProxyProvenance(handle.proxySecret);
-  return handle;
-}
-
-async function resolveOrStartSharedEveDevServer(input: {
-  readonly appRoot: string;
-  readonly host: EveFrameworkHost;
-  readonly logLabel?: string;
-  readonly proxyProvenance?: boolean;
   readonly timeoutMs?: number;
   readonly workspaceAgentName?: string;
 }): Promise<EveProcessHandle> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_EVE_SERVER_TIMEOUT_MS;
-  const proxyProvenance = input.proxyProvenance === true;
-  const registered = await readUsableEveDevServerRegistry(
-    input.appRoot,
-    input.host,
-    proxyProvenance,
-  );
-  if (registered !== undefined) {
-    return registered;
+  const registeredOrigin = await readUsableEveDevServerRegistry(input.appRoot, input.host);
+  if (registeredOrigin !== undefined) {
+    return {
+      origin: registeredOrigin,
+    };
   }
 
-  const releaseLock = await acquireEveDevServerLock(
-    input.appRoot,
-    input.host,
-    timeoutMs,
-    proxyProvenance,
-  );
+  const releaseLock = await acquireEveDevServerLock(input.appRoot, input.host, timeoutMs);
 
   try {
-    const lockedRegistered = await readUsableEveDevServerRegistry(
-      input.appRoot,
-      input.host,
-      proxyProvenance,
-    );
-    if (lockedRegistered !== undefined) {
-      return lockedRegistered;
+    const lockedRegisteredOrigin = await readUsableEveDevServerRegistry(input.appRoot, input.host);
+    if (lockedRegisteredOrigin !== undefined) {
+      return {
+        origin: lockedRegisteredOrigin,
+      };
     }
 
     const handle = await startEveDevServer({
       appRoot: input.appRoot,
       logLabel: input.logLabel,
-      proxySecret: proxyProvenance ? randomBytes(32).toString("base64url") : undefined,
       timeoutMs,
       workspaceAgentName: input.workspaceAgentName,
     });

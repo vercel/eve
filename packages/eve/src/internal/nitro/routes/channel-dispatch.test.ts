@@ -655,7 +655,7 @@ describe("dispatchChannelRequest", () => {
     const headers = new Headers();
     stampDevelopmentClientAddress(
       headers,
-      resolveDevelopmentClientAddress(proxied, "127.0.0.1", "proxy-secret"),
+      resolveDevelopmentClientAddress(proxied, "127.0.0.1", new Set()),
       "transport-secret",
     );
     let capturedArgs: RouteHandlerArgs | undefined;

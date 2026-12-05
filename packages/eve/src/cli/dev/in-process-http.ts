@@ -24,7 +24,7 @@ import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-trans
 import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
 import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
 import {
-  DEVELOPMENT_PROXY_SECRET_ENV,
+  readDevelopmentProxySecret,
   resolveDevelopmentClientAddress,
 } from "#internal/nitro/dev-proxy-provenance.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
@@ -448,14 +448,13 @@ export async function startInProcessHttpServer(
 
     mountedState = await buildRouterState(getAgent());
 
+    const proxySecrets = new Set(
+      options.appRoot === undefined ? [] : [await readDevelopmentProxySecret(options.appRoot)],
+    );
     const stampClientAddress = (req: IncomingMessage): void => {
       stampDevelopmentClientAddress(
         req.headers,
-        resolveDevelopmentClientAddress(
-          req.headers,
-          req.socket.remoteAddress,
-          process.env[DEVELOPMENT_PROXY_SECRET_ENV],
-        ),
+        resolveDevelopmentClientAddress(req.headers, req.socket.remoteAddress, proxySecrets),
         process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
       );
     };

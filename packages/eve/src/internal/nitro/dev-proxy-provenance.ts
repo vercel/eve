@@ -1,27 +1,63 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { Server as HttpServer, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { Server as HttpsServer } from "node:https";
+import { join } from "node:path";
 
+import { resolveDevelopmentStateDirectory } from "#internal/application/dev-environment.js";
 import {
   type DevelopmentClientAddress,
+  isLocalMachineAddress,
   timingSafeEqualStrings,
 } from "#internal/nitro/dev-client-address.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import { isLoopbackHostname } from "#shared/network-address.js";
-
-export const DEVELOPMENT_PROXY_SECRET_ENV = "EVE_DEV_PROXY_PROVENANCE_SECRET";
 
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER = "x-eve-dev-proxy-client-address";
 export const DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER =
   "x-eve-dev-proxy-client-address-signature";
 
-const PROXY_MARKER_HEADERS = [
+const PROXY_SECRET_FILE_NAME = "dev-proxy-secret";
+
+const FORWARDING_HEADERS = [
   "forwarded",
   "via",
   "x-forwarded-for",
   "x-forwarded-host",
+  "x-forwarded-proto",
   "x-real-ip",
 ];
+
+function isNodeErrorWithCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+async function readOptionalSecret(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (isNodeErrorWithCode(error, "ENOENT")) return undefined;
+    throw error;
+  }
+}
+
+export async function readDevelopmentProxySecret(appRoot: string): Promise<string> {
+  const directory = resolveDevelopmentStateDirectory(appRoot);
+  const path = join(directory, PROXY_SECRET_FILE_NAME);
+  const existing = await readOptionalSecret(path);
+  if (existing !== undefined) return existing;
+
+  await mkdir(directory, { recursive: true });
+  const candidate = `${path}.${randomUUID()}`;
+  await writeFile(candidate, randomBytes(32).toString("base64url"), { mode: 0o600 });
+  try {
+    await link(candidate, path);
+  } catch (error) {
+    if (!isNodeErrorWithCode(error, "EEXIST")) await rename(candidate, path);
+  } finally {
+    await rm(candidate, { force: true });
+  }
+  return await readFile(path, "utf8");
+}
 
 function signProxyClientAddress(address: string, secret: string): string {
   return createHmac("sha256", secret).update(`eve-dev-proxy-client:${address}`).digest("base64url");
@@ -34,7 +70,7 @@ function firstHeader(headers: IncomingHttpHeaders, name: string): string | undef
 
 function readSignedProxyClientAddress(
   headers: IncomingHttpHeaders,
-  secrets: Iterable<string>,
+  secrets: ReadonlySet<string>,
 ): string | undefined {
   const address = firstHeader(headers, DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER);
   const signatures = firstHeader(headers, DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER);
@@ -50,9 +86,26 @@ function readSignedProxyClientAddress(
   return undefined;
 }
 
-function deleteProxyProvenance(headers: IncomingHttpHeaders): void {
+function readAppendedForwardedFor(headers: IncomingHttpHeaders): string | null {
+  const hops = (firstHeader(headers, "x-forwarded-for") ?? "")
+    .split(",")
+    .map((hop) => hop.trim())
+    .filter((hop) => hop.length > 0);
+  return hops.findLast((hop) => !isLocalMachineAddress(hop)) ?? hops.at(-1) ?? null;
+}
+
+export function resolveDevelopmentClientAddress(
+  headers: IncomingHttpHeaders,
+  peer: string | undefined,
+  secrets: ReadonlySet<string>,
+): DevelopmentClientAddress {
+  const signed = readSignedProxyClientAddress(headers, secrets);
   delete headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER];
   delete headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER];
+  if (peer === undefined || !isLocalMachineAddress(peer)) return peer;
+  if (signed !== undefined) return signed;
+  if (!FORWARDING_HEADERS.some((name) => headers[name] !== undefined)) return peer;
+  return process.env.__VERCEL_DEV_RUNNING === "1" ? readAppendedForwardedFor(headers) : null;
 }
 
 export function stampProxyClientAddress(
@@ -61,30 +114,12 @@ export function stampProxyClientAddress(
   secrets: ReadonlySet<string>,
 ): void {
   if (secrets.size === 0) return;
-  const existing =
-    peer !== undefined && isLoopbackHostname(peer)
-      ? readSignedProxyClientAddress(headers, secrets)
-      : undefined;
-  deleteProxyProvenance(headers);
-  const address = existing ?? peer;
-  if (address === undefined || address.length === 0) return;
+  const address = resolveDevelopmentClientAddress(headers, peer, secrets);
+  if (address === null || address === undefined || address.length === 0) return;
   headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_HEADER] = address;
   headers[DEVELOPMENT_PROXY_CLIENT_ADDRESS_SIGNATURE_HEADER] = [...secrets]
     .map((secret) => signProxyClientAddress(address, secret))
     .join(",");
-}
-
-export function resolveDevelopmentClientAddress(
-  headers: IncomingHttpHeaders,
-  peer: string | undefined,
-  proxySecret: string | undefined,
-): DevelopmentClientAddress {
-  const secret = proxySecret === "" ? undefined : proxySecret;
-  const signed = secret === undefined ? undefined : readSignedProxyClientAddress(headers, [secret]);
-  deleteProxyProvenance(headers);
-  if (secret === undefined || peer === undefined || !isLoopbackHostname(peer)) return peer;
-  if (signed !== undefined) return signed;
-  return PROXY_MARKER_HEADERS.some((name) => headers[name] !== undefined) ? null : peer;
 }
 
 interface ProxyProvenanceState {
@@ -109,11 +144,7 @@ export function installDevelopmentProxyProvenance(secret: string): () => void {
       ): boolean {
         if (event === "request" || event === "upgrade") {
           const request = args[0] as IncomingMessage;
-          stampProxyClientAddress(
-            request.headers,
-            request.socket.remoteAddress ?? undefined,
-            state.secrets,
-          );
+          stampProxyClientAddress(request.headers, request.socket.remoteAddress, state.secrets);
         }
         return emit.call(this, event, ...args);
       } as typeof prototype.emit;
@@ -122,4 +153,8 @@ export function installDevelopmentProxyProvenance(secret: string): () => void {
   return () => {
     state.secrets.delete(secret);
   };
+}
+
+export async function trustDevelopmentProxyFor(appRoot: string): Promise<() => void> {
+  return installDevelopmentProxyProvenance(await readDevelopmentProxySecret(appRoot));
 }

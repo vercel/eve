@@ -2,4 +2,6 @@
 "eve": patch
 ---
 
-`localDev()` now sees each caller's real client address when `eve dev` runs behind the `withEve` Next.js dev proxy, so `next dev` clients on other machines are no longer treated as local.
+`localDev()` on `eve dev` now refuses callers on other machines that reach it through the development proxy of `withEve`, the eve Vite, Nuxt, TanStack Start, and SvelteKit integrations, or `vercel dev`, including when `EVE_BASE_URL` points an integration at an `eve dev` you started.
+
+`eve dev` also stops treating callers of other local proxies that add forwarding headers, such as `X-Forwarded-For`, as `local-dev`. Put a real authenticator in front of a development server you expose through such a proxy.

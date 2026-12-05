@@ -897,7 +897,6 @@ describe("withEve Vercel config", () => {
           appRoot: resolvedAppRoot,
           origin: "http://127.0.0.1:49152",
           pid: null,
-          proxySecret: "registry-proxy-secret",
           updatedAt: new Date().toISOString(),
         },
         null,

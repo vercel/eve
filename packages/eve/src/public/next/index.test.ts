@@ -45,6 +45,10 @@ vi.mock("#internal/nitro/host/workspace-extensions.js", () => ({
 
 const { buildWorkspaceExtensions } = await import("#internal/nitro/host/workspace-extensions.js");
 
+vi.mock("#internal/nitro/dev-proxy-provenance.js", () => ({
+  trustDevelopmentProxyFor: vi.fn(async () => () => {}),
+}));
+
 import { withEve } from "./index.js";
 import type { NextConfig as EveNextConfig } from "next";
 type EveNextRewriteSections = Extract<

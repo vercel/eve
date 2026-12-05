@@ -238,6 +238,7 @@ export function createEveVitePlugin(input: {
             changeOrigin: true,
             rewrite: normalizePublicEveRoutePath,
             target: origin,
+            xfwd: true,
           };
           routeRules[`${publicPrefix}/**`] = {
             proxy: `${origin}${EVE_ROUTE_PREFIX}/**`,

@@ -1,3 +1,4 @@
+import { trustDevelopmentProxyFor } from "#internal/nitro/dev-proxy-provenance.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
@@ -63,12 +64,13 @@ export async function resolveEveDestinationPrefix(input: {
   }
 
   const configuredEveBaseUrl = readEveBaseUrlEnvironment();
-  if (configuredEveBaseUrl !== undefined) {
-    return configuredEveBaseUrl;
+  if (configuredEveBaseUrl === undefined && process.env.NODE_ENV !== "development") {
+    return input.productionDestinationPrefix;
   }
 
-  if (process.env.NODE_ENV !== "development") {
-    return input.productionDestinationPrefix;
+  await trustDevelopmentProxyFor(input.appRoot);
+  if (configuredEveBaseUrl !== undefined) {
+    return configuredEveBaseUrl;
   }
 
   const state = getGlobalState();
@@ -80,7 +82,6 @@ export async function resolveEveDestinationPrefix(input: {
       appRoot: input.appRoot,
       host: EVE_NEXT_HOST,
       logLabel: input.logLabel,
-      proxyProvenance: true,
       timeoutMs: input.devServerTimeoutMs,
       workspaceAgentName: input.workspaceAgentName,
     }).catch((error) => {
