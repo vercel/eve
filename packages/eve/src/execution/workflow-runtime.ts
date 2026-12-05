@@ -67,7 +67,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#internal/invocation/metadata.js";
-import { SESSION_READERS_ATTRIBUTE, sessionReadersAttribute } from "#execution/session-readers.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
@@ -158,7 +158,7 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
       ...sessionAttributes,
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
-      [SESSION_READERS_ATTRIBUTE]: sessionReadersAttribute(input),
+      [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
       ...(input.externalInvocation === undefined
         ? {}
         : buildInvocationAttributes(input.externalInvocation)),
