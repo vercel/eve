@@ -101,9 +101,11 @@ const CHAT_SDK_BROKEN = {
 } satisfies Partial<Record<ContractRuleName, BrokenCell>>;
 
 const SIGN_IN_PRESS_RULE = "someone else pressing a sign-in isn't shown its link or code";
+const NO_SIGN_IN_BUTTON =
+  "the sign-in goes privately to the person signing in, so the thread shows nothing to press";
 const SIGN_IN_SENT_PRIVATELY = {
-  [SIGN_IN_PRESS_RULE]:
-    "the sign-in goes privately to the person signing in, so the thread shows nothing to press",
+  [SIGN_IN_PRESS_RULE]: NO_SIGN_IN_BUTTON,
+  "completing a sign-in takes away the button that opens it": NO_SIGN_IN_BUTTON,
 } satisfies Partial<Record<ContractRuleName, string>>;
 
 const DISCORD_UNSUPPORTED = {
@@ -136,7 +138,7 @@ const channelConformance = {
   "chat-sdk": [
     {
       driver: chatSdkDriver,
-      broken: { ...CHAT_SDK_BROKEN, ...SIGN_IN_LINGERS },
+      broken: CHAT_SDK_BROKEN,
       unsupported: SIGN_IN_SENT_PRIVATELY,
     },
     { driver: chatSdkTextDriver },
