@@ -21,6 +21,8 @@ The route-auth policy lives on `eveChannel()` in `agent/channels/eve.ts` and gua
 - `GET /eve/v1/session/:sessionId/descendants/stream`
 - `GET /eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`
 
+Routes that name a session also serve only that session's members; see [Session access](../channels/eve#session-access) for who they are and how `sessionAccess` admits others.
+
 eve fails closed: production traffic is rejected unless an authenticator accepts it, and anonymous access requires an explicit `none()`.
 
 These `eveChannel()` routes skip the `auth` walk:

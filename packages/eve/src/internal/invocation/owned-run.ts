@@ -14,13 +14,13 @@ import {
 import { getWorld } from "#internal/workflow/runtime.js";
 
 export async function readOwnedInvocationRun(sessionId: string, auth: SessionAuthContext | null) {
-  const inProcess = readInProcessRun(sessionId);
-  if (inProcess !== undefined) {
-    if (inProcess.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined) return undefined;
-    return inProcess.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth)
-      ? inProcess
-      : undefined;
-  }
+  const run = readInProcessRun(sessionId) ?? (await readWorldRun(sessionId));
+  if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined)
+    return undefined;
+  return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
+}
+
+export async function readWorldRun(sessionId: string, params?: { readonly resolveData: "none" }) {
   let world: Awaited<ReturnType<typeof getWorld>>;
   try {
     world = await getWorld();
@@ -31,11 +31,7 @@ export async function readOwnedInvocationRun(sessionId: string, auth: SessionAut
     throw error;
   }
   try {
-    const run = await world.runs.get(sessionId);
-    if (run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined) return undefined;
-    return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth)
-      ? run
-      : undefined;
+    return await world.runs.get(sessionId, params);
   } catch (error) {
     if (isMissingRun(error)) return undefined;
     throw error;
