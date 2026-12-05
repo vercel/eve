@@ -426,19 +426,25 @@ test("mints a repository-scoped token only during execution and redacts output",
     `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'`,
   );
   assert.equal(push.env?.GH_TOKEN, undefined);
-  assert.equal(push.env?.GIT_CONFIG_COUNT, "11");
-  assert.equal(push.env?.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
-  assert.match(push.env?.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /u);
   assert.doesNotMatch(JSON.stringify(push.env), /secret-token/u);
-  assert.equal(push.env?.GIT_CONFIG_VALUE_3, "/dev/null");
-  assert.deepEqual(
-    [push.env?.GIT_CONFIG_KEY_4, push.env?.GIT_CONFIG_VALUE_4],
+  const gitConfig = Array.from({ length: Number(push.env?.GIT_CONFIG_COUNT) }, (_, index) => [
+    push.env?.[`GIT_CONFIG_KEY_${index}`],
+    push.env?.[`GIT_CONFIG_VALUE_${index}`],
+  ]);
+  assert.equal(gitConfig[0]![0], "http.https://github.com/.extraheader");
+  assert.match(gitConfig[0]![1] ?? "", /^Authorization: Basic /u);
+  assert.deepEqual(gitConfig.slice(1), [
+    ["url.https://github.com/.insteadOf", "git@github.com:"],
+    ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
+    ["core.hooksPath", "/dev/null"],
     ["protocol.allow", "never"],
-  );
-  assert.deepEqual(
-    [push.env?.GIT_CONFIG_KEY_5, push.env?.GIT_CONFIG_VALUE_5],
     ["protocol.https.allow", "always"],
-  );
+    ["core.fsmonitor", "false"],
+    ["core.askPass", ""],
+    ["credential.helper", ""],
+    ["http.proxy", ""],
+    ["http.sslVerify", "true"],
+  ]);
   assert.match(
     JSON.stringify(policies[0]),
     new RegExp(Buffer.from("x-access-token:secret-token").toString("base64"), "u"),
@@ -1607,7 +1613,7 @@ test("creates a private GitHub config directory and refuses one that already exi
   const workDir = mkdtempSync(join(tmpdir(), "eve-git-config-"));
   try {
     const run = (precreate: boolean) =>
-      executeGitHubShell(READ, CONFIG, {
+      executeGitHubShell({ ...READ, workingDirectory: "missing" }, CONFIG, {
         sessionId: "session-config",
         async getConnectToken() {
           return "secret-token";
@@ -1643,29 +1649,4 @@ test("creates a private GitHub config directory and refuses one that already exi
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
-});
-
-test("pins git config that brokered commands must not take from repository config", async () => {
-  const runs: Parameters<SandboxSession["run"]>[0][] = [];
-  await executeGitHubShell(READ, CONFIG, {
-    sessionId: "session-1",
-    async getConnectToken() {
-      return "secret-token";
-    },
-    async getSandbox() {
-      return fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" });
-    },
-  });
-  const env = runs[0]!.env!;
-  const pins = Object.fromEntries(
-    Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [
-      env[`GIT_CONFIG_KEY_${index}`],
-      env[`GIT_CONFIG_VALUE_${index}`],
-    ]),
-  );
-  assert.equal(pins["core.fsmonitor"], "false");
-  assert.equal(pins["core.askPass"], "");
-  assert.equal(pins["credential.helper"], "");
-  assert.equal(pins["http.proxy"], "");
-  assert.equal(pins["http.sslVerify"], "true");
 });
