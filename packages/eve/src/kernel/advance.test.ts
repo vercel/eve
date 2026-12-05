@@ -235,6 +235,50 @@ describe("kernel/advance", () => {
       { event: { stopped: false, type: "human_decisions_applied" } },
     ]);
     expect(settled.at(-1)).toEqual({ kind: "settle_turn" });
+
+    const committedEnding = replay("normal", [
+      {
+        event: { ended: false, endsTurn: false, type: "runtime_settled", waited: false },
+        snapshot: snap({
+          activeTurnId: "t-1",
+          endingStepCommitted: true,
+          hasQueuedClientContext: true,
+        }),
+      },
+      {
+        event: {
+          consumedMessage: false,
+          opensTurn: false,
+          stopped: false,
+          type: "human_input_admitted",
+        },
+      },
+      { event: { approvedCount: 0, settledApprovals: false, type: "human_input_settled" } },
+      { event: { hasDeliveries: false, hasTurnMessages: false, type: "turn_input_prepared" } },
+      { event: { failed: false, type: "hook_checked" } },
+      { event: { stopped: false, type: "human_decisions_applied" } },
+    ]);
+    expect(committedEnding.at(-1)).toEqual({ kind: "settle_turn" });
+
+    const steeredEnding = replay("normal", [
+      {
+        event: { ended: false, endsTurn: true, type: "runtime_settled", waited: true },
+        snapshot: snap({ activeTurnId: "t-1", hasQueuedClientContext: true }),
+      },
+      {
+        event: {
+          consumedMessage: false,
+          opensTurn: false,
+          stopped: false,
+          type: "human_input_admitted",
+        },
+      },
+      { event: { approvedCount: 0, settledApprovals: false, type: "human_input_settled" } },
+      { event: { hasDeliveries: false, hasTurnMessages: true, type: "turn_input_prepared" } },
+      { event: { failed: false, type: "hook_checked" } },
+      { event: { stopped: false, type: "human_decisions_applied" } },
+    ]);
+    expect(steeredEnding.at(-1)).toEqual({ kind: "call_model", takeQueuedClientContext: true });
   });
 
   it("yields queued turn input unless awaiting a provider tool result", () => {
