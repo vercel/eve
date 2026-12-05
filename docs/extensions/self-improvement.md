@@ -72,7 +72,9 @@ export default selfImprovement({
 ```
 
 Decide from the verified identity, never from message text. An authorized
-cycle can run in a shared thread and reports back there. The caller picks the
+cycle can run in a shared thread and reports back there. While another
+participant's message is steering the caller's turn, the tools refuse without
+asking `authorize`. The caller picks the
 evidence window with `hours` (default 24, at most 168 hours or the observation
 retention). The work always uses the configured service credentials, not the
 caller's. Delegated sessions continue only for the person who started the

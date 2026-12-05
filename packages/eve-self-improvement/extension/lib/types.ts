@@ -240,7 +240,10 @@ export type RoleModel =
     };
 /** A privileged extension operation a person asks for. */
 export type AccessOperation = "cycle" | "status" | "doctor";
-/** The verified caller and conversation a host `authorize` callback decides on. */
+/**
+ * The verified caller and conversation a host `authorize` callback decides on. It is never asked
+ * while other people's messages steer the turn (`auth.steeredBy`); those requests are refused.
+ */
 export interface AccessRequest {
   operation: AccessOperation;
   /** Verified session identities: the current caller and, when present, who started the session. */
@@ -267,7 +270,8 @@ export interface SelfImprovementOptions {
    * (`status`), or inspect setup (`doctor`), in any conversation the host allows. Replaces the
    * `owner` check. Decide from the verified `auth`, never from message text. The built-in app
    * schedule is always allowed, and the work itself always runs with the configured service
-   * credentials, never the caller's.
+   * credentials, never the caller's. While other people's messages steer the caller's turn, these
+   * operations refuse without asking.
    */
   authorize?: (request: AccessRequest) => boolean | Promise<boolean>;
   models: { analyst: RoleModel; maintainer: RoleModel };

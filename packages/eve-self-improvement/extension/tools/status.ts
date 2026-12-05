@@ -16,7 +16,7 @@ export default defineTool({
     if (!(await permitted(c, ctx, "status")))
       throw new Error(
         c.authorize
-          ? "The host did not authorize this caller to read the evolution ledger"
+          ? "The host did not authorize this caller to read the evolution ledger, or another participant's message joined this turn"
           : "Read the evolution ledger as its configured owner in a private direct conversation",
       );
     const db = store(c),

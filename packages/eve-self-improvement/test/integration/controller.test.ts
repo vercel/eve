@@ -923,15 +923,26 @@ test("a requested cycle records its requester so only that person's delegated se
   assert.equal(started.action, "analyze");
   assert.equal(active.experiment!.requester, requesterKey(c, requester));
   assert.ok(!JSON.stringify(active.experiment).includes("slack"));
-  assert.equal(authorizedPrincipal(c, requester, active.experiment), true);
-  assert.equal(authorizedPrincipal(c, other, active.experiment), false);
+  assert.equal(authorizedPrincipal(c, { current: requester }, active.experiment), true);
+  assert.equal(authorizedPrincipal(c, { current: other }, active.experiment), false);
+  assert.equal(
+    authorizedPrincipal(c, { current: requester, steeredBy: [other] }, active.experiment),
+    false,
+  );
   assert.deepEqual(active.experiment!.window, metadata.window);
   const final = await finish(active.lease);
   assert.deepEqual(final.window, metadata.window);
   assert.equal(
     authorizedPrincipal(
       c,
-      { authenticator: "app", principalId: "eve:app", principalType: "runtime", attributes: {} },
+      {
+        current: {
+          authenticator: "app",
+          principalId: "eve:app",
+          principalType: "runtime",
+          attributes: {},
+        },
+      },
       active.experiment,
     ),
     true,
@@ -958,6 +969,45 @@ test("status follows the host authorize callback when configured", async (t) => 
   const result = await status.execute!({}, context("member"));
   assert.ok(result && "active" in result);
   await assert.rejects(async () => status.execute!({}, context("visitor")), /did not authorize/);
+});
+
+test("another participant steering an authorized caller's turn cannot use cycle, status or doctor", async (t) => {
+  reset(experiment());
+  const status = (await import("../../extension/tools/status.js")).default;
+  const { permitted } = await import("../../extension/lib/config.js");
+  const { authorizeCycle } = await import("../../extension/lib/controller.js");
+  const asked: string[] = [];
+  c.authorize = (request) => {
+    asked.push(request.operation);
+    return request.auth.current?.principalId === "member";
+  };
+  t.after(() => {
+    delete c.authorize;
+  });
+  const person = (principalId: string) => ({
+    authenticator: "slack",
+    principalId,
+    principalType: "user" as const,
+    attributes: {},
+  });
+  const turn = (steeredBy?: ReturnType<typeof person>[]) =>
+    ({
+      toolName: "self-improvement__cycle",
+      callId: "steered",
+      session: {
+        id: "shared-thread",
+        auth: steeredBy ? { current: person("member"), steeredBy } : { current: person("member") },
+      },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    }) as never;
+  const steered = turn([person("visitor")]);
+  await assert.rejects(async () => status.execute!({}, steered), /joined this turn/);
+  await assert.rejects(authorizeCycle(steered), /their own turn/);
+  assert.equal(await permitted(c, steered, "doctor"), false);
+  assert.deepEqual(asked, []);
+  const result = await status.execute!({}, turn());
+  assert.ok(result && "active" in result);
+  assert.deepEqual(asked, ["status"]);
 });
 
 test("sub-daily cron schedules run fresh analysis per session while daily schedules keep daily keys", async (t) => {

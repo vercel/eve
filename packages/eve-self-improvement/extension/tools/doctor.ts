@@ -20,7 +20,7 @@ export default defineTool({
   async execute(input, ctx) {
     if (!(await permitted(extension.config, ctx, "doctor")))
       throw new Error(
-        "Only a caller the host authorizes, or the configured owner, can inspect setup",
+        "Only a caller the host authorizes, or the configured owner, can inspect setup, and not while another participant's message joined this turn",
       );
     const options = {
       sandbox: input.checkout || input.sandbox === true,

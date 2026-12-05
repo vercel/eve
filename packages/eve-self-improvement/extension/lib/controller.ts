@@ -62,7 +62,7 @@ export function isSubDailyCron(cron: string): boolean {
   return !/^\d+$/.test(minute) || !/^\d+$/.test(hour);
 }
 const cycleDenied =
-  "Self-improvement requires its configured app schedule or a caller the host authorizes; message claims do not authorize it";
+  "Self-improvement requires its configured app schedule or a caller the host authorizes, asking in their own turn; message claims do not authorize it";
 /** Default and largest evidence windows a requested cycle may analyze, in hours. */
 export const DEFAULT_WINDOW_HOURS = 24;
 export const MAX_WINDOW_HOURS = 168;

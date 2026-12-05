@@ -243,18 +243,23 @@ type AccessContext = {
   };
   conversation?: AccessRequest["conversation"];
 };
+export function steeredByOthers(auth: Pick<AccessRequest["auth"], "steeredBy">): boolean {
+  return (auth.steeredBy?.length ?? 0) > 0;
+}
 /**
- * Whether a person may start a cycle, read the ledger, or inspect setup. A host `authorize`
- * callback decides when configured; otherwise only the configured owner may, and only in a
- * private direct conversation or their own schedule (`doctor` needs just the owner). Without
- * either, only the built-in app schedule can start a cycle. Message text never authorizes.
+ * Whether a person may start a cycle, read the ledger, or inspect setup. Never while other
+ * people's messages are steering the turn; `authorize` is not asked then. Otherwise a host
+ * `authorize` callback decides when configured; otherwise only the configured owner may, and
+ * only in a private direct conversation or their own schedule (`doctor` needs just the owner).
+ * Without either, only the built-in app schedule can start a cycle. Message text never
+ * authorizes.
  */
 export async function permitted(
   c: Config,
   ctx: AccessContext,
   operation: AccessOperation,
 ): Promise<boolean> {
-  if (!ctx.session.auth.current) return false;
+  if (!ctx.session.auth.current || steeredByOthers(ctx.session.auth)) return false;
   if (c.authorize) {
     const request: AccessRequest = {
       operation,

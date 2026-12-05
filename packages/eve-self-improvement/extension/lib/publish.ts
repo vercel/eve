@@ -16,7 +16,7 @@ export async function authorizedActive(
   if (
     !ctx.session.parent ||
     !active?.experiment ||
-    !authorizedPrincipal(c, ctx.session.auth.current, active.experiment) ||
+    !authorizedPrincipal(c, ctx.session.auth, active.experiment) ||
     active.lease.until <= Date.now() ||
     active.experiment.rootSession !== ctx.session.parent.rootSessionId ||
     active.experiment.coordinatorSession !== ctx.session.parent.sessionId ||
