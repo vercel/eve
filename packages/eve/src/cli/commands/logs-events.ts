@@ -136,13 +136,14 @@ function parseSessionEventLines(
     if (isPreV27Line(parsed)) return undefined;
     if (!isStoredLine(parsed)) continue;
     if ("facts" in parsed) lastAt = parsed.at;
+    const at = parsed.at ?? lastAt;
     const records: readonly unknown[] = "facts" in parsed ? parsed.facts : [parsed.progress];
     for (const value of records) {
       const record = readRecord(value);
       if (record === undefined) continue;
-      if (lastAt < window.from.toISOString() || lastAt > window.to.toISOString()) continue;
+      if (at < window.from.toISOString() || at > window.to.toISOString()) continue;
       const line: { -readonly [Key in keyof DevSessionEventLine]: DevSessionEventLine[Key] } = {
-        at: lastAt,
+        at,
         source: "event",
         runId: run.runId,
         type: record.type,

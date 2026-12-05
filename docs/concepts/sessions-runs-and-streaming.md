@@ -47,11 +47,11 @@ The stream is newline-delimited JSON (NDJSON), stream version 27 (`x-eve-stream-
 
 ```json
 {"at":"2026-07-27T18:04:11.912Z","facts":[{"type":"turn.settled","scope":{"turnId":"turn_0"},"data":{"turnId":"turn_0","outcome":"completed","reply":["part_0"]}},{"type":"delivery.settled","data":{"deliveryId":"d_1","outcome":"handled","turnId":"turn_0"}}]}
-{"progress":{"type":"content.delta","scope":{"turnId":"turn_1","runId":"run_2"},"data":{"partId":"part_3","delta":"Sunny"}}}
+{"at":"2026-07-27T18:04:12.230Z","progress":{"type":"content.delta","scope":{"turnId":"turn_1","runId":"run_2"},"data":{"partId":"part_3","delta":"Sunny"}}}
 ```
 
 - An **event line** (`{at, facts}`) holds, in its `facts` array, every event one state change produced, in order. Readers never see half of a line: a turn that ends, the deliveries it answered, and the work it closed land together.
-- A **progress record** (`{progress}`) carries streamed output that no state depends on: text and reasoning deltas, streamed tool input, and preliminary tool output.
+- A **progress record** (`{at, progress}`) carries streamed output that no state depends on: text and reasoning deltas, streamed tool input, and preliminary tool output.
 
 The stream route also sends transport records that aren't session events:
 
@@ -89,7 +89,7 @@ A reader turns each entry in `facts`, and each progress record, into an event wi
 ```
 
 - **`meta.position`** is where the event sits: the zero-based stored `line`, and its `index` within that line. A line, once written, never changes or moves, so a position identifies its event across reconnects, rewinds, and replays.
-- **`meta.at`** is the time of the line that holds the event, or, for a progress record, of the latest event line before it.
+- **`meta.at`** is the time of the line that holds the event, or, for a progress record, its own `at`. Progress records that an older eve wrote have no `at`, so they take the time of the latest event line before them.
 - **`meta.endOfLine`** is `false` while more events of the same line follow. Readers that stop on an event finish its line first.
 
 That makes `(sessionId, line, index)` the key for ingesting a stream without duplicating rows when you re-read it:

@@ -118,4 +118,52 @@ describe("readDevSessionEvents", () => {
       },
     ]);
   });
+
+  it("stamps and windows a progress line by its own time, falling back to the last commit line", async () => {
+    const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
+    roots.push(root);
+    const world = openWorld(root);
+    setWorld(world);
+    const base = Date.now();
+    const commitAt = new Date(base).toISOString();
+    const progressAt = new Date(base + 5_000).toISOString();
+    const created = await world.events.create(null, {
+      eventType: "run_created",
+      eventData: { deploymentId: "dpl_test", workflowName: "sessionWorkflow", input: [] },
+    });
+    const runId = created.run!.runId;
+    const ops: Promise<unknown>[] = [];
+    const writer = getRun(runId).getWritable<Uint8Array>({ ops }).getWriter();
+    const delta = (partId: string) => ({ data: { partId }, type: "content.delta" });
+    for (const line of [
+      encodeLine({
+        at: commitAt,
+        facts: [{ data: { deliveryId: "d0" }, type: "delivery.admitted" }],
+      }),
+      encodeLine({ at: progressAt, progress: delta("stamped") }),
+      encodeLine({ progress: delta("legacy") }),
+    ]) {
+      await writer.write(new TextEncoder().encode(line));
+    }
+    await writer.close();
+    await Promise.all(ops);
+
+    const all = await readDevSessionEvents(root, {
+      from: new Date(base - 60_000),
+      to: new Date(base + 60_000),
+    });
+    expect(
+      all.map((event) => [event.at, event.type, (event.data as { partId?: string }).partId]),
+    ).toEqual([
+      [commitAt, "delivery.admitted", undefined],
+      [commitAt, "content.delta", "legacy"],
+      [progressAt, "content.delta", "stamped"],
+    ]);
+
+    const beforeProgress = await readDevSessionEvents(root, {
+      from: new Date(base - 60_000),
+      to: new Date(base + 3_000),
+    });
+    expect(beforeProgress.map((event) => event.at)).toEqual([commitAt, commitAt]);
+  });
 });
