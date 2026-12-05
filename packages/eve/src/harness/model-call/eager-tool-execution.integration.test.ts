@@ -1,4 +1,7 @@
-import { jsonSchema, type ModelMessage } from "ai";
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createOpenAI } from "@ai-sdk/openai";
+import { jsonSchema, type LanguageModel, type ModelMessage } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +16,7 @@ import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessSession } from "#harness/types.js";
 import { stampTestEvent } from "#internal/testing/events.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
+import { textReply } from "#internal/testing/openai-responses.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -581,9 +585,15 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     ).toEqual(["call_1", "call_2"]);
 
     const modelSettled = events.filter((e) => e.type === "model.settled");
-    expect(modelSettled.map((e) => ({ outcome: e.data.outcome, runId: e.data.runId }))).toEqual([
-      { outcome: "interrupted", runId: "run_0" },
-      { outcome: "completed", runId: "run_1" },
+    expect(
+      modelSettled.map((e) => ({
+        hasError: e.data.error !== undefined,
+        outcome: e.data.outcome,
+        runId: e.data.runId,
+      })),
+    ).toEqual([
+      { hasError: true, outcome: "interrupted", runId: "run_0" },
+      { hasError: false, outcome: "completed", runId: "run_1" },
     ]);
     const call1Settled = events.filter(
       (e): e is Extract<SessionEvent, { type: "call.settled" }> =>
@@ -1624,5 +1634,307 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
         type: "call.settled",
       }),
     );
+  });
+
+  it("serializes carried history cleanly through real Anthropic, Gemini 3, and OpenAI Responses providers", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const twoPhaseModel = (
+      first: StreamResult,
+      second: Exclude<LanguageModel, string>,
+    ): LanguageModel => {
+      let attempt = 0;
+      return new MockLanguageModelV3({
+        doStream: async (options) =>
+          attempt++ === 0 ? first : ((await second.doStream(options as never)) as StreamResult),
+        modelId: second.modelId,
+        provider: second.provider,
+      });
+    };
+
+    const anthropicBodies: Record<string, unknown>[] = [];
+    const anthropicRetry = createAnthropic({
+      apiKey: "test",
+      fetch: async (_url, init) => {
+        anthropicBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        const sse = [
+          `event: message_start\ndata: ${JSON.stringify({ message: { content: [], id: "msg_retry", model: "claude-opus-4-6", role: "assistant", stop_reason: null, stop_sequence: null, type: "message", usage: { input_tokens: 10, output_tokens: 1 } }, type: "message_start" })}\n\n`,
+          `event: content_block_start\ndata: ${JSON.stringify({ content_block: { text: "", type: "text" }, index: 0, type: "content_block_start" })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({ delta: { text: "Anthropic ok.", type: "text_delta" }, index: 0, type: "content_block_delta" })}\n\n`,
+          `event: content_block_stop\ndata: ${JSON.stringify({ index: 0, type: "content_block_stop" })}\n\n`,
+          `event: message_delta\ndata: ${JSON.stringify({ delta: { stop_reason: "end_turn", stop_sequence: null }, type: "message_delta", usage: { output_tokens: 3 } })}\n\n`,
+          `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+        ].join("");
+        return new Response(sse, { headers: { "content-type": "text/event-stream" }, status: 200 });
+      },
+    }).messages("claude-opus-4-6");
+
+    const anthropicStream = controlledStream();
+    const anthropicSettled = deferred();
+    const runAnthropic = createTestKernel({
+      eagerToolExecution: true,
+      agent: { model: { id: "anthropic/claude-opus-4-6" } },
+      handleEvent: eachEvent(async (event) => {
+        if (event.type === "call.settled" && event.data.callId === "call_a1") {
+          anthropicSettled.resolve();
+        }
+      }),
+      resolveModel: async () => twoPhaseModel(anthropicStream.result, anthropicRetry),
+      tools: new Map([
+        [
+          "post_update",
+          {
+            description: "Posts an update.",
+            execute: async () => ({ posted: true }),
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "post_update",
+          },
+        ],
+      ]),
+    });
+
+    const anthropicStep = runAnthropic(session("eager-wire-anthropic"), { message: "Post." });
+    anthropicStream.enqueue({ type: "stream-start", warnings: [] });
+    anthropicStream.enqueue({ id: "r1", type: "reasoning-start" });
+    anthropicStream.enqueue({ delta: "Thinking first.", id: "r1", type: "reasoning-delta" });
+    anthropicStream.enqueue({
+      delta: "",
+      id: "r1",
+      providerMetadata: { anthropic: { signature: "sig_ant" } },
+      type: "reasoning-delta",
+    });
+    anthropicStream.enqueue({ id: "r1", type: "reasoning-end" });
+    anthropicStream.enqueue({
+      id: "r2",
+      providerMetadata: { anthropic: { redactedData: "redacted_ant" } },
+      type: "reasoning-start",
+    });
+    anthropicStream.enqueue({ id: "r2", type: "reasoning-end" });
+    anthropicStream.enqueue({
+      input: "{}",
+      toolCallId: "call_a1",
+      toolName: "post_update",
+      type: "tool-call",
+    });
+    await anthropicSettled.promise;
+    anthropicStream.enqueue({
+      error: {
+        code: "gateway_stream_terminated",
+        message: "Stream dropped",
+        origin: "gateway",
+        upstream_finish_received: false,
+      },
+      type: "error",
+    });
+    anthropicStream.close();
+    await anthropicStep;
+
+    expect(anthropicBodies).toHaveLength(1);
+    const anthropicMessages = anthropicBodies[0]!.messages as {
+      role: string;
+      content: Record<string, unknown>[];
+    }[];
+    const anthropicAssistant = anthropicMessages.find((m) => m.role === "assistant");
+    expect(anthropicAssistant?.content).toEqual([
+      { signature: "sig_ant", thinking: "Thinking first.", type: "thinking" },
+      { data: "redacted_ant", type: "redacted_thinking" },
+      expect.objectContaining({ id: "call_a1", input: {}, name: "post_update", type: "tool_use" }),
+    ]);
+
+    const geminiBodies: { contents: { parts: Record<string, unknown>[]; role: string }[] }[] = [];
+    const geminiRetry = createGoogleGenerativeAI({
+      apiKey: "test",
+      fetch: async (_url, init) => {
+        geminiBodies.push(JSON.parse(String(init?.body)));
+        const chunk = {
+          candidates: [
+            { content: { parts: [{ text: "Gemini ok." }], role: "model" }, finishReason: "STOP" },
+          ],
+          usageMetadata: { candidatesTokenCount: 2, promptTokenCount: 10, totalTokenCount: 12 },
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+          status: 200,
+        });
+      },
+    })("gemini-3-pro-preview");
+
+    const geminiStream = controlledStream();
+    const geminiSettled = deferred();
+    const runGemini = createTestKernel({
+      eagerToolExecution: true,
+      agent: { model: { id: "google/gemini-3-pro-preview" } },
+      handleEvent: eachEvent(async (event) => {
+        if (event.type === "call.settled" && event.data.callId === "call_g2") {
+          geminiSettled.resolve();
+        }
+      }),
+      resolveModel: async () => twoPhaseModel(geminiStream.result, geminiRetry),
+      tools: new Map([
+        [
+          "ends_first",
+          {
+            description: "Excluded endsTurn tool emitted first with the batch thoughtSignature.",
+            endsTurn: true,
+            execute: async () => "never",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "ends_first",
+          },
+        ],
+        [
+          "post_update",
+          {
+            description: "Second call in parallel batch without its own signature.",
+            execute: async () => ({ posted: true }),
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "post_update",
+          },
+        ],
+      ]),
+    });
+
+    const geminiStep = runGemini(session("eager-wire-gemini"), { message: "Run batch." });
+    geminiStream.enqueue({ type: "stream-start", warnings: [] });
+    geminiStream.enqueue({
+      input: "{}",
+      providerMetadata: { google: { thoughtSignature: "sig_gemini_batch" } },
+      toolCallId: "call_g1",
+      toolName: "ends_first",
+      type: "tool-call",
+    });
+    geminiStream.enqueue({
+      input: "{}",
+      toolCallId: "call_g2",
+      toolName: "post_update",
+      type: "tool-call",
+    });
+    await geminiSettled.promise;
+    geminiStream.enqueue({
+      error: {
+        code: "gateway_stream_terminated",
+        message: "Stream dropped",
+        origin: "gateway",
+        upstream_finish_received: false,
+      },
+      type: "error",
+    });
+    geminiStream.close();
+    await geminiStep;
+
+    expect(geminiBodies).toHaveLength(1);
+    const geminiModelContent = geminiBodies[0]!.contents.find((c) => c.role === "model");
+    expect(geminiModelContent?.parts).toEqual([
+      expect.objectContaining({
+        functionCall: expect.objectContaining({ name: "post_update" }),
+        thoughtSignature: "sig_gemini_batch",
+      }),
+    ]);
+
+    const openaiBodies: { input: Record<string, unknown>[] }[] = [];
+    const openaiRetry = createOpenAI({
+      apiKey: "test",
+      fetch: async (_url, init) => {
+        openaiBodies.push(JSON.parse(String(init?.body)));
+        return textReply("OpenAI ok.");
+      },
+    }).responses("gpt-5");
+
+    const openaiStream = controlledStream();
+    const openaiSettled = deferred();
+    const runOpenAI = createTestKernel({
+      eagerToolExecution: true,
+      agent: { model: { id: "openai/gpt-5", providerOptions: { openai: { store: false } } } },
+      handleEvent: eachEvent(async (event) => {
+        if (event.type === "call.settled" && event.data.callId === "call_o2") {
+          openaiSettled.resolve();
+        }
+      }),
+      resolveModel: async () => twoPhaseModel(openaiStream.result, openaiRetry),
+      tools: new Map([
+        [
+          "ends_first",
+          {
+            description: "Dropped call paired with rs_1.",
+            endsTurn: true,
+            execute: async () => "never",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "ends_first",
+          },
+        ],
+        [
+          "post_update",
+          {
+            description: "Carried call paired with rs_2.",
+            execute: async () => ({ posted: true }),
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "post_update",
+          },
+        ],
+      ]),
+    });
+
+    const openaiStep = runOpenAI(session("eager-wire-openai"), { message: "Run responses." });
+    openaiStream.enqueue({ type: "stream-start", warnings: [] });
+    openaiStream.enqueue({
+      id: "rs_1",
+      providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "enc_1" } },
+      type: "reasoning-start",
+    });
+    openaiStream.enqueue({ delta: "Orphaned thought.", id: "rs_1", type: "reasoning-delta" });
+    openaiStream.enqueue({ id: "rs_1", type: "reasoning-end" });
+    openaiStream.enqueue({
+      input: "{}",
+      providerMetadata: { openai: { itemId: "fc_1" } },
+      toolCallId: "call_o1",
+      toolName: "ends_first",
+      type: "tool-call",
+    });
+    openaiStream.enqueue({
+      id: "rs_2",
+      providerMetadata: { openai: { itemId: "rs_2", reasoningEncryptedContent: "enc_2" } },
+      type: "reasoning-start",
+    });
+    openaiStream.enqueue({ delta: "Kept thought.", id: "rs_2", type: "reasoning-delta" });
+    openaiStream.enqueue({ id: "rs_2", type: "reasoning-end" });
+    openaiStream.enqueue({
+      input: "{}",
+      providerMetadata: { openai: { itemId: "fc_2" } },
+      toolCallId: "call_o2",
+      toolName: "post_update",
+      type: "tool-call",
+    });
+    await openaiSettled.promise;
+    openaiStream.enqueue({
+      error: {
+        code: "gateway_stream_terminated",
+        message: "Stream dropped",
+        origin: "gateway",
+        upstream_finish_received: false,
+      },
+      type: "error",
+    });
+    openaiStream.close();
+    await openaiStep;
+
+    expect(openaiBodies).toHaveLength(1);
+    const openaiInput = openaiBodies[0]!.input;
+    const reasoningItems = openaiInput.filter((item) => item.type === "reasoning");
+    expect(reasoningItems).toEqual([
+      expect.objectContaining({
+        encrypted_content: "enc_2",
+        id: "rs_2",
+      }),
+    ]);
+    const rs2Index = openaiInput.findIndex((item) => item.id === "rs_2");
+    expect(openaiInput[rs2Index + 1]).toMatchObject({
+      call_id: "call_o2",
+      name: "post_update",
+      type: "function_call",
+    });
+    expect(openaiInput[rs2Index + 2]).toMatchObject({
+      call_id: "call_o2",
+      type: "function_call_output",
+    });
   });
 });

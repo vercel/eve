@@ -6,6 +6,7 @@ import {
   type LanguageModelCallEndEvent,
   type LanguageModelCallStartEvent,
   type ModelMessage,
+  type ProviderMetadata,
   type TelemetryOptions,
   ToolLoopAgent,
   type ToolSet,
@@ -316,7 +317,14 @@ export class ModelCaller {
     if (this.acceptedOutput) {
       const ending = this.carriedAttemptWork ? "carried" : "retried";
       this.carriedAttemptWork = false;
-      await step.apply(discardAttempt(step.view(), { ending, runId, usage }));
+      await step.apply(
+        discardAttempt(step.view(), {
+          ending,
+          ...(ending === "carried" && { error: modelCallErrorInfo(error) }),
+          runId,
+          usage,
+        }),
+      );
       this.acceptedOutput = false;
       this.input.generation.discardAttempt();
       await this.input.newRun();
@@ -753,18 +761,29 @@ export class ModelCaller {
     >[number];
     const assistantContent: AssistantPart[] = [];
     const emittedIds = new Set<string>();
+    let pendingReasoningCount = 0;
+    let droppedToolAfterPendingReasoning = false;
+    let droppedThoughtSignatures: Record<string, { thoughtSignature: string }> | undefined;
     for (let i = 0; i <= lastCarriedIndex; i++) {
       const part = rawParts[i]!;
       if (part.type === "reasoning") {
         if (!part.ended) continue;
+        if (droppedToolAfterPendingReasoning && pendingReasoningCount > 0) {
+          assistantContent.splice(assistantContent.length - pendingReasoningCount);
+          pendingReasoningCount = 0;
+          droppedToolAfterPendingReasoning = false;
+        }
         assistantContent.push({
           ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
           text: part.text,
           type: "reasoning",
         });
+        pendingReasoningCount += 1;
       } else if (part.type === "text") {
         if (!part.ended || (part.text.length === 0 && part.providerMetadata === undefined))
           continue;
+        pendingReasoningCount = 0;
+        droppedToolAfterPendingReasoning = false;
         assistantContent.push({
           ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
           text: part.text,
@@ -776,13 +795,28 @@ export class ModelCaller {
         !emittedIds.has(part.toolCallId)
       ) {
         emittedIds.add(part.toolCallId);
+        pendingReasoningCount = 0;
+        droppedToolAfterPendingReasoning = false;
+        const providerOptions =
+          emittedIds.size === 1
+            ? inheritThoughtSignatures(part.providerMetadata, droppedThoughtSignatures)
+            : part.providerMetadata;
+        droppedThoughtSignatures = undefined;
         assistantContent.push({
           input: part.input,
-          ...(part.providerMetadata !== undefined && { providerOptions: part.providerMetadata }),
+          ...(providerOptions !== undefined && { providerOptions }),
           toolCallId: part.toolCallId,
           toolName: part.toolName,
           type: "tool-call",
         });
+      } else if (part.type === "tool-call") {
+        if (pendingReasoningCount > 0) droppedToolAfterPendingReasoning = true;
+        if (emittedIds.size === 0 && part.providerMetadata !== undefined) {
+          droppedThoughtSignatures = collectThoughtSignatures(
+            droppedThoughtSignatures,
+            part.providerMetadata,
+          );
+        }
       }
     }
     for (const { call } of carried) {
@@ -942,4 +976,44 @@ function extractReasoningTail(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+function collectThoughtSignatures(
+  existing: Record<string, { thoughtSignature: string }> | undefined,
+  metadata: ProviderMetadata,
+): Record<string, { thoughtSignature: string }> | undefined {
+  let result = existing;
+  for (const [provider, value] of Object.entries(metadata)) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    const signature = Reflect.get(value, "thoughtSignature");
+    if (typeof signature !== "string" || signature.length === 0) continue;
+    result ??= {};
+    result[provider] ??= { thoughtSignature: signature };
+  }
+  return result;
+}
+
+function inheritThoughtSignatures(
+  metadata: ProviderMetadata | undefined,
+  inherited: Record<string, { thoughtSignature: string }> | undefined,
+): ProviderMetadata | undefined {
+  if (inherited === undefined) return metadata;
+  const merged: Record<string, ProviderMetadata[string]> =
+    metadata === undefined ? {} : { ...metadata };
+  for (const [provider, entry] of Object.entries(inherited)) {
+    const existing = merged[provider];
+    if (
+      existing !== undefined &&
+      existing !== null &&
+      typeof existing === "object" &&
+      !Array.isArray(existing)
+    ) {
+      if (Reflect.get(existing, "thoughtSignature") === undefined) {
+        merged[provider] = { ...existing, thoughtSignature: entry.thoughtSignature };
+      }
+    } else if (existing === undefined) {
+      merged[provider] = { thoughtSignature: entry.thoughtSignature };
+    }
+  }
+  return merged;
 }

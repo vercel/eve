@@ -45,7 +45,13 @@ import type {
 import type { ControlDelivery } from "#harness/types.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { Cause, Principal, Usage, UserPart } from "#protocol/session-events/envelope.js";
+import type {
+  Cause,
+  ErrorInfo,
+  Principal,
+  Usage,
+  UserPart,
+} from "#protocol/session-events/envelope.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { FactOf } from "#protocol/session-events/facts.js";
 import {
@@ -277,6 +283,7 @@ export function settle(view: SessionView, input: { readonly results: readonly Se
 export function discardAttempt(
   view: SessionView,
   input: {
+    readonly error?: ErrorInfo;
     readonly runId: string;
     readonly ending: "carried" | "retried" | "steered";
     readonly usage?: Usage;
@@ -295,7 +302,12 @@ export function discardAttempt(
     input.ending === "retried"
       ? { outcome: "abandoned" as const, runId: input.runId, usage: input.usage }
       : input.ending === "carried"
-        ? { outcome: "interrupted" as const, runId: input.runId, usage: input.usage }
+        ? {
+            ...(input.error !== undefined && { error: input.error }),
+            outcome: "interrupted" as const,
+            runId: input.runId,
+            usage: input.usage,
+          }
         : {
             finishReason: "other",
             outcome: "completed" as const,

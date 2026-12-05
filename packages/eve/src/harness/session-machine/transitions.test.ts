@@ -318,11 +318,22 @@ describe("closing what a turn leaves open", () => {
     });
 
     const carried = committed(viewOf(busyTurn()), (view) =>
-      discardAttempt(view, { ending: "carried", runId }),
+      discardAttempt(view, {
+        ending: "carried",
+        error: { code: "STREAM_TERMINATED", message: "Upstream stream ended" },
+        runId,
+      }),
     );
     expect(settledBy(carried)).toMatchObject({
       "call.settled:tool": "abandoned",
       "model.settled:test_turn_0_0": "interrupted",
+    });
+    expect(carried.find((event) => event.type === "model.settled")).toMatchObject({
+      data: {
+        error: { code: "STREAM_TERMINATED", message: "Upstream stream ended" },
+        outcome: "interrupted",
+        runId,
+      },
     });
 
     const steered = committed(viewOf(busyTurn()), (view) =>
