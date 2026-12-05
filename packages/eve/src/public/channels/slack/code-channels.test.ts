@@ -871,7 +871,7 @@ describe("slackChannel().receive code channels", () => {
       mockChannelContext(send),
     );
 
-    expect(delivery.sessionId).toBe("session_code");
+    expect(delivery).toMatchObject({ channelId: "C_CODE_RECEIVE", sessionId: "session_code" });
     expect(send).toHaveBeenCalledTimes(1);
     const [address, input] = send.mock.calls[0]!;
     expect(address).toBe("code:C_CODE_RECEIVE");
@@ -893,6 +893,23 @@ describe("slackChannel().receive code channels", () => {
       origin_message_ts: codeChannel.originTs,
       name: "Fix it",
     });
+  });
+
+  it("returns the target's channel id for a thread send", async () => {
+    stubSlack("C_NEVER_CREATED");
+    const send = vi.fn().mockResolvedValue({ sessionId: "session_thread" });
+
+    const delivery = await receive()(
+      {
+        message: "Continue here.",
+        target: { channelId: "C_ORIGIN", threadTs: "1700000000.000001" },
+        auth: null,
+      },
+      mockChannelContext(send),
+    );
+
+    expect(delivery).toMatchObject({ channelId: "C_ORIGIN", sessionId: "session_thread" });
+    expect(slackCalls("agents.conversations.create")).toHaveLength(0);
   });
 
   it("gives a code channel opened from a private origin a private audience", async () => {
