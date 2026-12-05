@@ -18,7 +18,7 @@ export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
  * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
  * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
  * whole-dataset results with matching attempts, so changing either count needs fresh
- * baselines for every harness. loca-compaction (3 long-horizon tasks) runs at high
+ * baselines for every harness. loca-compaction (6 long-horizon tasks) runs at high
  * reasoning; mem2act-unichat (5 multi-turn tool-calling tasks) at low, like swe-lean.
  */
 export const BENCHMARK_DATASETS = {

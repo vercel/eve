@@ -1,0 +1,866 @@
+[
+ {
+  "id": 1,
+  "name": "Microwave Core #1",
+  "sku": "HOM-00001",
+  "stock_quantity": 8,
+  "stock_threshold": 48,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 2,
+  "name": "Smart Watch Max #2",
+  "sku": "ELE-00002",
+  "stock_quantity": 35,
+  "stock_threshold": 43,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 3,
+  "name": "Bed Frame Deluxe #3",
+  "sku": "FUR-00003",
+  "stock_quantity": 22,
+  "stock_threshold": 26,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 4,
+  "name": "E-Reader Ultra #4",
+  "sku": "ELE-00004",
+  "stock_quantity": 16,
+  "stock_threshold": 47,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 5,
+  "name": "Dryer Deluxe #5",
+  "sku": "HOM-00005",
+  "stock_quantity": 3,
+  "stock_threshold": 47,
+  "supplier": {
+   "name": "FurniturePro Ltd.",
+   "supplier_id": "SUP002",
+   "contact": "sales@furniturepro.com"
+  }
+ },
+ {
+  "id": 6,
+  "name": "Toaster Prime #6",
+  "sku": "HOM-00006",
+  "stock_quantity": 1,
+  "stock_threshold": 28,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 7,
+  "name": "Elliptical Machine Advanced #7",
+  "sku": "SPO-00007",
+  "stock_quantity": 16,
+  "stock_threshold": 40,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 8,
+  "name": "Screen Protector Nano #8",
+  "sku": "ELE-00008",
+  "stock_quantity": 27,
+  "stock_threshold": 42,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 9,
+  "name": "Kids Bed Max #9",
+  "sku": "FUR-00009",
+  "stock_quantity": 44,
+  "stock_threshold": 48,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 10,
+  "name": "Camera Neo #10",
+  "sku": "ELE-00010",
+  "stock_quantity": 18,
+  "stock_threshold": 31,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 11,
+  "name": "E-Reader SE #11",
+  "sku": "ELE-00011",
+  "stock_quantity": 11,
+  "stock_threshold": 29,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 12,
+  "name": "Hoodie Classic #12",
+  "sku": "CLO-00012",
+  "stock_quantity": 15,
+  "stock_threshold": 41,
+  "supplier": {
+   "name": "FurniturePro Ltd.",
+   "supplier_id": "SUP002",
+   "contact": "sales@furniturepro.com"
+  }
+ },
+ {
+  "id": 13,
+  "name": "Smart Watch Basic #13",
+  "sku": "ELE-00013",
+  "stock_quantity": 26,
+  "stock_threshold": 48,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 14,
+  "name": "HDMI Cable Modern #14",
+  "sku": "ELE-00014",
+  "stock_quantity": 10,
+  "stock_threshold": 47,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 15,
+  "name": "Lamp Classic #15",
+  "sku": "HOM-00015",
+  "stock_quantity": 23,
+  "stock_threshold": 25,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 16,
+  "name": "Sweatpants Turbo #16",
+  "sku": "CLO-00016",
+  "stock_quantity": 42,
+  "stock_threshold": 45,
+  "supplier": {
+   "name": "HomeGoods Inc.",
+   "supplier_id": "SUP004",
+   "contact": "contact@homegoods.com"
+  }
+ },
+ {
+  "id": 17,
+  "name": "E-Reader Deluxe #17",
+  "sku": "ELE-00017",
+  "stock_quantity": 6,
+  "stock_threshold": 42,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 18,
+  "name": "Backpack Smart #18",
+  "sku": "CLO-00018",
+  "stock_quantity": 14,
+  "stock_threshold": 35,
+  "supplier": {
+   "name": "HomeGoods Inc.",
+   "supplier_id": "SUP004",
+   "contact": "contact@homegoods.com"
+  }
+ },
+ {
+  "id": 19,
+  "name": "Clock Eco #19",
+  "sku": "HOM-00019",
+  "stock_quantity": 9,
+  "stock_threshold": 31,
+  "supplier": {
+   "name": "HomeGoods Inc.",
+   "supplier_id": "SUP004",
+   "contact": "contact@homegoods.com"
+  }
+ },
+ {
+  "id": 20,
+  "name": "Smartphone Premium #20",
+  "sku": "ELE-00020",
+  "stock_quantity": 12,
+  "stock_threshold": 26,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 21,
+  "name": "Wall Art Deluxe #21",
+  "sku": "HOM-00021",
+  "stock_quantity": 49,
+  "stock_threshold": 50,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 22,
+  "name": "Slow Cooker Basic #22",
+  "sku": "HOM-00022",
+  "stock_quantity": 21,
+  "stock_threshold": 32,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 23,
+  "name": "Sectional Sofa Max #23",
+  "sku": "FUR-00023",
+  "stock_quantity": 5,
+  "stock_threshold": 28,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 24,
+  "name": "Soundbar Pro #24",
+  "sku": "ELE-00024",
+  "stock_quantity": 22,
+  "stock_threshold": 33,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 25,
+  "name": "Push-up Bars SE #25",
+  "sku": "SPO-00025",
+  "stock_quantity": 7,
+  "stock_threshold": 36,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 26,
+  "name": "Sectional Sofa Classic #26",
+  "sku": "FUR-00026",
+  "stock_quantity": 1,
+  "stock_threshold": 28,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 27,
+  "name": "Wireless Charger #27",
+  "sku": "ELE-00027",
+  "stock_quantity": 34,
+  "stock_threshold": 45,
+  "supplier": {
+   "name": "HomeGoods Inc.",
+   "supplier_id": "SUP004",
+   "contact": "contact@homegoods.com"
+  }
+ },
+ {
+  "id": 28,
+  "name": "Bluetooth Speaker Basic #28",
+  "sku": "ELE-00028",
+  "stock_quantity": 42,
+  "stock_threshold": 50,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 29,
+  "name": "Tennis Racket Edge #29",
+  "sku": "SPO-00029",
+  "stock_quantity": 7,
+  "stock_threshold": 47,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 30,
+  "name": "Wallet Air #30",
+  "sku": "CLO-00030",
+  "stock_quantity": 20,
+  "stock_threshold": 33,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 31,
+  "name": "Clock Go #31",
+  "sku": "HOM-00031",
+  "stock_quantity": 6,
+  "stock_threshold": 24,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 32,
+  "name": "Washing Machine Core #32",
+  "sku": "HOM-00032",
+  "stock_quantity": 11,
+  "stock_threshold": 41,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 33,
+  "name": "Leggings Elite #33",
+  "sku": "CLO-00033",
+  "stock_quantity": 9,
+  "stock_threshold": 20,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 34,
+  "name": "Water Bottle Ultra #34",
+  "sku": "SPO-00034",
+  "stock_quantity": 20,
+  "stock_threshold": 38,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 35,
+  "name": "Shoe Rack XL #35",
+  "sku": "FUR-00035",
+  "stock_quantity": 16,
+  "stock_threshold": 26,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 36,
+  "name": "Formal Shirt Turbo #36",
+  "sku": "CLO-00036",
+  "stock_quantity": 10,
+  "stock_threshold": 45,
+  "supplier": {
+   "name": "FurniturePro Ltd.",
+   "supplier_id": "SUP002",
+   "contact": "sales@furniturepro.com"
+  }
+ },
+ {
+  "id": 37,
+  "name": "Yoga Mat Standard #37",
+  "sku": "SPO-00037",
+  "stock_quantity": 39,
+  "stock_threshold": 40,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 38,
+  "name": "Vacuum Cleaner Plus #38",
+  "sku": "HOM-00038",
+  "stock_quantity": 15,
+  "stock_threshold": 44,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 39,
+  "name": "Bicycle Premium #39",
+  "sku": "SPO-00039",
+  "stock_quantity": 0,
+  "stock_threshold": 24,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 40,
+  "name": "Sunglasses Premium #40",
+  "sku": "CLO-00040",
+  "stock_quantity": 4,
+  "stock_threshold": 39,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 41,
+  "name": "Air Fryer SE #41",
+  "sku": "HOM-00041",
+  "stock_quantity": 12,
+  "stock_threshold": 38,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 42,
+  "name": "Monitor Pro Max #42",
+  "sku": "ELE-00042",
+  "stock_quantity": 20,
+  "stock_threshold": 24,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 43,
+  "name": "Smart Home Hub Classic #43",
+  "sku": "ELE-00043",
+  "stock_quantity": 6,
+  "stock_threshold": 44,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 44,
+  "name": "Coffee Table Premium #44",
+  "sku": "FUR-00044",
+  "stock_quantity": 44,
+  "stock_threshold": 50,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 45,
+  "name": "Phone Case Pro #45",
+  "sku": "ELE-00045",
+  "stock_quantity": 7,
+  "stock_threshold": 49,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 46,
+  "name": "Security Camera Lite #46",
+  "sku": "ELE-00046",
+  "stock_quantity": 33,
+  "stock_threshold": 41,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 47,
+  "name": "Webcam Mega #47",
+  "sku": "ELE-00047",
+  "stock_quantity": 32,
+  "stock_threshold": 39,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 48,
+  "name": "Dresser Eco #48",
+  "sku": "FUR-00048",
+  "stock_quantity": 10,
+  "stock_threshold": 34,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 49,
+  "name": "Microwave XL #49",
+  "sku": "HOM-00049",
+  "stock_quantity": 26,
+  "stock_threshold": 27,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 50,
+  "name": "Bench Mega #50",
+  "sku": "FUR-00050",
+  "stock_quantity": 15,
+  "stock_threshold": 35,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 51,
+  "name": "Bench XL #51",
+  "sku": "FUR-00051",
+  "stock_quantity": 7,
+  "stock_threshold": 29,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 52,
+  "name": "Docking Station Advanced #52",
+  "sku": "ELE-00052",
+  "stock_quantity": 5,
+  "stock_threshold": 37,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 53,
+  "name": "Sofa Lite #53",
+  "sku": "FUR-00053",
+  "stock_quantity": 9,
+  "stock_threshold": 42,
+  "supplier": {
+   "name": "HomeGoods Inc.",
+   "supplier_id": "SUP004",
+   "contact": "contact@homegoods.com"
+  }
+ },
+ {
+  "id": 54,
+  "name": "Yoga Block Plus #54",
+  "sku": "SPO-00054",
+  "stock_quantity": 17,
+  "stock_threshold": 30,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 55,
+  "name": "Lamp SE #55",
+  "sku": "HOM-00055",
+  "stock_quantity": 26,
+  "stock_threshold": 46,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 56,
+  "name": "Umbrella Classic #56",
+  "sku": "CLO-00056",
+  "stock_quantity": 44,
+  "stock_threshold": 50,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 57,
+  "name": "Gaming Keyboard Smart #57",
+  "sku": "ELE-00057",
+  "stock_quantity": 24,
+  "stock_threshold": 38,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 58,
+  "name": "Refrigerator #58",
+  "sku": "HOM-00058",
+  "stock_quantity": 24,
+  "stock_threshold": 29,
+  "supplier": {
+   "name": "Premium Furniture",
+   "supplier_id": "SUP007",
+   "contact": "sales@premiumfurn.com"
+  }
+ },
+ {
+  "id": 59,
+  "name": "VR Headset Smart #59",
+  "sku": "ELE-00059",
+  "stock_quantity": 26,
+  "stock_threshold": 46,
+  "supplier": {
+   "name": "HomeGoods Inc.",
+   "supplier_id": "SUP004",
+   "contact": "contact@homegoods.com"
+  }
+ },
+ {
+  "id": 60,
+  "name": "Shoe Rack Pro Max #60",
+  "sku": "FUR-00060",
+  "stock_quantity": 31,
+  "stock_threshold": 33,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 61,
+  "name": "Bike Lock Elite #61",
+  "sku": "SPO-00061",
+  "stock_quantity": 25,
+  "stock_threshold": 41,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 62,
+  "name": "Microwave Eco #62",
+  "sku": "HOM-00062",
+  "stock_quantity": 19,
+  "stock_threshold": 24,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 63,
+  "name": "Tie Modern #63",
+  "sku": "CLO-00063",
+  "stock_quantity": 1,
+  "stock_threshold": 38,
+  "supplier": {
+   "name": "FurniturePro Ltd.",
+   "supplier_id": "SUP002",
+   "contact": "sales@furniturepro.com"
+  }
+ },
+ {
+  "id": 64,
+  "name": "Electric Kettle Prime #64",
+  "sku": "HOM-00064",
+  "stock_quantity": 29,
+  "stock_threshold": 47,
+  "supplier": {
+   "name": "Fashion Wholesale",
+   "supplier_id": "SUP003",
+   "contact": "orders@fashionwholesale.com"
+  }
+ },
+ {
+  "id": 65,
+  "name": "Basketball Pro #65",
+  "sku": "SPO-00065",
+  "stock_quantity": 6,
+  "stock_threshold": 30,
+  "supplier": {
+   "name": "Quality Apparel",
+   "supplier_id": "SUP008",
+   "contact": "orders@qualityapparel.com"
+  }
+ },
+ {
+  "id": 66,
+  "name": "Curtains Advanced #66",
+  "sku": "HOM-00066",
+  "stock_quantity": 24,
+  "stock_threshold": 48,
+  "supplier": {
+   "name": "Sports Gear Co.",
+   "supplier_id": "SUP005",
+   "contact": "info@sportsgear.com"
+  }
+ },
+ {
+  "id": 67,
+  "name": "Smart Home Hub Mega #67",
+  "sku": "ELE-00067",
+  "stock_quantity": 16,
+  "stock_threshold": 33,
+  "supplier": {
+   "name": "FurniturePro Ltd.",
+   "supplier_id": "SUP002",
+   "contact": "sales@furniturepro.com"
+  }
+ },
+ {
+  "id": 68,
+  "name": "Camera Pro Max #68",
+  "sku": "ELE-00068",
+  "stock_quantity": 3,
+  "stock_threshold": 37,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ },
+ {
+  "id": 69,
+  "name": "Bar Stool Premium #69",
+  "sku": "FUR-00069",
+  "stock_quantity": 41,
+  "stock_threshold": 44,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 70,
+  "name": "Sofa Mega #70",
+  "sku": "FUR-00070",
+  "stock_quantity": 6,
+  "stock_threshold": 27,
+  "supplier": {
+   "name": "TechSupply Co.",
+   "supplier_id": "SUP001",
+   "contact": "tech@techsupply.com"
+  }
+ },
+ {
+  "id": 71,
+  "name": "Docking Station Edge #71",
+  "sku": "ELE-00071",
+  "stock_quantity": 15,
+  "stock_threshold": 24,
+  "supplier": {
+   "name": "FurniturePro Ltd.",
+   "supplier_id": "SUP002",
+   "contact": "sales@furniturepro.com"
+  }
+ },
+ {
+  "id": 72,
+  "name": "Exercise Ball Flex #72",
+  "sku": "SPO-00072",
+  "stock_quantity": 16,
+  "stock_threshold": 34,
+  "supplier": {
+   "name": "Global Electronics",
+   "supplier_id": "SUP006",
+   "contact": "support@globalelec.com"
+  }
+ }
+]

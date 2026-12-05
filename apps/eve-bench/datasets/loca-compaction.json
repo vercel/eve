@@ -6,7 +6,14 @@
       "category": "long-context/compaction",
       "kind": "path",
       "dir": "datasets/loca-compaction",
-      "tasks": ["loca-ab-testing", "loca-set-conf-cr-ddl", "loca-academic-warning"]
+      "tasks": [
+        "loca-set-conf-cr-ddl",
+        "loca-academic-warning",
+        "loca-nhl-b2b-analysis",
+        "loca-woocommerce-stock-alert",
+        "loca-payable-invoice-checker",
+        "loca-update-material-inventory"
+      ]
     }
   ]
 }
