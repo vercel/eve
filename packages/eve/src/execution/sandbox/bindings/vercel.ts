@@ -44,6 +44,7 @@ import {
 } from "#execution/sandbox/bindings/vercel-create-sdk.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import {
+  isVercelSandboxConnectionUnhealthyError,
   isVercelSandboxMissingError,
   isVercelSandboxNameConflictError,
   isVercelSnapshotNotFoundError,
@@ -585,12 +586,36 @@ function createSessionCreateParams(
   };
 }
 
+const VERCEL_SANDBOX_REUSE_MARGIN_MS = 15_000;
+
+function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
+  const session = sandbox.currentSession();
+  if (session.status !== "running") return false;
+  const startedAt = (session.startedAt ?? session.createdAt)?.getTime();
+  if (startedAt === undefined || session.timeout === undefined) return true;
+  return startedAt + session.timeout > Date.now() + VERCEL_SANDBOX_REUSE_MARGIN_MS;
+}
+
 function createVercelConnection(
   sandbox: VercelSandbox,
+  health: { ok: boolean } = { ok: true },
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
   let closing: Promise<void> | undefined;
+  const noteError = (error: unknown, signal?: AbortSignal) => {
+    if (!disposed && signal?.aborted !== true && isVercelSandboxConnectionUnhealthyError(error)) {
+      health.ok = false;
+    }
+  };
+  const runTracked = async <T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    try {
+      return await (await activeTimeout()).run(fn, signal);
+    } catch (error) {
+      noteError(error, signal);
+      throw error;
+    }
+  };
   const activeTimeout = async () => {
     while (closing !== undefined) await closing;
     if (disposed)
@@ -618,8 +643,7 @@ function createVercelConnection(
   const connection: SandboxConnection<VercelSandboxExtensions> = {
     extensions: {
       name: sandbox.name,
-      setNetworkPolicy: async (policy, options) =>
-        (await activeTimeout()).run(() => setNetworkPolicy(policy, options)),
+      setNetworkPolicy: (policy, options) => runTracked(() => setNetworkPolicy(policy, options)),
     },
     async readFile(options) {
       const release = await (await activeTimeout()).acquire(options.signal);
@@ -627,16 +651,16 @@ function createVercelConnection(
         return normalizeVercelReadStream(
           await sandbox.readFile({ path: options.path }, { signal: options.signal }),
           release,
+          (error) => noteError(error, options.signal),
         );
       } catch (error) {
+        noteError(error, options.signal);
         release();
         throw error;
       }
     },
     async removePath(options: SandboxRemovePathOptions) {
-      await (
-        await activeTimeout()
-      ).run(
+      await runTracked(
         () =>
           sandbox.fs.rm(options.path, {
             force: options.force,
@@ -658,14 +682,23 @@ function createVercelConnection(
           signal: options.signal,
           stdin: options.stdin,
         });
-        const finished = command.wait({ signal: options.signal });
+        const finished = command.wait({ signal: options.signal }).catch((error: unknown) => {
+          noteError(error, options.signal);
+          throw error;
+        });
         void finished.then(release, release);
         return adaptMultiplexedCommandToSandboxProcess({
           abortSignal: options.signal,
           command: {
             async kill() {
-              await command.kill();
-              release();
+              try {
+                await command.kill();
+              } catch (error) {
+                noteError(error, options.signal);
+                throw error;
+              } finally {
+                release();
+              }
             },
             logs: (opts) => command.logs(opts),
             wait: () => finished,
@@ -674,6 +707,7 @@ function createVercelConnection(
           stdin: options.stdin === true ? command : undefined,
         });
       } catch (error) {
+        noteError(error, options.signal);
         release();
         throw error;
       }
@@ -681,9 +715,7 @@ function createVercelConnection(
     stop: () => close(true),
     async writeFiles(options: SandboxWriteFilesOptions) {
       if (options.files.length === 0) return;
-      await (
-        await activeTimeout()
-      ).run(async () => {
+      await runTracked(async () => {
         await sandbox.writeFiles(
           await resolveVercelWriteFiles(sandbox, options.files, options.signal),
           { signal: options.signal },
@@ -724,6 +756,7 @@ function createVercelConnection(
       }
       done = true;
       if (options.signal?.aborted) throw options.signal.reason;
+      noteError(error, options.signal);
       throw error;
     } finally {
       options.signal?.removeEventListener("abort", killOnAbort);
@@ -740,29 +773,43 @@ function createVercelConnection(
         return await adaptStreamingCommandToSandboxProcess({
           abortSignal: options.signal,
           onRelease: release,
-          start: ({ onStart, stderr, stdout }) =>
-            sandbox.runCommand({
-              args: ["-lc", options.command],
-              cmd: "bash",
-              cwd: options.workingDirectory,
-              detached: false,
-              env: options.env,
-              onStart,
-              signal: options.signal,
-              stderr,
-              stdout,
-            }),
+          start: async ({ onStart, stderr, stdout }) => {
+            try {
+              return await sandbox.runCommand({
+                args: ["-lc", options.command],
+                cmd: "bash",
+                cwd: options.workingDirectory,
+                detached: false,
+                env: options.env,
+                onStart,
+                signal: options.signal,
+                stderr,
+                stdout,
+              });
+            } catch (error) {
+              noteError(error, options.signal);
+              throw error;
+            }
+          },
         });
       } catch (error) {
+        noteError(error, options.signal);
         release();
         throw error;
       }
     },
   });
-  return withSandboxConnectionDisposal(connection, async () => {
-    disposed = true;
-    await close();
-  });
+  return withSandboxConnectionDisposal(
+    connection,
+    async () => {
+      disposed = true;
+      await close();
+    },
+    {
+      isReusable: () => health.ok && isVercelSandboxReusable(sandbox),
+      reopen: () => createVercelConnection(sandbox, health),
+    },
+  );
 }
 
 const REALPATH_ARGUMENT_BYTES = 64 * 1024;

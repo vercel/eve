@@ -240,10 +240,10 @@ function resolveAgentScope(ctx: AlsContext): unknown {
   const ref = agent.reference;
   if (ref === undefined) return undefined;
   if (ref.kind === "bundle") {
-    const bundleKey =
-      ref.source.kind === "development"
-        ? "development"
-        : [getRuntimeCompiledArtifactsCacheKey(ref.source), ref.source.sandboxScope ?? null];
+    const bundleKey = [
+      getRuntimeCompiledArtifactsCacheKey(ref.source),
+      ref.source.sandboxScope ?? null,
+    ];
     return ["bundle", bundleKey, agent.id, ref.nodeId ?? nodeId];
   }
   return ["runtime", ref.id, agent.id, nodeId];

@@ -22,7 +22,7 @@ export const connectionProvider: FrameworkContextProvider<ConnectionRegistry> = 
         : {
             catalogCache: mcpToolCatalogCache,
             pool: mcpClientPool,
-            scope: JSON.stringify([session.sessionId, session.turn.sequence, session.auth]),
+            scope: JSON.stringify([session.sessionId, session.auth]),
           };
     return { value: new ConnectionRegistryImpl(connections, sharing) };
   },

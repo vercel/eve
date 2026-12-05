@@ -142,4 +142,62 @@ describe("McpClientPool", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it("evicts an overdue idle client by wall clock even if its timer has not fired", async () => {
+    let now = 1_000;
+    const pool = new McpClientPool({ idleMs: 500, now: () => now });
+    const linear = connection("linear");
+    const first = pool.acquire("s1", linear);
+    const close = spyClose(first);
+
+    await pool.release(first);
+    now += 600;
+    const second = pool.acquire("s1", linear);
+
+    expect(second).not.toBe(first);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
+
+  it("retires an unhealthy leased client on acquire and closes it once its leases return", async () => {
+    const pool = new McpClientPool();
+    const linear = connection("linear");
+    const first = pool.acquire("s1", linear);
+    expect(pool.acquire("s1", linear)).toBe(first);
+    const closeFirst = spyClose(first);
+    vi.spyOn(first, "reusable", "get").mockReturnValue(false);
+
+    const second = pool.acquire("s1", linear);
+    const closeSecond = spyClose(second);
+
+    expect(second).not.toBe(first);
+    expect(pool.acquire("s1", linear)).toBe(second);
+    expect(closeFirst).not.toHaveBeenCalled();
+
+    await pool.release(first);
+    expect(closeFirst).not.toHaveBeenCalled();
+
+    await pool.release(first);
+    expect(closeFirst).toHaveBeenCalledOnce();
+    expect(closeSecond).not.toHaveBeenCalled();
+    expect(pool.size).toBe(1);
+
+    await pool.release(second);
+    await pool.release(second);
+    expect(pool.acquire("s1", linear)).toBe(second);
+  });
+
+  it("evicts an unhealthy idle client on acquire and returns a fresh client", async () => {
+    const pool = new McpClientPool();
+    const linear = connection("linear");
+    const first = pool.acquire("s1", linear);
+    const closeFirst = spyClose(first);
+
+    await pool.release(first);
+    vi.spyOn(first, "reusable", "get").mockReturnValue(false);
+
+    const second = pool.acquire("s1", linear);
+
+    expect(second).not.toBe(first);
+    await vi.waitFor(() => expect(closeFirst).toHaveBeenCalledOnce());
+  });
 });
