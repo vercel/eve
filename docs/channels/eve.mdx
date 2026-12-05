@@ -97,7 +97,7 @@ export default eveChannel({
 
 Admit callers who answer approvals in someone else's session this way: a pending approval's response policy runs only after the request reaches the session. A trusted forwarder that is a member may also forward a new principal into a session. Once that message is accepted, the forwarded principal becomes a member, up to 64 per session; past that, eve rejects the request with `409` and code `session_members_full` before delivering it. A trusted forwarder may always speak for a principal that is already a member.
 
-Sessions created before eve recorded members stay open to every caller the channel's `auth` admits.
+Sessions created before eve recorded members stay open to every caller the channel's `auth` admits; eve doesn't call `sessionAccess` for them, because it can't tell their creators from other callers.
 
 ## Web Chat with Sign in with Vercel
 

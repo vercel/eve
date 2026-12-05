@@ -5,7 +5,7 @@ import { readWorldRun } from "#internal/invocation/owned-run.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { EVE_ATTRIBUTE_VALUE_MAX_BYTES } from "#runtime/attributes/normalize.js";
 
-export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_members";
+export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
 export const SESSION_GRANTS_NAMESPACE = "eve.session-grants";
 export const MAX_SESSION_GRANTS = 64;
 
