@@ -1,3 +1,5 @@
+import { cacheRefBytes, readCachedRefBytes } from "#internal/attachments/sandbox-ref-cache.js";
+import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
 import {
@@ -665,6 +667,18 @@ describe("createVercelSandbox", () => {
       { signal: expect.any(AbortSignal) },
     );
 
+    await writeCanonicalTextFile(bound, {
+      content: "café",
+      encoding: "latin1",
+      path: "/workspace/src/latin1.txt",
+    });
+
+    expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
+    expect(sessionSandbox.writeFiles).toHaveBeenLastCalledWith(
+      [{ content: Buffer.from("café", "latin1"), path: "/workspace/src/latin1.txt" }],
+      { signal: expect.any(AbortSignal) },
+    );
+
     await writeCanonicalFiles(bound, {
       files: [{ content: Buffer.from("fallback"), path: "/workspace/../etc/escape" }],
     });
@@ -719,6 +733,50 @@ describe("createVercelSandbox", () => {
       cmd: "realpath",
       signal: undefined,
     });
+  });
+
+  it("evicts cached refs for both the symlink path and the canonical path on write_file", async () => {
+    const scope = "canonical-symlink-eviction-scope";
+    const symlinkRef = {
+      mediaType: "text/plain",
+      path: "/source/instructions.md",
+      size: 5,
+    };
+    const canonicalRef = {
+      mediaType: "text/plain",
+      path: "/workspace/repository/agent/instructions.md",
+      size: 5,
+    };
+    cacheRefBytes(scope, undefined, symlinkRef, Buffer.from("stale"));
+    cacheRefBytes(scope, undefined, canonicalRef, Buffer.from("stale"));
+
+    const connection = {
+      readFile: vi.fn().mockResolvedValue(null),
+      removePath: vi.fn().mockResolvedValue(undefined),
+      spawn: vi.fn(),
+      stop: vi.fn().mockResolvedValue(undefined),
+      writeFiles: vi.fn().mockResolvedValue(undefined),
+    };
+    const { withConnectionFastPaths } = await import("#execution/sandbox/internal-shell.js");
+    const writeCanonical = vi.fn().mockResolvedValue(undefined);
+    withConnectionFastPaths(connection, {
+      runFast: vi.fn().mockResolvedValue({
+        exitCode: 0,
+        stderr: "",
+        stdout: "1\0/workspace/repository/agent/instructions.md\0",
+      }),
+      writeCanonicalFiles: writeCanonical,
+    });
+    const session = createConnectionSession(connection, scope);
+
+    await executeWriteFileOnSandbox(session, {
+      content: "fresh",
+      filePath: "/source/instructions.md",
+    });
+
+    expect(writeCanonical).toHaveBeenCalledOnce();
+    expect(readCachedRefBytes(scope, undefined, symlinkRef)).toBeUndefined();
+    expect(readCachedRefBytes(scope, undefined, canonicalRef)).toBeUndefined();
   });
 
   it("splits the realpath arguments of a large batch across calls and still uploads once", async () => {

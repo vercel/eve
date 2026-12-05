@@ -34,7 +34,11 @@ export async function executeWriteFileOnSandbox(
   });
   const { canonicalPath, existed } = parseWriteProbe(probe);
   if (canonicalPath !== undefined) {
-    await writeCanonicalTextFile(sandbox, { content, path: canonicalPath });
+    await writeCanonicalTextFile(sandbox, {
+      content,
+      evictPaths: canonicalPath === resolvedPath ? undefined : [resolvedPath],
+      path: canonicalPath,
+    });
   } else {
     await sandbox.writeTextFile({ content, path: resolvedPath });
   }
