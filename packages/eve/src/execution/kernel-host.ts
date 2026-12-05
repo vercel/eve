@@ -1,7 +1,7 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { runProgramStep, stopProgram } from "#execution/code-mode/program-step.js";
-import { runnableProgram } from "#execution/code-mode/programs.js";
+import { programOf, runnableProgram } from "#execution/code-mode/programs.js";
 import { compactHistory } from "#execution/compaction/step.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
@@ -114,6 +114,12 @@ const eveVersion = resolveInstalledPackageInfo().version;
 
 export function createKernel(config: KernelConfig, observer?: KernelRunObserver): StepFn {
   config.instrumentation?.installAiSdkWarningLogger();
+  let deferCallerSteeredClear = config.deferCallerSteeredClear === true;
+  const consumeDeferCallerSteeredClear = (): boolean => {
+    if (!deferCallerSteeredClear) return false;
+    deferCallerSteeredClear = false;
+    return true;
+  };
 
   async function runStep(
     initialSession: Readonly<Parameters<StepFn>[0]>,
@@ -143,6 +149,7 @@ export function createKernel(config: KernelConfig, observer?: KernelRunObserver)
       };
       const { runtime, store } = createStepRuntimeAndStore({
         config,
+        consumeDeferCallerSteeredClear,
         ctx,
         emit,
         instrumentation,
@@ -203,14 +210,23 @@ async function driveKernel(
   let turn: TurnInput | undefined;
   let deliveries: HarnessStepInput["deliveries"];
 
-  const currentProgram = () =>
-    runnableProgram(store.view().turn, activeTurnIdOf(store.view().projection));
+  const requireCodeModeProgram = (callId: string, continuationKind: string) => {
+    if (continuationKind !== "code-mode") {
+      throw new Error(`Unsupported kernel continuation kind "${continuationKind}" for ${callId}.`);
+    }
+    const program = programOf(store.view().turn, callId);
+    if (program === undefined) {
+      throw new Error(`Missing code-mode continuation for ${callId}.`);
+    }
+    return program;
+  };
 
   const snapshot = (): KernelSnapshot => {
     const view = store.view();
     const session = store.session();
     const activeTurnId = activeTurnIdOf(view.projection);
     const program = runnableProgram(view.turn, activeTurnId);
+    const seenCallIds = new Set<string>();
     const continuations = [
       ...(program === undefined
         ? []
@@ -225,7 +241,11 @@ async function driveKernel(
           ...(waiting !== undefined && { waiting }),
         })),
       ...(activeTurnId === undefined ? [] : workflowToolContinuations(session.state, activeTurnId)),
-    ];
+    ].filter((entry) => {
+      if (seenCallIds.has(entry.callId)) return false;
+      seenCallIds.add(entry.callId);
+      return true;
+    });
     return {
       activeTurnId,
       awaitsProviderToolResult: awaitsProviderToolResult(session.history),
@@ -319,14 +339,21 @@ async function driveKernel(
       return { stopped: stopped !== undefined, type: "human_decisions_applied" };
     },
     async cancel_continuation(effect) {
-      if (effect.continuationKind === "code-mode") {
-        await stopProgram(runtime, store, currentProgram()!);
-      }
+      await stopProgram(
+        runtime,
+        store,
+        requireCodeModeProgram(effect.callId, effect.continuationKind),
+      );
       return { type: "continuation_cancelled" };
     },
   };
 
-  const { terminal } = await runKernel(initialKernelState(mode), handlers, snapshot, observer);
+  const { terminal } = await runKernel(
+    initialKernelState(mode, snapshot()),
+    handlers,
+    snapshot,
+    observer,
+  );
 
   switch (terminal.kind) {
     case "clear_context": {
@@ -343,7 +370,11 @@ async function driveKernel(
     case "compact_history":
       return await compactHistory(runtime, store);
     case "resume_continuation":
-      return await runProgramStep(runtime, store, currentProgram()!);
+      return await runProgramStep(
+        runtime,
+        store,
+        requireCodeModeProgram(terminal.callId, terminal.continuationKind),
+      );
     case "call_model": {
       let modelTurn = turn!;
       if (terminal.takeQueuedClientContext) {
@@ -374,7 +405,7 @@ async function driveKernel(
       if (terminal.queueCompactInput) {
         await store.apply(queueInput(store.view(), compactInput(received)));
       }
-      return parkSession(runtime, store);
+      return parkSession(runtime, store, terminal.wakeAt);
     case "yield_queued":
       await store.apply(
         queueInput(

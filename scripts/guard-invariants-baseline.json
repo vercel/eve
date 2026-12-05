@@ -12,7 +12,6 @@
     "packages/eve/src/compiler/manifest.ts": 1,
     "packages/eve/src/evals/runner/reporters/braintrust.ts": 1,
     "packages/eve/src/execution/node-step.test.ts": 4,
-    "packages/eve/src/harness/prompt-cache.test.ts": 6,
     "packages/eve/src/harness/tool-loop-compaction-accounting.test.ts": 2,
     "packages/eve/src/harness/tool-loop.test.ts": 16,
     "packages/eve/src/internal/nitro/routes/runtime-artifacts.test.ts": 1,

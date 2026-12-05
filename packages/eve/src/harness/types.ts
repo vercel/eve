@@ -102,6 +102,7 @@ export interface StepResult {
   readonly settledTurn?: SettledTurn;
   readonly held?: TurnHold;
   readonly checkpoint?: true;
+  readonly wakeAt?: number;
 }
 
 export type TurnHold =

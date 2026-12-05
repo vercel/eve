@@ -85,5 +85,5 @@ export function cancelsRunningTurn(
   if (state.control) return false;
   if (event.kind === "clear") return true;
   if (event.kind !== "cancel") return false;
-  return event.turnId === undefined || event.turnId === state.expectedTurnId;
+  return event.turnId == null || event.turnId === state.expectedTurnId;
 }

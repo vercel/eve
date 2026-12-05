@@ -209,7 +209,6 @@ export async function handleStepResult(
   const responseTail: readonly ModelMessage[] = rejectOutput
     ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
-  const currentHistory = store.session().history;
   const decision = decideAfterModel({
     calledFinalOutput,
     endsTurn,
@@ -219,7 +218,6 @@ export async function handleStepResult(
     lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
     outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
     trailingLengthContinuations: countTrailingLengthContinuations([
-      ...currentHistory,
       ...promptMessages,
       ...responseTail,
     ]),

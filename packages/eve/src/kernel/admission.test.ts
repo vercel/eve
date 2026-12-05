@@ -75,6 +75,12 @@ describe("kernel/admission", () => {
     ).toBe(true);
     expect(
       cancelsRunningTurn(
+        { kind: "cancel", turnId: null },
+        { control: false, expectedTurnId: "t1" },
+      ),
+    ).toBe(true);
+    expect(
+      cancelsRunningTurn(
         { kind: "cancel", turnId: "t2" },
         { control: false, expectedTurnId: "t1" },
       ),

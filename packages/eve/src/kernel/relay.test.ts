@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveRelaySubjectCallId } from "#kernel/relay.js";
+import { matchesRelayedMirror, resolveRelaySubjectCallId } from "#kernel/relay.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
@@ -252,12 +252,19 @@ describe("resolveRelaySubjectCallId", () => {
     ];
 
     const folded = emptySessionView();
-    foldLines(folded, history, 0);
+    foldLines(folded, history, 0, { retention: "operational" });
     const subjectCallId = resolveRelaySubjectCallId(folded, {
       callId: "call_one",
       childSessionId: "child-1",
     });
     expect(subjectCallId).toBe("call_two");
+
+    expect(
+      resolveRelaySubjectCallId(folded, {
+        callId: "call_unrelated",
+        childSessionId: "child-1",
+      }),
+    ).toBeUndefined();
 
     const relayedLine: StoredLine = {
       at: AT,
@@ -278,5 +285,79 @@ describe("resolveRelaySubjectCallId", () => {
     const checker = createStreamChecker();
     const violations = [...history, relayedLine].flatMap((line, i) => checker.check(line, i));
     expect(violations).toEqual([]);
+
+    foldLines(folded, [relayedLine], history.length, { retention: "operational" });
+    const mirror = folded.interactions.budget_1!;
+    expect(
+      matchesRelayedMirror(folded, mirror, { callId: "call_one", childSessionId: "child-1" }),
+    ).toBe(true);
+
+    foldLines(
+      folded,
+      [
+        {
+          at: AT,
+          facts: [
+            {
+              data: {
+                callId: "call_three",
+                capability: { kind: "agent", name: "helper" },
+                owner: { runId: "run_1" },
+              },
+              scope: { runId: "run_1", turnId: "turn_1" },
+              type: "call.requested",
+            },
+            {
+              data: { callId: "call_three", taskId: "task_1" },
+              scope: { turnId: "turn_1" },
+              type: "call.started",
+            },
+            {
+              data: { callId: "call_three", childDeliveryId: "cd_3", sessionId: "child-1" },
+              scope: { turnId: "turn_1" },
+              type: "child.sent",
+            },
+            {
+              data: { callId: "call_two", outcome: "completed" },
+              scope: { turnId: "turn_1" },
+              type: "call.settled",
+            },
+            {
+              data: { outcome: "completed", taskId: "task_1" },
+              scope: { turnId: "turn_1" },
+              type: "task.ended",
+            },
+          ],
+        },
+      ],
+      history.length + 1,
+      { retention: "operational" },
+    );
+    expect(
+      matchesRelayedMirror(folded, mirror, { callId: "call_one", childSessionId: "child-1" }),
+    ).toBe(true);
+    expect(
+      matchesRelayedMirror(folded, mirror, { callId: "call_unrelated", childSessionId: "child-1" }),
+    ).toBe(false);
+  });
+
+  it("keeps mirroring on task.startedBy.callId when a running task's starting call was pruned under operational retention", () => {
+    const tables = {
+      ...emptySessionView(),
+      tasks: {
+        task_1: {
+          introducedAt: 1,
+          kind: "agent" as const,
+          name: "helper",
+          startedAt: AT,
+          startedBy: { callId: "call_pruned" },
+          status: "running" as const,
+          taskId: "task_1",
+        },
+      },
+    };
+    expect(
+      resolveRelaySubjectCallId(tables, { callId: "call_pruned", childSessionId: "child-1" }),
+    ).toBe("call_pruned");
   });
 });

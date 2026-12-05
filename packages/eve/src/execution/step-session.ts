@@ -62,6 +62,7 @@ export interface SessionStore {
 
 export interface StepRuntime {
   readonly config: KernelConfig;
+  readonly consumeDeferCallerSteeredClear: () => boolean;
   readonly ctx: AlsContext;
   readonly emit: HarnessEmitFn | undefined;
   readonly endsTurn: boolean;
@@ -91,6 +92,7 @@ export function stepSourceOf(
 
 export function createStepRuntimeAndStore(input: {
   readonly config: KernelConfig;
+  readonly consumeDeferCallerSteeredClear?: () => boolean;
   readonly ctx: AlsContext;
   readonly emit: HarnessEmitFn | undefined;
   readonly instrumentation: StepInstrumentation | undefined;
@@ -126,6 +128,7 @@ export function createStepRuntimeAndStore(input: {
 
   const runtime: StepRuntime = {
     config: input.config,
+    consumeDeferCallerSteeredClear: input.consumeDeferCallerSteeredClear ?? (() => false),
     ctx,
     emit: input.emit,
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
@@ -161,6 +164,7 @@ export function isSessionBlocked(view: SessionView, state: HarnessSession["state
 export function parkSession(
   runtime: Pick<StepRuntime, "runStep">,
   store: SessionStore,
+  wakeAt?: number,
 ): StepResult {
   const view = store.view();
   const outcome = decidePark({
@@ -173,9 +177,18 @@ export function parkSession(
   });
   if (outcome === "continue") return { next: runtime.runStep, session: store.session() };
   if (outcome === "hold_request") {
-    return { held: { kind: "request" }, next: null, session: store.session() };
+    return {
+      held: { kind: "request" },
+      next: null,
+      session: store.session(),
+      ...(wakeAt !== undefined && { wakeAt }),
+    };
   }
-  return { next: null, session: store.session() };
+  return {
+    next: null,
+    session: store.session(),
+    ...(wakeAt !== undefined && { wakeAt }),
+  };
 }
 
 export async function openTurn(

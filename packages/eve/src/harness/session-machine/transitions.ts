@@ -44,7 +44,7 @@ import type {
 } from "#protocol/session-events/families/delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
-import { resolveRelaySubjectCallId } from "#kernel/relay.js";
+import { matchesRelayedMirror, resolveRelaySubjectCallId } from "#kernel/relay.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Cause, Principal, Usage, UserPart } from "#protocol/session-events/envelope.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -590,13 +590,13 @@ export function relayedMirror(
   interactionId: string,
 ): InteractionRow | undefined {
   const mirror = tables.interactions[interactionId];
-  if (mirror?.origin === undefined || !("callId" in mirror.subject)) return undefined;
-  if (mirror.subject.callId === payload.callId) return mirror;
-  const resolved = resolveRelaySubjectCallId(tables, {
+  if (mirror === undefined) return undefined;
+  return matchesRelayedMirror(tables, mirror, {
     callId: payload.callId,
     childSessionId: payload.childSessionId,
-  });
-  return resolved !== undefined && mirror.subject.callId === resolved ? mirror : undefined;
+  })
+    ? mirror
+    : undefined;
 }
 
 function mirrorSettled(

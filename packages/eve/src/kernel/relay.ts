@@ -1,8 +1,33 @@
-import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
+import type {
+  ChildRow,
+  InteractionRow,
+  SessionView as SessionTables,
+} from "#protocol/session-projection/tables.js";
 
 export interface RelayTarget {
   readonly callId: string;
   readonly childSessionId: string;
+}
+
+function taskIdForCall(tables: SessionTables, callId: string): string | undefined {
+  const row = tables.calls[callId];
+  if (row?.taskId !== undefined) return row.taskId;
+  return Object.values(tables.tasks).find((task) => task.startedBy.callId === callId)?.taskId;
+}
+
+function childOwnsCall(tables: SessionTables, child: ChildRow, callId: string): boolean {
+  if ("callId" in child.owner && child.owner.callId === callId) return true;
+  if (child.deliveries?.some((delivery) => delivery.callId === callId) === true) return true;
+  const taskId = taskIdForCall(tables, callId);
+  if ("taskId" in child.owner) {
+    if (taskId === child.owner.taskId) return true;
+    if (tables.tasks[child.owner.taskId]?.startedBy.callId === callId) return true;
+  }
+  if (taskId === undefined) return false;
+  if ("callId" in child.owner && taskIdForCall(tables, child.owner.callId) === taskId) return true;
+  return (
+    child.deliveries?.some((delivery) => taskIdForCall(tables, delivery.callId) === taskId) === true
+  );
 }
 
 export function resolveRelaySubjectCallId(
@@ -19,7 +44,7 @@ export function resolveRelaySubjectCallId(
   }
 
   const child = tables.children[childSessionId];
-  if (child?.deliveries !== undefined) {
+  if (child?.deliveries !== undefined && childOwnsCall(tables, child, callId)) {
     for (let i = child.deliveries.length - 1; i >= 0; i -= 1) {
       const candidate = child.deliveries[i]!.callId;
       const row = tables.calls[candidate];
@@ -29,12 +54,7 @@ export function resolveRelaySubjectCallId(
     }
   }
 
-  const taskId =
-    served?.taskId ??
-    Object.values(tables.tasks).find(
-      (task) => task.status === "running" && task.startedBy.callId === callId,
-    )?.taskId;
-
+  const taskId = taskIdForCall(tables, callId);
   if (taskId !== undefined && isRunningTask(taskId)) {
     let newestCallId: string | undefined;
     let newestAt = served?.introducedAt ?? -1;
@@ -49,4 +69,28 @@ export function resolveRelaySubjectCallId(
   }
 
   return undefined;
+}
+
+export function matchesRelayedMirror(
+  tables: SessionTables,
+  mirror: InteractionRow,
+  target: RelayTarget,
+): boolean {
+  if (mirror.origin === undefined || !("callId" in mirror.subject)) return false;
+  const subjectCallId = mirror.subject.callId;
+  if (subjectCallId === target.callId) return true;
+  if (mirror.origin.sessionId !== target.childSessionId) return false;
+
+  const child = tables.children[target.childSessionId];
+  if (
+    child !== undefined &&
+    childOwnsCall(tables, child, target.callId) &&
+    childOwnsCall(tables, child, subjectCallId)
+  ) {
+    return true;
+  }
+
+  const targetTask = taskIdForCall(tables, target.callId);
+  const subjectTask = taskIdForCall(tables, subjectCallId);
+  return targetTask !== undefined && targetTask === subjectTask;
 }

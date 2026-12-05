@@ -113,10 +113,10 @@
  *             same tool. Files that predate the rule are baselined and may
  *             only leave the baseline.
  *   rule 46 — Running work owns its record, and tasks their words. Only
- *             `harness/running-work.ts` names the session's one record of
+ *             `execution/running-work.ts` names the session's one record of
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
- *             `harness/workflow-tool-runs.ts` for the runs a turn waits on.
+ *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
  *             `execution/session/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
@@ -244,6 +244,14 @@
  *             to a published workspace version passes on `main` (where that
  *             version exists on npm) but breaks release PRs when `pnpm update`
  *             tries to fetch the bumped, unpublished version from npm.
+ *   rule 70 — `packages/eve/src/kernel/` imports are allowlist-only: resolved via
+ *             AST and `aliasOfSpecifier`, every static import, export-from, and
+ *             dynamic `import()` must stay inside `#kernel/*`, `#protocol/*`,
+ *             or the explicit pure `#shared/` allowlist (`#shared/dev-checks.js`,
+ *             `#shared/json.js`).
+ *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
+ *             `async` modifiers, `await` expressions, `Promise`, and
+ *             `PromiseLike` references in all kernel production files.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -1239,46 +1247,100 @@ function checkRule63(posix, lines, violations) {
 
 // ---------- Rule 70: packages/eve/src/kernel/ allowlist-only imports ----------
 
-const KERNEL_ALLOWED_PREFIX_RE = /^(?:#kernel\/|#protocol\/|\.\/)/;
+const KERNEL_ALLOWED_PREFIX_RE = /^(?:#kernel\/|#protocol\/)/;
 const KERNEL_ALLOWED_SHARED = new Set(["#shared/dev-checks.js", "#shared/json.js"]);
-const KERNEL_IMPORT_STATEMENT_RE =
-  /(?:\b(?:import|export)\b[^"';]*?\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']([^"']+)["']/gs;
 
 /** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
 function checkRule70(posix, lines, violations) {
   if (!posix.startsWith("packages/eve/src/kernel/") || posix.endsWith(".test.ts")) return;
   const source = lines.join("\n");
-  for (const match of source.matchAll(KERNEL_IMPORT_STATEMENT_RE)) {
-    const specifier = match[1];
-    if (!specifier) continue;
-    if (KERNEL_ALLOWED_PREFIX_RE.test(specifier) || KERNEL_ALLOWED_SHARED.has(specifier)) continue;
-    const line = source.slice(0, match.index ?? 0).split("\n").length;
+  const ast = ts.createSourceFile(posix, source, ts.ScriptTarget.Latest, true);
+  const report = (node, rawSpecifier) => {
+    const resolved = aliasOfSpecifier(posix, rawSpecifier);
+    if (KERNEL_ALLOWED_PREFIX_RE.test(resolved) || KERNEL_ALLOWED_SHARED.has(resolved)) return;
+    const line = ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1;
     violations.push({
       rule: 70,
       file: posix,
       line,
-      message: `imports ${specifier} inside \`packages/eve/src/kernel/\`. The kernel is allowlist-sealed to \`#kernel/*\`, \`#protocol/*\`, pure \`#shared/\` helpers (${[...KERNEL_ALLOWED_SHARED].join(", ")}), and local \`./\` imports; implement I/O and product features as effect handlers in \`execution/\`.`,
+      message: `imports ${rawSpecifier} (resolved: ${resolved}) inside \`packages/eve/src/kernel/\`. The kernel is allowlist-sealed to \`#kernel/*\`, \`#protocol/*\`, and pure \`#shared/\` helpers (${[...KERNEL_ALLOWED_SHARED].join(", ")}); implement I/O and product features as effect handlers in \`execution/\`.`,
     });
-  }
+  };
+  /** @param {import("typescript").Node} node */
+  const visit = (node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      report(node.moduleSpecifier, node.moduleSpecifier.text);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      report(node.argument, node.argument.literal.text);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = node.arguments[0];
+      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
+        report(arg, arg.text);
+      } else {
+        const line = ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1;
+        violations.push({
+          rule: 70,
+          file: posix,
+          line,
+          message:
+            "uses a dynamic `import()` with a non-literal specifier inside `packages/eve/src/kernel/`.",
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
 }
 
 // ---------- Rule 71: packages/eve/src/kernel/ stays synchronous ----------
 
-const ASYNC_OR_PROMISE_RE = /\b(?:async\s+|Promise\b)/;
+const KERNEL_ASYNC_TYPES = new Set(["Promise", "PromiseLike"]);
 
 /** @param {string} posix @param {string[]} lines @param {Violation[]} violations */
 function checkRule71(posix, lines, violations) {
   if (!posix.startsWith("packages/eve/src/kernel/") || posix.endsWith(".test.ts")) return;
-  for (const [index, line] of lines.entries()) {
-    if (!ASYNC_OR_PROMISE_RE.test(line)) continue;
+  const source = lines.join("\n");
+  const ast = ts.createSourceFile(posix, source, ts.ScriptTarget.Latest, true);
+  const report = (node) => {
+    const line = ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1;
     violations.push({
       rule: 71,
       file: posix,
-      line: index + 1,
+      line,
       message:
-        "`packages/eve/src/kernel/` must remain pure and synchronous (no `async` or `Promise`). Return a `KernelEffect` and execute I/O in `execution/kernel-host.ts`.",
+        "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a `KernelEffect` and execute I/O in `execution/kernel-host.ts`.",
     });
-  }
+  };
+  /** @param {import("typescript").Node} node */
+  const visit = (node) => {
+    if (ts.isAwaitExpression(node)) {
+      report(node);
+    } else if (ts.canHaveModifiers(node)) {
+      const asyncMod = ts
+        .getModifiers(node)
+        ?.find((mod) => mod.kind === ts.SyntaxKind.AsyncKeyword);
+      if (asyncMod) report(asyncMod);
+    }
+    if (
+      ts.isIdentifier(node) &&
+      KERNEL_ASYNC_TYPES.has(node.text) &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertySignature(node.parent) && node.parent.name === node)
+    ) {
+      report(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
 }
 
 // ---------- Rule 66: the host-neutral core doesn't import Workflow ----------

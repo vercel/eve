@@ -64,8 +64,9 @@ type LegacyTurnState = TurnState & {
 export function readTurnState(state: SessionStateMap | undefined): TurnState {
   const raw = state?.[TURN_STATE_KEY] as LegacyTurnState | undefined;
   if (raw === undefined) return EMPTY_TURN_STATE;
-  if (raw.programs === undefined || raw.programs.length === 0) return raw;
+  if (raw.programs === undefined) return raw;
   const { programs, ...rest } = raw;
+  if (programs.length === 0) return rest;
   const migrated: ToolContinuation[] = programs.map((program) => ({
     callId: program.callId,
     kind: "code-mode",

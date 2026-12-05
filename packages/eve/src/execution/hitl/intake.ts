@@ -207,7 +207,7 @@ export async function admitHumanInput(
     await store.apply(queueInput(store.view(), queued));
     return { kind: "stop", result: { next: runtime.runStep, session: store.session() } };
   }
-  if (runtime.config.deferCallerSteeredClear === true) {
+  if (runtime.consumeDeferCallerSteeredClear()) {
     if (!consumedMessage && messaged) clearSteeredBy(runtime);
   }
   const droppedIncoming =
