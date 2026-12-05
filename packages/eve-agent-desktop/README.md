@@ -74,7 +74,7 @@ export default desktop({
 });
 ```
 
-Headless is the default, matching agent-desktop: ref actions use semantic accessibility calls and never move the pointer. Turn on `headed` only when the agent may use physical input; the pointer tools (and `scroll`, which sends wheel input on Linux) refuse without it, before doing any sandbox work.
+Headless is the default, matching agent-desktop: ref actions use semantic accessibility calls and never move the pointer. Turn on `headed` only when the agent may use physical input; the pointer tools (and `scroll`, which sends wheel input on Linux), `focus_window`, `clipboard_set`, and `clipboard_clear` refuse without it, before doing any sandbox work. Headless, `press` needs `app` or `windowId`, and `launch` returns once the app's process runs instead of bringing it forward (`activate` defaults to `headed`).
 
 The default display is `:100` so the extension can be mounted beside `eve/extensions/computer-use`, which runs its own desktop on `:99`.
 
