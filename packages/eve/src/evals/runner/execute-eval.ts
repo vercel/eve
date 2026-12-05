@@ -9,6 +9,7 @@ import type {
 } from "#evals/types.js";
 import { createEmptyDerivedFacts } from "#evals/runner/derive-run-facts.js";
 import { executeTask } from "#evals/runner/execute-task.js";
+import type { RunSpendLedger } from "#evals/spend.js";
 import type { EvalSessionStartedEvent } from "#evals/session.js";
 import { computeEvalVerdict } from "#evals/runner/verdict.js";
 
@@ -20,7 +21,9 @@ export interface ExecuteEvalOptions {
   readonly target: EveEvalTargetHandle;
   readonly timeoutMs?: number;
   readonly startedAt?: string;
-  readonly client: Client;
+  readonly client: Client | undefined;
+  readonly runSignal?: AbortSignal;
+  readonly spend?: RunSpendLedger;
 }
 
 export async function executeEval(options: ExecuteEvalOptions): Promise<EveEvalResult> {
@@ -31,6 +34,7 @@ export async function executeEval(options: ExecuteEvalOptions): Promise<EveEvalR
   let assertions: readonly AssertionResult[] = [];
   let error: string | undefined;
   let skipReason: string | undefined;
+  let spendUsd: number | undefined;
 
   try {
     const outcome = await executeTask({
@@ -41,11 +45,14 @@ export async function executeEval(options: ExecuteEvalOptions): Promise<EveEvalR
       onSessionStart: options.onSessionStart,
       target,
       timeoutMs: options.timeoutMs ?? evaluation.timeoutMs,
+      runSignal: options.runSignal,
+      spend: options.spend,
     });
     result = outcome.result;
     assertions = outcome.assertions;
     error = outcome.error;
     skipReason = outcome.skipReason;
+    spendUsd = outcome.spendUsd;
   } catch (err) {
     error = toErrorMessage(err);
     result = {
@@ -70,5 +77,6 @@ export async function executeEval(options: ExecuteEvalOptions): Promise<EveEvalR
     skipReason,
     startedAt,
     completedAt: new Date().toISOString(),
+    spendUsd,
   };
 }

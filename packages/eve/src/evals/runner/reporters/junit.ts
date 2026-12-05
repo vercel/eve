@@ -40,15 +40,48 @@ class JUnitReporter implements EvalReporter {
 }
 
 function renderJUnit(summary: EveEvalRunSummary, input: { readonly suiteName?: string }): string {
-  const failures = summary.failed + summary.scored;
-  const cases = summary.results.map(renderTestCase);
+  const suiteFailures = suiteLevelFailures(summary);
+  const failures = summary.failed + summary.scored + suiteFailures.length;
+  const cases = [...summary.results.map(renderTestCase), ...suiteFailures.map(renderSuiteFailure)];
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    `<testsuite name="${escapeXml(input.suiteName ?? "eve evals")}" tests="${summary.results.length}" failures="${failures}" skipped="${summary.skipped}" time="${formatSeconds(durationSeconds(summary))}">`,
+    `<testsuite name="${escapeXml(input.suiteName ?? "eve evals")}" tests="${summary.results.length + suiteFailures.length}" failures="${failures}" skipped="${summary.skipped}" time="${formatSeconds(durationSeconds(summary))}">`,
     ...cases,
     "</testsuite>",
     "",
+  ].join("\n");
+}
+
+interface SuiteFailure {
+  readonly name: string;
+  readonly message: string;
+}
+
+function suiteLevelFailures(summary: EveEvalRunSummary): SuiteFailure[] {
+  const failures: SuiteFailure[] = [];
+  if (summary.gate?.passed === false) {
+    failures.push({
+      name: "eve.gate",
+      message: summary.gate.reason ?? "suite gate failed",
+    });
+  }
+  if (summary.spend?.capExceeded === true) {
+    const { totalUsd, maxSpendUsd, skippedDueToCap } = summary.spend;
+    const cap = maxSpendUsd === undefined ? "" : ` of $${maxSpendUsd}`;
+    failures.push({
+      name: "eve.spend-cap",
+      message: `spend cap reached at $${totalUsd}${cap}; ${skippedDueToCap} eval${skippedDueToCap === 1 ? "" : "s"} skipped`,
+    });
+  }
+  return failures;
+}
+
+function renderSuiteFailure(failure: SuiteFailure): string {
+  return [
+    `  <testcase classname="eve.suite" name="${escapeXml(failure.name)}" time="0.000">`,
+    `    <failure message="${escapeXml(failure.message)}">${escapeXml(failure.message)}</failure>`,
+    "  </testcase>",
   ].join("\n");
 }
 

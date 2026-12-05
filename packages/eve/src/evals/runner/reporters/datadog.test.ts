@@ -123,15 +123,16 @@ async function report(
   config: Partial<DatadogReporterConfig>,
   evaluations: readonly EveEval[],
   existing: DatadogDatasetRecord[] = [],
+  runTarget: EveEvalTarget = target,
 ) {
   const memory = memoryDataset(existing);
   const recorded = memoryClient(memory.dataset);
   const reporter = datadogReporter({ client: recorded.client, log: () => {}, ...config });
   const results = evaluations.map((evaluation) => makeResult(evaluation.id));
-  await reporter.onRunStart?.(evaluations, target);
+  await reporter.onRunStart?.(evaluations, runTarget);
   for (const result of results) await reporter.onEvalComplete?.(result);
   await reporter.onRunComplete?.({
-    target,
+    target: runTarget,
     results,
     startedAt: "2026-01-01T00:00:00.000Z",
     completedAt: "2026-01-01T00:00:01.000Z",
@@ -150,6 +151,17 @@ describe("datadogReporter", () => {
 
     expect(experiments[0]?.metadata?.eveTargetOrigin).toBe("https://agent.example.com");
     expect(JSON.stringify(experiments)).not.toMatch(/hunter2|secret-token|alice/);
+  });
+
+  it("records no target origin when the run has no agent", async () => {
+    const { experiments } = await report({}, [makeEval("eval-1")], [], {
+      capabilities: { devRoutes: false },
+      kind: "none",
+      url: "",
+    });
+
+    expect(experiments[0]?.metadata?.eveTargetKind).toBe("none");
+    expect(experiments[0]?.metadata).not.toHaveProperty("eveTargetOrigin");
   });
 
   it("omits errors and assertion details when their recording is turned off", async () => {

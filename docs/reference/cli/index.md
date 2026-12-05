@@ -161,11 +161,12 @@ eve eval [evalId...] [--url <url>] [options]
 
 Runs the given evals, or all discovered evals when you omit ids. Ids match exactly or by directory prefix, so `eve eval weather` runs everything under `evals/weather/`.
 
-| Exit code | Meaning                                                                  |
-| --------- | ------------------------------------------------------------------------ |
-| `0`       | Every eval passed                                                        |
-| `1`       | An eval failed: a failed check, an execution error, or a `--strict` miss |
-| `2`       | Configuration error                                                      |
+| Exit code | Meaning                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------- |
+| `0`       | Every eval passed                                                                                    |
+| `1`       | An eval failed: a failed check, an execution error, or a `--strict` miss, or the suite `gate` failed |
+| `2`       | Configuration error                                                                                  |
+| `3`       | The spend cap (`--max-spend` or `maxSpendUsd`) stopped the run                                       |
 
 Without `--url`, `eve eval` starts its own local server on a free port with state under `.eve/eval-servers/<run id>/`, removed after the run unless you pass `--keep-state`. A kept directory stays until a later `eve eval` in the same app cleans it up. The server runs beside an `eve dev` session for the same agent without touching it.
 
@@ -183,6 +184,8 @@ Without `--url`, `eve eval` starts its own local server on a free port with stat
 | `--junit <path>`         | string | none    | Write JUnit XML results to a file                              |
 | `--skip-report`          | flag   | off     | Skip eval-defined reporters (e.g. Braintrust)                  |
 | `--keep-state`           | flag   | off     | Keep the local eval server's state after the run (not `--url`) |
+| `--max-spend <usd>`      | number | none    | Stop the run when spend reaches this amount; overrides config  |
+| `--evals-dir <path>`     | string | `evals` | Directory with `evals.config.ts` and the `.eval.ts` files      |
 | `--verbose`              | flag   | off     | Stream per-eval logs and workflow run IDs to stdout            |
 
 See [Evals](/docs/evals) for authoring evals.

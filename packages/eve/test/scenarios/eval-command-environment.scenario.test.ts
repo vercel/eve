@@ -354,6 +354,7 @@ describe("eve eval environment loading", () => {
     expect(mockedEvalDependencies.discoverAndImportEvals).toHaveBeenCalledWith(
       resolvedFixtureRoot,
       undefined,
+      join(resolvedFixtureRoot, "evals"),
     );
     expect(mockedEvalDependencies.resolveEvalTargetHandle).toHaveBeenCalled();
     expect(mockedEvalDependencies.executeEval).toHaveBeenCalled();

@@ -3,8 +3,10 @@ import picocolors from "#compiled/picocolors/index.js";
 import type {
   AssertionResult,
   EveEval,
+  EveEvalGateResult,
   EveEvalResult,
   EveEvalRunSummary,
+  EveEvalSpendSummary,
   EveEvalTarget,
 } from "#evals/types.js";
 import {
@@ -49,9 +51,13 @@ class ConsoleReporter implements EvalReporter {
     this.#log(
       `${this.#colors.bold(this.#colors.cyan("EVALS"))} ${this.#colors.bold(String(evaluations.length))}`,
     );
-    this.#log(
-      `${this.#colors.dim("target")} ${target.kind === "local" ? this.#colors.green(target.url) : this.#colors.blue(target.url)}`,
-    );
+    const targetLabel =
+      target.kind === "none"
+        ? this.#colors.dim("none")
+        : target.kind === "local"
+          ? this.#colors.green(target.url)
+          : this.#colors.blue(target.url);
+    this.#log(`${this.#colors.dim("target")} ${targetLabel}`);
     this.#log("");
   }
 
@@ -136,6 +142,9 @@ class ConsoleReporter implements EvalReporter {
       this.#log(`${this.#colors.bold("Gates:")} ${passedText}${failedText}`);
     }
 
+    this.#logSpend(summary.spend);
+    this.#logGate(summary.gate);
+
     const repeatability = aggregateAttempts(results);
     if (repeatability.length > 0) {
       this.#log("");
@@ -165,6 +174,44 @@ class ConsoleReporter implements EvalReporter {
     this.#log("");
     this.#log(this.#colors.dim(`Completed in ${formatDuration(duration)}`));
     this.#log("");
+  }
+
+  #logSpend(spend: EveEvalSpendSummary | undefined): void {
+    if (spend === undefined) return;
+    if (spend.totalUsd <= 0 && spend.maxSpendUsd === undefined) return;
+
+    const total = formatUsd(spend.totalUsd);
+    const cap = spend.maxSpendUsd === undefined ? "" : ` of ${formatUsd(spend.maxSpendUsd)} cap`;
+    this.#log(`${this.#colors.bold("Spend:")} ${total}${cap}`);
+
+    if (spend.capExceeded) {
+      const skipped =
+        spend.skippedDueToCap > 0
+          ? ` ${spend.skippedDueToCap} ${spend.skippedDueToCap === 1 ? "eval was" : "evals were"} skipped.`
+          : "";
+      this.#log(
+        this.#colors.red(
+          `  Spend cap reached, so the run stopped before every eval finished.${skipped}`,
+        ),
+      );
+    }
+    if (spend.unpricedEvals > 0) {
+      this.#log(
+        this.#colors.dim(
+          `  ${spend.unpricedEvals} ${spend.unpricedEvals === 1 ? "eval reported" : "evals reported"} no cost, so the total may be low.`,
+        ),
+      );
+    }
+  }
+
+  #logGate(gate: EveEvalGateResult | undefined): void {
+    if (gate === undefined) return;
+    if (gate.passed) {
+      this.#log(`${this.#colors.bold("Gate:")} ${this.#colors.green("passed")}`);
+      return;
+    }
+    const reason = gate.reason === undefined ? "" : `: ${gate.reason}`;
+    this.#log(`${this.#colors.bold("Gate:")} ${this.#colors.red(`failed${reason}`)}`);
   }
 
   #verdictIcon(verdict: EveEvalResult["verdict"]): string {
@@ -250,6 +297,10 @@ function aggregateAttempts(
     totals.set(result.id, entry);
   }
   return [...totals.entries()].map(([id, counts]) => ({ id, ...counts }));
+}
+
+function formatUsd(usd: number): string {
+  return `$${usd.toFixed(usd < 1 ? 4 : 2)}`;
 }
 
 function gatesOf(result: EveEvalResult): readonly AssertionResult[] {

@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Client } from "#client/client.js";
-import { createEvalTargetHandle, resolveEvalTargetHandle, targetTools } from "#evals/target.js";
+import {
+  createEvalTargetHandle,
+  createNoTargetHandle,
+  resolveEvalTargetHandle,
+  scopeEvalTargetHandle,
+  targetTools,
+} from "#evals/target.js";
 import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
 
 afterEach(() => {
@@ -156,3 +162,21 @@ function fetchUrl(request: string | URL | Request): string {
 function infoPayload(input: { readonly name: string }) {
   return createTestAgentInfoResult({ name: input.name });
 }
+
+describe("createNoTargetHandle", () => {
+  it("has no url or dev routes and every method rejects", async () => {
+    const target = createNoTargetHandle();
+
+    expect(target).toMatchObject({ kind: "none", url: "", capabilities: { devRoutes: false } });
+    expect(() => target.attach("session")).toThrow(/target\.attach\(\) is unavailable/);
+    await expect(target.fetch("/x")).rejects.toThrow(/target\.fetch\(\) is unavailable/);
+    await expect(target.dispatchSchedule("beat")).rejects.toThrow(
+      /target\.dispatchSchedule\(\) is unavailable/,
+    );
+  });
+
+  it("stays the same handle when scoped to an eval", () => {
+    const target = createNoTargetHandle();
+    expect(scopeEvalTargetHandle(target, {})).toBe(target);
+  });
+});

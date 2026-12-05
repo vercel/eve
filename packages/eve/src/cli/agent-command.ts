@@ -3,7 +3,7 @@ import type { AgentWorkspace } from "#internal/project-context.js";
 
 import type { CliApplicationContext } from "./application-command.js";
 
-type AgentCommandRequirement = (command: Command) => boolean;
+type AgentCommandRequirement = (command: Command) => boolean | Promise<boolean>;
 
 async function selectWorkspaceAgent(
   workspace: AgentWorkspace,
@@ -42,9 +42,11 @@ export function agentCommand(
   command.option("--agent <name>", "Select an agent from an agents/ workspace");
   return command.hook("preAction", async (_command, actionCommand) => {
     const requestedName = actionCommand.opts<{ agent?: string }>().agent;
-    if (!requirement(actionCommand)) {
+    if (!(await requirement(actionCommand))) {
       if (requestedName !== undefined) {
-        throw new Error("--agent cannot be combined with a remote URL target.");
+        throw new Error(
+          "--agent cannot be combined with --url, or used where no agent project exists.",
+        );
       }
       return;
     }

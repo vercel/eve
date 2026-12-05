@@ -3,6 +3,7 @@ import { AssertionCollector } from "#evals/assertions/collector.js";
 import { createScopedAssertions } from "#evals/assertions/scoped.js";
 import { outputOf } from "#evals/output.js";
 import { buildJudgeContext } from "#evals/judge.js";
+import type { EvalSpendMeter } from "#evals/spend.js";
 import { EvalRequirementFailed, EvalSkipped } from "#evals/control-flow.js";
 import type {
   Assertion,
@@ -21,6 +22,7 @@ export function createEvalContext(deps: {
   readonly signal: AbortSignal;
   readonly judge: EveEvalJudgeConfig | undefined;
   readonly log: (message: string) => void;
+  readonly meter: EvalSpendMeter;
 }): { readonly context: EveEvalContext; readonly collector: AssertionCollector } {
   const collector = deps.collector;
   const judge = buildJudgeContext({
@@ -29,6 +31,7 @@ export function createEvalContext(deps: {
     getInput: () => deps.manager.lastTurnSession()?.lastInput ?? "",
     judge: deps.judge,
     signal: deps.signal,
+    onSpend: (usd) => deps.meter.recordJudge(usd),
   });
 
   const context: EveEvalContext = {
@@ -59,6 +62,7 @@ export function createEvalContext(deps: {
     },
 
     judge,
+    recordSpend: (usd) => deps.meter.recordDirect(usd),
   };
 
   return { context, collector };

@@ -17,8 +17,12 @@ interface EvalTargetAuthOptions extends Pick<EveEvalConfigInput, "targetAuth"> {
   readonly onWarning?: (message: string) => void;
 }
 
+type EvalClientTarget = Pick<EveEvalTargetHandle, "url"> & {
+  readonly kind: Exclude<EveEvalTargetHandle["kind"], "none">;
+};
+
 export async function resolveEvalClientOptions(
-  target: Pick<EveEvalTargetHandle, "kind" | "url">,
+  target: EvalClientTarget,
   { targetAuth, onWarning }: EvalTargetAuthOptions = {},
 ): Promise<ClientOptions> {
   const options =
@@ -124,7 +128,7 @@ interface CreateEvalClientOptions extends EvalTargetAuthOptions {
 }
 
 export async function createEvalClient(
-  target: Pick<EveEvalTargetHandle, "kind" | "url">,
+  target: EvalClientTarget,
   options: CreateEvalClientOptions = {},
 ): Promise<Client> {
   const base = await resolveEvalClientOptions(target, options);

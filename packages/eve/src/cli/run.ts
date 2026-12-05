@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
 import { Command, CommanderError, Option } from "#compiled/commander/index.js";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
 import { resolveApplicationRoot } from "#internal/application/paths.js";
@@ -28,7 +31,11 @@ import {
   parseReasoningOption,
 } from "#cli/option-parsers.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { findEveProjectContext, resolveEveProjectContext } from "#internal/project-context.js";
+import {
+  findEveProjectContext,
+  MissingAgentFilesError,
+  resolveEveProjectContext,
+} from "#internal/project-context.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { registerEveTelemetryCommands } from "#cli/telemetry/command.js";
@@ -363,11 +370,24 @@ export function createCliProgram(
       await printApplicationInfo(logger, applicationContext.root, options);
     });
 
-  agentCommand(
-    program.command("eval"),
-    applicationContext,
-    (command) => command.opts<EvalCliOptions>().url === undefined,
-  )
+  agentCommand(program.command("eval"), applicationContext, async (command) => {
+    const { url, evalsDir, agent } = command.opts<EvalCliOptions & { agent?: string }>();
+    if (url !== undefined) return false;
+    let context;
+    try {
+      context = await findEveProjectContext(applicationContext.root);
+    } catch (error) {
+      if (error instanceof MissingAgentFilesError) return false;
+      throw error;
+    }
+    if (context === undefined) return false;
+    if (context.kind === "workspace" && agent === undefined) {
+      const ownEvalsDir =
+        evalsDir === undefined ? join(applicationContext.root, "evals") : resolve(evalsDir);
+      return (await stat(ownEvalsDir).catch(() => undefined))?.isDirectory() !== true;
+    }
+    return true;
+  })
     .description("Run evals against an eve agent.")
     .argument(
       "[evalIds...]",
@@ -381,6 +401,11 @@ export function createCliProgram(
     .option("--timeout <ms>", "Per-eval timeout in milliseconds")
     .option("--max-concurrency <n>", "Max concurrent eval executions")
     .option("--repeat <n>", "Run every eval n times to measure repeatability")
+    .option("--evals-dir <path>", "Directory holding evals.config.ts and the *.eval.ts files")
+    .option(
+      "--max-spend <usd>",
+      "Stop the run once its spend reaches this many US dollars (exit 3)",
+    )
     .option("--json", "Output results as JSON")
     .option("--junit <path>", "Write JUnit XML results to a file")
     .option("--skip-report", "Skip eval-defined reporters (e.g. Braintrust)")

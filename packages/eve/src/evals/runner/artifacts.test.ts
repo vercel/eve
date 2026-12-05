@@ -39,6 +39,29 @@ describe("eval artifacts", () => {
     });
   });
 
+  it("persists the suite gate and spend in summary.json", async () => {
+    const summary: EveEvalRunSummary = {
+      ...skippedSummary(),
+      target: { capabilities: { devRoutes: false }, kind: "none", url: "" },
+      gate: { passed: false, reason: "too low", metrics: { passRate: 0.5 } },
+      spend: {
+        totalUsd: 0.25,
+        maxSpendUsd: 1,
+        capExceeded: false,
+        skippedDueToCap: 0,
+        unpricedEvals: 2,
+      },
+    };
+
+    await writeArtifacts("/tmp/eve-evals", summary);
+
+    expect(writtenJson("/tmp/eve-evals/summary.json")).toMatchObject({
+      target: { kind: "none", url: "" },
+      gate: { passed: false, reason: "too low", metrics: { passRate: 0.5 } },
+      spend: { totalUsd: 0.25, maxSpendUsd: 1, capExceeded: false, unpricedEvals: 2 },
+    });
+  });
+
   it("persists skipped counts and reasons in every JSON artifact", async () => {
     await writeArtifacts("/tmp/eve-evals", skippedSummary());
 
@@ -58,6 +81,18 @@ describe("eval artifacts", () => {
     expect(detail).toMatchObject({
       id: "runtime/skipped",
       skipReason: "dev routes unavailable",
+    });
+  });
+
+  it("persists each eval's spend in the results line and the detail artifact", async () => {
+    const base = skippedSummary();
+    const [result] = base.results;
+    if (result === undefined) throw new Error("expected a result");
+    await writeArtifacts("/tmp/eve-evals", { ...base, results: [{ ...result, spendUsd: 0.25 }] });
+
+    expect(writtenJson("/tmp/eve-evals/results.jsonl")).toMatchObject({ spendUsd: 0.25 });
+    expect(writtenJson("/tmp/eve-evals/evals/runtime/skipped.json")).toMatchObject({
+      spendUsd: 0.25,
     });
   });
 

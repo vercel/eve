@@ -10,8 +10,10 @@ const EVAL_CONFIG_FILE = "evals.config.ts";
 
 const ARRAY_INDEX_PAD = 4;
 
-export async function discoverEvalFiles(appRoot: string): Promise<string[]> {
-  const evalsDir = join(appRoot, "evals");
+export async function discoverEvalFiles(
+  appRoot: string,
+  evalsDir: string = join(appRoot, "evals"),
+): Promise<string[]> {
   const files: string[] = [];
 
   try {
@@ -43,8 +45,7 @@ export async function findMisplacedEvalDirs(appRoot: string): Promise<string[]> 
   return [...dirs].sort((a, b) => a.localeCompare(b));
 }
 
-function deriveEvalId(appRoot: string, filePath: string): string {
-  const evalsDir = join(appRoot, "evals");
+function deriveEvalId(evalsDir: string, filePath: string): string {
   const relativePath = relative(evalsDir, filePath).split(/[\\/]/u).join("/");
 
   if (relativePath.endsWith(EVAL_FILE_SUFFIX)) {
@@ -59,10 +60,10 @@ export function matchesEvalFilter(evalId: string, filters: readonly string[]): b
   return filters.some((filter) => evalId === filter || evalId.startsWith(`${filter}/`));
 }
 
-export async function importEvalFile(appRoot: string, filePath: string): Promise<EveEval[]> {
+export async function importEvalFile(evalsDir: string, filePath: string): Promise<EveEval[]> {
   const module = (await loadAuthoredModuleNamespace(filePath)) as Record<string, unknown>;
   const exported = module.default;
-  const fileId = deriveEvalId(appRoot, filePath);
+  const fileId = deriveEvalId(evalsDir, filePath);
 
   if (isEveEvalDefinition(exported)) {
     return [{ ...exported, id: fileId }];
@@ -89,8 +90,9 @@ export async function importEvalFile(appRoot: string, filePath: string): Promise
 export async function discoverAndImportEvals(
   appRoot: string,
   evalIds?: readonly string[],
+  evalsDir: string = join(appRoot, "evals"),
 ): Promise<EveEval[]> {
-  const files = await discoverEvalFiles(appRoot);
+  const files = await discoverEvalFiles(appRoot, evalsDir);
 
   if (files.length === 0) {
     return [];
@@ -101,7 +103,7 @@ export async function discoverAndImportEvals(
   const sources = new Map<string, string>();
 
   for (const file of files) {
-    for (const evaluation of await importEvalFile(appRoot, file)) {
+    for (const evaluation of await importEvalFile(evalsDir, file)) {
       const existing = sources.get(evaluation.id);
       if (existing !== undefined) {
         throw new Error(
@@ -119,15 +121,19 @@ export async function discoverAndImportEvals(
   return evaluations;
 }
 
-export async function discoverEvalConfig(appRoot: string): Promise<EveEvalConfig> {
-  const configPath = join(appRoot, "evals", EVAL_CONFIG_FILE);
+export async function discoverEvalConfig(
+  appRoot: string,
+  evalsDir: string = join(appRoot, "evals"),
+): Promise<EveEvalConfig> {
+  const configPath = join(evalsDir, EVAL_CONFIG_FILE);
+  const displayPath = relative(appRoot, configPath) || EVAL_CONFIG_FILE;
 
   try {
     await access(configPath);
   } catch (error) {
     if (isNoEntryError(error)) {
       throw new Error(
-        `Missing required eval config at evals/${EVAL_CONFIG_FILE}. Create it with ` +
+        `Missing required eval config at ${displayPath}. Create it with ` +
           "defineEvalConfig({}) (optionally `{ judge: { model } }` to set the default judge " +
           "model for `t.judge(...)` assertions).",
       );
@@ -139,9 +145,7 @@ export async function discoverEvalConfig(appRoot: string): Promise<EveEvalConfig
   const exported = module.default;
 
   if (!isEveEvalConfig(exported)) {
-    throw new Error(
-      `Eval config "evals/${EVAL_CONFIG_FILE}" must default-export a defineEvalConfig() value.`,
-    );
+    throw new Error(`Eval config "${displayPath}" must default-export a defineEvalConfig() value.`);
   }
 
   return exported;
