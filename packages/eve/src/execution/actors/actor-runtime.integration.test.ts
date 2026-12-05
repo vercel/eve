@@ -12,6 +12,11 @@ import {
   type SessionStorage,
 } from "#execution/actors/session-storage.js";
 import { storeActors } from "#execution/actors/store-actors.js";
+import { worldSessions } from "#execution/actors/world-sessions.js";
+import { createWorld } from "#compiled/@workflow/world-local/index.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
@@ -139,6 +144,32 @@ describe("the actor session runtime", () => {
 
       expect(after.sessionId).toBe(before.sessionId);
       expect(after.status).toBe(before.status);
+      const turns = (await recorded(second, after.sessionId)).filter(
+        (event) => event.type === "turn.settled",
+      );
+      expect(turns).toHaveLength(2);
+      expect(await violations(second, after.sessionId)).toEqual([]);
+    });
+  });
+
+  it("runs and continues a session on a local world directory across processes", async () => {
+    const test = await createTestRuntime({ agent: { name: "actor-local-world" } });
+    await test.run(async () => {
+      const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
+      const dataDir = mkdtempSync(join(tmpdir(), "eve-local-world-"));
+      const onDisk = () => {
+        const sessions = worldSessions(async () => createWorld({ dataDir }), {
+          deploymentId: "local",
+        });
+        return { ...sessions, deploymentId: "local" } satisfies ActorSessionHost;
+      };
+      const first = createActorRuntime({ compiledArtifactsSource }, onDisk());
+      const before = await send(first, "alice-local", "Alice drafts the release notes.");
+      const second = createActorRuntime({ compiledArtifactsSource }, onDisk());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const after = await send(second, "alice-local", "Bob proofreads the release notes.");
+
+      expect(after.sessionId).toBe(before.sessionId);
       const turns = (await recorded(second, after.sessionId)).filter(
         (event) => event.type === "turn.settled",
       );

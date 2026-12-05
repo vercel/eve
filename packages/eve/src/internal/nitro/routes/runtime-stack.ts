@@ -67,6 +67,7 @@ function actorHostFor(sessions: Sessions, deploymentId: string): ActorSessionHos
       chunks: sessions.chunks,
       deploymentId,
       ...(sessions.wake !== undefined && { wake: sessions.wake.bind(sessions) }),
+      ...(sessions.keepAlive !== undefined && { keepAlive: sessions.keepAlive.bind(sessions) }),
     };
     actorHosts.set(sessions, host);
   }
