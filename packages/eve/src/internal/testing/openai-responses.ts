@@ -10,6 +10,7 @@ import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 
 export interface ResponsesBody {
   readonly input: readonly Record<string, unknown>[];
+  readonly max_output_tokens?: number;
   readonly store?: boolean;
   readonly tools?: readonly { readonly name?: string }[];
 }

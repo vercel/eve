@@ -581,6 +581,7 @@ async function modelExecutor(
   const run = async (prompt: ModelRequest) => {
     const { promptCache, providerOptions, tools, ...rest } = prompt;
     const call = callFor(providerOptions);
+    const asksProviderToCompact = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     const callProviderOptions = resolveCallProviderOptions({
       auth: step.ctx.get(AuthKey) ?? null,
       profile,
@@ -589,12 +590,14 @@ async function modelExecutor(
       session,
     }) as Parameters<typeof streamText>[0]["providerOptions"];
     for (;;) {
-      const maxOutputTokens = resolveMaxOutputTokens(
-        reference?.contextWindowTokens,
-        estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
-        maxOutputTokensOverride,
-        COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-      );
+      const maxOutputTokens = asksProviderToCompact
+        ? undefined
+        : resolveMaxOutputTokens(
+            reference?.contextWindowTokens,
+            estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
+            maxOutputTokensOverride,
+            COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+          );
       try {
         return await runModelCallWithRetries(
           () =>
