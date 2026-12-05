@@ -252,9 +252,18 @@ export function createConnectionSession<Extensions extends object>(
     ...(connectionWriteCanonicalFiles !== undefined && {
       writeCanonicalFiles: async (options) => {
         try {
-          await connectionWriteCanonicalFiles(options);
+          await connectionWriteCanonicalFiles({
+            files: options.files,
+            signal: options.signal,
+          });
         } finally {
-          evict(options.files.map((file) => file.path));
+          const paths = options.files.map((file) => file.path);
+          if (options.evictPaths !== undefined) {
+            for (const path of options.evictPaths) {
+              paths.push(resolveSandboxPath(path));
+            }
+          }
+          evict(paths);
         }
       },
     }),

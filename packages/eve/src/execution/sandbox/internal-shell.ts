@@ -47,7 +47,15 @@ export type SessionCommandRunner = (
 
 export type SessionBoundedSpawner = (options: SandboxSpawnOptions) => Promise<SandboxProcess>;
 
-export type SessionCanonicalFileWriter = (options: SandboxWriteFilesOptions) => Promise<void>;
+export interface CanonicalWriteFilesOptions extends SandboxWriteFilesOptions {
+  readonly evictPaths?: readonly string[];
+}
+
+export interface CanonicalWriteTextFileOptions extends SandboxWriteTextFileOptions {
+  readonly evictPaths?: readonly string[];
+}
+
+export type SessionCanonicalFileWriter = (options: CanonicalWriteFilesOptions) => Promise<void>;
 
 export interface SessionFastPaths {
   readonly jobsRoot?: string;
@@ -149,30 +157,36 @@ export function isCanonicalSandboxPath(path: string): boolean {
 
 export async function writeCanonicalFiles(
   sandbox: { readonly writeFiles: (options: SandboxWriteFilesOptions) => PromiseLike<void> },
-  options: SandboxWriteFilesOptions,
+  options: CanonicalWriteFilesOptions,
 ): Promise<void> {
   const writer = sessionFastPaths.get(sandbox)?.writeCanonicalFiles;
   if (writer !== undefined && options.files.every((file) => isCanonicalSandboxPath(file.path))) {
     await writer(options);
     return;
   }
-  await sandbox.writeFiles(options);
+  await sandbox.writeFiles({ files: options.files, signal: options.signal });
 }
 
 export async function writeCanonicalTextFile(
   sandbox: {
-    readonly writeFiles?: (options: SandboxWriteFilesOptions) => PromiseLike<void>;
     readonly writeTextFile: (options: SandboxWriteTextFileOptions) => PromiseLike<void>;
   },
-  options: SandboxWriteTextFileOptions,
+  options: CanonicalWriteTextFileOptions,
 ): Promise<void> {
   const writer = sessionFastPaths.get(sandbox)?.writeCanonicalFiles;
   if (writer !== undefined && isCanonicalSandboxPath(options.path)) {
     await writer({
-      files: [{ content: Buffer.from(options.content, "utf8"), path: options.path }],
+      evictPaths: options.evictPaths,
+      files: [
+        {
+          content: Buffer.from(options.content, (options.encoding ?? "utf-8") as BufferEncoding),
+          path: options.path,
+        },
+      ],
       signal: options.signal,
     });
     return;
   }
-  await sandbox.writeTextFile(options);
+  const { evictPaths: _evictPaths, ...writeOptions } = options;
+  await sandbox.writeTextFile(writeOptions);
 }
