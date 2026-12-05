@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -415,22 +423,28 @@ test("mints a repository-scoped token only during execution and redacts output",
   const push = runs[0]!;
   assert.equal(
     push.command,
-    "cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'",
+    `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'`,
   );
   assert.equal(push.env?.GH_TOKEN, undefined);
-  assert.equal(push.env?.GIT_CONFIG_COUNT, "6");
-  assert.equal(push.env?.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
-  assert.match(push.env?.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /u);
   assert.doesNotMatch(JSON.stringify(push.env), /secret-token/u);
-  assert.equal(push.env?.GIT_CONFIG_VALUE_3, "/dev/null");
-  assert.deepEqual(
-    [push.env?.GIT_CONFIG_KEY_4, push.env?.GIT_CONFIG_VALUE_4],
+  const gitConfig = Array.from({ length: Number(push.env?.GIT_CONFIG_COUNT) }, (_, index) => [
+    push.env?.[`GIT_CONFIG_KEY_${index}`],
+    push.env?.[`GIT_CONFIG_VALUE_${index}`],
+  ]);
+  assert.equal(gitConfig[0]![0], "http.https://github.com/.extraheader");
+  assert.match(gitConfig[0]![1] ?? "", /^Authorization: Basic /u);
+  assert.deepEqual(gitConfig.slice(1), [
+    ["url.https://github.com/.insteadOf", "git@github.com:"],
+    ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
+    ["core.hooksPath", "/dev/null"],
     ["protocol.allow", "never"],
-  );
-  assert.deepEqual(
-    [push.env?.GIT_CONFIG_KEY_5, push.env?.GIT_CONFIG_VALUE_5],
     ["protocol.https.allow", "always"],
-  );
+    ["core.fsmonitor", "false"],
+    ["core.askPass", ""],
+    ["credential.helper", ""],
+    ["http.proxy", ""],
+    ["http.sslVerify", "true"],
+  ]);
   assert.match(
     JSON.stringify(policies[0]),
     new RegExp(Buffer.from("x-access-token:secret-token").toString("base64"), "u"),
@@ -681,7 +695,7 @@ test("accepts workspace-relative working directories and rejects escapes", async
     },
   );
   assert.equal(output.exitCode, 0);
-  assert.match(runs[0]?.command ?? "", /^cd '\/workspace\/internal-agents' /u);
+  assert.match(runs[0]?.command ?? "", / && cd '\/workspace\/internal-agents' && /u);
 
   await assert.rejects(
     executeGitHubShell({ ...READ, workingDirectory: "../outside" }, CONFIG, {
@@ -1156,15 +1170,16 @@ function heldLockSandbox(lockPath: string): SandboxSession {
   return sandbox as SandboxSession;
 }
 
-async function runLockCommand(
+function runLockCommand(command: string, lockPath: string) {
+  return runShell(command.replaceAll(LEASE_LOCK_PATH, lockPath));
+}
+
+async function runShell(
   command: string,
-  lockPath: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await promisify(execFile)("sh", [
-      "-c",
-      command.replaceAll(LEASE_LOCK_PATH, lockPath),
-    ]);
+    const { stdout, stderr } = await promisify(execFile)("sh", ["-c", command], { env });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
     const failed = error as { code?: number; stdout?: string; stderr?: string };
@@ -1182,6 +1197,7 @@ function fakeSandbox(
         stderr: string;
       }),
   policies: NetworkPolicy[] = [],
+  lockCommands: string[] = [],
 ): SandboxSession {
   const sandbox: Pick<SandboxSession, "resolvePath" | "run" | "removePath"> &
     Pick<NetworkPolicySandboxSession, "setNetworkPolicy"> = {
@@ -1191,7 +1207,10 @@ function fakeSandbox(
       return `/workspace/${path}`;
     },
     async run(input: Parameters<SandboxSession["run"]>[0]) {
-      if (input.command.includes(LEASE_LOCK_PATH)) return { exitCode: 0, stdout: "", stderr: "" };
+      if (input.command.includes(LEASE_LOCK_PATH)) {
+        lockCommands.push(input.command);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
       runs.push(input);
       return typeof result === "function" ? result(input) : result;
     },
@@ -1563,3 +1582,76 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
     );
   }
 });
+
+test("keeps the credential placeholder out of the lock owner, temp paths, and argv", async () => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const lockCommands: string[] = [];
+  const run = () =>
+    executeGitHubShell(READ, CONFIG, {
+      sessionId: "session-1",
+      async getConnectToken() {
+        return "secret-token";
+      },
+      async getSandbox() {
+        return fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands);
+      },
+    });
+  await run();
+  await run();
+  const owner = /printf '%s' '([^']+)'/u.exec(lockCommands[0]!)![1]!;
+  const [first, second] = runs.map((input) => input.env!);
+  const secret = first!.GH_TOKEN!.replace(/^eve-github-/u, "");
+  assert.notEqual(secret, owner);
+  for (const visible of [...lockCommands, runs[0]!.command, first!.GH_CONFIG_DIR!]) {
+    assert.ok(!visible.includes(secret), visible);
+  }
+  assert.ok(!first!.GH_CONFIG_DIR!.includes(owner));
+  assert.ok(!runs[0]!.command.includes(first!.GH_CONFIG_DIR!));
+  assert.notEqual(first!.GH_CONFIG_DIR, second!.GH_CONFIG_DIR);
+});
+
+test(
+  "creates a private GitHub config directory and refuses one that already exists",
+  { skip: process.platform === "win32" && "POSIX paths and directory modes" },
+  async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "eve-git-config-"));
+    try {
+      const run = (precreate: boolean) =>
+        executeGitHubShell({ ...READ, workingDirectory: "missing" }, CONFIG, {
+          sessionId: "session-config",
+          async getConnectToken() {
+            return "secret-token";
+          },
+          async getSandbox() {
+            return {
+              ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+              resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
+              async run(input: Parameters<SandboxSession["run"]>[0]) {
+                if (input.command.includes(LEASE_LOCK_PATH)) {
+                  return { exitCode: 0, stdout: "", stderr: "" };
+                }
+                const configDir = join(workDir, "gh-config");
+                if (precreate) mkdirSync(configDir);
+                const result = await runShell(input.command, {
+                  ...process.env,
+                  ...input.env,
+                  GH_CONFIG_DIR: configDir,
+                });
+                const created = existsSync(configDir) ? statSync(configDir).mode & 0o777 : null;
+                rmSync(configDir, { recursive: true, force: true });
+                return { ...result, stdout: String(created) };
+              },
+            } as SandboxSession;
+          },
+        });
+      const fresh = await run(false);
+      assert.equal(fresh.stdout, String(0o700));
+      assert.doesNotMatch(fresh.stderr, /File exists/u);
+      const existing = await run(true);
+      assert.notEqual(existing.exitCode, 0);
+      assert.match(existing.stderr, /File exists/u);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
