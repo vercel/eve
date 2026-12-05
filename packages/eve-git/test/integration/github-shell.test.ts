@@ -1620,7 +1620,8 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
       name: "sandbox-parallel-batch",
       async run(input) {
         if (input.command.includes(LEASE_LOCK_PATH)) {
-          if (input.command.includes("/owner; exit 0")) acquireCount += 1;
+          if (input.command.includes("mkdir ") && input.command.includes("/owner"))
+            acquireCount += 1;
           if (input.command.includes("rm -rf -- ")) releaseFinishCount += 1;
           return await runWorkDirLock(input.command, workDir, lockPath);
         }

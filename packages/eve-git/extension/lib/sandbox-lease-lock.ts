@@ -29,12 +29,8 @@ function acquireCommand(owner: string): string {
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-<<<<<<< HEAD
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; exit 0; fi`,
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then exit 0; fi`,
-=======
     `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; printf '%s' ${ACQUIRED_MARKER}; exit 0; fi`,
->>>>>>> origin/perf/eve-git-fast-release
+    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then exit 0; fi`,
     `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] || exit ${BUSY_EXIT_CODE}`,
     `if ! mkdir ${guard} 2>/dev/null; then`,
@@ -207,6 +203,13 @@ export async function releaseSandboxLeaseLock(
   } finally {
     await runFinishRelease(sandbox, owner, guarded, cleanupPaths, onCleanupPathsRemoved);
   }
+}
+
+export interface SandboxLeaseLockOptions {
+  readonly cleanup?: () => PromiseLike<void>;
+  readonly cleanupPaths?: readonly string[];
+  readonly onCleanupPathsRemoved?: () => void;
+  readonly signal?: AbortSignal;
 }
 
 export async function withSandboxLeaseLock<T>(
