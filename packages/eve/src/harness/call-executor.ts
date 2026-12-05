@@ -580,7 +580,6 @@ function isEagerEligible(
 ): definition is RunnableTool {
   return (
     isRunnableTool(definition) &&
-    definition.promotesToTask !== true &&
     (definition.endsTurn === undefined || definition.endsTurn === false)
   );
 }

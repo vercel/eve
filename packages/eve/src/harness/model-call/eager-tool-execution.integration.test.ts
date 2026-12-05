@@ -7,6 +7,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { requestAuthorization } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { suspendedSteps } from "#harness/session-machine/view.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -201,9 +202,10 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     expect(toolResultOrder(firstStep.session.history)).toEqual(["call_1", "call_2", "call_3"]);
   });
 
-  it("defers endsTurn and promotesToTask tools until stream completion while preserving result order", async () => {
+  it("runs promotesToTask tools eagerly while deferring endsTurn tools and preserving result order", async () => {
     const stream = controlledStream();
     const normalDone = deferred();
+    const promotableDone = deferred();
     const timeline: string[] = [];
 
     const normalTool: HarnessToolDefinition = {
@@ -243,6 +245,9 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
         if (event.type === "call.settled" && event.data.callId === "call_normal") {
           normalDone.resolve();
         }
+        if (event.type === "call.settled" && event.data.callId === "call_promotable") {
+          promotableDone.resolve();
+        }
       }),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
@@ -273,17 +278,16 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
       toolName: "normal_tool",
       type: "tool-call",
     });
-    await normalDone.promise;
+    await Promise.all([promotableDone.promise, normalDone.promise]);
 
-    expect(timeline).toEqual(["exec:normal"]);
+    expect(new Set(timeline)).toEqual(new Set(["exec:promotable", "exec:normal"]));
 
     timeline.push("stream:finish");
     stream.enqueue(finish("tool-calls"));
     stream.close();
 
     const step = await stepPromise;
-    expect(timeline.slice(0, 2)).toEqual(["exec:normal", "stream:finish"]);
-    expect(new Set(timeline.slice(2))).toEqual(new Set(["exec:ends_turn", "exec:promotable"]));
+    expect(timeline.slice(2)).toEqual(["stream:finish", "exec:ends_turn"]);
     expect(toolResultOrder(step.session.history)).toEqual([
       "call_ends",
       "call_promotable",
@@ -1119,6 +1123,64 @@ describe("eager inline tool execution with carried-forward history (real AI SDK)
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(step.settledTurn?.isError).toBe(true);
     expect(doStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands off a promotesToTask tool that promotes eagerly during normal stream completion", async () => {
+    const stream = controlledStream();
+    const promotedReady = deferred();
+    const onCancel = vi.fn();
+
+    const runStep = createTestKernel({
+      eagerToolExecution: true,
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async () => {}),
+      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      tools: new Map([
+        [
+          "bash",
+          {
+            description: "Shell tool that can promote to a background task.",
+            execute: async () => {
+              promotedReady.resolve();
+              return promoteToTask({
+                handoff: { directory: "/tmp/job", pid: 42 },
+                onCancel,
+                preview: "Running tests...",
+                workflowId: "workflow//test//bash-job",
+              });
+            },
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "bash",
+            promotesToTask: true,
+          },
+        ],
+      ]),
+    });
+
+    const stepPromise = runStep(session("eager-promote-handoff"), { message: "Run tests." });
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: "{}",
+      toolCallId: "call_bash",
+      toolName: "bash",
+      type: "tool-call",
+    });
+    await promotedReady.promise;
+
+    stream.enqueue(finish("tool-calls"));
+    stream.close();
+
+    const step = await stepPromise;
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(step.settledTurn).toBeUndefined();
+    expect(suspendedSteps(step.session.state)[0]?.tasks).toEqual([
+      expect.objectContaining({
+        callId: "call_bash",
+        toolName: "bash",
+        workflowId: "workflow//test//bash-job",
+      }),
+    ]);
   });
 
   it("keeps started eager results and skips non-eager or truncated calls on early length finish", async () => {
