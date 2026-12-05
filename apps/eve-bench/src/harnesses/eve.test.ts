@@ -77,6 +77,24 @@ test("eve harness sets compaction env vars only for the options present", () => 
   assert.equal(full.EVE_BENCH_COMPACTION_THRESHOLD, "0.75");
 });
 
+test("eve harness rejects MCP server names that eve cannot use as connection names", async () => {
+  const harness = createEveHarness({
+    agentDir: "/tmp/my-agent",
+    eve: { kind: "installed" },
+  });
+  await assert.rejects(
+    harness.prepare({
+      model: "openai/gpt-5.4",
+      cacheDir: "/tmp/unused",
+      taskDirs: [],
+      mcpServers: [
+        { name: "google_sheet", transport: "streamable-http", url: "http://x/mcp", args: [] },
+      ],
+    }),
+    /rename MCP server "google_sheet"/u,
+  );
+});
+
 test("eve harness passes standard benchmark env vars without EVE_DEV", () => {
   const harness = createEveHarness({
     agentDir: "/tmp/my-agent",

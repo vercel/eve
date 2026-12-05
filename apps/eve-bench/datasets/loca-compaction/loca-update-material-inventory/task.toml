@@ -33,7 +33,7 @@ url = "http://loca:8001/mcp"
 args = []
 
 [[environment.mcp_servers]]
-name = "google_sheet"
+name = "google-sheet"
 transport = "streamable-http"
 url = "http://loca:8002/mcp"
 args = []
