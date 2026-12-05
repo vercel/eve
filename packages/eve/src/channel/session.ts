@@ -39,7 +39,6 @@ import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachDirectReply } from "#internal/direct-reply.js";
 
 /** Immutable-ID handle for one exact durable session. */
 export interface Session extends SessionReader {
@@ -47,7 +46,8 @@ export interface Session extends SessionReader {
   /**
    * Posts `text` as the agent's reply without calling the model. It runs as its own turn once the
    * session is idle: the session's channel delivers it like a model reply, and later turns see it
-   * in history. Throws `SessionNotActiveError` when the session is not active.
+   * in history. Its delivery records `reply: true`, so hooks and channels can tell it from a
+   * person's message. Throws `SessionNotActiveError` when the session is not active.
    */
   reply(text: string, options: SessionReplyOptions): Promise<Delivery>;
   respond<const TAnswers extends readonly Answer[]>(
@@ -211,7 +211,8 @@ export function createSession(
           auth: options.auth,
           delivery,
           kind: "send",
-          payload: attachDirectReply({ message: text }),
+          payload: { message: text },
+          reply: true,
           requestId: metadata.requestId,
           turnPolicy: "queue",
         },

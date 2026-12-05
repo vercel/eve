@@ -6,7 +6,6 @@ import {
 import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
 import { coalesceDeliveries } from "#harness/messages.js";
 import { ANONYMOUS_PRINCIPAL, principalOf } from "#execution/session/principal.js";
-import { isDirectReplyDelivery } from "#internal/direct-reply.js";
 
 export type SessionControl = "clear" | "compact" | "expired" | "reset";
 
@@ -220,14 +219,14 @@ export class SessionInputQueue {
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
     const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
-    if (isDirectReplyDelivery(first.delivery)) return following;
+    if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];
       if (
         next?.kind !== "delivery" ||
         principal === ANONYMOUS_PRINCIPAL ||
-        isDirectReplyDelivery(next.delivery) ||
+        next.delivery.reply === true ||
         principalOf(next.delivery.auth) !== principal ||
         (callId !== undefined &&
           next.delivery.caller !== undefined &&
@@ -265,7 +264,7 @@ export function isSteeringDelivery(
 ): boolean {
   if (delivery.deliveryMetadata?.some(({ channelKind }) => isEventChannelKind(channelKind)))
     return false;
-  if (isDirectReplyDelivery(delivery)) return false;
+  if (delivery.reply === true) return false;
   const paused = options?.paused === true || options?.heldOnPerson === true;
   return (
     (options?.heldOnPerson === true || (delivery.turnPolicy ?? "steer") === "steer") &&

@@ -40,8 +40,7 @@ import { createStep, failTurnForEffect, openTurn, type Step } from "#harness/ste
 import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#harness/step/intake.js";
 import { readClientContext } from "#internal/client-context.js";
 import { settleTurn } from "#harness/step/after-model.js";
-import { replyDirectly } from "#harness/step/direct-reply.js";
-import { isDirectReply } from "#internal/direct-reply.js";
+import { isReplyInput, replyDirectly } from "#harness/step/direct-reply.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
 import type {
   HarnessSession,
@@ -130,7 +129,7 @@ export function createKernel(config: KernelConfig): StepFn {
   ): Promise<StepResult> {
     if (config.clearOnly === true) return clearContext(step);
     if (config.compactOnly === true) return compactHistory(step);
-    if (input !== undefined && isDirectReply(input)) return replyDirectly(step, input);
+    if (input !== undefined && isReplyInput(step, input)) return replyDirectly(step, input);
     const ending = endingStepKeys(step.view());
 
     const runtime = await runtimeResults(step, input);

@@ -3,6 +3,7 @@ import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { Runtime } from "#channel/types.js";
@@ -13,6 +14,7 @@ import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
 import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { delivery } from "#protocol/session-projection/public-view.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
@@ -78,6 +80,8 @@ describe("Session.reply()", () => {
   it("delivers literal text as its own turn without a model call, and later turns see it", async () => {
     const prompts: LanguageModelV4Prompt[] = [];
     const posted: string[] = [];
+    const replyTurns: boolean[] = [];
+    const replyDeliveries: boolean[] = [];
     const model = markMockModel(
       new MockLanguageModelV4({
         doStream: async ({ prompt }) => {
@@ -102,6 +106,12 @@ describe("Session.reply()", () => {
               if (event.data.phase === "reply" && typeof event.data.value === "string")
                 posted.push(event.data.value);
             },
+            "delivery.consumed"(event, ctx) {
+              replyDeliveries.push(delivery(ctx.view, event.data.deliveryId)?.reply === true);
+            },
+            "turn.started"(event, ctx) {
+              replyTurns.push(startsReplyTurn(event, ctx.view));
+            },
           },
         }),
       },
@@ -116,12 +126,19 @@ describe("Session.reply()", () => {
         ] as const) {
           prompts.splice(0);
           posted.splice(0);
+          replyTurns.splice(0);
+          replyDeliveries.splice(0);
           const run = await takeover(runtime, token, prompts);
 
           expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
           expect(run.callsAfterReply).toBe(1);
           expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
           expect(assistantTexts(prompts[1]!)).toContain(REPLY);
+          expect(replyTurns).toEqual([false, true, false]);
+          expect(replyDeliveries).toEqual([false, true, false]);
+          expect(
+            run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
+          ).toHaveLength(1);
           const reply = run.events.find(
             (event) => event.type === "content.completed" && event.data.value === REPLY,
           );

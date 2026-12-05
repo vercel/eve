@@ -41,33 +41,48 @@ These settle the open questions on the issue:
   coalesces it with another delivery, so the reply text can't merge into a person's message.
   A steering message that arrives later can still join the running turn ahead of it, as with any
   queued message.
-- **Stream shape.** The turn records `delivery.admitted` (with the sender's principal and
-  source), `turn.started`, `delivery.consumed` with no user parts, one `content.completed` part
-  (`kind: "text"`, `phase: "reply"`, `scope.turnId`, no `runId`), and `turn.settled`
-  `completed`. There are no `model.*` or `usage.recorded` facts. The missing `runId` is how
-  readers tell a direct reply from model output; the delivery's principal says who sent it.
+- **Stream shape.** The turn records `delivery.admitted` with `reply: true` (plus the sender's
+  principal and source), `turn.started` caused by that delivery, `delivery.consumed` with no
+  user parts, one `content.completed` part (`kind: "text"`, `phase: "reply"`, `scope.turnId`, no
+  `runId`), and `turn.settled` `completed`. There are no `model.*` or `usage.recorded` facts.
+- **Telling it apart.** `reply: true` is explicit on the `delivery.admitted` fact, the delivery
+  row, and `delivery(view, deliveryId)` from `eve/events`. A hook that gates turns, such as one
+  that cancels while a person has taken over, checks it instead of inferring from empty `parts`
+  or a missing `runId`.
 - **History.** The text is appended to model history as an assistant message, so later turns
   see what the customer saw. Transcripts render it like any assistant reply.
 - **Delivery.** Channels deliver it through their existing `content.completed` handling, so
   every channel posts it without changes. The channel's `deliver` hook is skipped for the
-  reply, because the text isn't a person's input.
+  reply, because the text isn't a person's input. The built-in channels skip their typing,
+  status, or "working" activity on `turn.started` for a reply turn.
 - **Hooks.** Hooks run on the turn's facts as usual. `ctx.cancel()` from `turn.started` or
   `delivery.consumed` stops the reply before it posts, and the turn settles `cancelled`.
 
 ```text
 Session.reply(text)
-  -> send command, turnPolicy "queue", payload marked as a direct reply
+  -> send command with reply: true, turnPolicy "queue"
   -> input queue: never steers, never coalesces
-  -> turn step: skips channel deliver(); admits with no user parts
-  -> kernel: opens the turn, appends assistant history, records the
-     content.completed reply part, settles the turn (no model call)
+  -> turn step: skips channel deliver(); delivery.admitted reply: true,
+     delivery.consumed with no parts
+  -> kernel: sees the reply delivery row, opens the turn, appends assistant
+     history, records the content.completed reply part, settles the turn
 ```
 
 ### Invariants
 
-- Only server code marks a payload as a direct reply; the marker is attached by
-  `Session.reply()` and is never read from request bodies.
+- The reply flag lives on the session command and the inbox delivery, never on a payload.
+  Only `Session.reply()` sets it; `send()`, `deliver()`, and channel routes build commands field
+  by field, so request bodies can't set it. The kernel reads it from the durable delivery row,
+  not from step input a channel's `deliver` hook returned.
 - A direct-reply turn makes zero model calls and records no usage.
+- A session on a pre-0.45 legacy inbox rejects a reply instead of handing the text to the model
+  as a person's message.
+
+## Open questions
+
+- A session whose owner still runs an older eve deployment doesn't know the flag and would
+  treat the text as a person's message. Rejecting replies across that version skew needs a
+  capability check at dispatch.
 
 ## Out of scope
 

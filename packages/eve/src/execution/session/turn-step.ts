@@ -93,7 +93,6 @@ import {
 } from "#execution/session/interrupted-step.js";
 import { stepDisagreement } from "#execution/session/step-decision-check.js";
 import { createLogger } from "#internal/logging.js";
-import { attachDirectReply, isDirectReply } from "#internal/direct-reply.js";
 import { planAdmission, type DeliveryAdmission } from "#execution/session/delivery-facts.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
@@ -454,11 +453,8 @@ async function runSessionStepBody(
         for (const payload of delivery.payloads) {
           const deliveredPayload =
             delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth };
-          if (isDirectReply(payload)) {
-            delivered.push({
-              input: attachDirectReply({ message: payload.message }),
-              payload,
-            });
+          if (delivery.reply === true) {
+            delivered.push({ input: { message: payload.message }, payload });
             continue;
           }
           const result = adapter.deliver

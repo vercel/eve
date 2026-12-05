@@ -5,6 +5,11 @@ import { openTurn, type Step } from "#harness/step/context.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HarnessStepInput, StepResult } from "#harness/types.js";
 
+export function isReplyInput(step: Step, input: HarnessStepInput | undefined): boolean {
+  const rows = step.view().projection.view.deliveries;
+  return input?.deliveries?.some(({ deliveryId }) => rows[deliveryId]?.reply === true) === true;
+}
+
 export async function replyDirectly(step: Step, input: HarnessStepInput): Promise<StepResult> {
   const text = input.message;
   if (typeof text !== "string") {
