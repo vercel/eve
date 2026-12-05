@@ -54,9 +54,14 @@ Open `/dashboard` (`http://localhost:2000/dashboard` locally, or `https://<your-
   <img alt="Store Ops Dashboard listing the Fieldmade demo orders with cancel and return eligibility, shipping status, linked support chats, and the escalation queue" src=".github/dashboard-light.png">
 </picture>
 
-1. **Start a chat and watch live status updates:** Message the agent with an order ID and email from the Orders table — for example, _"Can you check on order FM-1042 for maya@example.com and let me know when it gets delivered?"_ Once the agent verifies the order and subscribes, change `FM-1042`'s **Shipping Status** to **Delivered** in the dashboard. The agent automatically pushes the delivery update into your active chat, and `FM-1042` becomes eligible for returns on the next turn.
-2. **Test policy-gated self-service tools:** Ask the agent to cancel `FM-1055` (still `processing`, so `cancel_order` is available) or start a return on `FM-1038` (delivered within 30 days, so `request_return` issues `RMA-1038`). Then try requesting a return on `FM-1019` (delivered 47 days ago) or `FM-1049` (final sale) — the harness hides `request_return` and the agent explains why under store policy.
-3. **Escalate and take over as a human specialist:** Start a chat as `devon@example.com` and say _"My order FM-1049 arrived damaged — can someone help?"_ Because `FM-1049` is final sale, self-service returns stay locked and the agent creates escalation ticket `SUP-1049`. Click `SUP-1049` in the dashboard's **Escalation Queue** to open the live transcript and send a reply. Replying turns on **Take over support**, relays your message straight into the customer's chat, and pauses independent AI replies until you mark the ticket **Resolved**.
+1. **Start a chat.** Message the agent asking about the status of an order, mentioning an order ID and email from the Orders table. For example:
+
+   > What's the status of my order? My order ID is FM-1042 for maya@example.com.
+
+   Once the agent responds, try changing the order's shipping status to **Delivered** in the dashboard.
+
+2. **Test automated tools.** Ask the agent to cancel your order, or start a return. The agent will refuse requests that go against policy.
+3. **Escalate and take over as a human specialist.** Mention that your order arrived damaged, and that you'd like a replacement. You should see the order appear in the escalation queue — try opening the transcript and sending a reply, which will take over chat from the bot. Mark the ticket resolved to hand back control.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/takeover-dark.png">
