@@ -194,6 +194,7 @@ export async function admitHumanInput(
     admitAnswers(store.view(), {
       check: checked,
       delivery: answered,
+      ignoredDeliveryIds: delivered.ignoredDeliveryIds,
       ...(deferContextToWeigh && { responderContext: { [contextId]: incomingContext } }),
     }),
   );

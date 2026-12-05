@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canCoalesceFollowup,
   cancelsRunningTurn,
+  classifyRepeatedStaleAnswers,
   isSteeringDelivery,
   isSteeringMessage,
   type AdmissionDelivery,
@@ -85,5 +86,57 @@ describe("kernel/admission", () => {
         { control: false, expectedTurnId: "t1" },
       ),
     ).toBe(false);
+  });
+
+  it("ignores repeated answers to previously answered interactions while awaiting a person, but keeps answers to unanswered closed interactions", () => {
+    expect(
+      classifyRepeatedStaleAnswers({
+        awaitingPerson: true,
+        currentDeliveryIds: [],
+        deliveries: [{ deliveryId: "d-repeat", hasHistory: false, hasParts: false }],
+        hasMessage: false,
+        staleAnswers: [{ deliveryId: "d-repeat", previouslyAnswered: true }],
+      }),
+    ).toEqual({ action: "ignore", ignoredDeliveryIds: ["d-repeat"] });
+
+    expect(
+      classifyRepeatedStaleAnswers({
+        awaitingPerson: true,
+        currentDeliveryIds: ["d-live"],
+        deliveries: [
+          { deliveryId: "d-live", hasHistory: false, hasParts: false },
+          { deliveryId: "d-repeat", hasHistory: false, hasParts: false },
+        ],
+        hasMessage: false,
+        staleAnswers: [{ deliveryId: "d-repeat", previouslyAnswered: true }],
+      }),
+    ).toEqual({ action: "ignore", ignoredDeliveryIds: ["d-repeat"] });
+
+    expect(
+      classifyRepeatedStaleAnswers({
+        awaitingPerson: true,
+        currentDeliveryIds: [],
+        hasMessage: true,
+        staleAnswers: [{ deliveryId: "d-repeat", previouslyAnswered: true }],
+      }),
+    ).toEqual({ action: "convert_to_message" });
+
+    expect(
+      classifyRepeatedStaleAnswers({
+        awaitingPerson: false,
+        currentDeliveryIds: [],
+        hasMessage: false,
+        staleAnswers: [{ deliveryId: "d-repeat", previouslyAnswered: true }],
+      }),
+    ).toEqual({ action: "convert_to_message" });
+
+    expect(
+      classifyRepeatedStaleAnswers({
+        awaitingPerson: true,
+        currentDeliveryIds: [],
+        hasMessage: false,
+        staleAnswers: [{ deliveryId: "d-withdrawn", previouslyAnswered: false }],
+      }),
+    ).toEqual({ action: "convert_to_message" });
   });
 });
