@@ -74,6 +74,8 @@ import { createInProcessRuns, type InProcessRuns } from "#execution/in-process/r
 import { structuredCloneBoundary } from "#execution/in-process/step-boundary.js";
 import { createInProcessTimers } from "#execution/in-process/timers.js";
 import { createInProcessToolStubs } from "#execution/in-process/tool-stubs.js";
+import { readAgentReference, writeAgentReference } from "#runtime/sessions/runtime-context-keys.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { createUlid } from "#shared/ulid.js";
 
 const DEFAULT_LEASE_MS = 60_000;
@@ -109,7 +111,31 @@ interface HostState {
   readonly timers: Map<string, ReturnType<typeof setTimeout>>;
   readonly runs: InProcessRuns;
   readonly stopLate: ReturnType<typeof agentSessionsOver>["stopLate"];
+  defaultConfig?: SessionRuntimeConfig;
+  readonly configs: Map<string, SessionRuntimeConfig>;
+  readonly heldAgents: Set<SessionAgent>;
   scanner?: ReturnType<typeof setInterval>;
+}
+
+function rebindAgentContext(
+  serializedContext: Record<string, unknown>,
+  config: SessionRuntimeConfig | undefined,
+  explicit: boolean,
+): Record<string, unknown> {
+  if (config?.agent === undefined) return serializedContext;
+  if (!explicit) {
+    const stored = readAgentReference(serializedContext);
+    if (stored !== undefined) {
+      const target = config.agent.reference;
+      const matchesDefault =
+        stored.kind === "runtime"
+          ? target.kind === "runtime" && stored.id === target.id
+          : stored.nodeId === undefined || stored.nodeId === config.agent.nodeId;
+      if (!matchesDefault) return serializedContext;
+    }
+  }
+  const [key, value] = writeAgentReference(config.agent.reference);
+  return { ...serializedContext, [key]: value };
 }
 
 const sessionActorId = (sessionId: string) => `session:${sessionId}`;
@@ -153,6 +179,8 @@ function stateOf(host: ActorSessionHost): HostState {
       timers: new Map(),
       runs,
       stopLate,
+      configs: new Map(),
+      heldAgents: new Set(),
     };
     states.set(host, state);
     registerHost({
@@ -384,9 +412,14 @@ async function runActivation(
       timeoutMs: sessionTimeoutMs,
       ...(alarm?.token === SESSION_TIMEOUT_ALARM && { deadline: new Date(alarm.at) }),
     });
+    const sessionConfig = stateOf(host).configs.get(sessionId);
     boot = bootFromCheckpoint(loaded.checkpoint, {
       sessionId,
-      serializedContext: loaded.checkpoint.serializedContext,
+      serializedContext: rebindAgentContext(
+        loaded.checkpoint.serializedContext,
+        sessionConfig ?? stateOf(host).defaultConfig,
+        sessionConfig !== undefined,
+      ),
       anchor: { kind: "self" },
       deploymentId: host.deploymentId,
       start,
@@ -688,11 +721,21 @@ async function deliverCommand<TCommand extends SessionCommand>(
 }
 
 export function createActorRuntime(config: SessionRuntimeConfig, host: ActorSessionHost): Runtime {
-  stateOf(host);
+  const hostState = stateOf(host);
+  if (
+    config.agent !== undefined &&
+    config.agent.reference.kind === "runtime" &&
+    !hostState.heldAgents.has(config.agent)
+  ) {
+    holdSessionAgent(config.agent);
+    hostState.heldAgents.add(config.agent);
+  }
+  hostState.defaultConfig ??= config;
   return {
     async createSession(input: RunInput): Promise<RunHandle> {
       const prepared = await prepareInitialEntry(config, input);
       const sessionId = `session_${createUlid()}`;
+      hostState.configs.set(sessionId, config);
       const token = input.continuationToken;
       if (token !== undefined) {
         try {

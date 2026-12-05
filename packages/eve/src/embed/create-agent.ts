@@ -12,6 +12,7 @@ import type {
 } from "#agent-graph/spec.js";
 import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { attachAgentPlatform, type LoadAgentPlatform } from "#embed/load-agent.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
 import type { DynamicSubagentResult } from "#public/definitions/agent.js";
 import type {
@@ -55,6 +56,7 @@ export type CreateSubagentEntry =
 
 export interface CreateAgentInput extends Omit<AgentNodeSpec, "extensions" | "subagents"> {
   readonly appRoot?: string;
+  readonly platform?: LoadAgentPlatform;
   readonly extensions?: Readonly<Record<string, CreateAgentExtensionEntry>>;
   readonly subagents?: Readonly<Record<string, CreateSubagentEntry>>;
 }
@@ -107,7 +109,7 @@ function toNodeSpec(input: Omit<CreateAgentInput, "appRoot">): AgentNodeSpec {
 }
 
 export function toAgentSpec(input: CreateAgentInput): AgentSpec {
-  const { appRoot, ...root } = input;
+  const { appRoot, platform: _platform, ...root } = input;
   return {
     ...(appRoot !== undefined && { appRoot }),
     root: toNodeSpec(root),
@@ -116,5 +118,7 @@ export function toAgentSpec(input: CreateAgentInput): AgentSpec {
 
 export async function createAgent(input: CreateAgentInput): Promise<SessionAgent> {
   const graph = await buildAgentGraph(toAgentSpec(input));
-  return fromAgentGraph(graph);
+  const agent = fromAgentGraph(graph);
+  attachAgentPlatform(agent, input.platform);
+  return agent;
 }

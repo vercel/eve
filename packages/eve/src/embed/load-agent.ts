@@ -4,7 +4,10 @@ import { dirname, join } from "node:path";
 import { createPrewarmedAgentGraph } from "#agent-graph/build.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { Runtime } from "#channel/types.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { createActorRuntime } from "#execution/actors/actor-runtime.js";
+import type { Sessions } from "#platform/entities.js";
 import {
   computeExtensionModuleMapFingerprint,
   loadCompiledModuleMapFromAuthoredSource,
@@ -15,9 +18,14 @@ import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-ar
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
+export interface LoadAgentPlatform {
+  readonly sessions?: Sessions;
+}
+
 export interface LoadAgentOptions {
   readonly appRoot?: string;
   readonly developmentExtensions?: DevelopmentExtensionSelection;
+  readonly platform?: LoadAgentPlatform;
   readonly previous?: SessionAgent;
   readonly cacheBust?: string;
 }
@@ -34,6 +42,33 @@ const EMPTY_MODEL_METADATA: ModelMetadata = {
   providerAliases: {},
   version: 1,
 };
+
+const agentPlatformRuntimes = new WeakMap<SessionAgent, Runtime>();
+
+export function agentPlatformRuntime(agent: SessionAgent): Runtime | undefined {
+  return agentPlatformRuntimes.get(agent);
+}
+
+export function attachAgentPlatform(
+  agent: SessionAgent,
+  platform: LoadAgentPlatform | undefined,
+): void {
+  if (platform?.sessions === undefined) return;
+  const { sessions } = platform;
+  agentPlatformRuntimes.set(
+    agent,
+    createActorRuntime(
+      { agent },
+      {
+        actors: sessions.actors,
+        chunks: sessions.chunks,
+        deploymentId: "embedded",
+        ...(sessions.keepAlive !== undefined && { keepAlive: sessions.keepAlive }),
+        ...(sessions.wake !== undefined && { wake: sessions.wake }),
+      },
+    ),
+  );
+}
 
 export async function loadAgent(
   agentRoot: string,
@@ -113,5 +148,6 @@ export async function loadAgent(
     { runtimeReferenceId: `in-process:${modeKey}` },
   );
   loadedModuleState.set(agent, { fingerprint, moduleMap });
+  attachAgentPlatform(agent, options.platform);
   return agent;
 }

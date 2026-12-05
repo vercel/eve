@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { createChannelAddress } from "#channel/channel-address.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { agentPlatformRuntime } from "#embed/load-agent.js";
 import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import {
@@ -22,6 +23,7 @@ import type {
 
 export interface EmbeddedSessionOptions {
   readonly identity?: SessionAuthContext | null;
+  readonly key?: string;
   readonly runtime?: InProcessRuntime;
 }
 
@@ -36,22 +38,34 @@ export async function createSession(
   options: EmbeddedSessionOptions = {},
 ): Promise<EmbeddedSession> {
   const auth = options.identity ?? null;
-  const ownsRuntime = options.runtime === undefined;
-  const runtime = options.runtime ?? createInProcessRuntime({ agent });
+  const platformRuntime = options.runtime === undefined ? agentPlatformRuntime(agent) : undefined;
+  const ownsRuntime = options.runtime === undefined && platformRuntime === undefined;
+  let ownedInProcess: InProcessRuntime | undefined;
+  let runtime: Runtime;
+  if (options.runtime !== undefined) {
+    runtime = options.runtime;
+  } else if (platformRuntime !== undefined) {
+    runtime = platformRuntime;
+  } else {
+    ownedInProcess = createInProcessRuntime({ agent });
+    runtime = ownedInProcess;
+  }
   let disposePromise: Promise<void> | undefined;
   const disposeOwned = (): Promise<void> => {
-    if (!ownsRuntime) return Promise.resolve();
-    disposePromise ??= runtime.dispose();
+    if (!ownsRuntime || ownedInProcess === undefined) return Promise.resolve();
+    disposePromise ??= ownedInProcess.dispose();
     return disposePromise;
   };
   try {
     const address = createChannelAddress({
       adapter: { kind: "http" },
       channelName: CHANNEL_NAME,
-      continuationToken: `embedded-${randomUUID()}`,
+      continuationToken: options.key ?? `embedded-${randomUUID()}`,
       runtime,
     });
-    const { session } = await address.create({ auth });
+    const session =
+      (options.key !== undefined ? await address.resolveSession() : undefined) ??
+      (await address.create({ auth })).session;
     const { id } = session;
     const childReader = (
       target: { readonly data: { readonly sessionId: string } } | string,

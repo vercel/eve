@@ -488,6 +488,12 @@
       "import": "./dist/src/public/experimental/channels/discord/gateway.js",
       "default": "./dist/src/public/experimental/channels/discord/gateway.js"
     },
+    "./experimental/agent": {
+      "eve-source": "./src/public/experimental/agent.ts",
+      "types": "./dist/src/public/experimental/agent.d.ts",
+      "import": "./dist/src/public/experimental/agent.js",
+      "default": "./dist/src/public/experimental/agent.js"
+    },
     "./experimental/compaction": {
       "eve-source": "./src/public/experimental/compaction/index.ts",
       "types": "./dist/src/public/experimental/compaction/index.d.ts",
