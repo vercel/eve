@@ -6,10 +6,14 @@ import { pathToFileURL } from "node:url";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import {
   createExternalResourcesSnapshot,
+  type ExternalConnectionResource,
   type ExternalResource,
   type ExternalResourcesSnapshot,
 } from "#internal/external-resources-snapshot.js";
+import { connectionEventRoute } from "#runtime/subscriptions/path.js";
+import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 
 const CONNECT_MANIFEST_FILENAME = "vercel-connect-manifest.json";
 
@@ -26,6 +30,10 @@ export function buildExternalResourcesSnapshot(input: {
   return createExternalResourcesSnapshot({ generatorVersion: input.generatorVersion, resources });
 }
 
+function publicTriggerPath(publicRoutePrefix: string | undefined, routePath: string): string {
+  return joinEveRoutePath(normalizePublicRoutePrefix(publicRoutePrefix) ?? "", routePath);
+}
+
 function collectExternalResources(
   manifest: Pick<CompiledAgentManifest, "channelRoutes" | "connections">,
   resources: ExternalResource[],
@@ -39,13 +47,26 @@ function collectExternalResources(
         `Connect-backed OpenAPI connection "${connection.connectionName}" must set baseUrl explicitly.`,
       );
     }
-    resources.push({
+    const resource: {
+      credentials: ExternalConnectionResource["credentials"];
+      kind: "connection";
+      logicalPath: string;
+      name: string;
+      protocol: ExternalConnectionResource["protocol"];
+      route?: { readonly path: string };
+    } = {
       credentials,
       kind: "connection",
       logicalPath: connection.logicalPath,
       name: connection.connectionName,
       protocol: { type: connection.protocol, url: connection.url },
-    });
+    };
+    if (connection.experimental_webhooks?.trigger === "connect") {
+      resource.route = {
+        path: publicTriggerPath(publicRoutePrefix, connectionEventRoute(connection.connectionName)),
+      };
+    }
+    resources.push(resource);
   }
   for (const channel of manifest.channelRoutes.effective) {
     const credentials = channel.vercelConnect?.requirement;
@@ -56,7 +77,7 @@ function collectExternalResources(
       logicalPath: channel.logicalPath,
       manifest: channel.manifest,
       name: channel.name,
-      route: { path: `${publicRoutePrefix ?? ""}${channel.urlPath}` },
+      route: { path: publicTriggerPath(publicRoutePrefix, channel.urlPath) },
     });
   }
 }

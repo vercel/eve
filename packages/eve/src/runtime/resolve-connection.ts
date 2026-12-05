@@ -11,6 +11,7 @@ import {
   registerDefinitionSource,
 } from "#internal/authored-definition/source-identity.js";
 import { expectObjectRecord } from "#internal/authored-module.js";
+import { sameEnvironmentVercelOidc } from "#public/channels/same-environment-oidc.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
 import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
@@ -107,12 +108,25 @@ export function hydrateResolvedConnection(
     const webhooks = normalizeConnectionWebhooks(
       experimental.webhooks,
       `Connection "${definition.connectionName}":`,
+      authorization,
     );
+    let verify: NonNullable<ResolvedConnectionDefinition["experimental_webhooks"]>["verify"];
+    if (webhooks.trigger === "connect") {
+      const verifyOidc = sameEnvironmentVercelOidc();
+      const parse = webhooks.parse;
+      verify = async (request, ctx) => {
+        const caller = await verifyOidc(request);
+        if (caller === null) return { ok: false, status: 401 };
+        return await parse(request, ctx);
+      };
+    } else {
+      verify = webhooks.verify;
+    }
     experimentalWebhooks = {
       handle: webhooks.handle,
       methods: webhooks.methods ?? definition.experimental_webhooks.methods,
       subscriptions: webhooks.subscriptions,
-      verify: webhooks.verify,
+      verify,
     };
   }
 

@@ -63,6 +63,12 @@ Use an OpenAPI connection when the service publishes an OpenAPI 3.x or Swagger 2
 
 Read [OpenAPI connections](/docs/connections/openapi) for `defineOpenAPIConnection`, `baseUrl`, and operation filters.
 
+## Webhook events (experimental)
+
+Static MCP and OpenAPI connections can receive inbound service webhooks at `/eve/v1/hooks/<name>` via `experimental.webhooks` (including Vercel Connect triggers and local `eve__subscribe` subscriptions). For services without an MCP server or OpenAPI spec, use `WEBHOOK()` from `eve/experimental/channels`.
+
+Read [Webhook events](/docs/connections/webhooks) for `verify`, `trigger: "connect"`, `handle`, and `subscriptions`.
+
 ## Choose app vs. user auth
 
 A connection credential belongs to the agent or to the person using it. Per-user credentials depend on route auth: eve gets a user's token only when `ctx.session.auth.current?.principalType === "user"`.
