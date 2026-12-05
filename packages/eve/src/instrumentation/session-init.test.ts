@@ -1,3 +1,4 @@
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
@@ -15,7 +16,7 @@ import type { TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.instrumentation-runtime")];
+  resetTestInstrumentation();
 });
 
 function createRuntime(tracePolicy: TraceCapturePolicy): InstrumentationRuntime {

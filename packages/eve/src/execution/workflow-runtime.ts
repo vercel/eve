@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { durableRunEnded } from "#execution/hosts.js";
 import { workflowEntryReference } from "#execution/workflow-references.js";
 import { installWorkflowHost, workflowHost } from "#execution/workflow-host/host.js";
@@ -531,7 +531,7 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
 
 export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   const deploymentId =
-    processPlatformNow().deployment.deploymentId() ?? (await (await getWorld()).getDeploymentId());
+    ambientPlatform().deployment.deploymentId() ?? (await (await getWorld()).getDeploymentId());
   if (deploymentId.length === 0 || deploymentId === "latest") {
     throw new Error("Workflow runtime could not resolve an exact deployment id.");
   }

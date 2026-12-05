@@ -1,3 +1,4 @@
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -93,7 +94,7 @@ async function readTelemetry(instrumentation: ExecutionInstrumentation | undefin
 }
 
 beforeEach(() => {
-  delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.instrumentation-runtime")];
+  resetTestInstrumentation();
 });
 
 function initializeRemoteSession(

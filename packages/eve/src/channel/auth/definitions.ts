@@ -22,7 +22,7 @@ import {
   type ResolvedOidcAuthStrategy,
   type RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import {
   createRuntimeIpAllowList,
   isRuntimeIpAllowed,
@@ -703,7 +703,7 @@ function addInvalidBearerTokenError(
  */
 export function placeholderAuth(): AuthFn<Request> {
   return () => {
-    if (processPlatformNow().deployment.environment() !== "production") {
+    if (ambientPlatform().deployment.environment() !== "production") {
       return null;
     }
 
