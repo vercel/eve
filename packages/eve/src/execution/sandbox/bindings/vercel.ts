@@ -709,7 +709,6 @@ function createVercelConnection(
         cwd: options.workingDirectory,
         detached: false,
         env: options.env,
-        sudo: options.privileged === true,
         onStart(command) {
           startedCommand = command;
           if (options.signal?.aborted) killOnAbort();
@@ -735,7 +734,6 @@ function createVercelConnection(
     runFast: (options) =>
       runSingleRequest(["--noprofile", "--norc", "-c", options.command], options),
     runLogin: (options) => runSingleRequest(["-lc", options.command], options),
-    privilegedRuns: true,
     async spawnBounded(options) {
       const release = await (await activeTimeout()).acquire(options.signal);
       try {

@@ -13,7 +13,7 @@ import {
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSandboxLeaseLock } from "./sandbox-lease-lock.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
-import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET, ISOLATION_USER } from "./github-shell-schema.ts";
+import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
 import { shellQuote } from "./shell.ts";
 import { GITHUB_TOOLING_PATHS } from "./tooling.ts";
 
@@ -55,14 +55,6 @@ interface GitHubConfigBase {
     rules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null,
   ) => Promise<void>;
   readonly connector: string;
-  /**
-   * Runs each brokered command as this dedicated sandbox user instead of the agent's user, so other
-   * sandbox processes cannot read the command's credential placeholder from `/proc`. The user owns
-   * the workspace while the command runs, and the command is refused when repository git config
-   * sets a key outside a short allowlist. Requires a provider that runs privileged commands, an
-   * image where the user exists, and an agent user without root access.
-   */
-  readonly isolation?: { readonly user: string };
 }
 
 /** Mints GitHub App installation tokens scoped to the declared repository or owner. */
@@ -157,19 +149,6 @@ interface GitHubShellDependencies {
 }
 
 const MAX_OUTPUT_BYTES = 100_000;
-const HARDENED_GIT_CONFIG: readonly [string, string][] = [
-  ["core.fsmonitor", "false"],
-  ["core.askPass", ""],
-  ["credential.helper", ""],
-  ["http.proxy", ""],
-  ["http.sslVerify", "true"],
-];
-const ISOLATED_GIT_CONFIG: readonly [string, string][] = [
-  ["core.attributesFile", "/dev/null"],
-  ["safe.bareRepository", "explicit"],
-];
-const TRUSTED_PATH = "/usr/local/bin:/usr/bin:/bin";
-export const ISOLATION_REFUSED_EXIT_CODE = 78;
 const leaseQueues = new Map<string, Promise<void>>();
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
@@ -278,8 +257,7 @@ export async function executeGitHubShell(
   if (tokenResult.status === "rejected") throw tokenResult.reason;
   const { sandbox, workingDirectory } = sandboxResult.value;
   const token = tokenResult.value;
-  const invocationId = crypto.randomUUID();
-  const bodyFile = `/tmp/eve-git-body-${invocationId}.md`;
+  const bodyFile = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
   const auth = dependencies.auth ?? null;
   if (!token)
     throw new Error(`Connect returned an empty token for ${JSON.stringify(config.connector)}.`);
@@ -309,11 +287,13 @@ export async function executeGitHubShell(
     commandArgv.some((arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`));
 
   const executable = executablePath(commandArgv[0]!);
-  const invocation = `${shellQuote(executable)} ${commandArgv.slice(1).map(shellQuote).join(" ")}`;
-  const isolation = config.isolation;
+  const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
+    .slice(1)
+    .map(shellQuote)
+    .join(" ")}`;
   const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
   const placeholder = `eve-github-${crypto.randomUUID()}`;
-  const githubConfig = `/tmp/eve-code-gh-${invocationId}`;
+  const githubConfig = `/tmp/eve-code-gh-${crypto.randomUUID()}`;
   const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
   const rules = leaseRules(commandArgv[0]!, owner, name, {
     authorization,
@@ -322,17 +302,6 @@ export async function executeGitHubShell(
     token,
   });
   const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
-  const workspace = posix.resolve("/", sandbox.resolvePath(""));
-  const command = isolation
-    ? isolatedCommand({
-        cleanup: cleanupPaths,
-        home: githubConfig,
-        invocation,
-        user: isolation.user,
-        workingDirectory,
-        workspace,
-      })
-    : `cd ${shellQuote(workingDirectory)} && exec ${invocation}`;
   let cleanupPathsRemoved = false;
   let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
@@ -340,7 +309,6 @@ export async function executeGitHubShell(
     result = await withGitHubCredentialLease(
       sandbox,
       dependencies,
-      invocationId,
       rules,
       () => {
         ranCommand = true;
@@ -356,8 +324,11 @@ export async function executeGitHubShell(
           ["core.hooksPath", "/dev/null"],
           ["protocol.allow", "never"],
           ["protocol.https.allow", "always"],
-          ...HARDENED_GIT_CONFIG,
-          ...(isolation ? ISOLATED_GIT_CONFIG : []),
+          ["core.fsmonitor", "false"],
+          ["core.askPass", ""],
+          ["credential.helper", ""],
+          ["http.proxy", ""],
+          ["http.sslVerify", "true"],
         ];
         env.GIT_CONFIG_COUNT = String(gitConfig.length);
         gitConfig.forEach(([key, value], index) => {
@@ -365,14 +336,7 @@ export async function executeGitHubShell(
           env[`GIT_CONFIG_VALUE_${index}`] = value;
         });
         env.GIT_TERMINAL_PROMPT = "0";
-        env.PATH = TRUSTED_PATH;
-        if (isolation) {
-          env.GIT_ATTR_NOSYSTEM = "1";
-          env.GIT_CONFIG_GLOBAL = "/dev/null";
-          env.GIT_CONFIG_NOSYSTEM = "1";
-          env.GIT_CEILING_DIRECTORIES = posix.dirname(workspace);
-          return sandbox.run({ command, env, privileged: true });
-        }
+        env.PATH = "/usr/local/bin:/usr/bin:/bin";
         return sandbox.run({ command, env });
       },
       config.broker,
@@ -432,7 +396,6 @@ type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
 async function withGitHubCredentialLease<T>(
   sandbox: SandboxSession,
   { sessionId, abortSignal }: Pick<GitHubShellDependencies, "sessionId" | "abortSignal">,
-  lockOwner: string,
   rules: LeaseRules,
   run: () => PromiseLike<T>,
   broker: GitHubConfig["broker"],
@@ -450,7 +413,7 @@ async function withGitHubCredentialLease<T>(
   try {
     return await withSandboxLeaseLock(
       sandbox,
-      lockOwner,
+      crypto.randomUUID(),
       async () => {
         await broker(sandbox, rules);
         return await run();
@@ -466,124 +429,6 @@ async function withGitHubCredentialLease<T>(
     release();
     if (leaseQueues.get(sessionId) === current) leaseQueues.delete(sessionId);
   }
-}
-
-const ISOLATION_REFUSE =
-  'eve_refuse() { printf "eve: refusing to run this GitHub command as %s: %s\\n" "$user" "$1" >&2; return 1; }';
-
-const ISOLATION_SCRIPT = [
-  "set -u",
-  "unset CDPATH",
-  'ws=$(cd -- "$ws" && pwd -P) || exit 1',
-  'uid=$(id -u -- "$user") && gid=$(id -g -- "$user") || exit 1',
-  'owner=$(stat -c %u:%g -- "$ws") || exit 1',
-  'if [ "${owner%%:*}" = "$uid" ]; then',
-  '  [ -n "${SUDO_UID:-}" ] || { printf "eve: %s is owned by %s; give it back to the agent user and retry.\\n" "$ws" "$user" >&2; exit 1; }',
-  '  owner="$SUDO_UID:${SUDO_GID:-$SUDO_UID}"',
-  "fi",
-  "pid=",
-  'eve_restore() { chown -hR --from="$uid" -- "$owner" "$ws"; rm -rf -- "${cleanup[@]}"; }',
-  'eve_signal() { if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null; wait "$pid"; fi; eve_restore; exit 143; }',
-  "trap eve_signal TERM INT HUP",
-  ISOLATION_REFUSE,
-  "eve_handoff() {",
-  "  local path=$ws entry",
-  '  while [ "$path" != / ]; do',
-  '    path=$(dirname -- "$path")',
-  '    [ -n "$(find "$path" -maxdepth 0 \\( -user 0 -o -user "$uid" \\) \\( ! -perm /0022 -o -perm -1000 \\) -print)" ] || { eve_refuse "$path can be changed by users other than root and $user"; return; }',
-  "  done",
-  '  entry=$(find "$ws" -type d \\( -perm /0022 -o ! \\( -user 0 -o -user "$uid" \\) \\) -print -quit) || { eve_refuse "cannot list every directory in $ws"; return; }',
-  '  [ -z "$entry" ] || { eve_refuse "$entry can be changed by users other than $user. Remove group and world write access with: chmod go-w $entry"; return; }',
-  "}",
-  'chown -hR --from="${owner%%:*}" -- "$uid:$gid" "$ws" || { eve_restore; exit 1; }',
-  `status=${ISOLATION_REFUSED_EXIT_CODE}`,
-].join("\n");
-
-const ISOLATION_VALIDATE = [
-  "set -u",
-  "unset CDPATH",
-  ISOLATION_REFUSE,
-  "eve_allowed() {",
-  '  case "$1" in',
-  "    core.repositoryformatversion | core.filemode | core.bare | core.logallrefupdates | core.ignorecase | core.precomposeunicode | core.symlinks | core.autocrlf | core.eol | core.safecrlf | core.sparsecheckout | core.sparsecheckoutcone | core.untrackedcache | core.fsmonitor | core.hookspath) ;;",
-  "    remote.*.url | remote.*.pushurl | remote.*.fetch | remote.*.push | remote.*.tagopt | remote.*.prune | remote.*.mirror | remote.*.promisor | remote.*.partialclonefilter | remote.*.gh-resolved) ;;",
-  "    branch.*.remote | branch.*.merge | branch.*.rebase | branch.*.pushremote | submodule.*.url | submodule.*.active) ;;",
-  "    user.name | user.email | init.defaultbranch | pull.rebase | pull.ff | push.default | push.autosetupremote | fetch.prune | gc.auto | http.postbuffer | index.sparse) ;;",
-  "    extensions.objectformat | extensions.partialclone | extensions.refstorage | extensions.worktreeconfig | lfs.repositoryformatversion) ;;",
-  "    *) return 1 ;;",
-  "  esac",
-  "}",
-  'eve_fresh() { local tmp; tmp=$(mktemp -- "$1.eve-XXXXXX") && cat -- "$1" >"$tmp" && chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$1"; }',
-  'eve_target() { local target=; IFS= read -r target <"$1" || [ -n "$target" ] || return 1; target=${target#"$2"}; [ -n "$target" ] && (cd -- "$(dirname -- "$1")" && cd -- "$target" && pwd -P); }',
-  'eve_gitpath() { case "$1/" in "$ws"/.git/* | "$ws"/*/.git/*) return 0 ;; esac; return 1; }',
-  "eve_validate() {",
-  "  local cwd entry file key keys links target",
-  "  local -a entries files",
-  '  cwd=$(cd -- "$dir" && pwd -P) || return 1',
-  '  case "$cwd/" in "$ws"/*) ;; *) eve_refuse "$dir resolves outside $ws"; return ;; esac',
-  '  mapfile -d "" -t entries < <(find "$ws" -name .git -prune -print0)',
-  '  wait $! || { eve_refuse "cannot list every directory in $ws"; return; }',
-  '  for entry in "${entries[@]}"; do',
-  '    if [ -L "$entry" ] || { [ ! -d "$entry" ] && [ ! -f "$entry" ]; }; then eve_refuse "$entry is not a regular file or directory"; return; fi',
-  '    if [ -f "$entry" ]; then',
-  '      eve_fresh "$entry" || return',
-  '      target=$(eve_target "$entry" "gitdir: ") && eve_gitpath "$target" || { eve_refuse "$entry points outside the git directories in $ws"; return; }',
-  "      continue",
-  "    fi",
-  '    links=$(cd -- "$entry" && find . -type l ! -path "./hooks/*" -print -quit) || { eve_refuse "cannot list every directory in $entry"; return; }',
-  '    [ -z "$links" ] || { eve_refuse "$entry contains a symbolic link"; return; }',
-  '    mapfile -d "" -t files < <(cd -- "$entry" && find . \\( -name config -o -name config.worktree -o -name commondir \\) ! -path "./refs/*" ! -path "./logs/*" -type f -print0)',
-  '    wait $! || { eve_refuse "cannot list every directory in $entry"; return; }',
-  '    for file in "${files[@]}"; do',
-  '      file="$entry/${file#./}"',
-  '      eve_fresh "$file" || return',
-  '      if [ "${file##*/}" = commondir ]; then',
-  '        target=$(eve_target "$file" "") && eve_gitpath "$target" || { eve_refuse "$file points outside the git directories in $ws"; return; }',
-  "        continue",
-  "      fi",
-  '      keys=$(cd / && git config --file "$file" --no-includes --name-only --list) || { eve_refuse "git cannot read $file"; return; }',
-  "      while IFS= read -r key; do",
-  '        [ -z "$key" ] || eve_allowed "$key" || { eve_refuse "$file sets $key, which isolated commands do not allow in repository config. Remove it with: git config --file $file --unset-all $key"; return; }',
-  '      done <<<"$keys"',
-  "    done",
-  "  done",
-  "}",
-  `eve_validate || exit ${ISOLATION_REFUSED_EXIT_CODE}`,
-  "unset ws dir user",
-].join("\n");
-
-export function isolatedCommand(options: {
-  readonly cleanup: readonly string[];
-  readonly home: string;
-  readonly invocation: string;
-  readonly user: string;
-  readonly workingDirectory: string;
-  readonly workspace: string;
-}): string {
-  if (!ISOLATION_USER.test(options.user)) {
-    throw new Error(`Invalid GitHub isolation user ${JSON.stringify(options.user)}.`);
-  }
-  const user = shellQuote(options.user);
-  const home = shellQuote(options.home);
-  const inner = [
-    ISOLATION_VALIDATE,
-    `cd ${shellQuote(options.workingDirectory)} && exec ${options.invocation}`,
-  ].join("\n");
-  const environment = [
-    `HOME=${home}`,
-    ...["CONFIG", "CACHE", "DATA", "STATE"].map((kind) => `XDG_${kind}_HOME=${home}`),
-    `PATH=${TRUSTED_PATH}`,
-    'ws="$ws" dir="$dir" user="$user"',
-  ].join(" ");
-  const drop = `setpriv --reuid="$uid" --regid="$gid" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- env ${environment} bash --noprofile --norc -c ${shellQuote(inner)}`;
-  return [
-    `ws=${shellQuote(options.workspace)} dir=${shellQuote(options.workingDirectory)} user=${user}`,
-    `cleanup=(${options.cleanup.map(shellQuote).join(" ")})`,
-    ISOLATION_SCRIPT,
-    `if eve_handoff; then ${drop} & pid=$!; wait "$pid"; status=$?; fi`,
-    "eve_restore",
-    'exit "$status"',
-  ].join("\n");
 }
 
 function leaseRules(

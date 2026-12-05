@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -17,7 +25,6 @@ import {
   executeGitHubShell,
   githubShellApproval,
   isGitHubCommandInputError,
-  isolatedCommand,
   parseCommand,
   type GitHubAppAuthorizeRequest,
   type GitHubLeaseRule,
@@ -416,7 +423,7 @@ test("mints a repository-scoped token only during execution and redacts output",
   const push = runs[0]!;
   assert.equal(
     push.command,
-    "cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'",
+    `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'`,
   );
   assert.equal(push.env?.GH_TOKEN, undefined);
   assert.equal(push.env?.GIT_CONFIG_COUNT, "11");
@@ -682,7 +689,7 @@ test("accepts workspace-relative working directories and rejects escapes", async
     },
   );
   assert.equal(output.exitCode, 0);
-  assert.match(runs[0]?.command ?? "", /^cd '\/workspace\/internal-agents' /u);
+  assert.match(runs[0]?.command ?? "", / && cd '\/workspace\/internal-agents' && /u);
 
   await assert.rejects(
     executeGitHubShell({ ...READ, workingDirectory: "../outside" }, CONFIG, {
@@ -1157,15 +1164,16 @@ function heldLockSandbox(lockPath: string): SandboxSession {
   return sandbox as SandboxSession;
 }
 
-async function runLockCommand(
+function runLockCommand(command: string, lockPath: string) {
+  return runShell(command.replaceAll(LEASE_LOCK_PATH, lockPath));
+}
+
+async function runShell(
   command: string,
-  lockPath: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await promisify(execFile)("sh", [
-      "-c",
-      command.replaceAll(LEASE_LOCK_PATH, lockPath),
-    ]);
+    const { stdout, stderr } = await promisify(execFile)("sh", ["-c", command], { env });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
     const failed = error as { code?: number; stdout?: string; stderr?: string };
@@ -1568,23 +1576,72 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
     );
   }
 });
-test("derives the credential placeholder independently of lock owners and temp paths", async () => {
+test("keeps the credential placeholder out of the lock owner, temp paths, and argv", async () => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
   const lockCommands: string[] = [];
-  await executeGitHubShell(READ, CONFIG, {
-    sessionId: "session-1",
-    async getConnectToken() {
-      return "secret-token";
-    },
-    async getSandbox() {
-      return fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands);
-    },
-  });
-  const placeholder = runs[0]!.env!.GH_TOKEN!;
-  const secret = placeholder.replace(/^eve-github-/u, "");
-  assert.ok(lockCommands.length > 0);
-  for (const visible of [...lockCommands, runs[0]!.command, runs[0]!.env!.GH_CONFIG_DIR!]) {
-    assert.doesNotMatch(visible, new RegExp(secret, "u"));
+  const run = () =>
+    executeGitHubShell(READ, CONFIG, {
+      sessionId: "session-1",
+      async getConnectToken() {
+        return "secret-token";
+      },
+      async getSandbox() {
+        return fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands);
+      },
+    });
+  await run();
+  await run();
+  const owner = /printf '%s' '([^']+)'/u.exec(lockCommands[0]!)![1]!;
+  const [first, second] = runs.map((input) => input.env!);
+  const secret = first!.GH_TOKEN!.replace(/^eve-github-/u, "");
+  assert.notEqual(secret, owner);
+  for (const visible of [...lockCommands, runs[0]!.command, first!.GH_CONFIG_DIR!]) {
+    assert.ok(!visible.includes(secret), visible);
+  }
+  assert.ok(!first!.GH_CONFIG_DIR!.includes(owner));
+  assert.ok(!runs[0]!.command.includes(first!.GH_CONFIG_DIR!));
+  assert.notEqual(first!.GH_CONFIG_DIR, second!.GH_CONFIG_DIR);
+});
+
+test("creates a private GitHub config directory and refuses one that already exists", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "eve-git-config-"));
+  try {
+    const run = (precreate: boolean) =>
+      executeGitHubShell(READ, CONFIG, {
+        sessionId: "session-config",
+        async getConnectToken() {
+          return "secret-token";
+        },
+        async getSandbox() {
+          return {
+            ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+            resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
+            async run(input: Parameters<SandboxSession["run"]>[0]) {
+              if (input.command.includes(LEASE_LOCK_PATH)) {
+                return { exitCode: 0, stdout: "", stderr: "" };
+              }
+              const configDir = join(workDir, "gh-config");
+              if (precreate) mkdirSync(configDir);
+              const result = await runShell(input.command, {
+                ...process.env,
+                ...input.env,
+                GH_CONFIG_DIR: configDir,
+              });
+              const created = existsSync(configDir) ? statSync(configDir).mode & 0o777 : null;
+              rmSync(configDir, { recursive: true, force: true });
+              return { ...result, stdout: String(created) };
+            },
+          } as SandboxSession;
+        },
+      });
+    const fresh = await run(false);
+    assert.equal(fresh.stdout, String(0o700));
+    assert.doesNotMatch(fresh.stderr, /File exists/u);
+    const existing = await run(true);
+    assert.notEqual(existing.exitCode, 0);
+    assert.match(existing.stderr, /File exists/u);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
 });
 
@@ -1607,68 +1664,8 @@ test("pins git config that brokered commands must not take from repository confi
     ]),
   );
   assert.equal(pins["core.fsmonitor"], "false");
+  assert.equal(pins["core.askPass"], "");
   assert.equal(pins["credential.helper"], "");
   assert.equal(pins["http.proxy"], "");
   assert.equal(pins["http.sslVerify"], "true");
-  assert.equal(pins["safe.directory"], undefined);
-});
-
-test("runs isolated commands privileged, dropping to the dedicated user", async () => {
-  const runs: Parameters<SandboxSession["run"]>[0][] = [];
-  await executeGitHubShell(
-    READ,
-    { ...CONFIG, isolation: { user: "eve-github" } },
-    {
-      sessionId: "session-1",
-      async getConnectToken() {
-        return "secret-token";
-      },
-      async getSandbox() {
-        return fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" });
-      },
-    },
-  );
-  const run = runs[0]!;
-  const env = run.env!;
-  const home = env.GH_CONFIG_DIR!;
-  assert.equal(run.privileged, true);
-  assert.match(
-    run.command,
-    /setpriv --reuid="\$uid" --regid="\$gid" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- env HOME=/u,
-  );
-  for (const variable of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]) {
-    assert.ok(run.command.includes(`${variable}='${home}'`), variable);
-    assert.equal(env[variable], undefined, variable);
-  }
-  assert.match(run.command, /^ws='\/workspace' dir='\/workspace' user='eve-github'$/mu);
-  assert.match(run.command, new RegExp(`^cleanup=\\('${home}'\\)$`, "mu"));
-  assert.doesNotMatch(run.command, new RegExp(env.GH_TOKEN!, "u"));
-  assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
-  assert.equal(env.GIT_CONFIG_GLOBAL, "/dev/null");
-  assert.equal(env.GIT_ATTR_NOSYSTEM, "1");
-  assert.equal(env.GIT_CEILING_DIRECTORIES, "/");
-  const pins = Object.fromEntries(
-    Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [
-      env[`GIT_CONFIG_KEY_${index}`],
-      env[`GIT_CONFIG_VALUE_${index}`],
-    ]),
-  );
-  assert.equal(pins["safe.directory"], undefined);
-  assert.equal(pins["core.attributesFile"], "/dev/null");
-  assert.equal(pins["safe.bareRepository"], "explicit");
-});
-
-test("rejects isolation users that are not plain usernames", () => {
-  assert.throws(
-    () =>
-      isolatedCommand({
-        cleanup: [],
-        home: "/tmp/home",
-        invocation: "'gh' 'api' 'user'",
-        user: "root; id",
-        workingDirectory: "/workspace",
-        workspace: "/workspace",
-      }),
-    /Invalid GitHub isolation user/u,
-  );
 });

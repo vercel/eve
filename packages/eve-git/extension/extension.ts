@@ -1,7 +1,6 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import { ISOLATION_USER } from "./lib/github-shell-schema.ts";
 import type {
   GitHubAppAuthorizeRequest,
   GitHubAttribution,
@@ -35,11 +34,6 @@ const githubBase = {
    * `Co-authored-by` trailer ends signed commits and new pull requests.
    */
   attribution: fn<GitHubAttribution>().optional(),
-  /**
-   * Runs brokered commands as this dedicated sandbox user so other sandbox
-   * processes cannot read their credential placeholder.
-   */
-  isolation: z.object({ user: z.string().regex(ISOLATION_USER) }).optional(),
 };
 
 /**

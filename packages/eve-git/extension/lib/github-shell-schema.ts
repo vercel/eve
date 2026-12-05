@@ -30,4 +30,3 @@ export const githubShellInputSchema = z.object({
     .optional()
     .describe("sandbox workspace directory; defaults to the workspace root"),
 });
-export const ISOLATION_USER = /^[a-z_][a-z0-9_-]{0,31}$/u;

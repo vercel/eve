@@ -2329,22 +2329,6 @@ describe("createVercelSandbox", () => {
     );
   });
 
-  it("runs privileged commands with sudo and others without", async () => {
-    const { handle, sessionSandbox } = await createTestVercelSession();
-    vi.mocked(sessionSandbox.runCommand).mockClear();
-    vi.mocked(sessionSandbox.runCommand).mockImplementation(
-      createMockStreamingCommand({ logs: [] }) as never,
-    );
-
-    await handle.sandbox.run({ command: "id -u", privileged: true });
-    await handle.sandbox.run({ command: "id -u" });
-
-    expect(vi.mocked(sessionSandbox.runCommand).mock.calls.map(([params]) => params.sudo)).toEqual([
-      true,
-      false,
-    ]);
-  });
-
   it("runs internal commands through a single non-login bash request and ignores kill failures on abort", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
     vi.mocked(sessionSandbox.runCommand).mockClear();
