@@ -31,6 +31,7 @@ export interface InProcessRunsHost {
   readonly stepBoundary: StepBoundary;
   readonly timers: InProcessTimers;
   readonly toolStubs: ToolStubHost;
+  readonly onStart?: (finished: Promise<void>) => void;
   runtimeFor(config: SessionRuntimeConfig): Runtime;
   readonly dispatchSession: Runtime["dispatchSession"];
 }
@@ -148,6 +149,7 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
           run.ended = true;
           for (const release of reservations) release();
         });
+      host.onStart?.(run.finished);
       return { hookToken, runId };
     },
     runEnded: (runId) => runs.get(runId)?.ended,

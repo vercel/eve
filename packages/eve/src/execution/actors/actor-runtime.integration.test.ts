@@ -14,6 +14,9 @@ import {
 import { storeActors } from "#execution/actors/store-actors.js";
 import { worldSessions } from "#execution/actors/world-sessions.js";
 import { createWorld } from "#compiled/@workflow/world-local/index.js";
+import { registerCodeWorkflow } from "#execution/in-process/code-workflows.js";
+import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
+import { promoteToTask } from "#tools/task-handoff.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -255,6 +258,71 @@ describe("the actor session runtime", () => {
         (event) => event.type === "turn.settled",
       );
       expect(replies).toHaveLength(1);
+    });
+  });
+
+  it("runs a promoted task workflow and returns its result to the session", async () => {
+    const workflowId = "workflow//test//actorPromotedJob";
+    let ran = 0;
+    registerCodeWorkflow(workflowId, async (handoff) => {
+      ran += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { summary: `built ${(handoff as { readonly job: string }).job}` };
+    });
+    let step = 0;
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          step += 1;
+          if (step === 1)
+            return toolCallsStreamResult([
+              { input: "{}", toolCallId: "call_build", toolName: "build_release" },
+            ]);
+          if (step === 2)
+            return toolCallsStreamResult([
+              { input: "{}", toolCallId: "call_wait", toolName: TASK_WAIT_TOOL_NAME },
+            ]);
+          return textStreamResult(
+            JSON.stringify(prompt).includes("built release-7")
+              ? "Release built."
+              : "Missing result.",
+          );
+        },
+        modelId: "actor-task",
+        provider: "eve-test",
+      }),
+    );
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "actor-task",
+      },
+      tools: {
+        build_release: defineTool({
+          description: "Build the release as a background task.",
+          execute: async () =>
+            await promoteToTask<{ readonly summary: string }>({
+              handoff: { job: "release-7" },
+              workflowId,
+            }),
+          inputSchema: {},
+        }),
+      },
+    });
+    await test.run(async () => {
+      const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
+      const runtime = createActorRuntime(
+        { compiledArtifactsSource },
+        actorHost(createMemorySessionStorage()),
+      );
+      const done = await send(runtime, "alice-task", "Alice asks Bob to build the release.");
+
+      expect(ran).toBe(1);
+      expect(done).toMatchObject({ reply: "Release built.", status: "completed" });
+      expect(await violations(runtime, done.sessionId)).toEqual([]);
     });
   });
 });
