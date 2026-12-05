@@ -63,8 +63,9 @@ Open `/dashboard` (`http://localhost:2000/dashboard` locally, or `https://<your-
    <p>
      <picture>
        <source media="(prefers-color-scheme: dark)" srcset=".github/step-status-dark.png">
-       <img width="355" align="top" alt="FM-1042's status dropdown in the dashboard with Delivered selected, after which Return Eligible shows Yes" src=".github/step-status-light.png">
+       <img width="420" align="top" alt="FM-1042's status dropdown in the dashboard with Delivered selected, after which Return Eligible shows Yes" src=".github/step-status-light.png">
      </picture>
+     &nbsp;&nbsp;
      <img width="300" align="top" alt="iMessage thread: the customer asks about FM-1042, the agent says it's on hold in Chicago, then messages that it was delivered" src=".github/step-imessage-update.png">
    </p>
 
