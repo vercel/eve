@@ -44,7 +44,7 @@ describe("session members on Workflow", () => {
     const run = await sessionCreatedBy(alice, token);
 
     expect(await (await members(run.runId)).includes(bob)).toBe(false);
-    expect(await (await members(run.runId)).grant(bob)).toBe(true);
+    await (await members(run.runId)).grant(bob);
     expect(await (await members(run.runId)).includes(alice)).toBe(true);
     expect(await (await members(run.runId)).includes(bob)).toBe(true);
     expect(await (await members(run.runId)).includes(carol)).toBe(false);
@@ -61,9 +61,9 @@ describe("session members on Workflow", () => {
       const recorded = await members(run.runId);
       const granted = Array.from({ length: MAX_SESSION_GRANTS }, (_, index) => user(`m-${index}`));
       await Promise.all([granted[0]!, granted[0]!].map((auth) => recorded.grant(auth)));
-      for (const auth of granted.slice(1)) expect(await recorded.grant(auth)).toBe(true);
+      for (const auth of granted.slice(1)) await recorded.grant(auth);
       expect(await recorded.hasRoomFor(user("late"))).toBe(false);
-      expect(await recorded.grant(user("late"))).toBe(false);
+      await recorded.grant(user("late"));
       expect(await recorded.includes(granted.at(-1)!)).toBe(true);
       expect(await recorded.includes(user("late"))).toBe(false);
     } finally {

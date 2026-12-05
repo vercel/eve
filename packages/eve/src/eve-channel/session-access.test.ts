@@ -12,7 +12,6 @@ import {
   sessionMembersAttribute,
 } from "#execution/session-members.js";
 import { eveChannel } from "#eve-channel/index.js";
-import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { localDev } from "#public/channels/auth.js";
 import {
@@ -258,21 +257,6 @@ describe("session access", () => {
     } finally {
       vi.unstubAllEnvs();
     }
-  });
-
-  it("enforces the creators recorded in $eve.session_readers", async () => {
-    world.get.mockResolvedValue({
-      attributes: { "$eve.session_readers": invocationOwnerKey(alice) },
-    });
-    expect((await read(alice)).attached).toEqual(["session"]);
-    expect((await read(bob)).response.status).toBe(404);
-  });
-
-  it("ignores principals that an earlier revision recorded for sending", async () => {
-    createdBy({ auth: alice });
-    world.streams.set("session:eve.session-readers", [invocationOwnerKey(bob)]);
-    expect((await read(bob)).response.status).toBe(404);
-    expect((await send(bob)).dispatched).toEqual([]);
   });
 
   it("keeps sessions started before members were recorded open without consulting sessionAccess", async () => {

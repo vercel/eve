@@ -3,7 +3,6 @@ import {
   isSessionOperator,
   MAX_SESSION_GRANTS,
   readSessionMembers,
-  type SessionMembers,
 } from "#execution/session-members.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -33,7 +32,12 @@ export async function admitToSession(input: {
     if (operator || (await members.includes(caller))) {
       if (forwarded === undefined) return ADMITTED;
       if (!(await members.hasRoomFor(forwarded))) return sessionMembersFullResponse();
-      return { recordForwarded: () => recordGrant(members, forwarded, sessionId) };
+      return {
+        recordForwarded: () =>
+          members.grant(forwarded).catch((error: unknown) => {
+            logError(log, "session grant could not be recorded", error, { sessionId });
+          }),
+      };
     }
     if (forwarded !== undefined && (await members.includes(forwarded))) return ADMITTED;
   } catch (error) {
@@ -56,20 +60,6 @@ export async function admitToSession(input: {
       { error: "sessionAccess handler failed.", errorId, ok: false },
       { status: 500 },
     );
-  }
-}
-
-async function recordGrant(
-  members: SessionMembers,
-  forwarded: SessionAuthContext,
-  sessionId: string,
-): Promise<void> {
-  try {
-    if (!(await members.grant(forwarded))) {
-      log.warn("session grant landed past the limit and was not recorded", { sessionId });
-    }
-  } catch (error) {
-    logError(log, "session grant could not be recorded", error, { sessionId });
   }
 }
 

@@ -3,7 +3,6 @@ import { readInProcessRun } from "#execution/hosts.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import { readWorldRun } from "#internal/invocation/owned-run.js";
 import { getRun } from "#internal/workflow/runtime.js";
-import { EVE_ATTRIBUTE_VALUE_MAX_BYTES } from "#runtime/attributes/normalize.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
 export const SESSION_GRANTS_NAMESPACE = "eve.session-grants";
@@ -15,7 +14,7 @@ const NO_MEMBERS = "-";
 export interface SessionMembers {
   includes(auth: SessionAuthContext): Promise<boolean>;
   hasRoomFor(auth: SessionAuthContext): Promise<boolean>;
-  grant(auth: SessionAuthContext): Promise<boolean>;
+  grant(auth: SessionAuthContext): Promise<void>;
 }
 
 interface GrantStore {
@@ -37,9 +36,7 @@ export function sessionMembersAttribute(
   for (const auth of [input.auth, input.audienceAuth, input.initiatorAuth]) {
     if (auth != null) keys.add(invocationOwnerKey(auth));
   }
-  const value = keys.size === 0 ? NO_MEMBERS : [...keys].join(" ");
-  assertFitsRunAttribute(value);
-  return value;
+  return keys.size === 0 ? NO_MEMBERS : [...keys].join(" ");
 }
 
 export async function readSessionMembers(sessionId: string): Promise<SessionMembers | undefined> {
@@ -66,37 +63,20 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
 
 function sessionMembers(attribute: string, store: GrantStore): SessionMembers {
   const creators = attribute.split(" ");
-  const granted = async () => [...new Set(await store.read())].slice(0, MAX_SESSION_GRANTS);
+  const status = async (key: string) => {
+    if (creators.includes(key)) return "member";
+    const granted = [...new Set(await store.read())].slice(0, MAX_SESSION_GRANTS);
+    if (granted.includes(key)) return "member";
+    return granted.length < MAX_SESSION_GRANTS ? "room" : "full";
+  };
   return {
-    async includes(auth) {
-      const key = invocationOwnerKey(auth);
-      return creators.includes(key) || (await granted()).includes(key);
-    },
-    async hasRoomFor(auth) {
-      const key = invocationOwnerKey(auth);
-      if (creators.includes(key)) return true;
-      const keys = await granted();
-      return keys.includes(key) || keys.length < MAX_SESSION_GRANTS;
-    },
+    includes: async (auth) => (await status(invocationOwnerKey(auth))) === "member",
+    hasRoomFor: async (auth) => (await status(invocationOwnerKey(auth))) !== "full",
     async grant(auth) {
       const key = invocationOwnerKey(auth);
-      if (creators.includes(key)) return true;
-      const keys = await granted();
-      if (keys.includes(key)) return true;
-      if (keys.length >= MAX_SESSION_GRANTS) return false;
-      await store.append(key);
-      return (await granted()).includes(key);
+      if ((await status(key)) === "room") await store.append(key);
     },
   };
-}
-
-function assertFitsRunAttribute(value: string): void {
-  const bytes = new TextEncoder().encode(value).length;
-  if (bytes > EVE_ATTRIBUTE_VALUE_MAX_BYTES) {
-    throw new Error(
-      `Session members attribute is ${bytes} bytes, over the ${EVE_ATTRIBUTE_VALUE_MAX_BYTES}-byte run attribute limit, so it would be truncated.`,
-    );
-  }
 }
 
 async function readGrants(sessionId: string): Promise<readonly string[]> {
