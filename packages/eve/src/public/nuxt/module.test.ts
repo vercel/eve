@@ -42,7 +42,10 @@ interface FakeNuxt {
     readonly dev: boolean;
     readonly rootDir: string;
     readonly nitro: { vercel?: { config?: unknown; functions?: { maxDuration: number } } };
-    readonly vite: { optimizeDeps?: { include?: string[] } };
+    readonly vite: {
+      optimizeDeps?: { include?: string[] };
+      server?: { fs?: { deny?: string[] } };
+    };
   };
   readonly hook: (name: string, handler: () => unknown) => void;
   readonly runHook: (name: string) => Promise<void>;
@@ -105,6 +108,9 @@ describe("eve/nuxt module", () => {
 
     expect(addImports).toHaveBeenCalledWith({ name: "useEveAgent", from: "eve/vue" });
     expect(nuxt.options.vite.optimizeDeps?.include).toContain("eve/vue");
+    expect(nuxt.options.vite.server?.fs?.deny).toEqual(
+      expect.arrayContaining([".env", "**/.eve/**"]),
+    );
     expect(resolveEveAgents).toHaveBeenCalledWith("/app");
     expect(resolveEveAgentDevServer).toHaveBeenCalledWith(
       { appRoot: "/app", publicRoutePrefix: "" },

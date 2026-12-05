@@ -8,40 +8,40 @@ import { isLoopbackHostname } from "#shared/network-address.js";
 export const DEVELOPMENT_CLIENT_ADDRESS_HEADER = "x-eve-dev-client-address";
 export const DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER = "x-eve-dev-client-address-signature";
 
+export type DevelopmentClientAddress = string | null | undefined;
+
 export function stampDevelopmentClientAddress(
   headers: Headers | IncomingHttpHeaders,
-  address: string | undefined,
+  address: DevelopmentClientAddress,
   secret: string | undefined,
 ): void {
   deleteHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER);
   deleteHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
-  if (
-    address === undefined ||
-    address.length === 0 ||
-    secret === undefined ||
-    secret.length === 0
-  ) {
+  if (address === undefined || secret === undefined || secret.length === 0) {
     return;
   }
-  setHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER, address);
+  setHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER, address ?? "");
   setHeader(
     headers,
     DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
-    signClientAddress(address, secret),
+    signClientAddress(address ?? "", secret),
   );
 }
 
 export function readTrustedDevelopmentClientAddress(
-  headers: Headers,
+  headers: Headers | IncomingHttpHeaders,
   secret: string | undefined,
-): string | undefined {
-  const address = headers.get(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
-  const signature = headers.get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
-  return address !== null &&
-    signature !== null &&
-    isTrustedDevelopmentClientAddress(address, signature, secret)
-    ? address
-    : undefined;
+): DevelopmentClientAddress {
+  const address = getHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_HEADER);
+  const signature = getHeader(headers, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
+  if (
+    address === undefined ||
+    signature === undefined ||
+    !isTrustedDevelopmentClientAddress(address, signature, secret)
+  ) {
+    return undefined;
+  }
+  return address === "" ? null : address;
 }
 
 export function readTrustedDevelopmentPeer(headers: Headers): "local" | "remote" | undefined {
@@ -50,7 +50,7 @@ export function readTrustedDevelopmentPeer(headers: Headers): "local" | "remote"
     process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
   );
   if (address === undefined) return undefined;
-  return isLocalMachineAddress(address) ? "local" : "remote";
+  return address !== null && isLocalMachineAddress(address) ? "local" : "remote";
 }
 
 export function isLocalMachineAddress(address: string): boolean {
@@ -70,7 +70,6 @@ export function isTrustedDevelopmentClientAddress(
   secret: string | undefined,
 ): boolean {
   return (
-    address.length > 0 &&
     signature.length > 0 &&
     secret !== undefined &&
     secret.length > 0 &&
@@ -86,6 +85,11 @@ export function timingSafeEqualStrings(a: string, b: string): boolean {
 
 function signClientAddress(address: string, secret: string): string {
   return createHmac("sha256", secret).update(address).digest("base64url");
+}
+
+function getHeader(headers: Headers | IncomingHttpHeaders, name: string): string | undefined {
+  const value = headers instanceof Headers ? headers.get(name) : headers[name];
+  return typeof value === "string" ? value : undefined;
 }
 
 function deleteHeader(headers: Headers | IncomingHttpHeaders, name: string): void {
