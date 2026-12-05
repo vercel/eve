@@ -50,8 +50,11 @@ export async function refreshProductionCompiledArtifacts(
   await writeCompiledArtifactsData({ compileResult: host.compileResult, outDir });
 }
 
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
+
 function resolveProductionWorkflowWorldTarget(): BuiltInWorkflowWorldTarget {
-  if (process.env.VERCEL) {
+  if (usesPlatformOutput(builtInPlatformBuild())) {
     return "vercel";
   }
 

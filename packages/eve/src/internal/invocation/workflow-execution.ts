@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { interactionJson } from "#protocol/interaction-json.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -424,9 +425,7 @@ function publicInvocationFailure(
 }
 
 function vercelDeploymentId(): string | undefined {
-  if (process.env.VERCEL !== "1") return undefined;
-  const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  return deploymentId && deploymentId.length > 0 ? deploymentId : undefined;
+  return processPlatformNow().deployment.invocationData?.()?.vercelDeploymentId;
 }
 
 function conflict(message: string): AgentInvocationMutationResult {

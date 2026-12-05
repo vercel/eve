@@ -6,7 +6,9 @@ import { bindSandboxEnvironment, type SandboxSelector } from "#shared/sandbox-en
 
 import { resolveSelfModificationConfig, type SelfModificationConfig } from "./config.js";
 import { createDisabledSelfModificationSandbox } from "./disabled-sandbox.js";
-import { isLocalSelfModificationEnabled } from "./mode.js";
+import { isLocalDeveloper, isLocalSelfModificationEnabled } from "./mode.js";
+
+export { isLocalDeveloper, isLocalSelfModificationEnabled };
 
 export interface SelfModificationSandboxOptions {
   readonly config?: SelfModificationConfig;

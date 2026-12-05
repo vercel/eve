@@ -11,7 +11,10 @@ import { getLocalDevCapability } from "eve/local-dev";
 
 import selfModification from "../../extension.js";
 import { resolveSelfModificationConfig, type SelfModificationConfig } from "../../../config.js";
-import { isLocalDeveloper, isLocalSelfModificationEnabled } from "../../../mode.js";
+import {
+  isLocalDeveloper,
+  isLocalSelfModificationEnabled,
+} from "eve/internal/self-modification/sandbox";
 import {
   followUpDelegation,
   namedInstallationDelegation,

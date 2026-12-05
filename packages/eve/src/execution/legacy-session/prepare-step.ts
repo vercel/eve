@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { hydrateWorkflowArguments } from "#compiled/@workflow/core/serialization.js";
 import { getWorld, resolveRunEncryptionKey } from "#internal/workflow/runtime.js";
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
@@ -68,7 +69,7 @@ export async function prepareLegacySessionStep(rawInput: unknown) {
     sessionState,
     serializedContext,
     sessionTimeoutMs: sessionTimeoutMs as number | false,
-    deploymentId: process.env.VERCEL_DEPLOYMENT_ID?.trim() || (await world.getDeploymentId()),
+    deploymentId: processPlatformNow().deployment.deploymentId() ?? (await world.getDeploymentId()),
   };
 }
 export type PreparedLegacySession = Awaited<ReturnType<typeof prepareLegacySessionStep>>;
