@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { defineChannel, GET, HEAD, POST } from "eve/channels";
 import { z } from "zod";
 
@@ -42,6 +42,62 @@ const orderStatusUpdateSchema = z.object({
   eta: z.string().max(120).optional(),
   delayedBusinessDays: z.number().int().min(0).max(60).optional(),
 });
+
+function isLocalDev(): boolean {
+  return process.env.NODE_ENV !== "production" && !process.env.VERCEL;
+}
+
+function timingSafeMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function extractDashboardToken(request: Request): string {
+  const headerToken = request.headers.get("x-dashboard-secret");
+  if (headerToken) return headerToken;
+
+  const auth = request.headers.get("authorization") ?? "";
+  if (/^Bearer\s+/i.test(auth)) {
+    return auth.replace(/^Bearer\s+/i, "");
+  }
+  if (/^Basic\s+/i.test(auth)) {
+    try {
+      const decoded = Buffer.from(auth.replace(/^Basic\s+/i, ""), "base64").toString("utf8");
+      const colon = decoded.indexOf(":");
+      if (colon !== -1) return decoded.slice(colon + 1);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function requireDashboardAuth(request: Request, isHtml = false): Response | null {
+  const expected = process.env.DASHBOARD_SECRET?.trim();
+  if (!expected) {
+    if (isLocalDev()) return null;
+    return isHtml
+      ? new Response("DASHBOARD_SECRET must be set to enable /dashboard in production.", {
+          status: 503,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        })
+      : Response.json(
+          { error: "DASHBOARD_SECRET must be set to enable /dashboard in production." },
+          { status: 503 },
+        );
+  }
+
+  const provided = extractDashboardToken(request);
+  if (provided && timingSafeMatch(provided, expected)) return null;
+
+  const headers: Record<string, string> = {
+    "www-authenticate": 'Basic realm="Fieldmade Store Ops"',
+  };
+  return isHtml
+    ? new Response("Unauthorized", { status: 401, headers })
+    : Response.json({ error: "Unauthorized" }, { status: 401, headers });
+}
 
 interface TranscriptEntry {
   role: "customer" | "agent" | "specialist" | "system";
@@ -142,14 +198,16 @@ export default defineChannel({
   routes: [
     HEAD("/", async () => new Response(null, { status: 200 })),
     GET("/", async () => new Response(null, { status: 302, headers: { location: "/dashboard" } })),
-    GET(
-      "/dashboard",
-      async () =>
-        new Response(renderDashboardHtml(), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
-    ),
-    GET("/dashboard/state", async () => {
+    GET("/dashboard", async (request) => {
+      const denied = requireDashboardAuth(request, true);
+      if (denied) return denied;
+      return new Response(renderDashboardHtml(), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }),
+    GET("/dashboard/state", async (request) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       const [orders, allTickets] = await Promise.all([listAllOrders(), listTickets()]);
 
       const formattedOrders = await Promise.all(
@@ -223,6 +281,8 @@ export default defineChannel({
       );
     }),
     GET("/dashboard/orders/:orderId/transcript", async (request, { attachSession, params }) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       const orderId = normalizeOrderId(params.orderId);
       const [allTickets, linkedSessionId] = await Promise.all([
         listTickets(),
@@ -263,6 +323,8 @@ export default defineChannel({
       );
     }),
     GET("/dashboard/tickets/:ticketId/transcript", async (request, { attachSession, params }) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       const ticket = await getTicket(params.ticketId);
       if (!ticket) {
         return Response.json({ error: `Ticket ${params.ticketId} not found` }, { status: 404 });
@@ -302,6 +364,8 @@ export default defineChannel({
       );
     }),
     POST("/dashboard/tickets/:ticketId/reply", async (request, { attachSession, params }) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       let body: unknown;
       try {
         body = await request.json();
@@ -355,6 +419,8 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/tickets/:ticketId/status", async (request, { params }) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       let body: unknown;
       try {
         body = await request.json();
@@ -379,6 +445,8 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/tickets/:ticketId/takeover", async (request, { params }) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       let body: unknown;
       try {
         body = await request.json();
@@ -403,6 +471,8 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/orders/:orderId/status", async (request, { params }) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       let body: unknown;
       try {
         body = await request.json();
@@ -440,7 +510,9 @@ export default defineChannel({
         },
       });
     }),
-    POST("/dashboard/reset", async () => {
+    POST("/dashboard/reset", async (request) => {
+      const denied = requireDashboardAuth(request);
+      if (denied) return denied;
       await resetDemoStore();
       return Response.json({ ok: true });
     }),

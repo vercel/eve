@@ -2,7 +2,7 @@ import {
   DEMO_CUSTOMERS,
   DEMO_ORDERS,
   loadDemoStore,
-  saveDemoStore,
+  updateDemoStore,
   type DemoOrderOverride,
   type DemoStoreSnapshot,
 } from "./demo-store.js";
@@ -117,11 +117,11 @@ async function patchDemoOrder(
 ): Promise<Order | undefined> {
   const normalized = normalizeOrderId(orderId);
   if (!DEMO_ORDERS.some((order) => order.id === normalized)) return undefined;
-  const snapshot = await loadDemoStore();
-  const previous = snapshot.orderOverrides[normalized] ?? {};
-  snapshot.orderOverrides[normalized] = { ...previous, ...patch };
-  await saveDemoStore(snapshot);
-  return resolveDemoOrder(normalized, snapshot);
+  return updateDemoStore((snapshot) => {
+    const previous = snapshot.orderOverrides[normalized] ?? {};
+    snapshot.orderOverrides[normalized] = { ...previous, ...patch };
+    return { result: resolveDemoOrder(normalized, snapshot) };
+  });
 }
 
 export async function cancelOrder(orderId: string, reason: string): Promise<Order | undefined> {
