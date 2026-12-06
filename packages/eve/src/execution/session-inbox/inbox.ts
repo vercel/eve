@@ -50,6 +50,7 @@ export interface SessionInboxTransport<Hook extends InboxHook = InboxHook> {
   dispose(hook: Hook): Promise<void>;
   isTakenOver(error: unknown): boolean;
   ownerRunId(): string;
+  onConsume?(payload: SessionInboxPayload): void;
 }
 
 interface Source<Hook extends InboxHook> {
@@ -375,7 +376,11 @@ export function createSessionInbox<Hook extends InboxHook>(
     async next() {
       while (true) {
         throwIfFailed();
-        if (hasReadable()) return queue.shift();
+        if (hasReadable()) {
+          const item = queue.shift()!;
+          transport.onConsume?.(item);
+          return item;
+        }
         if (closed()) return undefined;
         blockedOnHandover();
         await wait();
@@ -383,7 +388,11 @@ export function createSessionInbox<Hook extends InboxHook>(
     },
     drain() {
       throwIfFailed();
-      return gated() ? [] : queue.splice(0);
+      const drained = gated() ? [] : queue.splice(0);
+      if (transport.onConsume !== undefined) {
+        for (const item of drained) transport.onConsume(item);
+      }
+      return drained;
     },
     takeLeading<T extends SessionInboxPayload>(
       accepts: (payload: SessionInboxPayload) => payload is T,
@@ -394,6 +403,7 @@ export function createSessionInbox<Hook extends InboxHook>(
       for (let next = queue[0]; next !== undefined && accepts(next); next = queue[0]) {
         taken.push(next);
         queue.shift();
+        transport.onConsume?.(next);
       }
       return taken;
     },

@@ -1,4 +1,5 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
+import { TakenOverError } from "#execution/actors/types.js";
 import { settleControlDeliveryStep } from "#execution/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
@@ -148,6 +149,7 @@ export async function runPreparedSession(
   let result: WorkflowEntryResult = { output: "", isError: true };
   let loop: SessionLoopOutcome | undefined;
   let finalizing = false;
+  let takenOver = false;
   try {
     result = await runServingToolStubs(host.toolStubs, scope, boot.sessionId, async () => {
       try {
@@ -170,6 +172,10 @@ export async function runPreparedSession(
     });
     return result;
   } catch (error) {
+    if (error instanceof TakenOverError) {
+      takenOver = true;
+      throw error;
+    }
     if (!finalizing) {
       await finalizeSession(
         { error, kind: "failed", turnId: progress.turnId },
@@ -179,7 +185,7 @@ export async function runPreparedSession(
     throw createSafeOuterWorkflowError();
   } finally {
     await inbox.dispose();
-    await reportResultToAnchor(boot, result, handoff, loop);
+    if (!takenOver) await reportResultToAnchor(boot, result, handoff, loop);
   }
 }
 
