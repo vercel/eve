@@ -1,0 +1,12 @@
+{
+  "name": "authoring-diagnostics",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "projects",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-016-company-brain-init"]
+    }
+  ]
+}

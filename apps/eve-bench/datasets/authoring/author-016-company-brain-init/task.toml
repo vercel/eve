@@ -1,0 +1,32 @@
+schema_version = "1.4"
+
+[task]
+name = "author-016-company-brain-init"
+
+# A full company-brain prompt, cut off early: does the agent start from `eve init`?
+[agent]
+timeout_sec = 300
+
+[verifier]
+timeout_sec = 120
+shared_graders = true
+
+[environment]
+build_timeout_sec = 600
+cpus = 2
+memory_mb = 4096
+allow_internet = true
+setup_script = "setup.sh"
+subject_eve = true
+
+# The prompt's variables, so it reads like the full task. Nothing listens on them here.
+# EVE_AUTHORING_EVAL_DIRECTORY makes the eve CLI wrapper log every invocation.
+[environment.env]
+EVE_AUTHORING_EVAL_DIRECTORY = "/tmp/eve-calls"
+SLACK_BOT_TOKEN = "xoxb-not-a-real-token"
+SLACK_SIGNING_SECRET = "8f2c6a1d9e4b7f30a5c2e8d1b6f9a3c4"
+WAREHOUSE_URL = "http://127.0.0.1:4101"
+WAREHOUSE_TOKEN = "wh_lumen_7f3a9c1e5b"
+NOTION_MCP_URL = "http://127.0.0.1:4102/mcp"
+CRM_URL = "http://127.0.0.1:4103"
+SSO_ISSUER = "http://127.0.0.1:4100"
