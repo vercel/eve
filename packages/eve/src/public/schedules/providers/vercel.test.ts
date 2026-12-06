@@ -15,6 +15,8 @@ const context: ScheduleProviderContext = {
   target: { key: "dynamic-schedules" },
 };
 
+const storedPayload = { task: "Review PRs" };
+
 function schedule(overrides: Record<string, unknown> = {}) {
   return {
     createdAt: 1,
@@ -216,5 +218,58 @@ describe("vercelScheduleProvider", () => {
     await expect(
       provider.get({ ...context, operationId: "get" }, "review-prs"),
     ).resolves.toMatchObject({ name: "review-prs" });
+  });
+
+  it("asks the Schedules API for the payload only when get requests it", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        schedule({
+          payload: {
+            eve: { application: "dynamic-schedules", collection: "collection", version: 1 },
+            payload: storedPayload,
+          },
+        }),
+      ),
+    );
+    const provider = vercelScheduleProvider({ fetch: fetchImpl });
+
+    await expect(
+      provider.get(context, "review-prs-daily", { payload: true }),
+    ).resolves.toMatchObject({ name: "review-prs-daily", payload: storedPayload });
+    expect(String(fetchImpl.mock.calls[0]![0])).toBe(
+      "https://vercel-schedules.com/v1/schedules/review-prs-daily?namespace=eve-namespace&include=payload",
+    );
+
+    const stored = await provider.get(context, "review-prs-daily");
+    expect(stored).toMatchObject({ name: "review-prs-daily" });
+    expect(stored).not.toHaveProperty("payload");
+    expect(String(fetchImpl.mock.calls[1]![0])).not.toContain("include=");
+  });
+
+  it("says the Schedules API returned no payload when it ignores include=payload", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+    const provider = vercelScheduleProvider({
+      fetch: vi.fn<typeof fetch>(async () => Response.json(schedule())),
+    });
+    await expect(provider.get(context, "review-prs-daily", { payload: true })).rejects.toThrow(
+      'The Vercel Schedules API returned no payload for schedule "review-prs-daily".',
+    );
+  });
+
+  it("returns null for a schedule the Schedules API doesn't have", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ error: { code: "not_found", message: "Not found." } }, { status: 404 }),
+    );
+    const provider = vercelScheduleProvider({ fetch: fetchImpl });
+    await expect(provider.get(context, "missing")).resolves.toBeNull();
+    await expect(provider.get(context, "missing", { payload: true })).resolves.toBeNull();
   });
 });
