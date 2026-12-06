@@ -46,10 +46,9 @@ export async function listAgentContexts(): Promise<AgentContextRecord[]> {
 export async function createAgentContext(name: string): Promise<AgentContextRecord> {
   requireReusableContexts();
   const cleanName = validateName(name);
-  const createArgs: { name: string; projectId?: string } = { name: cleanName };
-  if (process.env.BROWSERBASE_PROJECT_ID) {
-    createArgs.projectId = process.env.BROWSERBASE_PROJECT_ID;
-  }
+  const createArgs = process.env.BROWSERBASE_PROJECT_ID
+    ? { name: cleanName, projectId: process.env.BROWSERBASE_PROJECT_ID }
+    : { name: cleanName };
   const remote = await browserbase().contexts.create(createArgs);
   const metadata = getContextMetadataStore();
   await metadata.add(remote.id, cleanName);
@@ -108,10 +107,9 @@ export async function ensureAgentContext(
 
   await deleteExpiredDraftContexts(now);
   const name = `Bell draft ${shortSessionId(ownerSessionId)}`;
-  const draftArgs: { name: string; projectId?: string } = { name };
-  if (process.env.BROWSERBASE_PROJECT_ID) {
-    draftArgs.projectId = process.env.BROWSERBASE_PROJECT_ID;
-  }
+  const draftArgs = process.env.BROWSERBASE_PROJECT_ID
+    ? { name, projectId: process.env.BROWSERBASE_PROJECT_ID }
+    : { name };
   const remote = await sdk.contexts.create(draftArgs);
   await metadata.addDraft(remote.id, name, ownerSessionId, expiresAt, now);
   return {

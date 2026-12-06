@@ -101,7 +101,7 @@ export async function updateThreadForUser(
     return undefined;
   }
 
-  const updates: { updatedAt: Date; title?: string; state?: string } = {
+  const updates: { updatedAt: Date; title?: string; state?: string | null } = {
     updatedAt: new Date(),
   };
   if (patch.title !== undefined) {

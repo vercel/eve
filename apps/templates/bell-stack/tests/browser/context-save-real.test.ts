@@ -13,12 +13,9 @@ describe("opt-in live Context save", () => {
       const apiKey = process.env.BROWSERBASE_API_KEY!;
       const sdk = new Browserbase({ apiKey });
       const marker = `bell-${Date.now()}`;
-      const createArgs: { name: string; projectId?: string } = {
-        name: `Bell test ${Date.now()}`,
-      };
-      if (process.env.BROWSERBASE_PROJECT_ID) {
-        createArgs.projectId = process.env.BROWSERBASE_PROJECT_ID;
-      }
+      const createArgs = process.env.BROWSERBASE_PROJECT_ID
+        ? { name: `Bell test ${Date.now()}`, projectId: process.env.BROWSERBASE_PROJECT_ID }
+        : { name: `Bell test ${Date.now()}` };
       const remote = await sdk.contexts.create(createArgs);
       const state = (id: string): ConversationState => ({
         id,
