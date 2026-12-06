@@ -3,6 +3,7 @@ import { call, turn } from "eve/events";
 import { isScheduleAuth } from "eve/schedules";
 import extension from "../extension.js";
 import {
+  ensurePseudonymKey,
   feedbackScope,
   fingerprint,
   observeBatch,
@@ -87,6 +88,7 @@ export default defineHook({
       try {
         const started = observed.startedAt ? Date.parse(observed.startedAt) : undefined;
         const ended = observed.endedAt ? Date.parse(observed.endedAt) : ctx.now.getTime();
+        await ensurePseudonymKey(extension.config);
         sample = pseudonymizeObservation(extension.config, {
           id: `${ctx.session.id}:${ctx.occurrence.idempotencyKey}`,
           at: ended,
@@ -150,6 +152,7 @@ export default defineHook({
       try {
         const started = observed?.startedAt ? Date.parse(observed.startedAt) : undefined;
         const ended = observed?.endedAt ? Date.parse(observed.endedAt) : ctx.now.getTime();
+        await ensurePseudonymKey(extension.config);
         sample = pseudonymizeObservation(extension.config, {
           id: `${ctx.session.id}:${ctx.occurrence.idempotencyKey}`,
           at: ended,

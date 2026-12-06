@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { bindings } from "./controller.js";
-import { credential, hmacSecret, type Config } from "./config.js";
+import { configuredHmacSecret, credential, hmacSecret, type Config } from "./config.js";
+import { ensurePseudonymKey } from "./observe.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { openIndependent, checkout } from "./hosted.js";
 import { errorSummary, GitHub, Vercel } from "./providers.js";
@@ -29,8 +30,11 @@ export async function checkReadiness(
     }
   };
   await probe("private telemetry key", async () => {
+    await ensurePseudonymKey(c);
     hmacSecret(c);
-    return "HMAC key configured; identifiers and argument fingerprints are pseudonymized";
+    return configuredHmacSecret(c) === undefined
+      ? "Generated pseudonymization key loaded from the private store; identifiers and argument fingerprints are pseudonymized"
+      : "Host HMAC key configured; identifiers and argument fingerprints are pseudonymized";
   });
   await probe("credentials", async () => {
     await credential(c, "github");
@@ -79,7 +83,7 @@ export async function checkReadiness(
       name: "Vercel-hosted checkout",
       status: "unavailable",
       reason:
-        "Run doctor with sandbox:true to exercise real sandbox creation and repository checkout",
+        "Run doctor with checkout: true to exercise real sandbox creation and repository checkout",
     });
   checks.push({
     name: "trusted release executor",
