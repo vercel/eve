@@ -135,8 +135,9 @@ describe("runIntegrationConnect", () => {
   it("emits a structured linked-project prerequisite non-interactively", async () => {
     const output = {
       errors: [] as string[],
-      log: vi.fn(),
-      error: vi.fn((message) => output.errors.push(message)),
+      logs: [] as string[],
+      log: vi.fn((message: string) => output.logs.push(message)),
+      error: vi.fn((message: string) => output.errors.push(message)),
     };
     const deps = dependencies({ readProjectLink: vi.fn(async () => undefined) });
 
@@ -150,7 +151,8 @@ describe("runIntegrationConnect", () => {
       deps,
     );
 
-    expect(JSON.parse(output.errors[0]!)).toMatchObject({
+    expect(output.errors).toEqual([]);
+    expect(JSON.parse(output.logs[0]!)).toMatchObject({
       type: "blocked",
       status: "prerequisite_required",
       prerequisite: { code: "vercel-project-link", command: "eve link" },
@@ -161,8 +163,9 @@ describe("runIntegrationConnect", () => {
   it("reports a logged-out CLI on a linked project as a vercel login prerequisite", async () => {
     const output = {
       errors: [] as string[],
-      log: vi.fn(),
-      error: vi.fn((message) => output.errors.push(message)),
+      logs: [] as string[],
+      log: vi.fn((message: string) => output.logs.push(message)),
+      error: vi.fn((message: string) => output.errors.push(message)),
     };
     const deps = dependencies({
       requireAuth: vi.fn(async () => {
@@ -184,7 +187,8 @@ describe("runIntegrationConnect", () => {
       deps,
     );
 
-    expect(JSON.parse(output.errors[0]!)).toMatchObject({
+    expect(output.errors).toEqual([]);
+    expect(JSON.parse(output.logs[0]!)).toMatchObject({
       type: "blocked",
       status: "prerequisite_required",
       prerequisite: { kind: "command", code: "vercel-login", command: "vercel login" },

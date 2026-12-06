@@ -1,7 +1,17 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
-import { serializeHeadlessSetupEvent, type HeadlessSetupEvent } from "./setup-headless.js";
+import { writeHeadlessSetupEvent, type HeadlessSetupEvent } from "./setup-headless.js";
+
+export class RegistryInstallFailedError extends Error {
+  readonly headlessEventEmitted: boolean;
+
+  constructor(message: string, options: { cause: unknown; headlessEventEmitted: boolean }) {
+    super(message, { cause: options.cause });
+    this.name = "RegistryInstallFailedError";
+    this.headlessEventEmitted = options.headlessEventEmitted;
+  }
+}
 
 interface Snapshot {
   readonly path: string;
@@ -113,8 +123,11 @@ export async function installRegistryItemTransaction(input: {
         rolledBack: rollback.restored,
       };
       if (rollback.changed.length > 0) failureEvent.changed = rollback.changed;
-      input.logger.log(serializeHeadlessSetupEvent(failureEvent));
+      writeHeadlessSetupEvent(input.logger, failureEvent);
     }
-    throw new Error(message, { cause: error });
+    throw new RegistryInstallFailedError(message, {
+      cause: error,
+      headlessEventEmitted: input.nonInteractive === true,
+    });
   }
 }

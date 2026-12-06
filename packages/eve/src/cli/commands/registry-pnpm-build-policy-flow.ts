@@ -9,7 +9,7 @@ import {
 } from "#setup/primitives/pm/pnpm-build-policy.js";
 
 import type { RegistryCommandLogger } from "./registry-recovery.js";
-import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { headlessSetupContinuation, writeHeadlessSetupEvent } from "./setup-headless.js";
 
 const PNPM_BUILD_POLICY_ANSWER_KEY = "install.pnpm.buildScripts";
 const AUTO_ACCEPT_RECOMMENDED_ITEMS = new Set(["eve/self-modification"]);
@@ -89,18 +89,16 @@ export async function prepareDeclaredPnpmBuildPolicy(
           { id: "abort", label: "Abort add" },
         ],
       };
-      input.logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          item: input.item,
-          installed: false,
-          completedItems: [],
-          status: "input_required",
-          question,
-          next: headlessSetupContinuation({ item: input.item, installed: false, question }),
-        }),
-      );
+      writeHeadlessSetupEvent(input.logger, {
+        version: 1,
+        type: "blocked",
+        item: input.item,
+        installed: false,
+        completedItems: [],
+        status: "input_required",
+        question,
+        next: headlessSetupContinuation({ item: input.item, installed: false, question }),
+      });
       process.exitCode = 2;
       return false;
     }
@@ -142,14 +140,12 @@ export async function prepareDeclaredPnpmBuildPolicy(
     }
     if (choice === "abort") {
       if (input.options.nonInteractive) {
-        input.logger.log(
-          serializeHeadlessSetupEvent({
-            version: 1,
-            type: "cancelled",
-            item: input.item,
-            completedItems: [],
-          }),
-        );
+        writeHeadlessSetupEvent(input.logger, {
+          version: 1,
+          type: "cancelled",
+          item: input.item,
+          completedItems: [],
+        });
       }
       return false;
     }
