@@ -2280,6 +2280,28 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
+  packages/eve-ahp:
+    dependencies:
+      '@microsoft/agent-host-protocol':
+        specifier: ^1.1.0
+        version: 1.1.0
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      eve:
+        specifier: workspace:*
+        version: link:../eve
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      ws:
+        specifier: ^8.22.2
+        version: 8.22.2(bufferutil@4.1.0)
+
   packages/eve-board:
     dependencies:
       '@vercel/board':
@@ -4234,6 +4256,9 @@ packages:
 
   '@mermaid-js/parser@1.2.1':
     resolution: {integrity: sha512-n12NohV3mrUyUL2o93IgG/ifeW9FTyeJn3zDxkhwa8MJ9Fxg3HQMlA3RiGmD/3UnJvheztkjjQAjA2T4LmUcpw==}
+
+  '@microsoft/agent-host-protocol@1.1.0':
+    resolution: {integrity: sha512-6LXOqqXWGwMtrGxhIquNW9ECDPSHuW4yOpnIrOperBQuVZeRqbbmIGYn6ZZK3Q41/8heOi2LUlP9x9Wrsru3Eg==}
 
   '@microsoft/api-extractor-model@7.33.16':
     resolution: {integrity: sha512-MO61eHRI3DDieE9pxNo5xc096NGUQAIKzEPW6IhNNGU9K4EIhRSYiXfroDZX4joNkrWBMzAMp3WhbPGbHG5zHQ==}
@@ -17776,6 +17801,8 @@ snapshots:
   '@mermaid-js/parser@1.2.1':
     dependencies:
       '@chevrotain/types': 11.1.2
+
+  '@microsoft/agent-host-protocol@1.1.0': {}
 
   '@microsoft/api-extractor-model@7.33.16(@types/node@26.6.6)':
     dependencies:
