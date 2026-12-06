@@ -38,9 +38,23 @@ const REPLACED: Readonly<Record<string, string>> = {
     "the turn's next `model.requested` or `delivery.consumed`; `waiting(ctx.view, turnId)` from `eve/events` reads what an open turn waits on",
 };
 
-export function removedEventKeyMessage(key: string): string | undefined {
-  const replacement = REPLACED[key];
+function removedEventKeyMessage(key: string): string | undefined {
+  const replacement = Object.hasOwn(REPLACED, key) ? REPLACED[key] : undefined;
   return replacement === undefined
     ? undefined
     : `"${key}" was removed in session stream version 27. Key on ${replacement}.`;
+}
+
+export function assertKnownEventKey(
+  key: string,
+  knownKeys: ReadonlySet<string>,
+  subject: string,
+): void {
+  const removed = removedEventKeyMessage(key);
+  if (removed !== undefined) throw new Error(`${subject} handles ${removed}`);
+  if (!knownKeys.has(key)) {
+    throw new Error(
+      `${subject} handles unknown event "${key}". Valid keys: ${[...knownKeys].join(", ")}.`,
+    );
+  }
 }
