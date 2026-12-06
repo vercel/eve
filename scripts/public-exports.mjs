@@ -2,18 +2,13 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ts } from "./guard-ast.mjs";
+import { createTsProgram, ts } from "./guard-ast.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const eve = join(root, "packages/eve");
 const snapshots = join(eve, "public-api");
 
-export async function checkPublicExports({
-  write = false,
-  sourceFileCache,
-  extraRootFiles = [],
-  onProgram,
-} = {}) {
+export async function checkPublicExports({ write = false, sourceFileCache } = {}) {
   execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
     cwd: eve,
     stdio: ["ignore", "pipe", "pipe"],
@@ -41,26 +36,7 @@ export async function checkPublicExports({
     },
   });
   const emitted = new Set(build.fileNames);
-  const programOptions = {
-    module: extraRootFiles.length > 0 ? ts.ModuleKind.ESNext : ts.ModuleKind.NodeNext,
-    moduleResolution:
-      extraRootFiles.length > 0
-        ? ts.ModuleResolutionKind.Bundler
-        : ts.ModuleResolutionKind.NodeNext,
-    target: ts.ScriptTarget.ES2022,
-    jsx: ts.JsxEmit.Preserve,
-    customConditions: ["eve-source"],
-    allowImportingTsExtensions: true,
-    resolveJsonModule: true,
-    noEmit: true,
-    skipLibCheck: true,
-  };
-  const program = ts.createProgram(
-    [...new Set([...entries.values(), ...emitted, ...extraRootFiles])],
-    programOptions,
-    sourceFileCache?.createCompilerHost(programOptions),
-  );
-  onProgram?.(program);
+  const program = createTsProgram([...entries.values(), ...emitted], { sourceFileCache });
   const checker = program.getTypeChecker();
   const issues = [];
   const expectedPaths = new Set();

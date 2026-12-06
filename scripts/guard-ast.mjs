@@ -6,10 +6,7 @@ const extractorRequire = createRequire(require.resolve("@microsoft/api-extractor
 /** @type {import("typescript")} */
 export const ts = extractorRequire("typescript");
 
-/**
- * @param {string} path
- * @returns {import("typescript").ScriptKind}
- */
+/** @param {string} path */
 export function scriptKind(path) {
   if (path.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (path.endsWith(".jsx")) return ts.ScriptKind.JSX;
@@ -37,8 +34,11 @@ export function unwrapParens(expr) {
   return current;
 }
 
+/** @param {string} path */
+const normKey = (path) => (path.includes("\\") ? path.replace(/\\/g, "/") : path);
+
 /**
- * Shared cache of parsed TypeScript `SourceFile`s keyed by absolute path.
+ * Shared cache of parsed TypeScript `SourceFile`s keyed by normalized absolute path.
  * Reused across `public-exports.mjs`, `comment-policy.mjs`, and `guard-invariants.mjs`
  * so each file is parsed at most once per guard run.
  */
@@ -48,15 +48,15 @@ export function createSourceFileCache() {
   /** @type {WeakMap<import("typescript").SourceFile, ReturnType<typeof extractImportsUncached>>} */
   const importsByFile = new WeakMap();
 
-  return {
-    files,
+  const cache = {
     /**
      * @param {string} absPath
      * @param {string} content
      * @returns {import("typescript").SourceFile}
      */
     getOrParse(absPath, content) {
-      const cached = files.get(absPath);
+      const key = normKey(absPath);
+      const cached = files.get(key);
       if (cached !== undefined && cached.text === content) return cached;
       const sf = ts.createSourceFile(
         absPath,
@@ -65,7 +65,7 @@ export function createSourceFileCache() {
         true,
         scriptKind(absPath),
       );
-      files.set(absPath, sf);
+      files.set(key, sf);
       return sf;
     },
     /**
@@ -73,11 +73,9 @@ export function createSourceFileCache() {
      * @returns {import("typescript").SourceFile | undefined}
      */
     get(absPath) {
-      return files.get(absPath);
+      return files.get(normKey(absPath));
     },
-    /**
-     * @param {import("typescript").SourceFile} sourceFile
-     */
+    /** @param {import("typescript").SourceFile} sourceFile */
     getImports(sourceFile) {
       let cached = importsByFile.get(sourceFile);
       if (cached === undefined) {
@@ -85,6 +83,28 @@ export function createSourceFileCache() {
         importsByFile.set(sourceFile, cached);
       }
       return cached;
+    },
+    /**
+     * Creates a lazy per-file view backed by this cache.
+     *
+     * @param {string} posix
+     * @param {string} absPath
+     * @param {string} content
+     */
+    createFile(posix, absPath, content) {
+      /** @type {import("typescript").SourceFile | undefined} */
+      let ast;
+      return {
+        posix,
+        content,
+        getAst() {
+          if (ast === undefined) ast = cache.getOrParse(absPath, content);
+          return ast;
+        },
+        getImports() {
+          return cache.getImports(this.getAst());
+        },
+      };
     },
     /**
      * Creates a `ts.CompilerHost` that reads from and populates this cache.
@@ -96,8 +116,9 @@ export function createSourceFileCache() {
       const host = ts.createCompilerHost(options);
       const originalGetSourceFile = host.getSourceFile.bind(host);
       host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNew) => {
+        const key = normKey(fileName);
         if (!shouldCreateNew) {
-          const cached = files.get(fileName);
+          const cached = files.get(key);
           if (cached !== undefined) return cached;
         }
         const sf = originalGetSourceFile(
@@ -106,12 +127,41 @@ export function createSourceFileCache() {
           onError,
           shouldCreateNew,
         );
-        if (sf !== undefined) files.set(fileName, sf);
+        if (sf !== undefined) files.set(key, sf);
         return sf;
       };
       return host;
     },
   };
+  return cache;
+}
+
+/**
+ * Builds a TypeScript `Program` with shared default compiler options and optional `sourceFileCache`.
+ *
+ * @param {string[]} rootFiles
+ * @param {{
+ *   sourceFileCache?: ReturnType<typeof createSourceFileCache>;
+ *   bundler?: boolean;
+ * }} [options]
+ */
+export function createTsProgram(rootFiles, { sourceFileCache, bundler = false } = {}) {
+  const programOptions = {
+    module: bundler ? ts.ModuleKind.ESNext : ts.ModuleKind.NodeNext,
+    moduleResolution: bundler ? ts.ModuleResolutionKind.Bundler : ts.ModuleResolutionKind.NodeNext,
+    target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.Preserve,
+    customConditions: ["eve-source"],
+    allowImportingTsExtensions: true,
+    resolveJsonModule: true,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+  return ts.createProgram(
+    rootFiles,
+    programOptions,
+    sourceFileCache?.createCompilerHost(programOptions),
+  );
 }
 
 /**
@@ -128,6 +178,9 @@ export function createSourceFileCache() {
  * Extracts every static, dynamic, require, export-from, import-equals, and
  * `import("...")` type specifier from a `SourceFile` in a single AST pass.
  *
+ * Under `verbatimModuleSyntax`, only statement-level `import type` / `export type`
+ * declarations are guaranteed erased; inline `import { type X }` still loads the module.
+ *
  * @param {import("typescript").SourceFile} sourceFile
  * @returns {{ imports: ExtractedImport[]; nonLiteralDynamicImports: import("typescript").CallExpression[] }}
  */
@@ -141,35 +194,22 @@ function extractImportsUncached(sourceFile) {
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
       if (node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-        const clause = node.importClause;
-        const allNamedTypeOnly =
-          clause !== undefined &&
-          clause.name === undefined &&
-          clause.namedBindings !== undefined &&
-          ts.isNamedImports(clause.namedBindings) &&
-          clause.namedBindings.elements.length > 0 &&
-          clause.namedBindings.elements.every((el) => el.isTypeOnly);
         imports.push({
           specifier: node.moduleSpecifier.text,
           node: node.moduleSpecifier,
           statement: node,
           kind: "import",
-          isTypeOnly: Boolean(clause?.isTypeOnly) || allNamedTypeOnly,
+          isTypeOnly: Boolean(node.importClause?.isTypeOnly),
         });
       }
     } else if (ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-        const allNamedTypeOnly =
-          node.exportClause !== undefined &&
-          ts.isNamedExports(node.exportClause) &&
-          node.exportClause.elements.length > 0 &&
-          node.exportClause.elements.every((el) => el.isTypeOnly);
         imports.push({
           specifier: node.moduleSpecifier.text,
           node: node.moduleSpecifier,
           statement: node,
           kind: "export",
-          isTypeOnly: node.isTypeOnly || allNamedTypeOnly,
+          isTypeOnly: node.isTypeOnly,
         });
       }
     } else if (
@@ -231,13 +271,4 @@ function extractImportsUncached(sourceFile) {
 
   visit(sourceFile);
   return { imports, nonLiteralDynamicImports };
-}
-
-/**
- * Extracts imports from a `SourceFile` without caching (useful in unit tests).
- *
- * @param {import("typescript").SourceFile} sourceFile
- */
-export function extractImports(sourceFile) {
-  return extractImportsUncached(sourceFile);
 }

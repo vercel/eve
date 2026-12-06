@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { dirname, join, posix as posixPath, relative, resolve, sep } from "node:path";
+import { join, posix as posixPath, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lineOf, ts, unwrapParens } from "./guard-ast.mjs";
 
@@ -8,10 +8,9 @@ const REPO_ROOT = resolve(fileURLToPath(import.meta.url), "../..");
 const EVE_SRC = "packages/eve/src/";
 const EVE_TESTING_DIR = "packages/eve/src/internal/testing/";
 
-const toPosix = (relPath) => (sep === "/" ? relPath : relPath.split(sep).join("/"));
 const isTestFile = (posix) => /\.(?:test|integration\.test|scenario\.test)\.[cm]?ts$/.test(posix);
 
-export function aliasOfSpecifier(file, specifier) {
+function aliasOfSpecifier(file, specifier) {
   if (!specifier.startsWith(".")) return specifier;
   const resolved = posixPath.normalize(posixPath.join(posixPath.dirname(file), specifier));
   return resolved.startsWith(EVE_SRC) ? `#${resolved.slice(EVE_SRC.length)}` : resolved;
@@ -27,6 +26,14 @@ function walkAst(root, fn) {
 
 function push(violations, rule, file, ast, node, message) {
   violations.push({ rule, file: file.posix, line: lineOf(ast, node), message });
+}
+
+function checkImports(file, violations, rule, messageFor) {
+  const ast = file.getAst();
+  for (const imp of file.getImports().imports) {
+    const message = messageFor(imp, aliasOfSpecifier(file.posix, imp.specifier));
+    if (message !== undefined) push(violations, rule, file, ast, imp.node, message);
+  }
 }
 
 function staticPropertyName(name) {
@@ -59,11 +66,11 @@ function stringTextOfNode(node) {
   return undefined;
 }
 
-function isStandaloneIdentifier(node, names) {
+function isIdentifierRef(node, names, { skipPropertyAccess = false } = {}) {
   if (!ts.isIdentifier(node) || !names.has(node.text)) return false;
   const p = node.parent;
+  if (skipPropertyAccess && ts.isPropertyAccessExpression(p) && p.name === node) return false;
   return !(
-    (ts.isPropertyAccessExpression(p) && p.name === node) ||
     (ts.isPropertyAssignment(p) && p.name === node) ||
     (ts.isPropertySignature(p) && p.name === node)
   );
@@ -101,10 +108,9 @@ const ASSIGNMENT_OPERATORS = new Set([
 
 // ---------- Rule 13: spread-ternary object composition ----------
 
-const SPREAD_TERNARY_PREFILTER_RE = /\.\.\.\s*\(|^\s*\.\.\.[^\n;]*\?/m;
-
 export function checkRule13(file, state) {
-  if (!file.content.includes("...") || !SPREAD_TERNARY_PREFILTER_RE.test(file.content)) return;
+  const spreadIdx = file.content.indexOf("...");
+  if (spreadIdx === -1 || file.content.indexOf("?", spreadIdx) === -1) return;
   let count = 0;
   walkAst(file.getAst(), (node) => {
     if (!ts.isSpreadAssignment(node)) return;
@@ -184,10 +190,9 @@ export function checkRule21(file, allowlist, violations) {
 
 // ---------- Rule 23: `as unknown as T` double casts ----------
 
-const UNKNOWN_CAST_PREFILTER_RE = /\bas\b[\s/*]*\bunknown\b/;
-
 export function checkRule23(file, state) {
-  if (!file.content.includes("unknown") || !UNKNOWN_CAST_PREFILTER_RE.test(file.content)) return;
+  const asIdx = file.content.indexOf("as");
+  if (asIdx === -1 || file.content.indexOf("unknown", asIdx) === -1) return;
   let count = 0;
   walkAst(file.getAst(), (node) => {
     if (!ts.isAsExpression(node)) return;
@@ -248,7 +253,7 @@ export function checkRule26(file, violations) {
 
 const HOOK_DEFINITIONS_PATH = "packages/eve/src/public/definitions/hook.ts";
 
-export function checkRule27(file, violations) {
+function checkRule27(file, violations) {
   if (file.posix !== HOOK_DEFINITIONS_PATH) return;
   const ast = file.getAst();
   walkAst(ast, (node) => {
@@ -272,20 +277,12 @@ const SCAFFOLD_ALLOWED_IMPORTS = new Set(["#compiled/@eve/catalog/index.js"]);
 
 export function checkRule28(file, violations) {
   if (!file.posix.startsWith(SCAFFOLD_PREFIX) || isTestFile(file.posix)) return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
+  checkImports(file, violations, 28, (imp) => {
     const spec = imp.specifier;
     if (!spec.startsWith("node:") && !spec.startsWith(".") && !SCAFFOLD_ALLOWED_IMPORTS.has(spec)) {
-      push(
-        violations,
-        28,
-        file,
-        ast,
-        imp.node,
-        `import from "${spec}" not allowed in the packages/eve/src/setup/scaffold source layer. Scaffold modules allow only node:* builtins, relative files, and #compiled/@eve/catalog/index.js. Keep runtime, compiler, terminal UI, and provider SDK dependencies in their owning package.`,
-      );
+      return `import from "${spec}" not allowed in the packages/eve/src/setup/scaffold source layer. Scaffold modules allow only node:* builtins, relative files, and #compiled/@eve/catalog/index.js. Keep runtime, compiler, terminal UI, and provider SDK dependencies in their owning package.`;
     }
-  }
+  });
 }
 
 // ---------- Rule 33: namespaced Workflow runtime boundary ----------
@@ -323,31 +320,20 @@ function isWorkflowQueueNamespaceEnvTarget(lhs) {
   return false;
 }
 
-export function checkRule33(file, violations) {
+function checkRule33(file, violations) {
   if (!file.posix.startsWith(EVE_SRC)) return;
-  const checkImports =
-    !WORKFLOW_RUNTIME_FACADES.has(file.posix) && file.content.includes("workflow");
-  const checkEnvWrite =
-    file.posix !== WORKFLOW_QUEUE_NAMESPACE_MODULE &&
-    file.content.includes("WORKFLOW_QUEUE_NAMESPACE");
-  if (!checkImports && !checkEnvWrite) return;
-  const ast = file.getAst();
-
-  if (checkImports) {
-    for (const imp of file.getImports().imports) {
-      if (!imp.isTypeOnly && RAW_WORKFLOW_RUNTIME_SPECIFIER_RE.test(imp.specifier)) {
-        push(
-          violations,
-          33,
-          file,
-          ast,
-          imp.node,
-          `imports the raw Workflow runtime. Import from "#internal/workflow/runtime.js" to preserve eve's single Workflow runtime package identity.`,
-        );
-      }
-    }
+  if (!WORKFLOW_RUNTIME_FACADES.has(file.posix) && file.content.includes("workflow")) {
+    checkImports(file, violations, 33, (imp) =>
+      !imp.isTypeOnly && RAW_WORKFLOW_RUNTIME_SPECIFIER_RE.test(imp.specifier)
+        ? `imports the raw Workflow runtime. Import from "#internal/workflow/runtime.js" to preserve eve's single Workflow runtime package identity.`
+        : undefined,
+    );
   }
-  if (checkEnvWrite) {
+  if (
+    file.posix !== WORKFLOW_QUEUE_NAMESPACE_MODULE &&
+    file.content.includes("WORKFLOW_QUEUE_NAMESPACE")
+  ) {
+    const ast = file.getAst();
     walkAst(ast, (node) => {
       if (
         ts.isBinaryExpression(node) &&
@@ -405,7 +391,7 @@ function hasOnlyAllowedNamedImports(node, allowed) {
   });
 }
 
-export function checkRule37(file, violations) {
+function checkRule37(file, violations) {
   const productionHarness =
     file.posix.startsWith("packages/eve/src/harness/") && !isTestFile(file.posix);
   const productionExecution =
@@ -416,69 +402,26 @@ export function checkRule37(file, violations) {
     !productionExecution
   )
     return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
+  checkImports(file, violations, 37, (imp) => {
     const spec = imp.specifier;
     if (
       file.posix === INSTRUMENTATION_LIFECYCLE_CONTRACT &&
       (spec === "ai" || spec.startsWith("ai/"))
     ) {
-      push(
-        violations,
-        37,
-        file,
-        ast,
-        imp.node,
-        `imports from "ai". Lifecycle event payloads are eve's own shape, so an AI SDK type reaching them makes an SDK upgrade a breaking change for every provider. Add an eve type here and map to it in ai-sdk-hook-bridge.ts.`,
-      );
+      return `imports from "ai". Lifecycle event payloads are eve's own shape, so an AI SDK type reaching them makes an SDK upgrade a breaking change for every provider. Add an eve type here and map to it in ai-sdk-hook-bridge.ts.`;
     }
-    if (
-      productionHarness &&
-      spec.startsWith("#instrumentation/") &&
-      spec !== "#instrumentation/runtime.js"
-    ) {
-      push(
-        violations,
-        37,
-        file,
-        ast,
-        imp.node,
-        `imports "${spec}" directly. Harness code may consume instrumentation only through the bound SessionInstrumentation facade from "#instrumentation/runtime.js".`,
-      );
-    }
-    if (productionHarness && spec.startsWith("#tracing/")) {
-      push(
-        violations,
-        37,
-        file,
-        ast,
-        imp.node,
-        `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`,
-      );
-    }
-    if (
-      productionHarness &&
-      spec === "#instrumentation/runtime.js" &&
-      !hasOnlyAllowedNamedImports(imp.statement, HARNESS_RUNTIME_IMPORTS)
-    ) {
-      push(
-        violations,
-        37,
-        file,
-        ast,
-        imp.node,
-        `imports unsupported instrumentation runtime bindings. Harness code may use only the SessionInstrumentation, InstrumentationStepScope, and InstrumentationAttempt types.`,
-      );
-    }
-    if (productionHarness && spec.startsWith("#compiled/@opentelemetry/")) {
-      push(
-        violations,
-        37,
-        file,
-        ast,
-        imp.node,
-        `imports OpenTelemetry directly. OTel implementation belongs behind the bound instrumentation facade.`,
-      );
+    if (productionHarness) {
+      if (spec.startsWith("#instrumentation/") && spec !== "#instrumentation/runtime.js")
+        return `imports "${spec}" directly. Harness code may consume instrumentation only through the bound SessionInstrumentation facade from "#instrumentation/runtime.js".`;
+      if (spec.startsWith("#tracing/"))
+        return `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`;
+      if (
+        spec === "#instrumentation/runtime.js" &&
+        !hasOnlyAllowedNamedImports(imp.statement, HARNESS_RUNTIME_IMPORTS)
+      )
+        return `imports unsupported instrumentation runtime bindings. Harness code may use only the SessionInstrumentation, InstrumentationStepScope, and InstrumentationAttempt types.`;
+      if (spec.startsWith("#compiled/@opentelemetry/"))
+        return `imports OpenTelemetry directly. OTel implementation belongs behind the bound instrumentation facade.`;
     }
     if (
       productionExecution &&
@@ -488,16 +431,9 @@ export function checkRule37(file, violations) {
         EXECUTION_INSTRUMENTATION_IMPORTS.get(spec) ?? new Map(),
       )
     ) {
-      push(
-        violations,
-        37,
-        file,
-        ast,
-        imp.node,
-        `imports unsupported instrumentation bindings from "${spec}". Execution may use only session binding/initialization, the ExecutionInstrumentation type, and cancellation-state preservation.`,
-      );
+      return `imports unsupported instrumentation bindings from "${spec}". Execution may use only session binding/initialization, the ExecutionInstrumentation type, and cancellation-state preservation.`;
     }
-  }
+  });
 }
 
 // ---------- Rule 43: executor-neutral session plumbing ----------
@@ -510,24 +446,11 @@ const RULE43_GENERIC_SESSION_FILES = new Set([
 
 export function checkRule43(file, violations) {
   if (!RULE43_GENERIC_SESSION_FILES.has(file.posix)) return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
-    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
-    if (
-      resolved === "#subagents" ||
-      resolved === "#subagents.js" ||
-      resolved.startsWith("#subagents/")
-    ) {
-      push(
-        violations,
-        43,
-        file,
-        ast,
-        imp.node,
-        "generic session plumbing imports the subagent executor. Move executor-specific behavior to composition roots or subagent-owned modules.",
-      );
-    }
-  }
+  checkImports(file, violations, 43, (_imp, resolved) =>
+    resolved === "#subagents" || resolved === "#subagents.js" || resolved.startsWith("#subagents/")
+      ? "generic session plumbing imports the subagent executor. Move executor-specific behavior to composition roots or subagent-owned modules."
+      : undefined,
+  );
 }
 
 // ---------- Rule 44: sandbox providers use the public provider contract ----------
@@ -542,31 +465,22 @@ const SANDBOX_CORE_IMPORT_EXEMPTIONS = new Map([
   ["packages/eve/src/sandbox/providers/default.ts", new Set(["#sandbox/state.js"])],
 ]);
 
-export function checkRule44(file, violations) {
+function checkRule44(file, violations) {
   if (
     !SANDBOX_PROVIDER_DIRS.some((dir) => file.posix.startsWith(dir)) ||
     file.posix.endsWith(".test.ts")
   )
     return;
-  const ast = file.getAst();
   const exemptions = SANDBOX_CORE_IMPORT_EXEMPTIONS.get(file.posix);
-  for (const imp of file.getImports().imports) {
-    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
-    if (SANDBOX_CORE_IMPORT_RE.test(resolved) && !exemptions?.has(resolved)) {
-      push(
-        violations,
-        44,
-        file,
-        ast,
-        imp.node,
-        "Sandbox providers reach the provider contract only through #public/sandbox/* and may not import core sandbox modules. Use the public contract, or an engine helper such as another binding module.",
-      );
-    }
-  }
+  checkImports(file, violations, 44, (_imp, resolved) =>
+    SANDBOX_CORE_IMPORT_RE.test(resolved) && !exemptions?.has(resolved)
+      ? "Sandbox providers reach the provider contract only through #public/sandbox/* and may not import core sandbox modules. Use the public contract, or an engine helper such as another binding module."
+      : undefined,
+  );
   if (!file.posix.startsWith("packages/eve/src/sandbox/providers/")) return;
   let hasDefine = false;
   let hasCreate = false;
-  walkAst(ast, (node) => {
+  walkAst(file.getAst(), (node) => {
     if (ts.isCallExpression(node) && calleeName(node.expression) === "defineSandboxProvider")
       hasDefine = true;
     if (ts.isIdentifier(node) && node.text === "createSandboxEnvironment") hasCreate = true;
@@ -609,29 +523,21 @@ const PROVIDED_TASK_TOOL_FILES = new Set([
   "packages/eve/src/tools/provided/task-wait.ts",
 ]);
 
-export function checkRule45(file, state) {
+function checkRule45(file, allowlist, violations) {
   const provided = file.posix.startsWith(PROVIDED_TOOLS_DIR) && !file.posix.endsWith(".test.ts");
   if (!provided && file.posix !== AGENT_TOOL_BODY_PATH) return;
-  if (state.allowlist.has(file.posix) || PROVIDED_TASK_TOOL_FILES.has(file.posix)) return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
+  if (allowlist.has(file.posix) || PROVIDED_TASK_TOOL_FILES.has(file.posix)) return;
+  checkImports(file, violations, 45, (imp) => {
     const spec = imp.specifier;
     if (
-      EVE_PUBLIC_ENTRY_SPECIFIERS.has(spec) ||
-      PROVIDED_TOOL_EXTRA_IMPORTS.has(spec) ||
-      spec.startsWith("#tools/provided/") ||
-      spec.startsWith("./")
-    )
-      continue;
-    push(
-      state.violations,
-      45,
-      file,
-      ast,
-      imp.node,
-      `imports "${spec}", which is not a public eve entry point. Provided tools use only the API authors have: import from the matching entry in packages/eve/package.json "exports" (for example "#public/tools/index.js" for eve/tools), or make the capability public first.`,
-    );
-  }
+      !EVE_PUBLIC_ENTRY_SPECIFIERS.has(spec) &&
+      !PROVIDED_TOOL_EXTRA_IMPORTS.has(spec) &&
+      !spec.startsWith("#tools/provided/") &&
+      !spec.startsWith("./")
+    ) {
+      return `imports "${spec}", which is not a public eve entry point. Provided tools use only the API authors have: import from the matching entry in packages/eve/package.json "exports" (for example "#public/tools/index.js" for eve/tools), or make the capability public first.`;
+    }
+  });
 }
 
 // ---------- Rule 46: tasks own their records and model text ----------
@@ -647,7 +553,7 @@ const RUNNING_WORK_OWNER_FILES = new Set([
 ]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
-export function checkRule46(file, violations) {
+function checkRule46(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || file.posix.endsWith(".test.ts")) return;
   const checkKey =
     file.posix !== RUNNING_WORK_FILE &&
@@ -714,7 +620,7 @@ const CALLER_REPLY_EXEMPT = new Set([
 ]);
 const CALLER_REPLY_FNS = new Set(["notifyTurnCallerStep", "notifyCancelledTaskCallerStep"]);
 
-export function checkRule47(file, violations) {
+function checkRule47(file, violations) {
   if (
     !file.posix.startsWith(EVE_SRC) ||
     file.posix.endsWith(".test.ts") ||
@@ -745,7 +651,7 @@ const FRAMEWORK_TOOL_DIRS = [
 ];
 const TOOL_DEFINITION_FNS = new Set(["defineTool", "defineWorkflowTool", "stampToolDefinition"]);
 
-export function checkRule49(file, violations) {
+function checkRule49(file, violations) {
   if (
     !FRAMEWORK_TOOL_DIRS.some((dir) => file.posix.startsWith(dir)) ||
     !file.posix.endsWith(".ts") ||
@@ -824,20 +730,11 @@ export function checkRule50(file, violations) {
     !file.content.includes("hitl/")
   )
     return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
-    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
-    if (!resolved.startsWith("#harness/hitl/") || HITL_PUBLIC_MODULES.has(resolved)) continue;
-    if (resolved === "#harness/hitl/requests.js" && HITL_REQUESTS_READERS.has(file.posix)) continue;
-    push(
-      violations,
-      50,
-      file,
-      ast,
-      imp.node,
-      "imports the human-in-the-loop lifecycle's internals. Reach it through `#harness/hitl/index.js`, or use the read-only `#harness/hitl/view.js` from workflow bodies.",
-    );
-  }
+  checkImports(file, violations, 50, (_imp, resolved) => {
+    if (!resolved.startsWith("#harness/hitl/") || HITL_PUBLIC_MODULES.has(resolved)) return;
+    if (resolved === "#harness/hitl/requests.js" && HITL_REQUESTS_READERS.has(file.posix)) return;
+    return "imports the human-in-the-loop lifecycle's internals. Reach it through `#harness/hitl/index.js`, or use the read-only `#harness/hitl/view.js` from workflow bodies.";
+  });
 }
 
 // ---------- Rule 51: the kernel builds session facts ----------
@@ -902,8 +799,8 @@ export function checkRule51(file, inlineFactTypes, state) {
     (file.content.includes("facts") ||
       file.content.includes("commit") ||
       file.content.includes("Commit") ||
-      file.content.includes("fact(") ||
-      file.content.includes("type:"));
+      file.content.includes("fact") ||
+      file.content.includes("type"));
   if (!checkPrivateImport && !checkFacts) return;
 
   const ast = file.getAst();
@@ -940,7 +837,7 @@ export function checkRule51(file, inlineFactTypes, state) {
         node.expression.text === "fact" &&
         node.arguments[0] !== undefined &&
         ts.isStringLiteralLike(node.arguments[0])) ||
-      isStandaloneIdentifier(node, COMMIT_OF_IDENT) ||
+      isIdentifierRef(node, COMMIT_OF_IDENT) ||
       isAsTypeName(node, "Commit") ||
       (ts.isPropertyAssignment(node) &&
         staticPropertyName(node.name) === "type" &&
@@ -961,57 +858,32 @@ const ALLOWED_AGENT_RUNS_IMPORTS = new Set([
   "#compiled/@vercel/agent-runs/ai-sdk.js",
 ]);
 
-export function checkRule52(file, violations) {
+function checkRule52(file, violations) {
   if (file.posix.startsWith("packages/tracing/src/")) {
-    const ast = file.getAst();
-    for (const imp of file.getImports().imports) {
-      const spec = imp.specifier;
-      const escapes =
-        spec.startsWith("#") ||
-        (spec.startsWith(".") &&
-          !toPosix(relative(REPO_ROOT, resolve(dirname(file.absPath), spec))).startsWith(
-            "packages/tracing/src/",
-          ));
-      if (escapes) {
-        push(
-          violations,
-          52,
-          file,
-          ast,
-          imp.node,
-          "Tracing library imports must stay inside the library or use an external package. Host integration belongs in the host.",
-        );
-      }
-    }
+    checkImports(file, violations, 52, (imp, resolved) =>
+      imp.specifier.startsWith("#") ||
+      (imp.specifier.startsWith(".") && !resolved.startsWith("packages/tracing/src/"))
+        ? "Tracing library imports must stay inside the library or use an external package. Host integration belongs in the host."
+        : undefined,
+    );
     return;
   }
   if (
     file.posix.startsWith("packages/eve/") &&
     (file.content.includes("agent-runs") || file.content.includes("tracing"))
   ) {
-    const ast = file.getAst();
-    for (const imp of file.getImports().imports) {
+    checkImports(file, violations, 52, (imp, resolved) => {
       const spec = imp.specifier;
       const privateImport =
         (spec.startsWith("#compiled/@vercel/agent-runs/") &&
           !ALLOWED_AGENT_RUNS_IMPORTS.has(spec)) ||
         spec === "@vercel/agent-runs" ||
         spec.startsWith("@vercel/agent-runs/") ||
-        (spec.startsWith(".") &&
-          toPosix(relative(REPO_ROOT, resolve(dirname(file.absPath), spec))).startsWith(
-            "packages/tracing/",
-          ));
-      if (privateImport) {
-        push(
-          violations,
-          52,
-          file,
-          ast,
-          imp.node,
-          "Import the tracing library from #compiled/@vercel/agent-runs/{index,delegation,otel,ai-sdk}.js, not the workspace package or its private modules.",
-        );
-      }
-    }
+        (spec.startsWith(".") && resolved.startsWith("packages/tracing/"));
+      return privateImport
+        ? "Import the tracing library from #compiled/@vercel/agent-runs/{index,delegation,otel,ai-sdk}.js, not the workspace package or its private modules."
+        : undefined;
+    });
   }
 }
 
@@ -1040,19 +912,11 @@ export function checkRule53(file, violations) {
     !LEGACY_INGRESS_FILES.has(file.posix) &&
     file.content.includes("legacy-session/")
   ) {
-    const ast = file.getAst();
-    for (const imp of file.getImports().imports) {
-      if (imp.specifier.includes("legacy-session/")) {
-        push(
-          violations,
-          53,
-          file,
-          ast,
-          imp.node,
-          "Legacy session import belongs at ingress; current execution must consume only normalized session state.",
-        );
-      }
-    }
+    checkImports(file, violations, 53, (imp) =>
+      imp.specifier.includes("legacy-session/")
+        ? "Legacy session import belongs at ingress; current execution must consume only normalized session state."
+        : undefined,
+    );
   }
   const inContract = file.posix.startsWith(CONTRACT_DIR) || file.posix.startsWith(FOLD_DIR);
   const isReader = READER_FILE_RE.test(file.posix);
@@ -1112,7 +976,7 @@ function isNitroOptionsMember(expr) {
   return false;
 }
 
-export function checkRule57(file, violations) {
+function checkRule57(file, violations) {
   if (!file.posix.startsWith(EVE_SRC)) return;
   checkStringLiteralRule(
     file,
@@ -1146,18 +1010,18 @@ export function checkRule58(file, violations) {
   });
 }
 
-export function checkRule59(file, state) {
-  if (!file.posix.startsWith(EVE_SRC) || state.allowlist.has(file.posix)) return;
+function checkRule59(file, allowlist, violations) {
+  if (!file.posix.startsWith(EVE_SRC) || allowlist.has(file.posix)) return;
   checkStringLiteralRule(
     file,
     "#nitro/",
     59,
     "`#nitro/` id literal detected. Name eve-owned Nitro virtual modules under `#eve/`, and assert on routes and handler behavior rather than Nitro's private virtual ids.",
-    state.violations,
+    violations,
   );
 }
 
-export function checkRule64(file, violations) {
+function checkRule64(file, violations) {
   if (
     !file.posix.startsWith(EVE_SRC) ||
     file.posix.startsWith(EVE_TESTING_DIR) ||
@@ -1229,22 +1093,14 @@ export function checkRule60(file, violations) {
 const WORKFLOW_RUNTIME_SPECIFIER_RE =
   /^(?:#compiled\/@workflow\/|#internal\/workflow(?:-bundle)?\/|@workflow\/|workflow(?:\/|$)|#runtime\/attributes\/emit\.js$)/;
 
-export function checkRule61(file, violations) {
+function checkRule61(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/harness/") || file.posix.endsWith(".test.ts"))
     return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
-    if (WORKFLOW_RUNTIME_SPECIFIER_RE.test(aliasOfSpecifier(file.posix, imp.specifier))) {
-      push(
-        violations,
-        61,
-        file,
-        ast,
-        imp.node,
-        "imports the Workflow runtime into the kernel. Read it in the workflow wrapper under `execution/` and pass what the kernel needs through `KernelConfig` or the step's context.",
-      );
-    }
-  }
+  checkImports(file, violations, 61, (_imp, resolved) =>
+    WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved)
+      ? "imports the Workflow runtime into the kernel. Read it in the workflow wrapper under `execution/` and pass what the kernel needs through `KernelConfig` or the step's context."
+      : undefined,
+  );
 }
 
 // ---------- Rule 62: only the gate mints a clearance ----------
@@ -1266,7 +1122,7 @@ export function checkRule62(file, violations) {
     return;
   const ast = file.getAst();
   walkAst(ast, (node) => {
-    if (isStandaloneIdentifier(node, MINT_CLEARANCE_IDENT) || isAsTypeName(node, "Clearance")) {
+    if (isIdentifierRef(node, MINT_CLEARANCE_IDENT) || isAsTypeName(node, "Clearance")) {
       push(
         violations,
         62,
@@ -1293,23 +1149,14 @@ const DEFINITION_KERNEL_MODULES = new Set([
   "#harness/usage-sink.js",
 ]);
 
-export function checkRule63(file, violations) {
+function checkRule63(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/definitions/") || file.posix.endsWith(".test.ts"))
     return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
-    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
-    if (resolved.startsWith("#harness/") && !DEFINITION_KERNEL_MODULES.has(resolved)) {
-      push(
-        violations,
-        63,
-        file,
-        ast,
-        imp.node,
-        `imports ${imp.specifier}, which the kernel doesn't offer definitions. Use a module rule 63 lists, or add one there deliberately.`,
-      );
-    }
-  }
+  checkImports(file, violations, 63, (imp, resolved) =>
+    resolved.startsWith("#harness/") && !DEFINITION_KERNEL_MODULES.has(resolved)
+      ? `imports ${imp.specifier}, which the kernel doesn't offer definitions. Use a module rule 63 lists, or add one there deliberately.`
+      : undefined,
+  );
 }
 
 // ---------- Rule 66: the host-neutral core doesn't import Workflow ----------
@@ -1334,32 +1181,21 @@ const WORKFLOW_PORT_MODULES = new Set([
   "#execution/session-inbox/workflow-transport.js",
 ]);
 
-export function checkRule66(file, violations) {
+function checkRule66(file, violations) {
   if (
     file.posix.endsWith(".test.ts") ||
     (!HOST_NEUTRAL_FILES.has(file.posix) &&
       !file.posix.startsWith("packages/eve/src/execution/in-process/"))
   )
     return;
-  const ast = file.getAst();
-  for (const imp of file.getImports().imports) {
-    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
-    if (
-      WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved) ||
-      resolved === "#execution/workflow-runtime.js" ||
-      resolved.startsWith("#execution/workflow-host/") ||
-      WORKFLOW_PORT_MODULES.has(resolved)
-    ) {
-      push(
-        violations,
-        66,
-        file,
-        ast,
-        imp.node,
-        "imports Workflow into the host-neutral core. Reach Workflow through a host port or the host registry (`execution/hosts.ts`), and implement Workflow's side under `execution/workflow-host/`.",
-      );
-    }
-  }
+  checkImports(file, violations, 66, (_imp, resolved) =>
+    WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved) ||
+    resolved === "#execution/workflow-runtime.js" ||
+    resolved.startsWith("#execution/workflow-host/") ||
+    WORKFLOW_PORT_MODULES.has(resolved)
+      ? "imports Workflow into the host-neutral core. Reach Workflow through a host port or the host registry (`execution/hosts.ts`), and implement Workflow's side under `execution/workflow-host/`."
+      : undefined,
+  );
 }
 
 // ---------- Rule 70 & 71: packages/eve/src/kernel/ isolation & synchronicity ----------
@@ -1371,20 +1207,12 @@ const KERNEL_ASYNC_TYPES = new Set(["Promise", "PromiseLike"]);
 export function checkRule70(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/kernel/") || file.posix.endsWith(".test.ts")) return;
   const ast = file.getAst();
-  const { imports, nonLiteralDynamicImports } = file.getImports();
-  for (const imp of imports) {
-    const resolved = aliasOfSpecifier(file.posix, imp.specifier);
-    if (KERNEL_ALLOWED_PREFIX_RE.test(resolved) || KERNEL_ALLOWED_SHARED.has(resolved)) continue;
-    push(
-      violations,
-      70,
-      file,
-      ast,
-      imp.node,
-      `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/kernel/\`. The kernel is allowlist-sealed to \`#kernel/*\`, \`#protocol/*\`, and pure \`#shared/\` helpers (${[...KERNEL_ALLOWED_SHARED].join(", ")}); implement I/O and product features as effect handlers in \`execution/\`.`,
-    );
-  }
-  for (const node of nonLiteralDynamicImports) {
+  checkImports(file, violations, 70, (imp, resolved) =>
+    KERNEL_ALLOWED_PREFIX_RE.test(resolved) || KERNEL_ALLOWED_SHARED.has(resolved)
+      ? undefined
+      : `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/kernel/\`. The kernel is allowlist-sealed to \`#kernel/*\`, \`#protocol/*\`, and pure \`#shared/\` helpers (${[...KERNEL_ALLOWED_SHARED].join(", ")}); implement I/O and product features as effect handlers in \`execution/\`.`,
+  );
+  for (const node of file.getImports().nonLiteralDynamicImports) {
     push(
       violations,
       70,
@@ -1416,7 +1244,44 @@ export function checkRule71(file, violations) {
         ?.find((mod) => mod.kind === ts.SyntaxKind.AsyncKeyword);
       if (asyncMod) push(violations, 71, file, ast, asyncMod, msg);
     }
-    if (isStandaloneIdentifier(node, KERNEL_ASYNC_TYPES))
+    if (isIdentifierRef(node, KERNEL_ASYNC_TYPES, { skipPropertyAccess: true }))
       push(violations, 71, file, ast, node, msg);
   });
+}
+
+// ---------- Combined per-file dispatcher ----------
+
+export function runSyntaxRules(file, state, inlineFactTypes) {
+  const v = state.violations;
+  checkRule13(file, state.rule13);
+  checkRule19(file, state.rule19);
+  checkRule21(file, state.rule21Allowlist, v);
+  checkRule23(file, state.rule23);
+  checkRule25(file, state.rule25);
+  checkRule26(file, v);
+  checkRule27(file, v);
+  checkRule28(file, v);
+  checkRule33(file, v);
+  checkRule37(file, v);
+  checkRule43(file, v);
+  checkRule44(file, v);
+  checkRule45(file, state.rule45Allowlist, v);
+  checkRule46(file, v);
+  checkRule47(file, v);
+  checkRule49(file, v);
+  checkRule50(file, v);
+  checkRule51(file, inlineFactTypes, state.rule51);
+  checkRule52(file, v);
+  checkRule53(file, v);
+  checkRule57(file, v);
+  checkRule58(file, v);
+  checkRule59(file, state.rule59Allowlist, v);
+  checkRule60(file, v);
+  checkRule61(file, v);
+  checkRule62(file, v);
+  checkRule63(file, v);
+  checkRule64(file, v);
+  checkRule66(file, v);
+  checkRule70(file, v);
+  checkRule71(file, v);
 }

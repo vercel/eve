@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache } from "./guard-ast.mjs";
 import {
   checkRule13,
@@ -10,32 +11,20 @@ import {
   checkRule26,
   checkRule28,
   checkRule43,
+  checkRule50,
   checkRule51,
   checkRule53,
   checkRule58,
   checkRule60,
+  checkRule62,
   checkRule70,
   checkRule71,
 } from "./guard-syntax-rules.mjs";
 
-function makeFile(posix, content) {
-  const cache = createSourceFileCache();
-  let ast;
-  return {
-    posix,
-    absPath: `/repo/${posix}`,
-    content,
-    getAst() {
-      if (ast === undefined) ast = cache.getOrParse(`/repo/${posix}`, content);
-      return ast;
-    },
-    getImports() {
-      return cache.getImports(this.getAst());
-    },
-  };
-}
+const makeFile = (posix, content) =>
+  createSourceFileCache().createFile(posix, `/repo/${posix}`, content);
 
-test("rule 13 detects nested parens and multiline spread ternaries without false positives", () => {
+test("rule 13 detects parenthesized, unparenthesized, and multiline spread ternaries without false positives", () => {
   const state = { baseline: {}, current: new Map() };
   checkRule13(
     makeFile(
@@ -45,13 +34,17 @@ test("rule 13 detects nested parens and multiline spread ternaries without false
         ...(cond
           ? { b: 2 }
           : { c: 3 }),
+        a: 1, ...cond ? { d: 4 } : {},
+        ...cond
+          ? { e: 5 }
+          : {},
         ...(cond ? obj : {}),
         // ...(cond ? {} : { ignored: true })
       };`,
     ),
     state,
   );
-  assert.equal(state.current.get("packages/eve/src/a.ts"), 2);
+  assert.equal(state.current.get("packages/eve/src/a.ts"), 4);
 });
 
 test("rule 19 flags new AsyncLocalStorage() and ignores comments/strings", () => {
@@ -104,14 +97,14 @@ test("rule 21 flags top-level authored name/id on define* calls and ignores nest
   assert.equal(ok.length, 0);
 });
 
-test("rule 23 counts AST double casts through unknown and ignores strings/comments", () => {
+test("rule 23 counts AST double casts through unknown including commented casts", () => {
   const state = { baseline: {}, current: new Map() };
   checkRule23(
     makeFile(
       "packages/eve/src/a.ts",
       `const s = "x as unknown as Foo";
        const a = (x as unknown) as Foo;
-       const b = y as unknown as Bar;`,
+       const b = y as /* reason */ unknown as Bar;`,
     ),
     state,
   );
@@ -177,44 +170,91 @@ test("rule 43 blocks subagent imports in generic session plumbing", () => {
   assert.equal(violations.length, 1);
 });
 
-test("rule 51 counts fact builder imports, commitOf, and inline fact objects", () => {
+test("rule 50 keeps requests storage private with only the save and migration exceptions", () => {
+  for (const file of [
+    "packages/eve/src/execution/new-step.ts",
+    "packages/eve/src/harness/other.ts",
+  ]) {
+    const violations = [];
+    checkRule50(
+      makeFile(file, 'import { writeHitlState as save } from "#harness/hitl/requests.js";'),
+      violations,
+    );
+    assert.equal(violations.length, 1);
+    assert.equal(violations[0].rule, 50);
+
+    const readers = [];
+    checkRule50(makeFile(file, 'import { readHitlState } from "#harness/hitl/index.js";'), readers);
+    checkRule50(
+      makeFile(file, 'import { holdsHitlRequests } from "#harness/hitl/view.js";'),
+      readers,
+    );
+    assert.equal(readers.length, 0);
+  }
+
+  const relativeViolations = [];
+  checkRule50(
+    makeFile(
+      "packages/eve/src/harness/other.ts",
+      'import { writeHitlState } from "./hitl/requests.js";',
+    ),
+    relativeViolations,
+  );
+  assert.equal(relativeViolations.length, 1);
+
+  for (const file of [
+    "packages/eve/src/harness/session-machine/commit.ts",
+    "packages/eve/src/execution/session/checkpoint-migrations.ts",
+  ]) {
+    const violations = [];
+    checkRule50(
+      makeFile(file, 'import * as requests from "#harness/hitl/requests.js";'),
+      violations,
+    );
+    assert.equal(violations.length, 0);
+  }
+});
+
+test("rule 51 counts fact builder imports, member commitOf calls, and inline fact objects", () => {
   const state = { current: new Map(), violations: [] };
   checkRule51(
     makeFile(
       "packages/eve/src/execution/bad.ts",
       `import { state } from "../harness/session-machine/state.js";
        import { buildCallStarted, usageOf } from "#harness/call-facts.js";
-       const x = { type: "call.started", id: "1" };`,
+       const x = { "type": "call.started", id: "1" };
+       c.commitOf([]);`,
     ),
     new Set(["call.started"]),
     state,
   );
   assert.equal(state.violations.length, 1);
-  assert.equal(state.current.get("packages/eve/src/execution/bad.ts"), 2);
+  assert.equal(state.current.get("packages/eve/src/execution/bad.ts"), 3);
 });
 
-test("rule 53/54 distinguishes multiline type-only imports from value imports", () => {
-  const violations = [];
+test("rule 53/54 allows statement-level import type and rejects inline type-only imports", () => {
+  const ok = [];
   checkRule53(
     makeFile(
       "packages/eve/src/client/reader.ts",
-      `import {
-         type SomeSchema,
+      `import type {
+         SomeSchema,
        } from "#protocol/session-events/schemas.js";`,
     ),
-    violations,
+    ok,
   );
-  assert.equal(violations.length, 0);
+  assert.equal(ok.length, 0);
 
+  const inlineType = [];
   checkRule53(
     makeFile(
       "packages/eve/src/client/reader.ts",
-      `import { SomeSchema } from "#protocol/session-events/schemas.js";`,
+      `import { type SomeSchema } from "#protocol/session-events/schemas.js";`,
     ),
-    violations,
+    inlineType,
   );
-  assert.equal(violations.length, 1);
-  assert.equal(violations[0].rule, 54);
+  assert.equal(inlineType.length, 1);
+  assert.equal(inlineType[0].rule, 54);
 });
 
 test("rule 58 detects nitro.options assignments and array mutations", () => {
@@ -236,6 +276,19 @@ test("rule 60 detects direct session history writes including computed keys", ()
     makeFile(
       "packages/eve/src/execution/bad.ts",
       `const next = { ...state.session, ["history"]: [] };`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 1);
+});
+
+test("rule 62 catches both bare and namespace-qualified mintClearance calls", () => {
+  const violations = [];
+  checkRule62(
+    makeFile(
+      "packages/eve/src/execution/bad.ts",
+      `import * as gate from "#harness/clearance.js";
+       gate.mintClearance("id");`,
     ),
     violations,
   );
@@ -266,4 +319,16 @@ test("rule 70 and 71 enforce kernel import allowlist and synchronicity including
     v71,
   );
   assert.equal(v71.length, 3);
+});
+
+test("collectComments handles contextual-keyword division and control-flow regex literals accurately", () => {
+  const file = makeFile(
+    "packages/eve/src/sample.ts",
+    `const half = type / 2; // hidden-1
+const h = x.default / 2; // hidden-2
+if (cond) /a[//]b/.test(url);
+if (cond) /a[/*]b/.test(url); // after-regex`,
+  );
+  const comments = collectComments(file.getAst()).map((c) => c.text);
+  assert.deepEqual(comments, ["// hidden-1", "// hidden-2", "// after-regex"]);
 });

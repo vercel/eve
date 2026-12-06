@@ -264,42 +264,10 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load as loadYaml } from "js-yaml";
 import { parseSummary } from "./changeset-format.mjs";
-import { checkComments, publicEntrySources } from "./comment-policy.mjs";
+import { checkComments } from "./comment-policy.mjs";
 import { syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
 import { createSourceFileCache, lineOf } from "./guard-ast.mjs";
-import {
-  checkRule13,
-  checkRule19,
-  checkRule21,
-  checkRule23,
-  checkRule25,
-  checkRule26,
-  checkRule27,
-  checkRule28,
-  checkRule33,
-  checkRule37,
-  checkRule43,
-  checkRule44,
-  checkRule45,
-  checkRule46,
-  checkRule47,
-  checkRule49,
-  checkRule50,
-  checkRule51,
-  checkRule52,
-  checkRule53,
-  checkRule57,
-  checkRule58,
-  checkRule59,
-  checkRule60,
-  checkRule61,
-  checkRule62,
-  checkRule63,
-  checkRule64,
-  checkRule66,
-  checkRule70,
-  checkRule71,
-} from "./guard-syntax-rules.mjs";
+import { runSyntaxRules } from "./guard-syntax-rules.mjs";
 import { checkPublicExports } from "./public-exports.mjs";
 
 const require = createRequire(import.meta.url);
@@ -472,14 +440,7 @@ async function loadInlineFactTypes() {
  * @param {Violation[]} violations
  */
 function checkRule31Content(posix, content, violations) {
-  if (
-    !content.includes("create-eve") &&
-    !content.includes("create eve") &&
-    !content.includes("eve setup") &&
-    !/create-eve|create\s+eve|eve\s+setup/i.test(content)
-  ) {
-    return;
-  }
+  if (!/create-eve|create\s+eve|eve\s+setup/i.test(content)) return;
   const lines = content.split(/\r?\n/);
   lines.forEach((line, index) => {
     const removed = REMOVED_CLI_REFERENCES.find(({ pattern }) => pattern.test(line));
@@ -524,53 +485,7 @@ async function scanRepo(state, sourceFileCache, inlineFactTypes, fileContents) {
         checkRule31Content(posix, content, state.violations);
       }
 
-      /** @type {import("typescript").SourceFile | undefined} */
-      let ast;
-      const file = {
-        posix,
-        absPath,
-        content,
-        getAst() {
-          if (ast === undefined) ast = sourceFileCache.getOrParse(absPath, content);
-          return ast;
-        },
-        getImports() {
-          return sourceFileCache.getImports(this.getAst());
-        },
-      };
-
-      const v = state.violations;
-      checkRule13(file, state.rule13);
-      checkRule19(file, state.rule19);
-      checkRule21(file, state.rule21Allowlist, v);
-      checkRule23(file, state.rule23);
-      checkRule25(file, state.rule25);
-      checkRule26(file, v);
-      checkRule27(file, v);
-      checkRule28(file, v);
-      checkRule33(file, v);
-      checkRule37(file, v);
-      checkRule43(file, v);
-      checkRule44(file, v);
-      checkRule45(file, state.rule45);
-      checkRule46(file, v);
-      checkRule47(file, v);
-      checkRule49(file, v);
-      checkRule50(file, v);
-      checkRule51(file, inlineFactTypes, state.rule51);
-      checkRule52(file, v);
-      checkRule53(file, v);
-      checkRule57(file, v);
-      checkRule58(file, v);
-      checkRule59(file, state.rule59);
-      checkRule60(file, v);
-      checkRule61(file, v);
-      checkRule62(file, v);
-      checkRule63(file, v);
-      checkRule64(file, v);
-      checkRule66(file, v);
-      checkRule70(file, v);
-      checkRule71(file, v);
+      runSyntaxRules(sourceFileCache.createFile(posix, absPath, content), state, inlineFactTypes);
     }
   }
 
@@ -1090,18 +1005,9 @@ async function main() {
   ]);
   const baseline = JSON.parse(baselineRaw);
 
-  // Build one shared `ts.Program` across `public-exports` and `comment-policy`
-  // so TypeScript binds and type-checks `packages/eve` once and pre-warms
-  // `sourceFileCache` with ~4,000 parsed SourceFiles for `scanRepo`.
-  /** @type {import("typescript").Program | undefined} */
-  let sharedProgram;
-  const publicExportIssues = await checkPublicExports({
-    sourceFileCache,
-    extraRootFiles: publicEntrySources(),
-    onProgram(program) {
-      sharedProgram = program;
-    },
-  });
+  // Run `public-exports` first so its `ts.Program` warms `sourceFileCache` with
+  // ~4,000 parsed `packages/eve` SourceFiles reused by `scanRepo` and `checkComments`.
+  const publicExportIssues = await checkPublicExports({ sourceFileCache });
 
   /** @type {Violation[]} */
   const violations = [];
@@ -1119,15 +1025,9 @@ async function main() {
       allowlist: new Set(baseline.rule25_installRuntimeArtifactsAllowlist),
       new: new Map(),
     },
-    rule45: {
-      allowlist: new Set(baseline.rule45_providedToolPrivateImportAllowlist),
-      violations,
-    },
+    rule45Allowlist: new Set(baseline.rule45_providedToolPrivateImportAllowlist),
     rule51: { current: /** @type {Map<string, number>} */ (new Map()), violations },
-    rule59: {
-      allowlist: new Set(baseline.rule59_nitroVirtualIdAllowlist),
-      violations,
-    },
+    rule59Allowlist: new Set(baseline.rule59_nitroVirtualIdAllowlist),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -1210,7 +1110,6 @@ async function main() {
       checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
       checkComments({
         sourceFileCache,
-        program: sharedProgram,
         skipSyncExtensions: true,
         fileContents,
       }),

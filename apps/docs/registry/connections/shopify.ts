@@ -16,7 +16,7 @@ export default defineMcpClientConnection({
   toolCall: {
     providedArguments: {
       meta: ({ callId, session, toolName }) => {
-        const meta: Record<string, unknown> = {
+        const meta: Record<string, string | { profile: string }> = {
           "ucp-agent": {
             profile: agentProfileUrl(),
           },
