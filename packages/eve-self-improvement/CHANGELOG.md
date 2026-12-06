@@ -1,5 +1,20 @@
 # @eve/self-improvement
 
+## 0.3.0
+
+Released 2026-12-06 · [Compare with 0.2.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.2.0...%40eve%2Fself-improvement%400.3.0)
+
+### Features
+
+- Let hosts decide who may run self-improvement, so no person's identity has to be committed to source.
+  A new `authorize` callback replaces the single `owner` check for `self-improvement__cycle`, `status`, and `doctor`, in any conversation the host allows, and `owner` is now optional. `self-improvement__cycle` takes an `hours` window (default 24, up to the observation retention or 168), and reports include the analyzed `window`. Delegated coordinator, analyst, and maintainer sessions continue only for the person whose request started the cycle, the configured owner, or the app schedule.
+  `EVE_SELF_IMPROVEMENT_HMAC_SECRET` is now optional: without it or `privacy.hmacSecret`, the private store generates a random pseudonymization key on first use and keeps it with the ledger. `self-improvement__doctor` takes `checkout` for the repository checkout check; `sandbox` remains a deprecated alias.
+  While another participant's message is steering the caller's turn, `self-improvement__cycle`, `status`, `doctor`, and delegated sessions refuse without asking `authorize`. ([#7361](https://github.com/vercel/eve/pull/7361))
+
+### Dependencies
+
+- Updated eve to 1.10.0.
+
 ## 0.2.0
 
 Released 2026-12-03 · [Compare with 0.1.3](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.3...%40eve%2Fself-improvement%400.2.0)

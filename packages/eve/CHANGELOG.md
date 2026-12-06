@@ -1,5 +1,43 @@
 # eve
 
+## 1.10.0
+
+Released 2026-12-06 · [Compare with 1.9.0](https://github.com/vercel/eve/compare/eve%401.9.0...eve%401.10.0)
+
+### Features
+
+- Add `--session <id>` to `eve remote connect`, return `404` for unknown in-process session streams, remove the no-op `--resume` flag from `eve dev`, and restore `eve dev` default port resolution (`$PORT`, then `2000`).
+  Since `eve dev` runs sessions in memory, use `eve build` and `eve start` (with `eve remote connect --url <url> --session <id>`) for local durable session recovery. Thanks @ruizemanuel for reporting #7282 and #7293. ([#7355](https://github.com/vercel/eve/pull/7355))
+- `JustBashSandbox.environment()` now accepts `python: true` and `javascript: true` to enable just-bash's bundled `python3` and `js-exec` commands in template preparation and live sessions.
+  Thanks @arimxyer for the original implementation in #607 and the upstream fix in vercel-labs/just-bash#284, @komly for asking that preparation get the same interpreters, and @KingAmo for the diagnosis and workaround in #431. ([#7289](https://github.com/vercel/eve/pull/7289))
+- Mount the `eve dev` terminal UI immediately while local discovery and compilation run in the background, and defer heavy `ai`, `zod`, and harness imports until needed. ([#7320](https://github.com/vercel/eve/pull/7320))
+- Cache discovered MCP tool schemas in memory and in durable session state so `eve__search` avoids re-listing unchanged servers and MCP tool calls skip `tools/list` when the tool schema is already known. ([#7068](https://github.com/vercel/eve/pull/7068))
+- Add `eve add connection/exa` to connect Exa's hosted MCP server with Vercel Connect user OAuth scoped to `web_search_exa` and `web_fetch_exa`. ([#7311](https://github.com/vercel/eve/pull/7311))
+- Add `eve add channel/chat-sdk-inkbox` to receive and reply to Inkbox email, SMS/MMS, iMessage, Slack, and post-call follow-up conversations through the Chat SDK channel. ([#7304](https://github.com/vercel/eve/pull/7304))
+- Add `eve add connection/inkbox` to connect Inkbox's hosted MCP server with Vercel Connect user OAuth and an approval boundary for outbound tools. ([#7303](https://github.com/vercel/eve/pull/7303))
+- Pool warm MCP clients and sandbox connections across steps and turns by `(sessionId, auth)` with idle eviction, so follow-up steps and turns skip repeated MCP handshakes and sandbox resume lookups on warm workers. ([#7072](https://github.com/vercel/eve/pull/7072))
+- Speculatively pre-warm session sandboxes, connection clients, and OAuth tokens as soon as a tool call begins streaming (`tool-input-start` or the `"name"` delta of `eve__tool`).
+  Built-in sandbox tools (`bash`, `read_file`, `edit_file`, `write_file`, `glob`, `grep`), `@eve/git`'s `gh` tool, and MCP and OpenAPI connection tools overlap resource initialization with model argument streaming without executing any tool early or changing any public API. ([#7071](https://github.com/vercel/eve/pull/7071))
+
+### Bug Fixes
+
+- Turn model reasoning off for compaction summary calls, which no longer run with the provider's default thinking and spend far fewer output tokens. ([#7381](https://github.com/vercel/eve/pull/7381))
+- Ignore repeated answers to an already-settled interaction while another approval or sign-in is open instead of converting them into a steering message that withdraws the open request.
+  Thanks @gshost1 for reporting this in #6267. ([#7377](https://github.com/vercel/eve/pull/7377))
+- Retry turns with `outputSchema` up to two times when the model responds in prose without calling `eve__reply`, instead of failing immediately with `OUTPUT_SCHEMA_NOT_FULFILLED`.
+  Thanks @dohooo for reporting this in #6013. ([#7376](https://github.com/vercel/eve/pull/7376))
+- Sessions no longer end permanently when a model provider rejects an image, such as Anthropic's 3000-pixel limit on requests with more than 20 images.
+  eve retries the step once with each image already in the conversation replaced by a text note that names it, and keeps those notes in history so later turns don't repeat the rejection. Images attached afterwards still reach the model, and compaction calls retry the same way. ([#6494](https://github.com/vercel/eve/pull/6494))
+- Fix `respond()` hanging on already-settled relayed or budget interactions (including channel payloads carrying extra metadata such as Slack button state) and prevent `turn.paused` from settling a delivery early while a task-owned relayed response is still awaiting child admission.
+  Thanks @gmstevenson for reporting this in #6523. ([#7382](https://github.com/vercel/eve/pull/7382))
+- Relay a subagent's prompts about the call that resumed its task, so a task resumed by `taskId` in a later turn no longer fails the session under `eve dev`.
+  Thanks @ffbdm for reporting this in #5736. ([#7247](https://github.com/vercel/eve/pull/7247))
+- Fix deployed turns failing when `eve/extensions/self-modification/remote` is mounted, because its `modify` subagent set an `approval` that dynamic subagents cannot select.
+  The subagent now withholds itself while other people's messages steer the turn (`steeredBy` is set), and `publish` and `registry_add` keep their own `steered()` approval. Thanks @nicklausroach for reporting this and proposing the fix in #7215. ([#7223](https://github.com/vercel/eve/pull/7223))
+- Telegram group mentions, replies, and button presses now share one session per chat or forum topic.
+  Each sign-in is private to its requester, and replies and button presses on proactive messages can still reach an explicitly targeted session. Existing message-anchored group sessions are not resumed automatically.
+  Thanks @Lukavyi for reporting this in #874 and proposing the original implementation in #3020. ([#7258](https://github.com/vercel/eve/pull/7258))
+
 ## 1.9.0
 
 Released 2026-12-04 · [Compare with 1.8.0](https://github.com/vercel/eve/compare/eve%401.8.0...eve%401.9.0)
