@@ -9,6 +9,7 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import flyConnection from "../../registry/connections/fly";
 import inkboxConnection from "../../registry/connections/inkbox";
 import sentConnection from "../../registry/connections/sent";
 
@@ -232,6 +233,33 @@ describe("Exa connection setup", () => {
     expect(markdown).toContain("vercel connect create exa --name exa --connection-method mcp");
     expect(markdown).toContain(source.trim());
     expect(markdown).toContain('tools: { allow: ["web_search_exa", "web_fetch_exa"] }');
+  });
+});
+
+describe("Fly.io connection setup", () => {
+  it("uses host-based MCP Connect setup and fails closed on production mutations and unknown tools", () => {
+    const integration = getIntegration("fly")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/fly.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/fly");
+    expect(markdown).toContain("vercel connect create mcp.fly.io --name fly");
+    expect(markdown).toContain(source.trim());
+
+    const { approval } = flyConnection;
+    if (typeof approval !== "function") {
+      throw new Error("Fly.io requires a per-tool approval policy.");
+    }
+    expect(approval({ toolName: "fly__get_fly_context" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "fly__file_write" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "fly__create_sprite" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__uncordon_machine" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__start_machine" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__create_postgres_database" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__future_tool" } as never)).toBe("user-approval");
   });
 });
 
