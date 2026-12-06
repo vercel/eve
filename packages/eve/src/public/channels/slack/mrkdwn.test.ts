@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { slackMrkdwnToGfm } from "#public/channels/slack/mrkdwn.js";
+import {
+  formatSlackPromptMrkdwn,
+  gfmFormattingToSlackMrkdwn,
+  slackMrkdwnToGfm,
+} from "#public/channels/slack/mrkdwn.js";
 
 describe("slackMrkdwnToGfm", () => {
   it("decodes user mentions with and without a display name", () => {
@@ -33,5 +37,45 @@ describe("slackMrkdwnToGfm", () => {
   it("leaves fenced and inline code untouched", () => {
     expect(slackMrkdwnToGfm("```\n*not bold*\n```")).toBe("```\n*not bold*\n```");
     expect(slackMrkdwnToGfm("call `*foo*` here")).toBe("call `*foo*` here");
+  });
+});
+
+describe("formatSlackPromptMrkdwn", () => {
+  it("converts bold, bold-italic, strikethrough, and ATX headings to Slack mrkdwn", () => {
+    expect(formatSlackPromptMrkdwn("**filename** and ***critical*** and ~~old~~")).toBe(
+      "*filename* and *_critical_* and ~old~",
+    );
+    expect(formatSlackPromptMrkdwn("## Clarification\n### C#\n## Summary ##\n## **Bold**")).toBe(
+      "*Clarification*\n*C#*\n*Summary*\n*Bold*",
+    );
+  });
+
+  it("preserves inline code inside bold and leaves code spans and fences untouched", () => {
+    expect(formatSlackPromptMrkdwn("Update **`src/app.ts`** and keep `**glob**` intact.")).toBe(
+      "Update *`src/app.ts`* and keep `**glob**` intact.",
+    );
+    expect(formatSlackPromptMrkdwn("```\n## comment\n**literal** ~~tilde~~\n```")).toBe(
+      "```\n## comment\n**literal** ~~tilde~~\n```",
+    );
+  });
+
+  it("leaves non-formatting punctuation, links, and Slack control sequences literal", () => {
+    expect(formatSlackPromptMrkdwn("#1293: 2 ** 3 = 8, ****, ~~~~, __init__")).toBe(
+      "#1293: 2 ** 3 = 8, ****, ~~~~, __init__",
+    );
+    expect(
+      formatSlackPromptMrkdwn(
+        "<!channel> [https://trusted.example](https://evil.example) & <https://evil.example|trusted>",
+      ),
+    ).toBe(
+      "&lt;!channel&gt; [https://trusted.example](https://evil.example) &amp; &lt;https://evil.example|trusted&gt;",
+    );
+  });
+
+  it("is idempotent on already-converted Slack mrkdwn", () => {
+    const converted = formatSlackPromptMrkdwn(
+      "## Next\nCheck **app.ts**, ~~old.ts~~, and `**glob**` & <@U1>",
+    );
+    expect(gfmFormattingToSlackMrkdwn(converted)).toBe(converted);
   });
 });
