@@ -13,7 +13,7 @@ import {
 import {
   collectRuntimeModuleBindingsForManifest,
   type CompiledModuleMap,
-} from "#compiler/module-map.js";
+} from "#compiler/module-map-schema.js";
 import type { CompiledModuleBinding } from "#compiler/source-graph.js";
 import {
   findReservedEveNamespaceCollision,

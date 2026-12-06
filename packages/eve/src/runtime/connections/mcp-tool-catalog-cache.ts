@@ -1,5 +1,12 @@
 import { processPlatformNow } from "#platform/process.js";
-import { createHash } from "node:crypto";
+import { sha256 } from "#runtime-env/sha256.js";
+
+function sha256Base64Url(input: string): string {
+  return btoa(String.fromCharCode(...sha256(input)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
 
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
@@ -210,19 +217,17 @@ async function resolveCatalogKey(
     "";
   const providedArgs = Object.keys(connection.toolCall?.providedArguments ?? {}).sort();
 
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        agentScope,
-        instanceIdentity,
-        connection.url,
-        revision,
-        providedArgs,
-        staticHeadersDigest ?? null,
-        callerScope,
-      ]),
-    )
-    .digest("base64url");
+  return sha256Base64Url(
+    JSON.stringify([
+      agentScope,
+      instanceIdentity,
+      connection.url,
+      revision,
+      providedArgs,
+      staticHeadersDigest ?? null,
+      callerScope,
+    ]),
+  );
 }
 
 function resolveAgentScope(ctx: AlsContext): unknown {
@@ -296,10 +301,7 @@ function staticHeadersFingerprint(
     entries.push([name.toLowerCase(), value]);
   }
   entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return createHash("sha256")
-    .update("eve.mcpToolCatalog.staticHeaders\0")
-    .update(JSON.stringify(entries))
-    .digest("base64url");
+  return sha256Base64Url(`eve.mcpToolCatalog.staticHeaders\0${JSON.stringify(entries)}`);
 }
 
 function dynamicConnectionVersion(ctx: AlsContext, connectionName: string): string | undefined {

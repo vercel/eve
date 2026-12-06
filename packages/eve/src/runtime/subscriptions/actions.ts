@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "#shared/digest.js";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { passesToolFilter } from "#runtime/connections/tool-filter.js";
@@ -39,7 +39,7 @@ const SUBSCRIBE_PREFIX = "events_subscribe_";
 export function eventFilterNames(eventName: string): string[] {
   return [
     `${SUBSCRIBE_PREFIX}${eventName}`,
-    `${SUBSCRIBE_PREFIX}${createHash("sha256").update(eventName).digest("hex").slice(0, 24)}`,
+    `${SUBSCRIBE_PREFIX}${sha256Hex(eventName).slice(0, 24)}`,
   ];
 }
 

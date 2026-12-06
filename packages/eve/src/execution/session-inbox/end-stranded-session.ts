@@ -14,7 +14,7 @@ import {
 } from "#execution/session-inbox/owner.js";
 import { logicalSessionToken } from "#execution/session-inbox/address.js";
 import { requireSessionId } from "#execution/session-inbox/resume.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { installedEveVersion } from "#runtime-env/package-info.js";
 import { createLogger } from "#internal/logging.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { createLineCommitter } from "#harness/session-machine/lines.js";
@@ -60,7 +60,7 @@ export async function endStrandedSession(
     { ownerRunId, sessionId },
   );
   log.warn("Reset stranded session", {
-    currentEveVersion: resolveInstalledPackageInfo().version,
+    currentEveVersion: installedEveVersion(),
     previousEveVersion: stranded.eveVersion ?? "unknown",
     previousSessionId: sessionId,
     trigger,

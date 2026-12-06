@@ -7,11 +7,8 @@ import {
 } from "#internal/authored-module.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
-import {
-  type AgentSourceKind,
-  type LocalSubagentSourceRef,
-  sourcesOf,
-} from "#discover/manifest.js";
+import type { AgentSourceKind, LocalSubagentSourceRef } from "#discover/manifest.js";
+import { sourcesOf } from "#discover/source-kind.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 
 export type NormalizedSubagentConfig =

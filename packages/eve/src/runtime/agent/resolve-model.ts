@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { localGatewayModel } from "#internal/model-auth/transport.js";
+import { randomUUID } from "#runtime-env/uuid.js";
+import { localGatewayModel } from "#runtime-env/local-gateway.js";
 import type { LanguageModel } from "ai";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import {
