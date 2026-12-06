@@ -9,7 +9,7 @@ import { withLocale } from "../lib/contentful/tool-locale";
 /**
  * Creates a schema-validated Contentful entry with optional recoverable image assets.
  *
- * @remarks Page types remain drafts; explicitly configured components may publish. Session and call IDs bind recovery state.
+ * @remarks Page types remain drafts; explicitly configured components may publish. Session and turn IDs bind recovery state.
  */
 export default defineTool({
   description:
@@ -27,7 +27,7 @@ export default defineTool({
     return createContentfulEntryWithAssets(
       input,
       ctx.session.id,
-      ctx.callId,
+      ctx.session.turn.id,
       ctx.abortSignal,
       sandboxAssetReader(() => ctx.getSandbox()),
       localeContext

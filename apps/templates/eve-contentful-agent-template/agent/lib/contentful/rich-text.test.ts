@@ -250,7 +250,7 @@ for (const operation of ["create", "update"] as const) {
           expect(written?.["en-US"]).toEqual(answer);
         }
         expect(f.fake.writes().map(({ method }) => method)).toEqual(
-          operation === "create" ? ["POST", "PUT"] : ["PUT"]
+          operation === "create" ? ["PUT", "PUT"] : ["PUT"]
         );
       }
     );
