@@ -587,7 +587,7 @@ importers:
         version: 4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/x':
         specifier: 4.45.0
-        version: 4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.45.0(@xdevplatform/chat-xdk@0.4.3(juicebox-sdk@0.3.7))(@xdevplatform/xdk@0.6.6(node-fetch@3.3.2))(ai@7.0.177(zod@4.6.7))(juicebox-sdk@0.3.7)(supports-color@10.2.2)(zod@4.6.7)
       '@getdial/chat-sdk-adapter':
         specifier: 0.2.0
         version: 0.2.0(ai@7.0.177(zod@4.6.7))(chat@4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-native@0.87.1(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.1)(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
@@ -612,6 +612,12 @@ importers:
       '@veltdev/chat-sdk-adapter':
         specifier: 0.2.4
         version: 0.2.4(ai@7.0.177(zod@4.6.7))(chat@4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@xdevplatform/chat-xdk':
+        specifier: 0.4.3
+        version: 0.4.3(juicebox-sdk@0.3.7)
+      '@xdevplatform/xdk':
+        specifier: 0.6.6
+        version: 0.6.6(node-fetch@3.3.2)
       '@zernio/chat-sdk-adapter':
         specifier: 0.5.1
         version: 0.5.1(ai@7.0.177(zod@4.6.7))(chat@4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
@@ -627,6 +633,9 @@ importers:
       eve-channel-blooio:
         specifier: 0.3.0
         version: 0.3.0(ai@7.0.177(zod@4.6.7))(eve@packages+eve)
+      juicebox-sdk:
+        specifier: 0.3.7
+        version: 0.3.7
 
   apps/eve-bench:
     dependencies:
@@ -8837,6 +8846,24 @@ packages:
   '@workflow/world@5.4.2':
     resolution: {integrity: sha512-8+5oigxNNxCPz83rTS+T+scCy2Ve1rczvZm+UvILWbL52kYxACziaBujLDDQ4fsXOnQHr28xHb8ph3/dz1n9AA==}
 
+  '@xdevplatform/chat-xdk@0.4.3':
+    resolution: {integrity: sha512-OoR2RRJlCfrOp/iOrLotcQwgxVuahc9lQIFLx5Odgq3EwdNik7KvNeDl5sE05C2k/5FAwM/iYxOSMJEsEelasQ==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      juicebox-sdk: ^0.3.0
+    peerDependenciesMeta:
+      juicebox-sdk:
+        optional: true
+
+  '@xdevplatform/xdk@0.6.6':
+    resolution: {integrity: sha512-ced4iHSz08eQe1L0N3UWVvJyfGnmGU0CRjecoXpr27dVIyQvc637Pxm3cdP4G85PwhHn5IGVJ1DJF2YD9zWfAg==}
+    engines: {node: '>=16.14'}
+    peerDependencies:
+      node-fetch: ^3.3.0
+    peerDependenciesMeta:
+      node-fetch:
+        optional: true
+
   '@zernio/chat-sdk-adapter@0.5.1':
     resolution: {integrity: sha512-2HlNkl+6RUmN7l/nUYrtHY1Vk9FGXzu5b8mQ+npiwfpEBmXA2HyxIWoz+VLGxXGMgiyxUCIve8afHeST8tuYog==}
     engines: {node: '>=20'}
@@ -12074,6 +12101,9 @@ packages:
   jsx-ast-utils@3.3.5:
     resolution: {integrity: sha512-ZZow9HBI5O6EPgSJLUb8n2NKgmVWTwCvHGwFuJlMjvLFqlGG6pjirPhtdsseaLZjSibD8eegzmYpUZwoIlj2cQ==}
     engines: {node: '>=4.0'}
+
+  juicebox-sdk@0.3.7:
+    resolution: {integrity: sha512-2E+sZyoF1YXlRx5te2km5aGpmRxfkPOHH5GaOhTji0e9cU19Z98ucZ1ytY4ffmDdpJ1b8MVjoi/6oNi/wt/zpw==}
 
   just-bash@3.6.0:
     resolution: {integrity: sha512-2COjEgcHdqKXeQSiNfPAHmpwQx4S8wATaIwog83g2t645U5tom6FED4CBBdr3M+0ioX4xZ26eODw3/nD6RQ6xw==}
@@ -16700,10 +16730,14 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/x@4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/x@4.45.0(@xdevplatform/chat-xdk@0.4.3(juicebox-sdk@0.3.7))(@xdevplatform/xdk@0.6.6(node-fetch@3.3.2))(ai@7.0.177(zod@4.6.7))(juicebox-sdk@0.3.7)(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
       '@chat-adapter/shared': 4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       chat: 4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+    optionalDependencies:
+      '@xdevplatform/chat-xdk': 0.4.3(juicebox-sdk@0.3.7)
+      '@xdevplatform/xdk': 0.6.6(node-fetch@3.3.2)
+      juicebox-sdk: 0.3.7
     transitivePeerDependencies:
       - ai
       - supports-color
@@ -22892,6 +22926,14 @@ snapshots:
       ulid: 3.0.2
       zod: 4.6.7
 
+  '@xdevplatform/chat-xdk@0.4.3(juicebox-sdk@0.3.7)':
+    optionalDependencies:
+      juicebox-sdk: 0.3.7
+
+  '@xdevplatform/xdk@0.6.6(node-fetch@3.3.2)':
+    optionalDependencies:
+      node-fetch: 3.3.2
+
   '@zernio/chat-sdk-adapter@0.5.1(ai@7.0.177(zod@4.6.7))(chat@4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
       '@chat-adapter/shared': 4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
@@ -26553,6 +26595,8 @@ snapshots:
       array.prototype.flat: 1.3.3
       object.assign: 4.1.7
       object.values: 1.2.1
+
+  juicebox-sdk@0.3.7: {}
 
   just-bash@3.6.0(supports-color@10.2.2):
     dependencies:
