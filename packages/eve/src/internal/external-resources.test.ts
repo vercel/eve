@@ -202,4 +202,85 @@ describe("external resources", () => {
       },
     ]);
   });
+
+  it("emits trigger routes consistently for channels and Connect-triggered connections", () => {
+    const manifest = {
+      channelRoutes: {
+        effective: [
+          {
+            adapterKind: "slack",
+            logicalPath: "channels/slack.ts",
+            manifest: { $type: "https://docs.slack.dev/reference/app-manifest/" },
+            name: "slack",
+            urlPath: "/eve/v1/slack",
+            vercelConnect: {
+              connector: "slack/support",
+              requirement: {
+                reference: "connector:slack/support",
+                service: "slack",
+                subjectTypes: ["app"],
+                method: "slack",
+              },
+            },
+          },
+        ],
+      },
+      connections: [
+        {
+          connectionName: "jira",
+          logicalPath: "connections/jira.ts",
+          protocol: "openapi",
+          experimental_webhooks: { methods: ["POST"], trigger: "connect" },
+          url: "https://api.atlassian.com/ex/jira/123",
+          vercelConnect: {
+            connector: "jira/ops",
+            requirement: {
+              reference: "connector:jira/ops",
+              service: "jira",
+              subjectTypes: ["app"],
+              method: "oauth",
+            },
+          },
+        },
+        {
+          connectionName: "stripe",
+          logicalPath: "connections/stripe.ts",
+          protocol: "openapi",
+          experimental_webhooks: { methods: ["POST"] },
+          url: "https://api.stripe.com",
+          vercelConnect: {
+            connector: "stripe/billing",
+            requirement: {
+              reference: "connector:stripe/billing",
+              service: "stripe",
+              subjectTypes: ["app"],
+            },
+          },
+        },
+      ],
+      subagents: [],
+    } as never;
+
+    const snapshot = buildExternalResourcesSnapshot({
+      generatorVersion: "1.2.3",
+      manifest,
+      publicRoutePrefix: "/eve/support",
+    });
+
+    expect(snapshot.resources).toEqual([
+      expect.objectContaining({
+        kind: "connection",
+        name: "jira",
+        route: { path: "/eve/support/v1/hooks/jira" },
+      }),
+      expect.not.objectContaining({
+        route: expect.anything(),
+      }),
+      expect.objectContaining({
+        kind: "channel",
+        name: "slack",
+        route: { path: "/eve/support/v1/slack" },
+      }),
+    ]);
+  });
 });

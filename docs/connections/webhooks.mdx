@@ -1,0 +1,123 @@
+---
+title: "Webhook Events"
+description: "Receive verified service webhooks durably on OpenAPI connections, MCP connections, and route-only channels, with optional eve__subscribe support."
+---
+
+<Callout type="info" title="Experimental">
+  Durable webhook receivers (`WEBHOOK` and `experimental.webhooks`) are experimental and may change
+  in any release.
+</Callout>
+
+eve provides one durable webhook ingress pipeline across service connections and channels. `verify` (or Connect trigger `parse`) runs synchronously on the HTTP route, and verified occurrences enqueue atomically into a durable workflow with per-occurrence deduplication and deterministic default `idempotencyKey` values.
+
+## Service connections (OpenAPI and MCP)
+
+Add `experimental.webhooks` to a static root-agent `defineOpenAPIConnection` or `defineMcpClientConnection` to mount `/eve/v1/hooks/<connectionName>` and optionally expose local `eve__subscribe` events under the connection's name:
+
+```ts title="agent/connections/jira.ts"
+import { connect } from "@vercel/connect/eve";
+import { defineOpenAPIConnection } from "eve/connections";
+import { z } from "zod";
+import slack from "../channels/slack";
+
+export default defineOpenAPIConnection({
+  spec: "https://developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json",
+  baseUrl: "https://api.atlassian.com/ex/jira/<cloudId>",
+  description: "Jira issues and project workflows.",
+  auth: connect({ connector: "jira/ops", service: "jira", principalType: "app" }),
+  experimental: {
+    webhooks: {
+      trigger: "connect",
+      async parse(request) {
+        const body = await request.json();
+        return {
+          ok: true,
+          occurrence: {
+            id: request.headers.get("x-atlassian-webhook-identifier") ?? String(body.timestamp),
+            name: body.webhookEvent,
+            data: body,
+          },
+        };
+      },
+      subscriptions: {
+        catalog: [
+          {
+            name: "jira:issue_updated",
+            description: "A Jira issue changed.",
+            inputSchema: z.strictObject({ project: z.string() }),
+          },
+        ],
+        onEvent: ({ event }) => `Jira ${event.name}: ${JSON.stringify(event.data)}`,
+      },
+      async handle({ occurrence, to, appAuth, emit }) {
+        const project = String(occurrence.data.project ?? "");
+        if (occurrence.name === "jira:issue_updated" && project) {
+          await emit?.(occurrence.name, { project }, { id: occurrence.id, data: occurrence.data });
+        }
+        if (occurrence.name === "jira:issue_created") {
+          await to(slack, { channelId: "C0123ABC" }).send(
+            `New Jira issue: ${JSON.stringify(occurrence.data)}`,
+            { auth: appAuth },
+          );
+        }
+      },
+    },
+  },
+});
+```
+
+- Set `trigger: "connect"` with `parse` for Vercel Connect-forwarded triggers (Jira, Stripe, Twilio, etc.). eve verifies the same-environment Vercel OIDC bearer token before calling `parse`, requires a static `connect(...)` `auth` provider at compile time, and emits `/eve/v1/hooks/<name>` into the Connect external-resources snapshot.
+- For direct vendor webhooks without Connect triggers, omit `trigger` and provide `verify(request, ctx)` instead.
+- A connection cannot set both `experimental.events` (Connect-managed upstream MCP subscriptions) and `experimental.webhooks`. Dynamic connections and local subagents reject `experimental.webhooks`.
+
+## Standalone webhooks on a channel
+
+For services that have neither an MCP server nor an OpenAPI spec (such as Stripe with a hand-written SDK tool, PagerDuty, or internal event buses), use `WEBHOOK(path, options)` from `eve/experimental/channels` inside `defineChannel`:
+
+```ts title="agent/channels/stripe.ts"
+import { defineChannel } from "eve/channels";
+import { WEBHOOK } from "eve/experimental/channels";
+import slack from "./slack";
+
+export default defineChannel({
+  routes: [
+    WEBHOOK("/eve/v1/stripe", {
+      async verify(request) {
+        const event = await verifyStripeSignature(request);
+        if (!event) return { ok: false, status: 401 };
+        return {
+          ok: true,
+          occurrence: {
+            id: event.id,
+            name: event.type,
+            timestamp: new Date(event.created * 1000).toISOString(),
+            data: event.data.object,
+          },
+        };
+      },
+      async handle({ occurrence, to, appAuth }) {
+        if (occurrence.name !== "invoice.payment_failed") return;
+        await to(slack, { channelId: "C0123ABC" }).send(`Invoice failed: ${occurrence.id}`, {
+          auth: appAuth,
+        });
+      },
+    }),
+  ],
+});
+```
+
+## Verification, batching, and delivery semantics
+
+`verify` / `parse` receives `(request, { sourceName, path, requestIp })` and returns one of:
+
+- `{ ok: true, occurrence }` or `{ ok: true, occurrences }` — accepts up to 100 verified occurrences and enqueues the batch atomically, responding `202`.
+- `{ ok: true, respond }` — returns `respond` directly (for URL-verification or CRC handshakes) without starting durable work.
+- `{ ok: false, status? }` — rejects with `401` (or `400` / `403`).
+
+Set `methods: ["POST", "GET"]` when a provider sends `GET` verification challenges (default `["POST"]`).
+
+Inside `handle({ sourceName, occurrence, auth, appAuth, to, attachSession, emit })`:
+
+- **Deduplication:** Each `(source, occurrence.id)` is claimed once per delivery window so retried webhooks do not re-run `handle`.
+- **Auth:** `appAuth` is a service principal for the source (`authenticator: "webhook"`, `principalId: sourceName`). `auth` defaults to `appAuth`, or uses `occurrence.auth` when `verify` supplies a verified principal.
+- **Default idempotency keys:** `to().send()` and `attachSession().send()` derive a deterministic `idempotencyKey` from `(source, occurrence.id, target, callIndex)` when omitted.

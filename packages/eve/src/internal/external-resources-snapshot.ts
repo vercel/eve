@@ -21,6 +21,7 @@ export interface ExternalConnectionResource extends ExternalResourceBase {
   readonly protocol:
     | { readonly type: "mcp"; readonly url: string }
     | { readonly type: "openapi"; readonly url: string };
+  readonly route?: { readonly path: string };
 }
 
 export interface ExternalChannelResource extends ExternalResourceBase {
