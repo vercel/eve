@@ -444,3 +444,16 @@ test("delegated calls count, but the self-improvement subtree is excluded from r
   assert.ok(described.examples.every((example) => example.delegated === true));
   assert.ok(!JSON.stringify(described).includes("session-"));
 });
+
+test("a declined or interrupted retry does not count as recovery", () => {
+  const window = evidence([
+    observation(0, { session: "s", turn: "t", at: 1, outcome: "failed", target: "deploy" }),
+    observation(1, { session: "s", turn: "t", at: 2, outcome: "failed", target: "deploy" }),
+    observation(2, { session: "s", turn: "t", at: 3, outcome: "rejected", target: "deploy" }),
+    observation(3, { session: "s", turn: "t", at: 4, outcome: "interrupted", target: "deploy" }),
+  ]);
+  const [finding] = rankFindings(window);
+  const described = describeFinding(window, finding!);
+  assert.equal(described.recovery.recoveredInTurn, 0);
+  assert.equal(described.recovery.unrecovered, 2);
+});

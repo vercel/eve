@@ -1,6 +1,12 @@
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
-import type { Evidence, Finding, FindingEvidence, Observation, Window } from "./types.js";
+import type {
+  Evidence,
+  Finding,
+  FindingEvidence,
+  Observation,
+  TelemetryOverview,
+} from "./types.js";
 
 const p95 = (values: number[]) => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
 const isNegativeFeedback = (o: Observation): boolean =>
@@ -224,7 +230,7 @@ export function describeFinding(
   const recovered = new Set<Observation>();
   for (const o of failed) {
     const later = calls.filter((c) => c.at >= o.at && c !== o && turnKey(c) === turnKey(o));
-    if (later.some((c) => !isFailure(c))) {
+    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) {
       recoveredInTurn++;
       recovered.add(o);
     }
@@ -336,15 +342,7 @@ export function telemetryGaps(observations: readonly Observation[]): number {
 export function overview(
   evidence: Evidence,
   excludedRoots: ReadonlySet<string> = new Set(),
-): {
-  window: Window;
-  tools: { target: string; calls: number; failures: number; delegated: number }[];
-  turns: Record<string, number>;
-  rejectedCalls: number;
-  feedback: Record<string, number>;
-  runs: Record<string, number>;
-  telemetryGaps: number;
-} {
+): TelemetryOverview {
   const observations = withoutRoots(evidence.observations, excludedRoots);
   const tools = new Map<string, { calls: number; failures: number; delegated: number }>();
   const turns: Record<string, number> = {};

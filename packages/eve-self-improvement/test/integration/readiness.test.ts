@@ -40,7 +40,12 @@ mock.method(GitHub.prototype, "api", async (path: string) => {
   }
   if (path.startsWith("/installation/repositories")) {
     if (!installationRepositories) throw new Error("Not an installation token");
-    return { repositories: installationRepositories.map((full_name) => ({ full_name })) };
+    const page = Number(new URL(path, "https://api.github.com").searchParams.get("page") ?? 1);
+    return {
+      repositories: installationRepositories
+        .slice((page - 1) * 100, page * 100)
+        .map((full_name) => ({ full_name })),
+    };
   }
   if (path.includes("/git/ref/heads/")) return { object: { sha: BASE } };
   if (path.includes("/contents/package.json"))
@@ -77,7 +82,10 @@ test("GitHub source access verifies push authority when reported and accepts omi
   check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
   assert.equal(check.status, "failed");
 
-  installationRepositories = ["Fixture/Agent"];
+  installationRepositories = [
+    ...Array.from({ length: 150 }, (_, i) => `fixture/other-${i}`),
+    "Fixture/Agent",
+  ];
   check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
   assert.equal(check.status, "passed");
   assert.match(check.reason, /installation token that includes this repository/);

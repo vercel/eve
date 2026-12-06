@@ -26,6 +26,21 @@ async function stage<T>(name: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
+async function installationIncludes(git: GitHub): Promise<boolean> {
+  for (let page = 1; page <= 10; page++) {
+    const result = await git
+      .api(`/installation/repositories?per_page=100&page=${page}`)
+      .catch(() => undefined);
+    const repositories: { full_name?: string }[] = Array.isArray(result?.repositories)
+      ? result.repositories
+      : [];
+    if (repositories.some((entry) => entry.full_name?.toLowerCase() === git.repo.toLowerCase()))
+      return true;
+    if (repositories.length < 100) return false;
+  }
+  return false;
+}
+
 export async function checkReadiness(
   c: Config,
   options: { sandbox?: boolean; production?: boolean } = {},
@@ -105,16 +120,7 @@ export async function checkReadiness(
     if (repo.permissions != null) {
       if (repo.permissions.push === true)
         return "Repository read and reported push authority verified; an actual signed PR remains a separate execution check";
-      const installation = await git
-        .api(`/installation/repositories?per_page=100`)
-        .catch(() => undefined);
-      const installed =
-        Array.isArray(installation?.repositories) &&
-        installation.repositories.some(
-          (entry: { full_name?: string }) =>
-            entry.full_name?.toLowerCase() === git.repo.toLowerCase(),
-        );
-      if (!installed)
+      if (!(await installationIncludes(git)))
         throw new StageError("push permission", "GitHub reported push: false for this token");
       return "Repository read and manifest verified with a GitHub App installation token that includes this repository; GitHub reports push: false for installation tokens, so push authority remains verified by an actual signed PR";
     }

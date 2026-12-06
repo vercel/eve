@@ -130,6 +130,29 @@ export interface TraceInsights {
     costPerTurnUsd?: Spread;
   };
 }
+/** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
+export interface TelemetryOverview {
+  window: Window;
+  tools: { target: string; calls: number; failures: number; delegated: number }[];
+  turns: Record<string, number>;
+  rejectedCalls: number;
+  feedback: Record<string, number>;
+  runs: Record<string, number>;
+  telemetryGaps: number;
+}
+/** What the analyst receives with a new finding, kept on the experiment until analysis ends. */
+export interface AnalysisContext {
+  source: {
+    window: Window;
+    complete: boolean;
+    observationsComplete: boolean;
+    reasons: string[];
+    checks: Check[];
+  };
+  overview: TelemetryOverview;
+  otherFindings: Finding[];
+  history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
+}
 /** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
 export interface FindingEvidence {
   target: string;
@@ -309,6 +332,7 @@ export interface Experiment {
   finding: Finding;
   evidence?: FindingEvidence;
   traces?: TraceInsights;
+  context?: AnalysisContext;
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;

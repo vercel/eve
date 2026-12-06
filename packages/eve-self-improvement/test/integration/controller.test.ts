@@ -111,11 +111,13 @@ mock.module("../../extension/lib/agent-runs.js", {
   },
 });
 let traceInsights: unknown;
+let tracedRuns: { id: string }[] = [];
 const traces = await import("../../extension/lib/traces.js");
 mock.module("../../extension/lib/traces.js", {
   exports: {
     ...traces,
-    readTraces: async () => {
+    readTraces: async (_config: unknown, runs: { id: string }[]) => {
+      tracedRuns = runs;
       if (traceInsights instanceof Error) throw traceInsights;
       return structuredClone(traceInsights);
     },
@@ -1145,6 +1147,10 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
   const payload = JSON.parse(result.payload!);
   assert.equal(payload.overview.tools[0].target, "git__gh");
   assert.match(payload.source.reasons.join(" "), /4 observation\(s\) could not be written/);
+  assert.equal(payload.experiment.context, undefined);
+  assert.equal(e.context?.overview.tools[0]?.target, "git__gh");
+  const { analysisPayload } = await import("../../extension/lib/controller.js");
+  assert.deepEqual(JSON.parse(analysisPayload(e)), payload);
 });
 
 test("the analyst can close a finding without inventing a change", async () => {
@@ -1206,9 +1212,31 @@ test("trace insights add findings and travel with the experiment when trace read
       cacheHitRatio: 0,
     },
   };
+  metadata = {
+    ...evidence(),
+    runs: [
+      { id: "user-run", status: "completed", scheduled: false, createdAt: 1 },
+      { id: "nightly", status: "completed", scheduled: true, createdAt: 2 },
+      {
+        id: "cycle-run",
+        sessionId: "cycle-root",
+        status: "completed",
+        scheduled: false,
+        createdAt: 3,
+      },
+    ],
+  };
+  const list = t.mock.method(db, "list", async () => [
+    { ...experiment(), rootSession: "cycle-root" },
+  ]);
   t.mock.method(GitHub.prototype, "main", async () => BASE);
   try {
     const result = await prepare(ctx);
+    list.mock.restore();
+    assert.deepEqual(
+      tracedRuns.map((run) => run.id),
+      ["user-run"],
+    );
     assert.equal(result.action, "analyze");
     assert.equal(active.experiment!.finding.target, "model-output-limit");
     assert.equal(active.experiment!.traces?.coverage.read, 3);

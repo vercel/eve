@@ -277,7 +277,15 @@ export async function prepare(
           : active.experiment.status === "coding" || !active.experiment.candidate
             ? "code"
             : "wait";
-      return { action, lease: active.lease, prefix, payload: JSON.stringify(active.experiment) };
+      return {
+        action,
+        lease: active.lease,
+        prefix,
+        payload:
+          action === "analyze"
+            ? analysisPayload(active.experiment)
+            : JSON.stringify(active.experiment),
+      };
     }
     const existing = await db.get<Report>(analysisId);
     if (existing) {
@@ -316,12 +324,23 @@ export async function prepare(
         baseline = undefined;
       }
     }
+    const history = await db.list<Experiment>("experiment:", 100);
+    const cycleSessions = new Set(history.map((e) => e.rootSession));
     let traces: TraceInsights | undefined;
     let tracesCheck: Check | undefined;
     if (c.telemetry.traces && evidence.complete) {
       stage = "traces";
       try {
-        traces = await readTraces(c, evidence.runs, evidence.window);
+        traces = await readTraces(
+          c,
+          evidence.runs.filter(
+            (run) =>
+              !run.scheduled &&
+              !cycleSessions.has(run.id) &&
+              !(run.sessionId && cycleSessions.has(run.sessionId)),
+          ),
+          evidence.window,
+        );
         const coverage = traces.coverage;
         tracesCheck = {
           name: "Agent Runs traces",
@@ -361,7 +380,6 @@ export async function prepare(
       }
     }
     stage = "rank-and-save";
-    const history = await db.list<Experiment>("experiment:", 100);
     const excludedRoots = new Set(history.map((e) => pseudonym(c, e.rootSession)));
     const gaps = telemetryGaps(evidence.observations);
     if (gaps > 0)
@@ -422,20 +440,7 @@ export async function prepare(
       finding: selected,
       evidence: describeFinding(evidence, selected, baseline, excludedRoots),
       ...(traces && { traces }),
-      attempts: 0,
-      checks: [],
-    };
-    if (requester) active.experiment.requester = requester;
-    if (runId) active.experiment.runId = runId;
-    await save(c, active);
-    await db.put(analysisId, reportFor(active.experiment, "analyzing", [], undefined, runId));
-
-    return {
-      action: "analyze",
-      lease: active.lease,
-      prefix,
-      payload: JSON.stringify({
-        experiment: active.experiment,
+      context: {
         source: {
           window: evidence.window,
           complete: evidence.complete,
@@ -449,9 +454,22 @@ export async function prepare(
           id: e.id,
           finding: e.finding,
           status: e.status,
-          reason: e.reason,
+          ...(e.reason && { reason: e.reason }),
         })),
-      }),
+      },
+      attempts: 0,
+      checks: [],
+    };
+    if (requester) active.experiment.requester = requester;
+    if (runId) active.experiment.runId = runId;
+    await save(c, active);
+    await db.put(analysisId, reportFor(active.experiment, "analyzing", [], undefined, runId));
+
+    return {
+      action: "analyze",
+      lease: active.lease,
+      prefix,
+      payload: analysisPayload(active.experiment),
     };
   } catch (error) {
     console.error("[self-improvement] prepare failed:", { stage, error: errorSummary(error) });
@@ -487,6 +505,10 @@ async function current(c: Config, lease: Lease): Promise<Active & { experiment: 
   await store(c).renew(lease);
   return active as Active & { experiment: Experiment };
 }
+export function analysisPayload(e: Experiment): string {
+  const { context, ...experiment } = e;
+  return JSON.stringify({ experiment, ...context });
+}
 export async function acceptAnalysis(lease: Lease, text: string): Promise<Action> {
   const c = extension.config,
     active = await current(c, lease),
@@ -497,6 +519,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
     if (declined.data.findingId !== e.finding.id)
       throw new Error("Analyst decision names a different finding");
     e.status = "rejected";
+    delete e.context;
     e.reason = `No change justified by the evidence: ${declined.data.reason}`;
     await save(c, active);
     return { action: "done", lease };
@@ -505,6 +528,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
   if (plan.findingId !== e.finding.id)
     throw new Error("Analyst hypothesis names a different finding");
   e.hypothesis = plan;
+  delete e.context;
   e.status = "coding";
   e.writerSession = undefined;
   e.attempts++;
