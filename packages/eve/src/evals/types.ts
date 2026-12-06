@@ -592,6 +592,13 @@ export interface EveEvalContext<TContext = unknown> extends EveEvalAssertions {
 
   /** LLM-as-judge assertions, bound to the resolved judge model. */
   readonly judge: JudgeContext;
+
+  /**
+   * Report USD spent outside the eval's sessions and `t.judge` calls (for
+   * example a direct model call), so it counts toward `spendUsd` and `maxSpendUsd`.
+   * Throws on a negative or non-finite amount.
+   */
+  recordSpend(usd: number): void;
 }
 
 /**
@@ -600,9 +607,10 @@ export interface EveEvalContext<TContext = unknown> extends EveEvalAssertions {
 export interface EveEvalTarget {
   /**
    * `"local"` for a dev server the runner starts in-process, `"remote"` for
-   * a deployed instance addressed by `--url`.
+   * a deployed instance addressed by `--url`, `"none"` for a run with no agent
+   * (`target: "none"` in `evals.config.ts`).
    */
-  readonly kind: "local" | "remote";
+  readonly kind: "local" | "remote" | "none";
   /** Base HTTP URL the eval client connects to and sends message requests. */
   readonly url: string;
   /** Capabilities discovered from the live target's info route. */
@@ -731,6 +739,11 @@ export interface EveEvalResult {
   readonly skipReason?: string;
   readonly startedAt: string;
   readonly completedAt: string;
+  /**
+   * USD spent by this eval: session cost, `t.judge` gateway cost, and
+   * `t.recordSpend(usd)` calls. Absent when no source reported a cost.
+   */
+  readonly spendUsd?: number;
 }
 
 /**
@@ -751,6 +764,32 @@ export interface EveEvalRunSummary {
   readonly skipped: number;
   /** The execution-error subset of `failed` (timeouts, connection failures, exceptions). */
   readonly errored: number;
+  /** Spend across the run's evals. */
+  readonly spend?: EveEvalSpendSummary;
+  /** The suite gate's verdict, present when `evals.config.ts` defines `gate`. */
+  readonly gate?: EveEvalGateResult;
+}
+
+/** Verdict of a suite-level `gate` over the whole run. */
+export interface EveEvalGateResult {
+  readonly passed: boolean;
+  /** Why the gate failed, shown in the console report. */
+  readonly reason?: string;
+  /** Aggregate figures the gate computed, recorded alongside the verdict. */
+  readonly metrics?: Readonly<Record<string, number | string | boolean>>;
+}
+
+/** USD spent by a run and whether `maxSpendUsd` stopped it. */
+export interface EveEvalSpendSummary {
+  /** Sum of every eval's `spendUsd`. */
+  readonly totalUsd: number;
+  readonly maxSpendUsd?: number;
+  /** True when spend reached `maxSpendUsd` and the run stopped queued and in-flight evals. */
+  readonly capExceeded: boolean;
+  /** Evals that never started because the cap was reached first. */
+  readonly skippedDueToCap: number;
+  /** Evals that reported no cost from any source. */
+  readonly unpricedEvals: number;
 }
 
 /**
@@ -800,6 +839,28 @@ export interface EveEvalConfigInput<TContext = unknown> {
    * attempt is a separate result tagged with its 1-based `attempt`.
    */
   readonly repeat?: number;
+  /**
+   * What the evals run against. `"agent"` (default) starts the local agent, or
+   * connects to `--url`. `"none"` runs evals with no agent, for prompt, model
+   * and judge evals: `t.session()`, `t.send()` and `t.target.fetch()` throw, and
+   * the run needs no `agent/` directory. Cannot be combined with `targetAuth` or `--url`.
+   */
+  readonly target?: "agent" | "none";
+  /**
+   * Stops the run once measured spend in USD reaches this amount: queued evals
+   * are skipped, in-flight evals are aborted, and `eve eval` exits with code 3.
+   * Must be a positive finite number. `eve eval --max-spend` overrides it.
+   */
+  readonly maxSpendUsd?: number;
+  /**
+   * Decides the run's exit code from the whole run, such as a pass rate or a
+   * statistical test. When defined, `passed: false` exits 1 and `passed: true`
+   * exits 0 regardless of per-eval failures. Not called when the spend cap stopped the run.
+   */
+  gate?(
+    summary: EveEvalRunSummary,
+    context: TContext | undefined,
+  ): EveEvalGateResult | Promise<EveEvalGateResult>;
   /**
    * Client credentials for the local dev server, or a resolver called once with
    * the target. For `--url`, use a resolver and return credentials only for

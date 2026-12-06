@@ -48,6 +48,8 @@ function buildSummaryArtifact(summary: EveEvalRunSummary): Record<string, unknow
     skipped: summary.skipped,
     errored: summary.errored,
     totalEvals: summary.results.length,
+    gate: summary.gate,
+    spend: summary.spend,
     evals: summary.results.map((result) => ({
       id: result.id,
       attempt: result.attempt,
@@ -87,6 +89,7 @@ function buildResultLine(result: EveEvalResult): Record<string, unknown> {
     assertions: result.assertions,
     error: result.error,
     skipReason: result.skipReason,
+    spendUsd: result.spendUsd,
     startedAt: result.startedAt,
     completedAt: result.completedAt,
     traceContexts: result.result.traceContexts,
@@ -115,6 +118,7 @@ function buildEvalArtifact(result: EveEvalResult): Record<string, unknown> {
     assertions: result.assertions,
     error: result.error,
     skipReason: result.skipReason,
+    spendUsd: result.spendUsd,
     startedAt: result.startedAt,
     completedAt: result.completedAt,
   };

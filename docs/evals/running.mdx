@@ -21,6 +21,8 @@ eve eval --verbose             # stream per-eval logs and workflow run IDs
 eve eval --json                # machine-readable output
 eve eval --skip-report         # skip config and eval-defined reporters (e.g. Braintrust)
 eve eval --keep-state          # keep the local server's state and Workflow data after the run
+eve eval --max-spend 5         # stop the run once spend reaches $5
+eve eval --evals-dir ci/evals  # read evals.config.ts and *.eval.ts from another directory
 ```
 
 Positional ids match exactly or by directory prefix: `eve eval weather` runs `evals/weather.eval.ts`, every eval under `evals/weather/`, and every entry of an array-exported `weather.eval.ts`.
@@ -34,12 +36,43 @@ Tag filters compose: `--tag` keeps evals carrying at least one listed tag, then 
 | `0`  | Every non-skipped eval passed its gates (and soft thresholds, under `--strict`) |
 | `1`  | Any eval failed (a failed gate, an execution error, or a strict threshold miss) |
 | `2`  | Configuration error                                                             |
+| `3`  | The [spend cap](#spend-cap) stopped the run                                     |
 
 An eval that calls `t.skip(reason)` is reported as skipped, does not count as passed or failed, and never changes the exit code.
 
 `eve eval --json` writes the complete report before exiting, including when stdout is piped to another process or redirected to a file.
 
 With `--verbose`, eve prefixes each line with its eval ID and prints `t.log()` lines as they happen. It then prints the `wrun_...` workflow run ID for every session the eval read, so you can find the runs in your workflow provider.
+
+## Evals directory
+
+`--evals-dir <path>` sets the directory that holds `evals.config.ts` and the `.eval.ts` files. It defaults to `evals/` under the app root. A relative path resolves from the current directory.
+
+## Suite gate
+
+Define `gate` in `evals.config.ts` to decide the exit code from the whole run, such as a pass rate across repeated attempts. It runs after every eval finishes and receives the run summary and the `setup` context:
+
+```ts title="evals/evals.config.ts"
+import { defineEvalConfig } from "eve/evals";
+
+export default defineEvalConfig({
+  repeat: 5,
+  gate: (summary) => ({
+    passed: summary.passed / (summary.passed + summary.failed) >= 0.8,
+    reason: "Pass rate fell below 80%",
+  }),
+});
+```
+
+The result is `summary.gate`. `passed: true` exits `0` and `passed: false` exits `1`, whatever individual evals did, so the gate replaces the failed-eval and `--strict` rules. A gate that throws counts as failed, with the error message as the reason. The gate doesn't run when the spend cap stopped the run.
+
+## Spend cap
+
+Set `maxSpendUsd` in `evals.config.ts`, or pass `--max-spend <usd>` to override it. Both take a positive number. When total spend reaches the cap, eve stops starting evals, aborts in-flight evals (their cleanup still runs), and exits with code `3`.
+
+Spend adds up each eval's session cost, the gateway cost of each `t.judge` call, and amounts passed to `t.recordSpend(usd)`. Call `t.recordSpend` for costs eve can't see, such as a direct model call. No cost is counted twice.
+
+`summary.spend` reports `totalUsd`, `maxSpendUsd`, `capExceeded`, `skippedDueToCap`, and `unpricedEvals`. Each result has `spendUsd` when it reported a cost. An eval that reported no cost counts in `unpricedEvals` and never trips the cap.
 
 ## Repeat evals
 

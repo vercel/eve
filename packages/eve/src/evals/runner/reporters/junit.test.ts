@@ -39,6 +39,57 @@ describe("junitReporter", () => {
     expect(xml).toContain('<testsuite name="eve evals" tests="2" failures="1" skipped="0"');
   });
 
+  it("adds a failing test case when the suite gate fails", async () => {
+    const reporter = junitReporter({ filePath: "/tmp/eve/junit.xml" });
+    const summary = makeSummary();
+
+    await reporter.onRunComplete({
+      ...summary,
+      gate: { passed: false, reason: "pass rate <80%" },
+    });
+
+    const [, xml] = fsMocks.writeFile.mock.calls[0]!;
+    expect(xml).toContain('tests="3" failures="2" skipped="0"');
+    expect(xml).toContain('<testcase classname="eve.suite" name="eve.gate" time="0.000">');
+    expect(xml).toContain('<failure message="pass rate &lt;80%">');
+  });
+
+  it("adds a failing test case when the spend cap stopped the run", async () => {
+    const reporter = junitReporter({ filePath: "/tmp/eve/junit.xml" });
+    const summary = makeSummary();
+
+    await reporter.onRunComplete({
+      ...summary,
+      spend: {
+        totalUsd: 2,
+        maxSpendUsd: 2,
+        capExceeded: true,
+        skippedDueToCap: 4,
+        unpricedEvals: 0,
+      },
+    });
+
+    const [, xml] = fsMocks.writeFile.mock.calls[0]!;
+    expect(xml).toContain('tests="3" failures="2" skipped="0"');
+    expect(xml).toContain('name="eve.spend-cap"');
+    expect(xml).toContain("spend cap reached at $2 of $2; 4 evals skipped");
+  });
+
+  it("adds no suite failure when the gate passes and the cap held", async () => {
+    const reporter = junitReporter({ filePath: "/tmp/eve/junit.xml" });
+    const summary = makeSummary();
+
+    await reporter.onRunComplete({
+      ...summary,
+      gate: { passed: true },
+      spend: { totalUsd: 1, capExceeded: false, skippedDueToCap: 0, unpricedEvals: 0 },
+    });
+
+    const [, xml] = fsMocks.writeFile.mock.calls[0]!;
+    expect(xml).toContain('tests="2" failures="1" skipped="0"');
+    expect(xml).not.toContain("eve.suite");
+  });
+
   it("renders skipped evals as skipped test cases", async () => {
     const reporter = junitReporter({ filePath: "/tmp/eve/junit.xml" });
     const summary = makeSummary();

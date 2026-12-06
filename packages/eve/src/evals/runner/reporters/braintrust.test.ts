@@ -427,6 +427,20 @@ describe("braintrustReporter", () => {
     expect(metadata).not.toHaveProperty("model");
   });
 
+  it("omits the target URL from experiment metadata when the run has no agent", async () => {
+    const reporter = braintrustReporter(makeConfig());
+    await reporter.onRunStart([makeEval()], {
+      capabilities: { devRoutes: false },
+      kind: "none",
+      url: "",
+    });
+
+    const options = braintrustMocks.init.mock.calls[0]?.[0];
+    expect(options.metadata).toMatchObject({ eveTargetKind: "none" });
+    expect(options.metadata).not.toHaveProperty("eveTargetUrl");
+    expect(options.tags).toContain("target:none");
+  });
+
   it("merges configured metadata and tags over eve's experiment defaults", async () => {
     const reporter = braintrustReporter(
       makeConfig({

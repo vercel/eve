@@ -2,10 +2,14 @@ import type { Client } from "#client/client.js";
 import type {
   EveEval,
   EveEvalConfig,
+  EveEvalGateResult,
   EveEvalResult,
   EveEvalRunSummary,
+  EveEvalSpendSummary,
   EveEvalTargetHandle,
 } from "#evals/types.js";
+import { RunSpendLedger, summarizeSpend } from "#evals/spend.js";
+import { toErrorMessage } from "#shared/errors.js";
 import { resolveArtifactDirectory, writeArtifacts } from "#evals/runner/artifacts.js";
 import { formatAttemptLabel } from "#evals/runner/attempt-label.js";
 import { executeEval } from "#evals/runner/execute-eval.js";
@@ -18,13 +22,14 @@ export interface RunEvalsOptions {
   readonly config: EveEvalConfig;
   readonly setupContext?: unknown;
   readonly target: EveEvalTargetHandle;
-  readonly client: Client;
+  readonly client: Client | undefined;
   readonly appRoot: string;
   readonly reporters: readonly EvalReporter[];
   readonly includeEvalReporters?: boolean;
   readonly maxConcurrency?: number;
   readonly timeoutMs?: number;
   readonly repeat?: number;
+  readonly maxSpendUsd?: number;
   readonly onEvalLog?: (evalId: string, message: string) => void;
 }
 
@@ -52,6 +57,11 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
     );
   }
 
+  const maxSpendUsd = options.maxSpendUsd ?? config.maxSpendUsd;
+  if (maxSpendUsd !== undefined && !(Number.isFinite(maxSpendUsd) && maxSpendUsd > 0)) {
+    throw new Error(`Eval maxSpendUsd must be a positive finite number; got ${maxSpendUsd}.`);
+  }
+
   const evaluations = options.evaluations.map((evaluation) =>
     applyConfigDefaults(evaluation, config),
   );
@@ -74,6 +84,16 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
     })),
   );
   const executing = new Set<Promise<void>>();
+  const runAbort = new AbortController();
+  let skippedDueToCap = 0;
+  const spend = new RunSpendLedger({
+    maxSpendUsd,
+    onCapReached: (error) => {
+      skippedDueToCap += pending.length;
+      pending.length = 0;
+      runAbort.abort(error);
+    },
+  });
   let reporterQueue: Promise<void> = Promise.resolve();
   const enqueueReporterCallback = (
     evaluation: EveEval,
@@ -130,6 +150,8 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
           startedAt: evalStartedAt,
           target,
           timeoutMs: options.timeoutMs,
+          runSignal: runAbort.signal,
+          spend,
         });
         const result = attempt === undefined ? executed : { ...executed, attempt };
         results.push(result);
@@ -168,7 +190,21 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
       (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0) || (a.attempt ?? 0) - (b.attempt ?? 0),
   );
 
-  const summary = buildSummary(target, results, startedAt);
+  const summary = await withGate(
+    config,
+    options.setupContext,
+    buildSummary({
+      target,
+      results,
+      startedAt,
+      spend: summarizeSpend({
+        results,
+        maxSpendUsd,
+        capExceeded: spend.capReached,
+        skippedDueToCap,
+      }),
+    }),
+  );
 
   const artifactDir = resolveArtifactDirectory(appRoot);
   await writeArtifacts(artifactDir, summary);
@@ -233,15 +269,36 @@ function applyConfigDefaults(evaluation: EveEval, config: EveEvalConfig): EveEva
   };
 }
 
-function buildSummary(
-  target: RunEvalsOptions["target"],
-  results: readonly EveEvalResult[],
-  startedAt: string,
-): EveEvalRunSummary {
+async function withGate(
+  config: EveEvalConfig,
+  setupContext: unknown,
+  summary: EveEvalRunSummary,
+): Promise<EveEvalRunSummary> {
+  if (config.gate === undefined || summary.spend?.capExceeded === true) return summary;
+  let gate: EveEvalGateResult;
+  try {
+    gate = await config.gate(summary, setupContext);
+    if (typeof gate?.passed !== "boolean") {
+      throw new Error("Eval config `gate` must return an object with a boolean `passed`.");
+    }
+  } catch (error) {
+    gate = { passed: false, reason: toErrorMessage(error) };
+  }
+  return { ...summary, gate };
+}
+
+function buildSummary(input: {
+  readonly target: RunEvalsOptions["target"];
+  readonly results: readonly EveEvalResult[];
+  readonly startedAt: string;
+  readonly spend: EveEvalSpendSummary;
+}): EveEvalRunSummary {
+  const { target, results, startedAt, spend } = input;
   return {
     target,
     results,
     startedAt,
+    spend,
     completedAt: new Date().toISOString(),
     passed: countVerdicts(results, "passed"),
     failed: countVerdicts(results, "failed"),
@@ -260,6 +317,15 @@ function scopeSummary(summary: EveEvalRunSummary, evalIds: ReadonlySet<string>):
   return {
     ...summary,
     results,
+    spend:
+      summary.spend === undefined
+        ? undefined
+        : summarizeSpend({
+            results,
+            maxSpendUsd: summary.spend.maxSpendUsd,
+            capExceeded: summary.spend.capExceeded,
+            skippedDueToCap: summary.spend.skippedDueToCap,
+          }),
     passed: countVerdicts(results, "passed"),
     failed: countVerdicts(results, "failed"),
     scored: countVerdicts(results, "scored"),
