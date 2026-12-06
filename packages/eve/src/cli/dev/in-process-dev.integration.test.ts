@@ -47,6 +47,12 @@ describe("in-process eve dev + SessionHandle TUI", () => {
       files: {
         "agent/agent.ts": AGENT_TS,
         "agent/instructions.md": "Initial dev instructions.\n",
+        "agent/sandbox.ts": `import { defineSandbox } from "eve/sandbox";
+import { HostSandbox } from "eve/sandbox/host";
+
+export const environment = HostSandbox.environment();
+export default defineSandbox(() => environment.open());
+`,
       },
     });
 
