@@ -73,7 +73,29 @@ For minimized OTel export, add or merge this policy into the host's existing ins
 export { privateTelemetry as default } from "@eve/self-improvement/telemetry";
 ```
 
-Instrumentation belongs to the host because eve extension roots cannot declare it. eve exports Agent Runs in hosted preview/production by default; do not disable that destination. The extension reads Agent Runs **metadata**, never `trace=1`, titles, prompts or raw arguments. Its hooks add pseudonymized tool/turn outcomes, measured latency and explicit feedback. Default retention is 7 days for observations and 90 for experiment/report history; `privacy.retentionDays` / `ledgerDays` configure it. Truncated local telemetry is excluded from ranking without suppressing complete, independent Agent Runs findings. Expired evidence is excluded immediately and physically deleted by scheduled purges; Blob TTL adds a cleanup backstop. Each observation keeps its original expiry across retries and retention-setting changes. The active recovery record remains until reconciled. Existing recovery PRs must match the exact signed reverse tree, parent, operation identity and target branch before adoption.
+Instrumentation belongs to the host because eve extension roots cannot declare it. eve exports Agent Runs in hosted preview/production by default; do not disable that destination. By default the extension reads Agent Runs **metadata** only, never traces, titles, prompts or raw arguments; `telemetry.traces` (below) opts in to content-free trace aggregates. Its hooks add pseudonymized tool/turn outcomes, measured latency and explicit feedback. Default retention is 7 days for observations and 90 for experiment/report history; `privacy.retentionDays` / `ledgerDays` configure it. Truncated local telemetry is excluded from ranking without suppressing complete, independent Agent Runs findings. Expired evidence is excluded immediately and physically deleted by scheduled purges; Blob TTL adds a cleanup backstop. Each observation keeps its original expiry across retries and retention-setting changes. The active recovery record remains until reconciled. Existing recovery PRs must match the exact signed reverse tree, parent, operation identity and target branch before adoption.
+
+### What each observation keeps
+
+Every tool call in the main session and in delegated subagent sessions records its tool name, outcome, duration, an HMAC fingerprint of its input, and pseudonymous session, turn, caller and (for subagents) parent and root sessions. A failed call keeps its error class and code, never the message. A numeric `exitCode` and a short `status` in the output are kept as attributes, and a non-zero `exitCode` marks the call `degraded`: it returned normally but reports a failure, so it counts toward failure findings and is written immediately. The coordinator, analyst and maintainer exclude their own calls from analysis. Observations that cannot be written leave a `gap` record with their count, and reports then call counts lower bounds.
+
+Add host-specific attributes with `telemetry.classify`. It runs synchronously for each settled tool call with the tool name, outcome, input, output, error class and code, and whether the call was delegated. Return short, content-free values only: subcommands, capability or service identifiers, status enums, error categories and counts. Never return prompts, arguments, outputs, paths, messages or personal data. Keys must match `[A-Za-z][A-Za-z0-9_.-]{0,39}`; at most 16 attributes are kept, strings are cut to 100 characters, and non-scalar values are dropped. Return `degraded` to override the default exit-code rule.
+
+```ts
+telemetry: {
+  classify: ({ name, output }) => {
+    if (name !== "deploy") return undefined;
+    const result = output as { ok?: boolean; code?: "quota" | "timeout" | "invalid" } | undefined;
+    return { attributes: { code: result?.code ?? "none" }, degraded: result?.ok === false };
+  },
+},
+```
+
+### Trace aggregates
+
+Set `telemetry: { traces: { maxRuns: 200, concurrency: 6 } }` to read the Agent Runs trace of up to `maxRuns` of the newest runs in each window with the configured Vercel credential. The token needs Agent Runs observability read access to the project. Each trace is reduced as it arrives to content-free aggregates: run status, trigger, model, framework version and commit; turn status, error code, duration, step count, finish reasons, caller type and session-limit stops; per-tool call statuses, error codes, durations, maximum calls per turn, turns with 8+ calls of one tool and subagent dispatches; decision outcomes by purpose; and token usage, cache hit ratio and cost per turn. Messages, reasoning, tool inputs and outputs, error messages and principal IDs are discarded and never stored. The aggregates become findings (tool failures, tool-call bursts, failed turns by error code, output-length stops, session-limit stops, failed decisions), travel with the experiment as `traces`, and appear as the `Agent Runs traces` check in reports and `doctor`, with how many traces were read, unavailable or failed.
+
+Each selected finding stores a pseudonymous breakdown with the experiment: outcomes, error codes, attribute values with their failure counts, session and caller concentration, how the affected turns ended, failures recovered later in the same turn, same-input retries, revisions, an hourly series, latency, explicit feedback, the prior window and recent examples. The analyst also receives an overview of every tool, turn outcomes, declined calls and Agent Runs statuses. When the evidence does not support a reproducible change, the analyst closes the finding with `{"findingId": "...", "decision": "no-action", "reason": "..."}` and the experiment ends as `rejected` with that reason instead of producing a PR.
 
 ## Verify setup
 

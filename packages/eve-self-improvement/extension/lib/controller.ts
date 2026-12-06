@@ -4,9 +4,16 @@ import { z } from "zod";
 import extension from "../extension.js";
 import { digest, hmacSecret, namespace, permitted, type Config } from "./config.js";
 import { requesterKey } from "./delegation.js";
-import { ensurePseudonymKey } from "./observe.js";
-import { rankFindings, summarizeUsage } from "./analyze.js";
+import { ensurePseudonymKey, pseudonym } from "./observe.js";
+import {
+  describeFinding,
+  overview,
+  rankFindings,
+  summarizeUsage,
+  telemetryGaps,
+} from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
+import { readTraces, traceFindings } from "./traces.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
 import { boundFeedback, errorSummary, GitHub, Vercel } from "./providers.js";
@@ -20,7 +27,16 @@ import {
 } from "./review.js";
 import { receiptValid, verifyChange, verifyRelease } from "./verify.js";
 import { store } from "./store.js";
-import type { Active, Check, Evidence, Experiment, Finding, Lease, Report } from "./types.js";
+import type {
+  Active,
+  Check,
+  Evidence,
+  Experiment,
+  Finding,
+  Lease,
+  Report,
+  TraceInsights,
+} from "./types.js";
 import { createRevert } from "./revert.js";
 import { reconcilePublication } from "./publish.js";
 import { monitorRelease } from "./monitor.js";
@@ -32,6 +48,11 @@ export type Action = {
   report?: Report;
   prefix?: string;
 };
+const noAction = z.object({
+  findingId: z.string(),
+  decision: z.literal("no-action"),
+  reason: z.string().min(1).max(4000),
+});
 const hypothesis = z.object({
   findingId: z.string(),
   hypothesis: z.string().min(1).max(4000),
@@ -256,7 +277,15 @@ export async function prepare(
           : active.experiment.status === "coding" || !active.experiment.candidate
             ? "code"
             : "wait";
-      return { action, lease: active.lease, prefix, payload: JSON.stringify(active.experiment) };
+      return {
+        action,
+        lease: active.lease,
+        prefix,
+        payload:
+          action === "analyze"
+            ? analysisPayload(active.experiment)
+            : JSON.stringify(active.experiment),
+      };
     }
     const existing = await db.get<Report>(analysisId);
     if (existing) {
@@ -295,15 +324,50 @@ export async function prepare(
         baseline = undefined;
       }
     }
-    let extraFindings: Finding[] = [];
+    const history = await db.list<Experiment>("experiment:", 100);
+    const cycleSessions = new Set(history.map((e) => e.rootSession));
+    let traces: TraceInsights | undefined;
+    let tracesCheck: Check | undefined;
+    if (c.telemetry.traces && evidence.complete) {
+      stage = "traces";
+      try {
+        traces = await readTraces(
+          c,
+          evidence.runs.filter(
+            (run) =>
+              !run.scheduled &&
+              !cycleSessions.has(run.id) &&
+              !(run.sessionId && cycleSessions.has(run.sessionId)),
+          ),
+          evidence.window,
+        );
+        const coverage = traces.coverage;
+        tracesCheck = {
+          name: "Agent Runs traces",
+          status: coverage.read ? "passed" : "unavailable",
+          reason: `Read ${coverage.read} of ${coverage.runs} runs' traces (${coverage.requested} requested, ${coverage.unavailable} without spans, ${coverage.failed} failed${coverage.reasons.length ? `: ${coverage.reasons.join(", ")}` : ""}${coverage.truncated ? "; truncated by the run limit or deadline" : ""}); content was discarded after aggregation`,
+        };
+      } catch (error) {
+        console.error("[self-improvement] trace read failed:", { error: errorSummary(error) });
+        tracesCheck = {
+          name: "Agent Runs traces",
+          status: "unavailable",
+          reason: "Trace reads failed; inspect private provider logs",
+        };
+      }
+    }
+    let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {
       try {
-        extraFindings = hostSignals.parse(await c.signals(evidence.window));
+        const signals = hostSignals.parse(await c.signals(evidence.window));
+        extraFindings = [...extraFindings, ...signals];
+        signalCount = signals.length;
         signalsCheck = {
           name: "host signals",
           status: "passed",
-          reason: `${extraFindings.length} validated host signal finding(s) merged`,
+          reason: `${signalCount} validated host signal finding(s) merged`,
         };
       } catch (error) {
         console.error("[self-improvement] host signals failed:", { error: errorSummary(error) });
@@ -316,7 +380,13 @@ export async function prepare(
       }
     }
     stage = "rank-and-save";
-    const findings = rankFindings(evidence, baseline, extraFindings);
+    const excludedRoots = new Set(history.map((e) => pseudonym(c, e.rootSession)));
+    const gaps = telemetryGaps(evidence.observations);
+    if (gaps > 0)
+      evidence.reasons.push(
+        `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
+      );
+    const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
     const base = await new GitHub(c).main();
     let selected;
     for (const finding of findings)
@@ -347,9 +417,10 @@ export async function prepare(
         {
           name: "UX/turn evidence",
           status: evidence.observationsComplete ? "passed" : "unavailable",
-          reason: `${observations.values.length} minimized observations; absence of feedback is not proof of task success`,
+          reason: `${observations.values.length} minimized observations${gaps ? `, ${gaps} unwritten` : ""}; absence of feedback is not proof of task success`,
         },
       ];
+      if (tracesCheck) reportChecks.push(tracesCheck);
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
       report.usage = summarizeUsage(evidence);
@@ -367,6 +438,25 @@ export async function prepare(
       window: evidence.window,
       base,
       finding: selected,
+      evidence: describeFinding(evidence, selected, baseline, excludedRoots),
+      ...(traces && { traces }),
+      context: {
+        source: {
+          window: evidence.window,
+          complete: evidence.complete,
+          observationsComplete: evidence.observationsComplete,
+          reasons: evidence.reasons,
+          checks: [tracesCheck, signalsCheck].filter((check) => check !== undefined),
+        },
+        overview: overview(evidence, excludedRoots),
+        otherFindings: findings.filter((f) => f.id !== selected.id),
+        history: history.map((e) => ({
+          id: e.id,
+          finding: e.finding,
+          status: e.status,
+          ...(e.reason && { reason: e.reason }),
+        })),
+      },
       attempts: 0,
       checks: [],
     };
@@ -379,20 +469,7 @@ export async function prepare(
       action: "analyze",
       lease: active.lease,
       prefix,
-      payload: JSON.stringify({
-        experiment: active.experiment,
-        source: {
-          window: evidence.window,
-          complete: evidence.complete,
-          observationsComplete: evidence.observationsComplete,
-        },
-        history: (await db.list<Experiment>("experiment:", 100)).map((e) => ({
-          id: e.id,
-          finding: e.finding,
-          status: e.status,
-          reason: e.reason,
-        })),
-      }),
+      payload: analysisPayload(active.experiment),
     };
   } catch (error) {
     console.error("[self-improvement] prepare failed:", { stage, error: errorSummary(error) });
@@ -428,14 +505,30 @@ async function current(c: Config, lease: Lease): Promise<Active & { experiment: 
   await store(c).renew(lease);
   return active as Active & { experiment: Experiment };
 }
+export function analysisPayload(e: Experiment): string {
+  const { context, ...experiment } = e;
+  return JSON.stringify({ experiment, ...context });
+}
 export async function acceptAnalysis(lease: Lease, text: string): Promise<Action> {
   const c = extension.config,
     active = await current(c, lease),
     e = active.experiment;
-  const plan = hypothesis.parse(parseJson(text));
+  const parsed = parseJson(text);
+  const declined = noAction.safeParse(parsed);
+  if (declined.success) {
+    if (declined.data.findingId !== e.finding.id)
+      throw new Error("Analyst decision names a different finding");
+    e.status = "rejected";
+    delete e.context;
+    e.reason = `No change justified by the evidence: ${declined.data.reason}`;
+    await save(c, active);
+    return { action: "done", lease };
+  }
+  const plan = hypothesis.parse(parsed);
   if (plan.findingId !== e.finding.id)
     throw new Error("Analyst hypothesis names a different finding");
   e.hypothesis = plan;
+  delete e.context;
   e.status = "coding";
   e.writerSession = undefined;
   e.attempts++;

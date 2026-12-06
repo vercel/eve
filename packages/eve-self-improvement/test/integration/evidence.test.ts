@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
+import { describeFinding, rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
 import { compareMetrics } from "../../extension/lib/gates.js";
 import { readAgentRuns, minimizeRun, sourceCursor } from "../../extension/lib/agent-runs.js";
 import {
@@ -424,4 +424,36 @@ test("a host key wins over the ledger's generated key, which is used when none i
   } finally {
     if (previous !== undefined) process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET = previous;
   }
+});
+
+test("delegated calls count, but the self-improvement subtree is excluded from ranking and breakdowns", () => {
+  const own = { parent: "coordinator", root: "cycle-root" };
+  const other = { parent: "chat", root: "chat-root" };
+  const window = evidence([
+    ...[0, 1, 2].map((i) => observation(i, { outcome: "failed", delegated: own, target: "bash" })),
+    ...[3, 4].map((i) => observation(i, { outcome: "failed", delegated: other, target: "bash" })),
+    observation(5, { target: "bash" }),
+  ]);
+  const excluded = new Set(["cycle-root"]);
+  const [finding] = rankFindings(window, undefined, [], excluded);
+  assert.equal(finding?.count, 2);
+  assert.equal(finding?.samples, 3);
+  const described = describeFinding(window, finding!, undefined, excluded);
+  assert.deepEqual(described.delegated, { calls: 2, failures: 2 });
+  assert.equal(described.examples.length, 2);
+  assert.ok(described.examples.every((example) => example.delegated === true));
+  assert.ok(!JSON.stringify(described).includes("session-"));
+});
+
+test("a declined or interrupted retry does not count as recovery", () => {
+  const window = evidence([
+    observation(0, { session: "s", turn: "t", at: 1, outcome: "failed", target: "deploy" }),
+    observation(1, { session: "s", turn: "t", at: 2, outcome: "failed", target: "deploy" }),
+    observation(2, { session: "s", turn: "t", at: 3, outcome: "rejected", target: "deploy" }),
+    observation(3, { session: "s", turn: "t", at: 4, outcome: "interrupted", target: "deploy" }),
+  ]);
+  const [finding] = rankFindings(window);
+  const described = describeFinding(window, finding!);
+  assert.equal(described.recovery.recoveredInTurn, 0);
+  assert.equal(described.recovery.unrecovered, 2);
 });

@@ -24,15 +24,30 @@ export interface Run {
   createdAt: number;
   completedAt?: number;
   scheduled: boolean;
-  usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number };
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedInputTokens?: number;
+    reasoningTokens?: number;
+    costUsd?: number;
+  };
+  sessionId?: string;
+  trigger?: string;
+  commitSha?: string;
+  frameworkVersion?: string;
+  turns?: number;
+  subagents?: number;
+  remoteSubagent?: boolean;
 }
+/** Content-free facts about one call, such as an exit code, status or subcommand. */
+export type ObservationAttributes = Record<string, string | number | boolean>;
 export interface Observation {
   id: string;
   at: number;
   session: string;
   turn: string;
   principal: string;
-  kind: "tool" | "turn" | "reply" | "feedback";
+  kind: "tool" | "turn" | "reply" | "feedback" | "gap";
   target: string;
   outcome?: string;
   durationMs?: number;
@@ -40,6 +55,137 @@ export interface Observation {
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
   revision?: string;
+  error?: { name?: string; code: string };
+  attributes?: ObservationAttributes;
+  degraded?: boolean;
+  delegated?: { parent: string; root: string };
+  count?: number;
+}
+/** What `telemetry.classify` sees about one settled tool call. Inputs and outputs never leave the hook. */
+export interface ToolCallFacts {
+  name: string;
+  outcome: string;
+  input?: unknown;
+  output?: unknown;
+  error?: { name?: string; code: string };
+  delegated: boolean;
+}
+/** Content-free attributes for one call, and whether its returned result reports a failure. */
+export interface ToolCallClassification {
+  attributes?: ObservationAttributes;
+  degraded?: boolean;
+}
+type Spread = { p50: number; p95: number; max: number };
+/** Content-free aggregates over the Agent Runs traces in a window. */
+export interface TraceInsights {
+  window: Window;
+  coverage: {
+    runs: number;
+    requested: number;
+    read: number;
+    unavailable: number;
+    failed: number;
+    contentOmitted: number;
+    truncated: boolean;
+    reasons: string[];
+  };
+  runs: {
+    byStatus: Record<string, number>;
+    byTrigger: Record<string, number>;
+    byModel: Record<string, number>;
+    byFrameworkVersion: Record<string, number>;
+    byCommit: { commit: string; runs: number; failed: number }[];
+  };
+  turns: {
+    total: number;
+    byStatus: Record<string, number>;
+    errorCodes: { key: string; count: number }[];
+    finishReasons: Record<string, number>;
+    principals: Record<string, number>;
+    sessionLimitContinuations: number;
+    humanInputRequests: number;
+    durationMs?: Spread;
+    steps?: Spread;
+  };
+  tools: {
+    name: string;
+    calls: number;
+    statuses: Record<string, number>;
+    errorCodes: { key: string; count: number }[];
+    maxPerTurn: number;
+    turnsWithBurst: number;
+    subagentCalls: number;
+    durationMs?: Spread;
+  }[];
+  decisions: Record<string, number>;
+  usage: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    cacheCreationInputTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+    cacheHitRatio: number;
+    tokensPerTurn?: Spread;
+    costPerTurnUsd?: Spread;
+  };
+}
+/** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
+export interface TelemetryOverview {
+  window: Window;
+  tools: { target: string; calls: number; failures: number; delegated: number }[];
+  turns: Record<string, number>;
+  rejectedCalls: number;
+  feedback: Record<string, number>;
+  runs: Record<string, number>;
+  telemetryGaps: number;
+}
+/** What the analyst receives with a new finding, kept on the experiment until analysis ends. */
+export interface AnalysisContext {
+  source: {
+    window: Window;
+    complete: boolean;
+    observationsComplete: boolean;
+    reasons: string[];
+    checks: Check[];
+  };
+  overview: TelemetryOverview;
+  otherFindings: Finding[];
+  history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
+}
+/** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
+export interface FindingEvidence {
+  target: string;
+  metric: Metric;
+  window: Window;
+  samples: number;
+  failures: number;
+  sessions: number;
+  turns: number;
+  principals: number;
+  delegated: { calls: number; failures: number };
+  outcomes: Record<string, number>;
+  errors: { key: string; count: number }[];
+  attributes: Record<string, { value: string; calls: number; failures: number }[]>;
+  concentration: { topSessionShare: number; topPrincipalShare: number };
+  turnImpact: Record<string, number>;
+  recovery: { recoveredInTurn: number; retriedSameInput: number; unrecovered: number };
+  revisions: { revision: string; calls: number; failures: number }[];
+  hourly: { hour: string; calls: number; failures: number }[];
+  latencyMs?: { p50: number; p95: number; max: number };
+  feedback: { corrections: number; failures: number; successes: number };
+  baseline?: { window: Window; samples: number; failures: number };
+  telemetryGaps: number;
+  examples: {
+    at: string;
+    outcome?: string;
+    error?: string;
+    attributes?: ObservationAttributes;
+    durationMs?: number;
+    delegated?: true;
+    turnOutcome?: string;
+    recovered?: boolean;
+  }[];
 }
 export interface Evidence {
   window: Window;
@@ -184,6 +330,9 @@ export interface Experiment {
     | "rolled-back";
   base: string;
   finding: Finding;
+  evidence?: FindingEvidence;
+  traces?: TraceInsights;
+  context?: AnalysisContext;
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;
@@ -324,6 +473,26 @@ export interface SelfImprovementOptions {
 
   /** Optional host-provided findings (for example thumbs-down feedback or online evals) merged into ranking. */
   signals?: (window: Window) => Promise<Finding[]>;
+
+  telemetry?: {
+    /**
+     * Derives content-free attributes for each settled tool call, such as a subcommand, exit
+     * code, status or error category, and whether its returned result reports a failure. Return
+     * only short enums, identifiers of capabilities and counts; never prompts, arguments, outputs,
+     * file paths, messages or personal data. Runs synchronously in the observation hook; it must
+     * not perform I/O. Without it, a numeric `exitCode` and short `status` in the output are kept,
+     * and a non-zero `exitCode` marks the call degraded.
+     */
+    classify?: (call: ToolCallFacts) => ToolCallClassification | undefined;
+    /**
+     * Read the Agent Runs trace of up to `maxRuns` recent runs per cycle (default 200) with the
+     * configured Vercel credential, `concurrency` at a time (default 6), and keep only
+     * content-free aggregates: run, turn and tool-call statuses, error codes, finish reasons,
+     * step counts, decision outcomes, durations and token usage. Messages, reasoning, tool inputs
+     * and outputs are discarded as each trace is read and are never stored. Off unless set.
+     */
+    traces?: { maxRuns?: number; concurrency?: number };
+  };
 
   /** Reports through the host bot/connector with a stable idempotency ID and confirmed receipt. */
   report?: (report: Report) => Promise<Receipt>;

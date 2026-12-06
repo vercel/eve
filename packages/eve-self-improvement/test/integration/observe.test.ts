@@ -515,3 +515,229 @@ test("observation hooks skip recording on non-production Vercel deployments", as
     else process.env.VERCEL_ENV = previousEnv;
   }
 });
+
+function viewWith(settled: Record<string, unknown>, name = "git__gh", input?: unknown) {
+  return foldEvents(
+    emptySessionView(),
+    [
+      { type: "session.started", data: {} },
+      {
+        type: "turn.started",
+        data: { turnId: "turn", cause: { deliveryId: "delivery" }, follows: null },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId: "rich",
+          owner: { turnId: "turn" },
+          capability: { kind: "tool", name },
+          ...(input !== undefined && { input }),
+        },
+      },
+      { type: "call.started", data: { callId: "rich" } },
+      { type: "call.settled", data: { callId: "rich", ...settled } },
+    ].map((fact, line) => ({
+      ...fact,
+      meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+    })) as ReceivedEvent[],
+  );
+}
+
+async function settle(
+  view: ReturnType<typeof viewWith>,
+  outcome: string,
+  session: Record<string, unknown> = { id: "rich-session", auth: { current: null } },
+  key = "rich",
+) {
+  await hook.events!["call.settled"]!(
+    { data: { callId: "rich", outcome } } as never,
+    {
+      view,
+      now: new Date("2026-11-20T00:00:00Z"),
+      session,
+      occurrence: { idempotencyKey: key },
+    } as never,
+  );
+}
+
+test("thrown errors keep their class and code but never their message", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "failed",
+      error: { name: "PolicyError", code: "ACCESS_DENIED", message: "PRIVATE repo secret-name" },
+    }),
+    "failed",
+  );
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].error, { name: "PolicyError", code: "ACCESS_DENIED" });
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("a non-zero exit code is a degraded result that is written immediately with its status", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "completed",
+      output: { exitCode: 1, stdout: "PRIVATE stdout", stderr: "PRIVATE stderr", status: "done" },
+    }),
+    "completed",
+  );
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].degraded, true);
+  assert.deepEqual(samples[0].attributes, { exitCode: 1, status: "done" });
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("host classification adds bounded attributes and can override degraded", async () => {
+  samples.length = 0;
+  const seen: unknown[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: (facts: { name: string; input?: unknown; output?: unknown }) => {
+        seen.push(facts);
+        return {
+          degraded: false,
+          attributes: {
+            subcommand: "pr checks",
+            "bad key!": "dropped",
+            long: "x".repeat(500),
+            nested: { dropped: true },
+            control: "line\nbreak",
+          },
+        };
+      },
+    },
+  });
+  try {
+    await settle(
+      viewWith({ outcome: "completed", output: { exitCode: 8 } }, "git__gh", {
+        command: "gh pr checks 1",
+      }),
+      "completed",
+    );
+    assert.equal(samples.length, 0);
+    await hook.events!["turn.paused"]!(
+      { data: { turnId: "turn" } } as never,
+      {
+        view,
+        now: new Date(),
+        session: { id: "rich-session", auth: { current: null } },
+        occurrence: { idempotencyKey: "pause" },
+      } as never,
+    );
+    assert.equal(samples.length, 1);
+    assert.equal(samples[0].degraded, undefined);
+    assert.equal(samples[0].attributes?.exitCode, 8);
+    assert.equal(samples[0].attributes?.subcommand, "pr checks");
+    assert.equal(String(samples[0].attributes?.long).length, 100);
+    assert.equal(samples[0].attributes?.control, "line break");
+    assert.equal("bad key!" in (samples[0].attributes ?? {}), false);
+    assert.equal("nested" in (samples[0].attributes ?? {}), false);
+    assert.deepEqual((seen[0] as { input: unknown }).input, { command: "gh pr checks 1" });
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("a throwing classifier warns once and keeps the default attributes", async (t) => {
+  samples.length = 0;
+  const warnings: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => {
+    warnings.push(args);
+  });
+  activeConfig = config({
+    telemetry: {
+      classify: () => {
+        throw new Error("PRIVATE classifier failure");
+      },
+    },
+  });
+  try {
+    for (const key of ["one", "two"])
+      await settle(
+        viewWith({ outcome: "failed", output: { exitCode: 2 } }),
+        "failed",
+        undefined,
+        key,
+      );
+    assert.equal(samples.length, 2);
+    assert.equal(samples[0].attributes?.exitCode, 2);
+    const classifierWarnings = warnings.filter((w) => String(w[0]).includes("classify"));
+    assert.equal(classifierWarnings.length, 1);
+    assert.ok(!JSON.stringify(warnings).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("delegated child sessions are observed with pseudonymous parent and root, scheduled ones are not", async () => {
+  samples.length = 0;
+  const child = {
+    id: "child-session",
+    auth: { current: null },
+    parent: { sessionId: "parent-session", rootSessionId: "root-session", callId: "x" },
+  };
+  await settle(viewWith({ outcome: "failed" }), "failed", child, "child");
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].delegated, {
+    parent: pseudonym(c, "parent-session"),
+    root: pseudonym(c, "root-session"),
+  });
+  assert.ok(!JSON.stringify(samples).includes("root-session"));
+  await hook.events!["turn.settled"]!(
+    { data: { turnId: "turn", outcome: "completed" } } as never,
+    { view, now: new Date(), session: child, occurrence: { idempotencyKey: "end" } } as never,
+  );
+  assert.equal(samples.filter((s) => s.kind === "turn").length, 0);
+  samples.length = 0;
+  const appAuth = {
+    authenticator: "app",
+    principalId: "eve:app",
+    principalType: "runtime",
+    attributes: {},
+  };
+  await settle(
+    viewWith({ outcome: "failed" }),
+    "failed",
+    { ...child, auth: { current: appAuth } },
+    "app",
+  );
+  assert.equal(samples.length, 0);
+});
+
+test("observations that cannot be written leave a gap record with their count", async () => {
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+    pendingObservations: [],
+  } as typeof scope;
+  const ctx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "gap-session", auth: { current: null } },
+  };
+  for (const key of ["a", "b", "c"])
+    await hook.events!["call.settled"]!(
+      { data: { callId: "call", outcome: "completed" } } as never,
+      { ...ctx, occurrence: { idempotencyKey: key } } as never,
+    );
+  const pending =
+    (scope as typeof scope & { pendingObservations?: Observation[] }).pendingObservations ?? [];
+  failIds.add(pending[0]!.id);
+  try {
+    await hook.events!["turn.paused"]!(
+      { data: { turnId: "turn" } } as never,
+      { ...ctx, occurrence: { idempotencyKey: "pause" } } as never,
+    );
+  } finally {
+    failIds.clear();
+  }
+  const gaps = samples.filter((s) => s.kind === "gap");
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0]!.count, 1);
+  assert.equal(gaps[0]!.target, "telemetry");
+});
