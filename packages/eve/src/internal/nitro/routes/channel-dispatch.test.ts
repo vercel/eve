@@ -29,6 +29,9 @@ import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
+import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
+import { localDev } from "#public/channels/auth.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
@@ -642,6 +645,46 @@ describe("dispatchChannelRequest", () => {
     expect(typeof capturedArgs?.attachSession).toBe("function");
     expect(typeof capturedArgs?.to).toBe("function");
     expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a null requestIp for an unverified proxied hop that localDev() treats as remote", async () => {
+    vi.stubEnv("EVE_DEV", "1");
+    vi.stubEnv(DEVELOPMENT_WORKFLOW_SECRET_ENV, "transport-secret");
+    const headers = new Headers();
+    stampDevelopmentClientAddress(headers, null, "transport-secret");
+    let capturedArgs: RouteHandlerArgs | undefined;
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      channels: [
+        {
+          fetch: async () => new Response("not used"),
+          websocket: async (_req, args) => {
+            capturedArgs = args;
+            return { upgrade: () => ({ context: {} }) };
+          },
+          adapter: { kind: "channel:voice" },
+          logicalPath: "agent/channels/voice.ts",
+          method: "WEBSOCKET",
+          name: "voice",
+          sourceId: "channel-voice",
+          sourceKind: "module",
+          urlPath: "/voice",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const hooks = await dispatchChannelWebSocketRequest(
+      createEvent({ headers: Object.fromEntries(headers), waitUntil: vi.fn() }),
+      "WEBSOCKET /voice",
+      DEVELOPMENT_ARTIFACTS_CONFIG,
+    );
+    await hooks.upgrade?.(new Request("https://eve.test/voice"));
+
+    expect(capturedArgs?.requestIp).toBeNull();
+    expect(
+      await localDev()(new Request("http://localhost:3000/eve/v1/session", { headers })),
+    ).toBeNull();
   });
 
   it("rejects websocket upgrades when no websocket channel matches", async () => {

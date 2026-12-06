@@ -68,7 +68,7 @@ export async function withLocalDevRequestScope<T>(
   const secret = process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
   const address = readTrustedDevelopmentClientAddress(request.headers, secret);
   const signature = request.headers.get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
-  if (address === undefined || signature === null || !isLocalMachineAddress(address)) {
+  if (typeof address !== "string" || signature === null || !isLocalMachineAddress(address)) {
     return await contextStorage.run(new ContextContainer({ localDevRequest: undefined }), callback);
   }
 

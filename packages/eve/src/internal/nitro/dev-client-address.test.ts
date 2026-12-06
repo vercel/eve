@@ -62,6 +62,18 @@ describe("development client address metadata", () => {
     expect(readTrustedDevelopmentClientAddress(forged, SECRET)).toBeUndefined();
   });
 
+  it("carries an unverified client as a signed empty address", () => {
+    const headers = new Headers({ [DEVELOPMENT_CLIENT_ADDRESS_HEADER]: "203.0.113.7" });
+    stampDevelopmentClientAddress(headers, null, SECRET);
+    expect(readTrustedDevelopmentClientAddress(headers, SECRET)).toBeNull();
+
+    const forged = new Headers({
+      [DEVELOPMENT_CLIENT_ADDRESS_HEADER]: "",
+      [DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER]: "not-a-signature",
+    });
+    expect(readTrustedDevelopmentClientAddress(forged, SECRET)).toBeUndefined();
+  });
+
   it("rejects verification without a secret", () => {
     const headers = new Headers();
     stampDevelopmentClientAddress(headers, "192.168.1.5", SECRET);

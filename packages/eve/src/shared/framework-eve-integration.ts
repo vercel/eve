@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { trustDevelopmentProxy } from "#internal/nitro/dev-proxy-provenance.js";
 import { findEveProjectContext } from "#internal/project-context.js";
 import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
 import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
@@ -25,6 +26,19 @@ import { readOptionalFile } from "#shared/read-optional-file.js";
 import { findClosestLinkedVercelDirectory } from "#shared/vercel-output-directory.js";
 
 const EVE_BASE_URL_ENV = "EVE_BASE_URL";
+
+const VITE_DEFAULT_FS_DENY = [
+  ".env",
+  ".env.*",
+  "*.{crt,pem,key,p12,pfx,cer,der}",
+  ".npmrc",
+  ".yarnrc.yml",
+  "**/.git/**",
+];
+
+export function eveStateFsDeny(configured: readonly string[] | undefined): string[] {
+  return [...(configured === undefined ? VITE_DEFAULT_FS_DENY : []), "**/.eve/**"];
+}
 
 export function readEveBaseUrlOrigin(): string | undefined {
   const configuredEveBaseUrl = process.env[EVE_BASE_URL_ENV]?.trim();
@@ -65,17 +79,18 @@ export async function resolveEveAgentDevServer(
   timeoutMs: number | undefined,
 ): Promise<EveProcessHandle> {
   const configuredOrigin = readEveBaseUrlOrigin();
-  if (configuredOrigin !== undefined) {
-    return { origin: configuredOrigin };
-  }
-
-  return resolveSharedEveDevServer({
-    appRoot: agent.appRoot,
-    host,
-    logLabel: agent.name,
-    timeoutMs,
-    workspaceAgentName: agent.name,
-  });
+  const handle =
+    configuredOrigin === undefined
+      ? await resolveSharedEveDevServer({
+          appRoot: agent.appRoot,
+          host,
+          logLabel: agent.name,
+          timeoutMs,
+          workspaceAgentName: agent.name,
+        })
+      : { origin: configuredOrigin };
+  await trustDevelopmentProxy();
+  return handle;
 }
 
 export async function addEveVercelServices(

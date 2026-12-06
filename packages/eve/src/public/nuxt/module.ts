@@ -8,6 +8,7 @@ import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
+  eveStateFsDeny,
   readEveBaseUrlOrigin,
   resolveEveAgentDevServer,
   resolveEveAgents,
@@ -77,6 +78,14 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
     const eveProjectRoot = resolve(nuxtRoot, options.eveRoot ?? "");
 
     addImports({ name: "useEveAgent", from: "eve/vue" });
+
+    if (nuxt.options.dev) {
+      const fs = nuxt.options.vite.server?.fs;
+      nuxt.options.vite.server = {
+        ...nuxt.options.vite.server,
+        fs: { ...fs, deny: [...(fs?.deny ?? []), ...eveStateFsDeny(fs?.deny)] },
+      };
+    }
 
     nuxt.options.vite.optimizeDeps = {
       ...nuxt.options.vite.optimizeDeps,
