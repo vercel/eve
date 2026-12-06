@@ -191,8 +191,7 @@ export function checkRule21(file, allowlist, violations) {
 // ---------- Rule 23: `as unknown as T` double casts ----------
 
 export function checkRule23(file, state) {
-  const asIdx = file.content.indexOf("as");
-  if (asIdx === -1 || file.content.indexOf("unknown", asIdx) === -1) return;
+  if (!file.content.includes("unknown") || !/\bas\b/.test(file.content)) return;
   let count = 0;
   walkAst(file.getAst(), (node) => {
     if (!ts.isAsExpression(node)) return;

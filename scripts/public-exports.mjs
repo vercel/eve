@@ -8,11 +8,17 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const eve = join(root, "packages/eve");
 const snapshots = join(eve, "public-api");
 
-export async function checkPublicExports({ write = false, sourceFileCache } = {}) {
-  execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
-    cwd: eve,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+export async function checkPublicExports({
+  write = false,
+  sourceFileCache,
+  skipVendorCompiled = false,
+} = {}) {
+  if (!skipVendorCompiled) {
+    execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
+      cwd: eve,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
   const manifest = JSON.parse(await readFile(join(eve, "package.json"), "utf8"));
   const entries = new Map();
   // Internal entries have no export snapshot, but other packages still read their declarations.

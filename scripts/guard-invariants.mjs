@@ -258,17 +258,33 @@
  * may only shrink (as offenders are removed) — they may never grow.
  * Rules 67 and 68 have no baseline.
  */
+import { execFile } from "node:child_process";
 import { glob, readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
 import { parseSummary } from "./changeset-format.mjs";
-import { checkComments } from "./comment-policy.mjs";
 import { syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
 import { createSourceFileCache, lineOf } from "./guard-ast.mjs";
 import { runSyntaxRules } from "./guard-syntax-rules.mjs";
-import { checkPublicExports } from "./public-exports.mjs";
+
+const execFileAsync = promisify(execFile);
+const WORKER_URL = new URL("./guard-worker.mjs", import.meta.url);
+
+/** @param {"public-exports" | "comment-policy"} task */
+function runGuardWorker(task) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const worker = new Worker(WORKER_URL, { workerData: { task } });
+    worker.once("message", resolvePromise);
+    worker.once("error", rejectPromise);
+    worker.once("exit", (code) => {
+      if (code !== 0) rejectPromise(new Error(`guard worker (${task}) exited with code ${code}`));
+    });
+  });
+}
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), "../..");
@@ -462,7 +478,7 @@ function checkRule31Content(posix, content, violations) {
  * @param {ReturnType<typeof createSourceFileCache>} sourceFileCache
  * @param {Set<string>} inlineFactTypes
  */
-async function scanRepo(state, sourceFileCache, inlineFactTypes, fileContents) {
+async function scanRepo(state, sourceFileCache, inlineFactTypes) {
   const { symlinks, tsFiles, extraCliRefFiles } = await collectRepoFiles(REPO_ROOT);
   state.symlinks.push(...symlinks);
 
@@ -479,7 +495,6 @@ async function scanRepo(state, sourceFileCache, inlineFactTypes, fileContents) {
     for (let j = 0; j < batch.length; j++) {
       const { absPath, posix } = batch[j];
       const content = contents[j];
-      if (posix.startsWith("packages/")) fileContents.set(posix, content);
 
       if (isActiveCliReferenceFile(posix)) {
         checkRule31Content(posix, content, state.violations);
@@ -997,17 +1012,22 @@ function diffCounts(current, baseline) {
 
 async function main() {
   const sourceFileCache = createSourceFileCache();
+  const eveDir = join(REPO_ROOT, "packages/eve");
   const [inlineFactTypes, baselineRaw, workspacePackageDirs] = await Promise.all([
     loadInlineFactTypes(),
     readFile(BASELINE_PATH, "utf8"),
     readPnpmWorkspacePackageDirs(),
     syncExtensions(),
+    execFileAsync(process.execPath, [join(eveDir, "scripts/vendor-compiled.mjs")], {
+      cwd: eveDir,
+    }),
   ]);
   const baseline = JSON.parse(baselineRaw);
 
-  // Run `public-exports` first so its `ts.Program` warms `sourceFileCache` with
-  // ~4,000 parsed `packages/eve` SourceFiles reused by `scanRepo` and `checkComments`.
-  const publicExportIssues = await checkPublicExports({ sourceFileCache });
+  // Run the two isolated `ts.Program` checker passes in parallel worker threads
+  // while the main thread scans the workspace and runs metadata rules.
+  const publicExportsPromise = runGuardWorker("public-exports");
+  const commentsPromise = runGuardWorker("comment-policy");
 
   /** @type {Violation[]} */
   const violations = [];
@@ -1031,9 +1051,7 @@ async function main() {
     symlinks: /** @type {string[]} */ ([]),
   };
 
-  /** @type {Map<string, string>} */
-  const fileContents = new Map();
-  await scanRepo(state, sourceFileCache, inlineFactTypes, fileContents);
+  await scanRepo(state, sourceFileCache, inlineFactTypes);
 
   // Rule 9
   for (const file of state.symlinks) {
@@ -1099,22 +1117,27 @@ async function main() {
   }
 
   const workspacePackageNames = await readWorkspacePackageNames(workspacePackageDirs);
-  const [rule29, rule30, rule32, rule34, rule38, rule65, rule69, commentIssues] = await Promise.all(
-    [
-      checkRule29ChangesetPackageNames(workspacePackageNames),
-      checkRule30VendoredCompiledPackageJson(),
-      checkRule32ResearchFrontmatter(),
-      checkRule34PhaseBoundary(sourceFileCache),
-      checkRule38NoNestedEveBuild(workspacePackageDirs),
-      checkRule65(sourceFileCache),
-      checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
-      checkComments({
-        sourceFileCache,
-        skipSyncExtensions: true,
-        fileContents,
-      }),
-    ],
-  );
+  const [
+    rule29,
+    rule30,
+    rule32,
+    rule34,
+    rule38,
+    rule65,
+    rule69,
+    publicExportIssues,
+    commentIssues,
+  ] = await Promise.all([
+    checkRule29ChangesetPackageNames(workspacePackageNames),
+    checkRule30VendoredCompiledPackageJson(),
+    checkRule32ResearchFrontmatter(),
+    checkRule34PhaseBoundary(sourceFileCache),
+    checkRule38NoNestedEveBuild(workspacePackageDirs),
+    checkRule65(sourceFileCache),
+    checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
+    publicExportsPromise,
+    commentsPromise,
+  ]);
 
   violations.push(
     ...rule29,
