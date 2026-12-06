@@ -432,15 +432,16 @@ function buildTelegramHandle(input: {
     },
     postEphemeral(userId, message, options) {
       const body = typeof message === "string" ? { text: message } : message;
+      const ephemeralParams: { callback_query_id?: string; receiver_user_id: string | number } = {
+        receiver_user_id: userId,
+      };
+      if (options?.callbackQueryId !== undefined) {
+        ephemeralParams.callback_query_id = options.callbackQueryId;
+      }
       return postTelegramMessage(
         {
           ...body,
-          ephemeral_message_parameters: {
-            ...(options?.callbackQueryId === undefined
-              ? {}
-              : { callback_query_id: options.callbackQueryId }),
-            receiver_user_id: userId,
-          },
+          ephemeral_message_parameters: ephemeralParams,
         },
         sendMessage,
       );
@@ -485,16 +486,13 @@ async function postTelegramMessage(
   let first: TelegramMessageResult | undefined;
 
   for (const [index, text] of chunks.entries()) {
-    const posted = await sendOne(
+    const chunk =
       index === 0
         ? { ...body, text }
-        : {
-            ...(body.ephemeral_message_parameters === undefined
-              ? {}
-              : { ephemeral_message_parameters: body.ephemeral_message_parameters }),
-            text,
-          },
-    );
+        : body.ephemeral_message_parameters === undefined
+          ? { text }
+          : { ephemeral_message_parameters: body.ephemeral_message_parameters, text };
+    const posted = await sendOne(chunk);
     if (first === undefined) first = posted;
   }
 

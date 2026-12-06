@@ -183,13 +183,16 @@ async function withChainRun(
         input: {
           message: options.message ?? "Use deploy_change, then read_notes, then publish_change.",
         },
-        serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-          ...(options.stubs === undefined
-            ? {}
-            : { [STUB_CONTEXT_KEY]: { token: `${name}-stubs`, rules: options.stubs } }),
-        },
+        serializedContext: (() => {
+          const context: Record<string, unknown> = {
+            ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+            "eve.capabilities": { requestInput: true },
+          };
+          if (options.stubs !== undefined) {
+            context[STUB_CONTEXT_KEY] = { token: `${name}-stubs`, rules: options.stubs };
+          }
+          return context;
+        })(),
       },
       { workflows: [reportCallerBody()] },
     );

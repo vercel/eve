@@ -295,19 +295,20 @@ function importedMessageParts(
     }
     if (part.type !== "tool") return [];
     sawToolInStep = true;
+    const base = {
+      callId: `${deliveryId}:imported:${String(messageIndex)}:tool:${String(partIndex)}`,
+      input: part.input ?? {},
+      kind: "tool" as const,
+      label: displayTitle(part.name),
+      name: part.name,
+      stepIndex,
+      type: "tool" as const,
+    };
+    if (part.error === undefined) {
+      return [{ ...base, output: part.output, state: "completed" as const }];
+    }
     return [
-      {
-        callId: `${deliveryId}:imported:${String(messageIndex)}:tool:${String(partIndex)}`,
-        ...(part.error === undefined
-          ? { output: part.output, state: "completed" as const }
-          : { error: { code: "tool_error", message: part.error }, state: "failed" as const }),
-        input: part.input ?? {},
-        kind: "tool",
-        label: displayTitle(part.name),
-        name: part.name,
-        stepIndex,
-        type: "tool",
-      },
+      { ...base, error: { code: "tool_error", message: part.error }, state: "failed" as const },
     ];
   });
 }

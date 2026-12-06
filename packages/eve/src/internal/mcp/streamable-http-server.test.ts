@@ -346,11 +346,11 @@ describe("stateless MCP Streamable HTTP server", () => {
   it.each(["message", "path", "deep path"])(
     "bounds a single oversized validation %s",
     async (kind) => {
-      const issue = {
+      const issue: { message: string; path?: string[] } = {
         message: "\u0000".repeat(100_000),
-        ...(kind === "path" ? { path: ["x".repeat(100_000)] } : {}),
-        ...(kind === "deep path" ? { path: Array.from({ length: 10_000 }, () => "x") } : {}),
       };
+      if (kind === "path") issue.path = ["x".repeat(100_000)];
+      if (kind === "deep path") issue.path = Array.from({ length: 10_000 }, () => "x");
       const call = vi.fn(async () => ({ content: [] }));
       const handle = createMcpStreamableHttpServer({
         authenticate: async () => auth,

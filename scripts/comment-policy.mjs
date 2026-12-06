@@ -1,14 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { basename, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
+import { scriptKind, ts } from "./guard-ast.mjs";
 
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const packagesDir = join(root, "packages");
 
@@ -186,11 +184,113 @@ function hasDocContent(text) {
   return body.length > 0 && body !== "@internal";
 }
 
+const DIV_PREV_TOKENS = new Set([
+  ts.SyntaxKind.Identifier,
+  ts.SyntaxKind.PrivateIdentifier,
+  ts.SyntaxKind.NumericLiteral,
+  ts.SyntaxKind.BigIntLiteral,
+  ts.SyntaxKind.StringLiteral,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ts.SyntaxKind.TemplateTail,
+  ts.SyntaxKind.RegularExpressionLiteral,
+  ts.SyntaxKind.CloseParenToken,
+  ts.SyntaxKind.CloseBracketToken,
+  ts.SyntaxKind.PlusPlusToken,
+  ts.SyntaxKind.MinusMinusToken,
+  ts.SyntaxKind.TrueKeyword,
+  ts.SyntaxKind.FalseKeyword,
+  ts.SyntaxKind.NullKeyword,
+  ts.SyntaxKind.ThisKeyword,
+  ts.SyntaxKind.SuperKeyword,
+]);
+
+/**
+ * Linear-time comment scanner for non-JSX TypeScript/JavaScript source text.
+ * Avoids full AST parsing and `node.getChildren(file)` synthetic token creation.
+ *
+ * @param {string} text
+ * @returns {{ pos: number; end: number; text: string }[]}
+ */
+function scanCommentsFast(text) {
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    false,
+    ts.LanguageVariant.Standard,
+    text,
+  );
+  /** @type {{ pos: number; end: number; text: string }[]} */
+  const out = [];
+  /** @type {number[]} */
+  const templateBraceStack = [];
+  let braceDepth = 0;
+  let lastNonTrivia = ts.SyntaxKind.Unknown;
+
+  while (true) {
+    let token = scanner.scan();
+    if (token === ts.SyntaxKind.EndOfFileToken) break;
+    if (
+      token === ts.SyntaxKind.SingleLineCommentTrivia ||
+      token === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      out.push({
+        pos: scanner.getTokenPos(),
+        end: scanner.getTextPos(),
+        text: scanner.getTokenText(),
+      });
+      continue;
+    }
+    if (
+      token === ts.SyntaxKind.WhitespaceTrivia ||
+      token === ts.SyntaxKind.NewLineTrivia ||
+      token === ts.SyntaxKind.ShebangTrivia ||
+      token === ts.SyntaxKind.ConflictMarkerTrivia
+    ) {
+      continue;
+    }
+    if (token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken) {
+      if (!DIV_PREV_TOKENS.has(lastNonTrivia)) {
+        token = scanner.reScanSlashToken();
+      }
+    } else if (token === ts.SyntaxKind.TemplateHead) {
+      templateBraceStack.push(braceDepth);
+    } else if (token === ts.SyntaxKind.OpenBraceToken) {
+      braceDepth++;
+    } else if (token === ts.SyntaxKind.CloseBraceToken) {
+      if (
+        templateBraceStack.length > 0 &&
+        templateBraceStack[templateBraceStack.length - 1] === braceDepth
+      ) {
+        token = scanner.reScanTemplateToken(false);
+        if (token === ts.SyntaxKind.TemplateTail) templateBraceStack.pop();
+      } else {
+        braceDepth--;
+      }
+    }
+    lastNonTrivia = token;
+  }
+  return out;
+}
+
+/**
+ * @param {string} text
+ * @param {number} pos
+ */
+function lineNumberAt(text, pos) {
+  let line = 1;
+  for (let i = 0; i < pos; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
 /**
  * @param {import("typescript").SourceFile} file
  * @returns {{ pos: number; end: number; text: string }[]}
  */
 export function collectComments(file) {
+  if (!file.fileName.endsWith(".tsx") && !file.fileName.endsWith(".jsx")) {
+    return scanCommentsFast(file.text);
+  }
   const text = file.text;
   const ranges = new Map();
   const literals = [];
@@ -235,26 +335,39 @@ function jsDocBefore(file, node) {
   );
 }
 
+export function publicEntrySources() {
+  return publicEntries().entries.map((item) => item.source);
+}
+
 /**
  * Collects the positions of every JSDoc comment that documents part of a
  * published declaration, and the exports that have none.
+ *
+ * @param {{
+ *   sourceFileCache?: ReturnType<import("./guard-ast.mjs").createSourceFileCache>;
+ *   program?: import("typescript").Program;
+ * }} [options]
  */
-function publicDocs() {
+function publicDocs({ sourceFileCache, program: sharedProgram } = {}) {
   const { entries, issues } = publicEntries();
-  const program = ts.createProgram(
-    entries.map((item) => item.source),
-    {
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      target: ts.ScriptTarget.ES2022,
-      jsx: ts.JsxEmit.Preserve,
-      customConditions: ["eve-source"],
-      allowImportingTsExtensions: true,
-      resolveJsonModule: true,
-      noEmit: true,
-      skipLibCheck: true,
-    },
-  );
+  const programOptions = {
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.Preserve,
+    customConditions: ["eve-source"],
+    allowImportingTsExtensions: true,
+    resolveJsonModule: true,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+  const program =
+    sharedProgram ??
+    ts.createProgram(
+      entries.map((item) => item.source),
+      programOptions,
+      sourceFileCache?.createCompilerHost(programOptions),
+    );
   const checker = program.getTypeChecker();
   /** @type {Map<string, Set<number>>} */
   const allowed = new Map();
@@ -356,40 +469,89 @@ function publicDocs() {
   return { allowed, undocumented, issues };
 }
 
-/** @param {string} path */
-function scriptKind(path) {
-  if (path.endsWith(".tsx")) return ts.ScriptKind.TSX;
-  if (path.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (/\.(?:js|mjs|cjs)$/.test(path)) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
-}
-
 /**
  * Computes every disallowed comment and undocumented public export in the
  * workspace packages.
+ *
+ * @param {{
+ *   sourceFileCache?: ReturnType<import("./guard-ast.mjs").createSourceFileCache>;
+ *   program?: import("typescript").Program;
+ *   skipSyncExtensions?: boolean;
+ *   fileContents?: Map<string, string>;
+ * }} [options]
  */
-export async function collectCommentState() {
-  await syncExtensions();
-  const { allowed, undocumented, issues } = publicDocs();
+export async function collectCommentState({
+  sourceFileCache,
+  program,
+  skipSyncExtensions = false,
+  fileContents,
+} = {}) {
+  if (!skipSyncExtensions) await syncExtensions();
+  const { allowed, undocumented, issues } = publicDocs({ sourceFileCache, program });
   /** @type {Map<string, { pos: number; end: number; text: string; line: number }[]>} */
   const comments = new Map();
-  for (const path of sourceFiles()) {
-    const text = await readFile(join(root, path), "utf8");
-    const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, scriptKind(path));
+  const paths = sourceFiles();
+  const uncachedPaths = [];
+  /** @type {{ path: string; absPath: string; text: string; sf?: import("typescript").SourceFile }[]} */
+  const toCheck = [];
+  for (const path of paths) {
+    const absPath = join(root, path);
+    const cachedSf = sourceFileCache?.get(absPath);
+    if (cachedSf !== undefined) {
+      if (cachedSf.text.includes("//") || cachedSf.text.includes("/*")) {
+        toCheck.push({ path, absPath, text: cachedSf.text, sf: cachedSf });
+      }
+      continue;
+    }
+    const cachedText = fileContents?.get(path);
+    if (cachedText !== undefined) {
+      if (cachedText.includes("//") || cachedText.includes("/*")) {
+        toCheck.push({ path, absPath, text: cachedText });
+      }
+      continue;
+    }
+    uncachedPaths.push({ path, absPath });
+  }
+  const READ_BATCH = 64;
+  for (let i = 0; i < uncachedPaths.length; i += READ_BATCH) {
+    const batch = uncachedPaths.slice(i, i + READ_BATCH);
+    const texts = await Promise.all(batch.map(({ absPath }) => readFile(absPath, "utf8")));
+    for (let j = 0; j < batch.length; j++) {
+      const text = texts[j];
+      if (!text.includes("//") && !text.includes("/*")) continue;
+      toCheck.push({ path: batch[j].path, absPath: batch[j].absPath, text });
+    }
+  }
+  for (const { path, absPath, text, sf } of toCheck) {
+    const isJsx = path.endsWith(".tsx") || path.endsWith(".jsx");
+    const foundComments = isJsx
+      ? collectComments(
+          sf ??
+            (sourceFileCache
+              ? sourceFileCache.getOrParse(absPath, text)
+              : ts.createSourceFile(
+                  absPath,
+                  text,
+                  ts.ScriptTarget.Latest,
+                  false,
+                  scriptKind(path),
+                )),
+        )
+      : scanCommentsFast(text);
     const positions = allowed.get(path);
     const found = [];
-    for (const comment of collectComments(file)) {
+    for (const comment of foundComments) {
       if (
         comment.pos === 0 &&
         path.endsWith(".integration.test.ts") &&
-        /^\/\/ @linux-only:/.test(comment.text)
+        comment.text.startsWith("// @linux-only:")
       )
         continue;
       if (isDirective(comment.text)) continue;
       if (isJsDoc(comment.text) && positions?.has(comment.pos)) continue;
       found.push({
         ...comment,
-        line: file.getLineAndCharacterOfPosition(comment.pos).line + 1,
+        line: lineNumberAt(text, comment.pos),
       });
     }
     if (found.length > 0) comments.set(path, found);
@@ -397,9 +559,13 @@ export async function collectCommentState() {
   return { comments, undocumented, issues };
 }
 
-/** Returns every comment outside the public API (rule 67) and every undocumented published export (rule 68). */
-export async function checkComments() {
-  const { comments, undocumented, issues } = await collectCommentState();
+/**
+ * Returns every comment outside the public API (rule 67) and every undocumented published export (rule 68).
+ *
+ * @param {{ sourceFileCache?: ReturnType<import("./guard-ast.mjs").createSourceFileCache> }} [options]
+ */
+export async function checkComments(options) {
+  const { comments, undocumented, issues } = await collectCommentState(options);
   for (const [file, found] of comments)
     for (const comment of found)
       issues.push({
