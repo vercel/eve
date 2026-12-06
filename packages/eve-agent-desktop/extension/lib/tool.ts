@@ -11,7 +11,7 @@ export interface DesktopToolSpec<TSchema extends z.ZodObject, TOutput> {
   readonly argv: (input: z.infer<TSchema>) => readonly string[];
   /** Keep the tool out of the model's tool list; the model finds it with `eve__search`. */
   readonly deferred?: boolean;
-  /** The tool sends physical input, which agent-desktop refuses unless the extension runs headed. */
+  /** The tool sends physical input, takes focus, or writes the clipboard, which agent-desktop refuses unless the extension runs headed. */
   readonly headed?: boolean;
   /**
    * Shapes the envelope's `data` into the tool output. Runs inside the call's
@@ -36,7 +36,7 @@ export function desktopTool<TSchema extends z.ZodObject, TOutput = unknown>(
     async execute(input, ctx) {
       if (spec.headed && !extension.config.headed) {
         throw new Error(
-          "This tool sends physical input and needs the extension mounted with headed: true. In headless mode, use the ref tools such as click and scroll_to.",
+          "This tool sends physical input, takes focus, or writes the clipboard, and needs the extension mounted with headed: true. In headless mode, use the ref tools such as click and scroll_to.",
         );
       }
       const argv = spec.argv(input);
