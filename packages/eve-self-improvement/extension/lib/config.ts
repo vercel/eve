@@ -207,19 +207,12 @@ export function namespace(c: Config): string {
   ]).slice(0, 32);
 }
 const generatedSecrets = new Map<string, string>();
-/** The host-supplied pseudonymization key, if any: `privacy.hmacSecret` or the environment. */
 export function configuredHmacSecret(c: Config): string | undefined {
   return c.privacy.hmacSecret?.() ?? process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
 }
-/** Records the key the ledger generated for this instance, after `ensurePseudonymKey` loads it. */
 export function rememberGeneratedSecret(c: Config, secret: string): void {
   generatedSecrets.set(namespace(c), secret);
 }
-/**
- * The pseudonymization key: the host's `privacy.hmacSecret` or `EVE_SELF_IMPROVEMENT_HMAC_SECRET`
- * when set, otherwise the random key the ledger generated on first use. Call `ensurePseudonymKey`
- * first so a generated key is loaded.
- */
 export function hmacSecret(c: Config): string {
   const secret = configuredHmacSecret(c) ?? generatedSecrets.get(namespace(c));
   if (!secret || secret.length < 32)
@@ -260,14 +253,6 @@ type AccessContext = {
 export function steeredByOthers(auth: Pick<AccessRequest["auth"], "steeredBy">): boolean {
   return (auth.steeredBy?.length ?? 0) > 0;
 }
-/**
- * Whether a person may start a cycle, read the ledger, or inspect setup. Never while other
- * people's messages are steering the turn; `authorize` is not asked then. Otherwise a host
- * `authorize` callback decides when configured; otherwise only the configured owner may, and
- * only in a private direct conversation or their own schedule (`doctor` needs just the owner).
- * Without either, only the built-in app schedule can start a cycle. Message text never
- * authorizes.
- */
 export async function permitted(
   c: Config,
   ctx: AccessContext,
