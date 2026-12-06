@@ -8,12 +8,12 @@ import {
   KITCHEN_SINK,
   PENDING_APPROVAL,
   STEER_AND_CANCEL,
-} from "#execution/v26-history.fixtures.js";
+} from "#backcompat/v26/history.fixtures.js";
 import {
   convertLegacyEvents,
   createV26HistoryReader,
   v26LineStream,
-} from "#execution/v26-history.js";
+} from "#backcompat/v26/history.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";

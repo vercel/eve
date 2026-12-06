@@ -3,8 +3,8 @@ import {
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
 } from "#context/key-names.js";
 import { DURABLE_SESSION_VERSION } from "#execution/durable-session-read.js";
-import { CheckpointRefusal, refuse } from "#execution/session/checkpoint-refusal.js";
-import { normalizeHistory } from "#execution/session/imported-conversation.js";
+import { CheckpointRefusal, refuse } from "#backcompat/checkpoints/checkpoint-refusal.js";
+import { normalizeHistory } from "#backcompat/v26/imported-conversation.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,

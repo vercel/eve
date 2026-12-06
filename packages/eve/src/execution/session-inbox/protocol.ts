@@ -3,7 +3,7 @@ import type {
   SessionCommand,
   SessionTimeoutHookPayload,
 } from "#channel/types.js";
-import { withoutPreV27Answers } from "#execution/session-inbox/pre-v27.js";
+import { withoutPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 
 import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";

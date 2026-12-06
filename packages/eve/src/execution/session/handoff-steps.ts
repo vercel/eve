@@ -7,7 +7,7 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
-import type { SessionCheckpointMigration } from "#execution/session/checkpoint-migrations.js";
+import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#execution/session/handoff-state.js";
 import { type SessionOwnerActivation } from "#execution/session/handoff.js";

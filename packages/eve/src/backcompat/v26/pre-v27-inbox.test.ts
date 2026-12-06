@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { withPreV27Answers } from "#execution/session-inbox/pre-v27.js";
+import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { decodeSessionInboxPayload } from "#execution/session-inbox/protocol.js";
 
 describe("answers for pre-v27 owners", () => {

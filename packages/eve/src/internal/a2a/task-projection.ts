@@ -17,7 +17,7 @@ import type {
   SessionView,
   TurnRow,
 } from "#protocol/session-projection/tables.js";
-import { isV26Line } from "#protocol/v26-lines.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 
 import { encodeTaskId, messageIdOfDelivery, type TaskRef } from "./ids.js";
 import {

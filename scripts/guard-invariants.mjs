@@ -117,7 +117,7 @@
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
  *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
- *             `execution/session/checkpoint-migrations.ts` may also name it:
+ *             `backcompat/checkpoints/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
  *             `execution/tasks/render.ts`, which holds all of the tasks'
@@ -252,6 +252,8 @@
  *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
  *             `async` modifiers, `await` expressions, `Promise`, and
  *             `PromiseLike` references in all kernel production files.
+ *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
+ *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -522,7 +524,7 @@ const BROWSER_ENTRIES = [
   "packages/eve/src/svelte/index.ts",
   "packages/eve/src/solid/index.ts",
   "packages/eve/src/public/events/index.ts",
-  "packages/eve/src/internal/legacy-events.ts",
+  "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];
 const NODE_BUILTINS = new Set(require("node:module").builtinModules);
 
