@@ -16,20 +16,26 @@ export function resolveDevelopmentStateDirectory(appRoot: string): string {
 
 type ConversationEnvironment = "development" | "preview" | "production";
 
+import { processPlatformNow } from "#platform/process.js";
+
 export function isEveDevEnvironment(): boolean {
   return process.env[EVE_DEV_ENV_FLAG] === "1";
 }
 
 export function isLocalDevelopmentServer(): boolean {
-  if (process.env.VERCEL && process.env.VERCEL_ENV === "development") {
+  const deployment = processPlatformNow().deployment;
+  if (deployment.isLocalDevelopment !== undefined) {
+    if (deployment.isLocalDevelopment()) return true;
+  } else if (deployment.environment() === "development") {
     return true;
   }
   return isEveDevEnvironment();
 }
 
 export function resolveInstrumentationEnvironment(): ConversationEnvironment {
-  if (isEveDevEnvironment() || process.env.VERCEL_ENV === "development") return "development";
-  return process.env.VERCEL_ENV === "preview" ? "preview" : "production";
+  const env = processPlatformNow().deployment.environment();
+  if (isEveDevEnvironment() || env === "development") return "development";
+  return env === "preview" ? "preview" : "production";
 }
 
 export const EVE_EVALUATION_ENV_FLAG = "EVE_EVALUATION";

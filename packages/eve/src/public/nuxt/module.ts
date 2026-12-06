@@ -1,3 +1,5 @@
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
 import type { ChildProcess } from "node:child_process";
 import { resolve } from "node:path";
 
@@ -83,7 +85,7 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
       include: [...(nuxt.options.vite.optimizeDeps?.include ?? []), "eve/vue"],
     };
 
-    if (!nuxt.options.dev && process.env.VERCEL) {
+    if (!nuxt.options.dev && usesPlatformOutput(builtInPlatformBuild())) {
       const nitro = (nuxt.options as typeof nuxt.options & { nitro: NitroVercelConfigHost }).nitro;
       const config = await addEveVercelServices(async () => nitro.vercel?.config ?? {}, {
         agents: await resolveEveAgents(eveProjectRoot),

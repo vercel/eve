@@ -19,7 +19,8 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
+import { PermanentScheduleMessageError } from "#internal/schedules/permanent-error.js";
+import { processPlatformNow } from "#platform/process.js";
 import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
@@ -192,7 +193,7 @@ export class ScheduleDispatcher {
     const rejections: unknown[] = [];
     let settled = false;
     const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels), {
-      acceptedDeploymentId: process.env.VERCEL_DEPLOYMENT_ID?.trim() || undefined,
+      acceptedDeploymentId: processPlatformNow().deployment.deploymentId(),
     });
     const args: ScheduleHandlerArgs = {
       appAuth: SCHEDULE_APP_AUTH,

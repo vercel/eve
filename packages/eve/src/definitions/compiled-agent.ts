@@ -1,4 +1,5 @@
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import { processPlatformNow } from "#platform/process.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
@@ -127,9 +128,10 @@ function createSessionAgentFromBundle(
       };
     },
     revision: async () => {
-      const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-      if (deploymentId) return `deployment:${deploymentId}`;
-      return await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
+      const deploymentId = processPlatformNow().deployment.deploymentId();
+      return deploymentId
+        ? `deployment:${deploymentId}`
+        : await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
     },
     roster: (dynamicSelections) => compiledAgentRoster(bundle, dynamicSelections),
     sandbox: async () => {
