@@ -136,16 +136,22 @@ mock.module("../../extension/lib/verify.js", {
     },
   },
 });
-const { prepare, advance, acceptReview, isSubDailyCron, finish } =
+const { prepare, advance, acceptReview, finish } =
   await import("../../extension/lib/controller.js");
+const owner = {
+  authenticator: "basic",
+  principalId: "owner",
+  principalType: "user" as const,
+  attributes: {},
+};
 const ctx = {
   toolName: "self-improvement__cycle",
   callId: "call",
   session: {
-    id: "scheduled",
-    auth: { current: { authenticator: "app", principalId: "eve:app", principalType: "runtime" } },
-    schedule: { definition: "self-improvement__daily" },
+    id: "owner-run",
+    auth: { current: owner, initiator: owner },
   },
+  conversation: { space: { type: "direct", visibility: "private" } },
 } as Parameters<typeof prepare>[0];
 const released = (): Experiment => ({
   ...experiment(),
@@ -195,7 +201,7 @@ function reset(e: Experiment) {
   c.policy.mode = "propose";
   active = { lease: { owner: "owner", fence: 1, until: Date.now() + 60_000 }, experiment: e };
 }
-test("scheduled analysis and PR review still monitor the last production release", async () => {
+test("analysis and PR review still monitor the last production release", async () => {
   for (const status of ["analyzing", "review"] as const) {
     reset({ ...experiment(), id: "pending", status, candidate: candidate() });
     records.set("release:last", released());
@@ -282,7 +288,7 @@ test("truncated local observations do not suppress complete independent run fail
   assert.equal(active.experiment!.finding.metric, "failure");
   assert.equal(active.experiment!.finding.samples, 2);
 });
-test("oversized review text stays classifiable and bounded across scheduled resumes", async () => {
+test("oversized review text stays classifiable and bounded across resumed cycles", async () => {
   reset({
     ...experiment(),
     status: "review",
@@ -447,20 +453,15 @@ test("failed sandbox verification is recorded once per immutable candidate head"
   await advance(active.lease);
   assert.deepEqual(verified, [HEAD, MERGED]);
 });
-test("quiet completed scheduled cycles settle readiness and release their lease", async (t) => {
+test("quiet completed cycles settle readiness and release their lease", async (t) => {
   reset(experiment());
   t.mock.method(GitHub.prototype, "main", async () => BASE);
   active.experiment = null;
   const cycle = (await import("../../extension/tools/cycle.js")).default;
   await cycle.execute!({ hours: 24 }, ctx as never);
-  const occurrence = records.get("occurrence:last") as {
-    settled: boolean;
-    outcome: string;
-    status: string;
-  };
-  assert.equal(occurrence.settled, true);
-  assert.equal(occurrence.outcome, "completed");
-  assert.equal(occurrence.status, "insufficient-evidence");
+  const last = records.get("cycle:last") as { status: string; at: string };
+  assert.equal(last.status, "insufficient-evidence");
+  assert.ok(Date.parse(last.at) > 0);
   assert.equal(releasedLeases, 1);
 });
 test("recovery-blocked cycles release their acquired lease", async () => {
@@ -799,10 +800,7 @@ test("authenticated owner can start ad-hoc and personal-schedule cycles without 
     },
   ];
   for (const denied of deniedContexts) {
-    await assert.rejects(
-      prepare(denied as never),
-      /configured app schedule or a caller the host authorizes/,
-    );
+    await assert.rejects(prepare(denied as never), /a caller the host authorizes/);
   }
 
   const dmResult = await prepare({
@@ -813,7 +811,6 @@ test("authenticated owner can start ad-hoc and personal-schedule cycles without 
   } as never);
   assert.equal(dmResult.action, "done");
   assert.match(dmResult.report!.id, /^run:[^:]+:owner-adhoc-1-[0-9a-f]{12}$/);
-  assert.equal(records.get("occurrence:last"), undefined);
 
   const personalScheduleResult = await prepare({
     toolName: "self-improvement__cycle",
@@ -827,7 +824,6 @@ test("authenticated owner can start ad-hoc and personal-schedule cycles without 
   } as never);
   assert.equal(personalScheduleResult.action, "done");
   assert.match(personalScheduleResult.report!.id, /^run:[^:]+:owner-sched-1-[0-9a-f]{12}$/);
-  assert.equal(records.get("occurrence:last"), undefined);
 });
 
 test("a host authorize callback lets any caller it approves run a cycle over their chosen window in a shared thread", async (t) => {
@@ -861,10 +857,7 @@ test("a host authorize callback lets any caller it approves run a cycle over the
       conversation: { space: thread },
     }) as never;
 
-  await assert.rejects(
-    prepare(request("blocked", "b1")),
-    /configured app schedule or a caller the host authorizes/,
-  );
+  await assert.rejects(prepare(request("blocked", "b1")), /a caller the host authorizes/);
   await assert.rejects(prepare(request("anyone", "w1"), { hours: 0 }), /whole-hour window/);
   await assert.rejects(prepare(request("anyone", "w2"), { hours: 24 * 8 }), /whole-hour window/);
 
@@ -878,7 +871,6 @@ test("a host authorize callback lets any caller it approves run a cycle over the
   const week = await prepare(request("someone-else", "r2"), { hours: 72 });
   assert.notEqual(week.report!.id, day.report!.id);
   assert.equal(readWindows[1]!.to - readWindows[1]!.from, 72 * 3600);
-  assert.equal(records.get("occurrence:last"), undefined);
   assert.deepEqual(
     requests.map((r) => [r.operation, r.principalId, r.space]),
     [
@@ -945,7 +937,7 @@ test("a requested cycle records its requester so only that person's delegated se
       },
       active.experiment,
     ),
-    true,
+    false,
   );
 });
 
@@ -1010,37 +1002,24 @@ test("another participant steering an authorized caller's turn cannot use cycle,
   assert.deepEqual(asked, ["status"]);
 });
 
-test("sub-daily cron schedules run fresh analysis per session while daily schedules keep daily keys", async (t) => {
-  assert.equal(isSubDailyCron("0 10 * * *"), false);
-  assert.equal(isSubDailyCron("30 2 * * 1-5"), false);
-  assert.equal(isSubDailyCron("0 * * * *"), true);
-  assert.equal(isSubDailyCron("0 */4 * * *"), true);
-  assert.equal(isSubDailyCron("*/15 * * * *"), true);
-  assert.equal(isSubDailyCron("0 9,21 * * *"), true);
-
+test("the app schedule identity cannot start a cycle without host authorization", async () => {
   reset(experiment());
   active.experiment = null;
-  t.mock.method(GitHub.prototype, "main", async () => BASE);
-  const originalCron = c.cron;
-  c.cron = "0 * * * *";
-  try {
-    records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, {
-      id: "daily:stale",
-      date: new Date().toISOString().slice(0, 10),
-      status: "no-findings",
-      checks: [],
-      findings: [],
-    });
-    const hourly = await prepare({
-      ...ctx,
-      session: { ...ctx.session, id: "hourly-run-1" },
-    } as never);
-    assert.equal(hourly.action, "done");
-    assert.match(hourly.report!.id, /^run:[^:]+:hourly-run-1$/);
-    assert.equal(hourly.report!.status, "insufficient-evidence");
-  } finally {
-    c.cron = originalCron;
-  }
+  await assert.rejects(
+    prepare({
+      toolName: "self-improvement__cycle",
+      callId: "app",
+      session: {
+        id: "app-schedule",
+        auth: {
+          current: { authenticator: "app", principalId: "eve:app", principalType: "runtime" },
+        },
+        schedule: { definition: "self-improvement__daily" },
+      },
+    } as never),
+    /a caller the host authorizes/,
+  );
+  assert.equal(records.get("cycle:last"), undefined);
 });
 
 test("host signals callback merges validated findings and degrades cleanly when it fails", async (t) => {
