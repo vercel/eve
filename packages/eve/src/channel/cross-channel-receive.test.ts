@@ -67,6 +67,24 @@ describe("createCrossChannelToFn", () => {
     expect(typeOnlyCalls).toBeTypeOf("function");
   });
 
+  it("types a send's result from the channel's receive delivery", () => {
+    const typeOnlyCalls = async (
+      to: CrossChannelToFn,
+      slack: SlackChannel,
+      other: CompiledChannel,
+      options: SessionSendOptions,
+    ) => {
+      const slackDelivery = await to(slack, { channelId: "C1" }).send("hello", options);
+      const channelId: string = slackDelivery.channelId;
+      const otherDelivery = await to(other, {}).send("hello", options);
+      // @ts-expect-error channels without a delivery marker return a plain Delivery.
+      otherDelivery.channelId;
+      return channelId;
+    };
+
+    expect(typeOnlyCalls).toBeTypeOf("function");
+  });
+
   it("requires an eve channel reference at compile time", () => {
     const fn = createCrossChannelToFn(makeRuntime(), []);
     const invalidCalls = () => {
