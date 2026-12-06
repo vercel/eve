@@ -8,7 +8,10 @@ import {
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 const at = "2026-10-09T00:00:00.000Z";
 const line = (deliveryId: string) => ({
@@ -112,6 +115,25 @@ describe("followStreamLines", () => {
     ]);
     await expect(read({ startIndex: 0 })).resolves.toEqual([0, 1]);
     expect(starts).toEqual([0, 1]);
+  });
+
+  it("backs off exponentially after unmarked disconnects and resumes from its cursor", async () => {
+    vi.useFakeTimers();
+    const starts = serve([
+      [line("a")],
+      [{ $eve: "heartbeat" }],
+      [line("b"), { $eve: "stream.ended" }],
+    ]);
+    const reading = read({ startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(starts).toEqual([0, 1, 1]);
   });
 
   it("jumps its cursor forward at a position marker", async () => {
