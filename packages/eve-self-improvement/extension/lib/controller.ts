@@ -13,6 +13,7 @@ import {
   telemetryGaps,
 } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
+import { readTraces, traceFindings } from "./traces.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
 import { boundFeedback, errorSummary, GitHub, Vercel } from "./providers.js";
@@ -26,7 +27,16 @@ import {
 } from "./review.js";
 import { receiptValid, verifyChange, verifyRelease } from "./verify.js";
 import { store } from "./store.js";
-import type { Active, Check, Evidence, Experiment, Finding, Lease, Report } from "./types.js";
+import type {
+  Active,
+  Check,
+  Evidence,
+  Experiment,
+  Finding,
+  Lease,
+  Report,
+  TraceInsights,
+} from "./types.js";
 import { createRevert } from "./revert.js";
 import { reconcilePublication } from "./publish.js";
 import { monitorRelease } from "./monitor.js";
@@ -307,15 +317,39 @@ export async function prepare(
         baseline = undefined;
       }
     }
-    let extraFindings: Finding[] = [];
+    let traces: TraceInsights | undefined;
+    let tracesCheck: Check | undefined;
+    if (c.telemetry.traces && evidence.complete) {
+      stage = "traces";
+      try {
+        traces = await readTraces(c, evidence.runs, evidence.window);
+        const coverage = traces.coverage;
+        tracesCheck = {
+          name: "Agent Runs traces",
+          status: coverage.read ? "passed" : "unavailable",
+          reason: `Read ${coverage.read} of ${coverage.runs} runs' traces (${coverage.requested} requested, ${coverage.unavailable} without spans, ${coverage.failed} failed${coverage.reasons.length ? `: ${coverage.reasons.join(", ")}` : ""}${coverage.truncated ? "; truncated by the run limit or deadline" : ""}); content was discarded after aggregation`,
+        };
+      } catch (error) {
+        console.error("[self-improvement] trace read failed:", { error: errorSummary(error) });
+        tracesCheck = {
+          name: "Agent Runs traces",
+          status: "unavailable",
+          reason: "Trace reads failed; inspect private provider logs",
+        };
+      }
+    }
+    let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {
       try {
-        extraFindings = hostSignals.parse(await c.signals(evidence.window));
+        const signals = hostSignals.parse(await c.signals(evidence.window));
+        extraFindings = [...extraFindings, ...signals];
+        signalCount = signals.length;
         signalsCheck = {
           name: "host signals",
           status: "passed",
-          reason: `${extraFindings.length} validated host signal finding(s) merged`,
+          reason: `${signalCount} validated host signal finding(s) merged`,
         };
       } catch (error) {
         console.error("[self-improvement] host signals failed:", { error: errorSummary(error) });
@@ -369,6 +403,7 @@ export async function prepare(
           reason: `${observations.values.length} minimized observations${gaps ? `, ${gaps} unwritten` : ""}; absence of feedback is not proof of task success`,
         },
       ];
+      if (tracesCheck) reportChecks.push(tracesCheck);
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
       report.usage = summarizeUsage(evidence);
@@ -387,6 +422,7 @@ export async function prepare(
       base,
       finding: selected,
       evidence: describeFinding(evidence, selected, baseline, excludedRoots),
+      ...(traces && { traces }),
       attempts: 0,
       checks: [],
     };
@@ -406,7 +442,7 @@ export async function prepare(
           complete: evidence.complete,
           observationsComplete: evidence.observationsComplete,
           reasons: evidence.reasons,
-          checks: signalsCheck ? [signalsCheck] : [],
+          checks: [tracesCheck, signalsCheck].filter((check) => check !== undefined),
         },
         overview: overview(evidence, excludedRoots),
         otherFindings: findings.filter((f) => f.id !== selected.id),

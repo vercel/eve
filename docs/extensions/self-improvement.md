@@ -58,7 +58,9 @@ error category, and to mark calls whose result reports a failure. Failed calls
 keep their error class and code, a non-zero `exitCode` counts as a failure,
 and delegated subagent calls are observed too. The analyst receives a
 pseudonymous breakdown of each finding and can close it with a `no-action`
-decision. Pass optional `signals(window)` to merge host findings
+decision. Set `telemetry.traces` to also read recent Agent Runs traces and keep
+only content-free aggregates such as statuses, error codes, finish reasons,
+step counts and token usage. Pass optional `signals(window)` to merge host findings
 (such as thumbs-down feedback or online eval drops) into ranking.
 
 ## Choose who can run it

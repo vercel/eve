@@ -110,6 +110,17 @@ mock.module("../../extension/lib/agent-runs.js", {
     },
   },
 });
+let traceInsights: unknown;
+const traces = await import("../../extension/lib/traces.js");
+mock.module("../../extension/lib/traces.js", {
+  exports: {
+    ...traces,
+    readTraces: async () => {
+      if (traceInsights instanceof Error) throw traceInsights;
+      return structuredClone(traceInsights);
+    },
+  },
+});
 const hosted = await import("../../extension/lib/hosted.js");
 mock.module("../../extension/lib/hosted.js", {
   exports: {
@@ -1155,4 +1166,64 @@ test("the analyst can close a finding without inventing a change", async () => {
       JSON.stringify({ findingId: "other", decision: "no-action", reason: "x" }),
     ),
   );
+});
+
+test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  c.telemetry.traces = { maxRuns: 10, concurrency: 2 };
+  traceInsights = {
+    window: { from: 1, to: 2 },
+    coverage: {
+      runs: 4,
+      requested: 4,
+      read: 3,
+      unavailable: 1,
+      failed: 0,
+      contentOmitted: 0,
+      truncated: false,
+      reasons: [],
+    },
+    runs: { byStatus: {}, byTrigger: {}, byModel: {}, byFrameworkVersion: {}, byCommit: [] },
+    turns: {
+      total: 9,
+      byStatus: {},
+      errorCodes: [],
+      finishReasons: { length: 4 },
+      principals: {},
+      sessionLimitContinuations: 0,
+      humanInputRequests: 0,
+    },
+    tools: [],
+    decisions: {},
+    usage: {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      costUsd: 0,
+      cacheHitRatio: 0,
+    },
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  try {
+    const result = await prepare(ctx);
+    assert.equal(result.action, "analyze");
+    assert.equal(active.experiment!.finding.target, "model-output-limit");
+    assert.equal(active.experiment!.traces?.coverage.read, 3);
+    const payload = JSON.parse(result.payload!);
+    assert.match(payload.source.checks[0].reason, /Read 3 of 4 runs' traces/);
+    traceInsights = new Error("PRIVATE provider failure");
+    reset(experiment());
+    active.experiment = null;
+    const quiet = await prepare(ctx);
+    assert.equal(quiet.action, "done");
+    const check = quiet.report!.checks.find((entry) => entry.name === "Agent Runs traces");
+    assert.equal(check?.status, "unavailable");
+    assert.ok(!JSON.stringify(quiet.report).includes("PRIVATE"));
+  } finally {
+    c.telemetry.traces = undefined;
+    traceInsights = undefined;
+  }
 });

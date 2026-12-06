@@ -154,6 +154,12 @@ export const configSchema = z
           callback<
             NonNullable<NonNullable<SelfImprovementOptions["telemetry"]>["classify"]>
           >().optional(),
+        traces: z
+          .object({
+            maxRuns: z.number().int().min(1).max(2000).default(200),
+            concurrency: z.number().int().min(1).max(16).default(6),
+          })
+          .optional(),
       })
       .default({}),
     report: callback<NonNullable<SelfImprovementOptions["report"]>>().optional(),

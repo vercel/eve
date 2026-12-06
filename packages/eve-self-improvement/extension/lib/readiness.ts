@@ -3,6 +3,7 @@ import { bindings } from "./controller.js";
 import { configuredHmacSecret, credential, hmacSecret, type Config } from "./config.js";
 import { ensurePseudonymKey } from "./observe.js";
 import { readAgentRuns } from "./agent-runs.js";
+import { readTraces } from "./traces.js";
 import { openIndependent, checkout } from "./hosted.js";
 import { errorSummary, GitHub, Vercel } from "./providers.js";
 import { store, storageBackend } from "./store.js";
@@ -77,6 +78,25 @@ export async function checkReadiness(
       throw new StageError("Agent Runs query", evidence.reasons.join("; ") || "incomplete");
     return `Complete query for the last hour; ${evidence.runs.length} real runs. No trace=1 request, titles or conversation text.`;
   });
+  if (c.telemetry.traces)
+    await probe("Agent Runs traces", async () => {
+      const end = Math.floor(Date.now() / 1000) - 120;
+      const window = { from: end - 3600, to: end };
+      const evidence = await readAgentRuns(c, window);
+      if (!evidence.runs.length)
+        return "No runs in the last hour to sample; trace access unverified";
+      const sample = await readTraces(
+        { ...c, telemetry: { ...c.telemetry, traces: { maxRuns: 3, concurrency: 3 } } },
+        evidence.runs,
+        window,
+      );
+      if (!sample.coverage.read)
+        throw new StageError(
+          "trace read",
+          sample.coverage.reasons.join("; ") || "no traces returned",
+        );
+      return `Read ${sample.coverage.read} of ${sample.coverage.requested} sampled traces from the last hour and kept only content-free aggregates`;
+    });
   await probe("GitHub source access", async () => {
     const git = new GitHub(c),
       repo = await stage("repository read", () => git.api(`/repos/${git.repo}`));

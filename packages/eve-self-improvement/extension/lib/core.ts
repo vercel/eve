@@ -17,6 +17,7 @@ export type {
   SelfImprovementOptions,
   ToolCallClassification,
   ToolCallFacts,
+  TraceInsights,
   Verdict,
   Window,
 } from "./types.js";
