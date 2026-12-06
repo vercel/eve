@@ -1,1 +1,14 @@
-["ConnectionEvent", "ConnectionEventContext", "ConnectionEventOrigin", "ConnectionEvents"]
+[
+  "ConnectionEvent",
+  "ConnectionEventContext",
+  "ConnectionEventOrigin",
+  "ConnectionEvents",
+  "ConnectionWebhooks",
+  "EventOccurrence",
+  "VerifyWebhookContext",
+  "VerifyWebhookResult",
+  "WebhookHandleContext",
+  "WebhookHandleFn",
+  "WebhookMethod",
+  "WebhookVerifyFn"
+]

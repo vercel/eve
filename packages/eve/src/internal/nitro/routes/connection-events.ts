@@ -9,9 +9,15 @@ import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifa
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
+import { handleWebhookIngress } from "#runtime/webhooks/ingress.js";
 import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue } from "#shared/json.js";
+
+function extractRequestIp(request: Request): string | null {
+  const ip = (request as { readonly ip?: unknown }).ip;
+  return typeof ip === "string" && ip.length > 0 ? ip : null;
+}
 
 export async function handleConnectionEventRequest(
   input: {
@@ -21,7 +27,6 @@ export async function handleConnectionEventRequest(
   request: Request,
 ): Promise<Response> {
   return traceConnectionEventRequest(request, async (span) => {
-    if (request.method !== "POST") return new Response(null, { status: 405 });
     let stage = "load";
     let identifiers: Record<string, string> = {};
     try {
@@ -34,10 +39,42 @@ export async function handleConnectionEventRequest(
         (await getCompiledRuntimeAgentBundle({
           compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
         }));
-      const events = bundle.resolvedAgent.connections.find(
-        (connection) => connection.connectionName === input.connectionName,
-      )?.experimental_events;
-      if (events === undefined) return new Response(null, { status: 404 });
+      const connection = bundle.resolvedAgent.connections.find(
+        (candidate) => candidate.connectionName === input.connectionName,
+      );
+      const webhooks = connection?.experimental_webhooks;
+      if (webhooks !== undefined) {
+        const requestTraceContext = connectionEventTraceContext(span?.spanContext());
+        return await handleWebhookIngress({
+          request,
+          source: { kind: "connection", name: input.connectionName },
+          path: connectionEventDestination(input.connectionName),
+          methods: webhooks.methods,
+          verify: webhooks.verify,
+          requestIp: extractRequestIp(request),
+          compiledArtifactsSource:
+            bundle.compiledArtifactsSource ??
+            resolveNitroCompiledArtifactsSource(input.artifactsConfig),
+          bundle: inProcessBundle,
+          requestTraceContext,
+          onVerified: (occurrences) => {
+            identifiers = connectionEventAttributes({
+              connectionName: input.connectionName,
+              deliveryId: occurrences[0]?.id,
+            });
+            for (const [key, value] of Object.entries(identifiers)) span?.setAttribute(key, value);
+          },
+        });
+      }
+
+      const events = connection?.experimental_events;
+      if (events === undefined) {
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        return new Response(null, { status: 404 });
+      }
+      if (request.method !== "POST") {
+        return new Response(null, { status: 405, headers: { Allow: "POST" } });
+      }
       stage = "verify";
       const delivery = await events.backend.verify(request, {
         path: connectionEventDestination(input.connectionName),

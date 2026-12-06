@@ -1071,6 +1071,12 @@ class AgentGraphCompiler {
             ) {
               throw new Error("experimental_events currently requires a root-agent connection.");
             }
+            if (
+              result.definition.experimental_webhooks !== undefined &&
+              input.nodeId !== ROOT_COMPILED_AGENT_NODE_ID
+            ) {
+              throw new Error("experimental.webhooks currently requires a root-agent connection.");
+            }
             connections.push(result.definition);
           } else definitions.push(withExtensionNamespace(result.definition, candidate.owner));
           state.evaluation.requireRuntimeEntry(candidate.sourceId);
@@ -1200,7 +1206,10 @@ class AgentGraphCompiler {
     assertSubscriptionSourceNamesDistinct({
       channelNames: subscribingChannelNames,
       connectionNames: connections
-        .filter((c) => c.experimental_events === true)
+        .filter(
+          (c) =>
+            c.experimental_events === true || c.experimental_webhooks?.hasSubscriptions === true,
+        )
         .map((c) => c.connectionName),
     });
 

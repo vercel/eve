@@ -13,7 +13,7 @@ import {
   type SubscriptionBinding,
 } from "#runtime/subscriptions/state.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
   ChannelOnSubscribe,
   ChannelSubscriptionsDefinition,
@@ -123,6 +123,27 @@ export function offeredSubscriptions(
       channelName: channel.name,
       catalog,
       onSubscribe: channel.definition?.onSubscribe,
+    });
+  }
+  return offered;
+}
+
+export function offeredConnectionSubscriptions(
+  connections: readonly Pick<
+    ResolvedConnectionDefinition,
+    "connectionName" | "experimental_webhooks"
+  >[],
+): readonly OfferedSubscription[] {
+  const seen = new Set<string>();
+  const offered: OfferedSubscription[] = [];
+  for (const connection of connections) {
+    const subscriptions = connection.experimental_webhooks?.subscriptions;
+    if (subscriptions === undefined || seen.has(connection.connectionName)) continue;
+    seen.add(connection.connectionName);
+    offered.push({
+      channelName: connection.connectionName,
+      catalog: subscriptions.catalog,
+      onSubscribe: subscriptions.onSubscribe,
     });
   }
   return offered;
