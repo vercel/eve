@@ -21,10 +21,26 @@ export type GitHubApiMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
  */
 export interface GitHubApiOptions extends GitHubAuthApiOptions {}
 
+/**
+ * Input for {@link callGitHubApi}: a GitHub REST `method` and `path` (such as
+ * `/repos/vercel/eve`, resolved against `api.apiBaseUrl`), an optional JSON
+ * `body`, the App `credentials` the channel takes (`GITHUB_APP_ID` and
+ * `GITHUB_APP_PRIVATE_KEY` when omitted), the `installationId` to mint a token
+ * for (not needed with `credentials.installationToken`), and the same `api`
+ * transport options as the channel.
+ */
+export interface GitHubApiRequest {
+  readonly api?: GitHubApiOptions;
+  readonly body?: GitHubJsonObject;
+  readonly credentials?: GitHubChannelCredentials;
+  readonly installationId?: number;
+  readonly method: GitHubApiMethod;
+  readonly path: string;
+}
+
 interface GitHubRequestOptions {
   readonly auth?: boolean;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly installationId?: number;
 }
 
 /**
@@ -94,15 +110,24 @@ interface GitHubResourceInput {
   readonly repo: string;
 }
 
-export async function callGitHubApi<T = unknown>(input: {
-  readonly api?: GitHubApiOptions;
-  readonly body?: GitHubJsonObject;
-  readonly credentials?: GitHubChannelCredentials;
-  readonly installationId?: number;
-  readonly method: GitHubApiMethod;
-  readonly path: string;
-  readonly options?: GitHubRequestOptions;
-}): Promise<GitHubApiResponse<T>> {
+/**
+ * Calls the GitHub REST API with the channel's installation-token auth, for
+ * code that runs outside a GitHub channel handler, such as a tool or schedule.
+ * Inside a handler, use `ctx.github.request(...)` instead. Uses
+ * `credentials.installationToken` when set, otherwise mints and caches an
+ * installation token for `installationId` from the App credentials. Sends the
+ * `body` as JSON and returns the response body parsed as JSON and typed as `T`
+ * without validation: `null` when empty, the raw text when not JSON. Throws
+ * {@link GitHubApiError} for non-2xx responses.
+ */
+export function callGitHubApi<T = unknown>(input: GitHubApiRequest): Promise<GitHubApiResponse<T>> {
+  const { api, body, credentials, installationId, method, path } = input;
+  return requestGitHubApi<T>({ api, body, credentials, installationId, method, path });
+}
+
+async function requestGitHubApi<T = unknown>(
+  input: GitHubApiRequest & { readonly options?: GitHubRequestOptions },
+): Promise<GitHubApiResponse<T>> {
   const apiFetch = input.api?.fetch ?? fetch;
   const authEnabled = input.options?.auth !== false;
   const headers: Record<string, string> = {
@@ -117,7 +142,7 @@ export async function callGitHubApi<T = unknown>(input: {
     const token = await resolveGitHubInstallationToken({
       api: input.api,
       credentials: input.credentials,
-      installationId: input.options?.installationId ?? input.installationId,
+      installationId: input.installationId,
     });
     headers.authorization = `Bearer ${token}`;
   }
@@ -286,9 +311,6 @@ export function createGitHubReaction(
     credentials: input.credentials,
     installationId: input.installationId,
     method: "POST",
-    options: {
-      headers: { accept: "application/vnd.github+json" },
-    },
     path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/${segment}/${
       input.commentId
     }/reactions`,
@@ -298,7 +320,7 @@ export function createGitHubReaction(
 export async function getGitHubRepository(
   input: GitHubResourceInput & { readonly auth?: boolean },
 ): Promise<{ readonly id: number; readonly defaultBranch: string | undefined }> {
-  const response = await callGitHubApi({
+  const response = await requestGitHubApi({
     api: input.api,
     credentials: input.credentials,
     installationId: input.installationId,
@@ -336,7 +358,7 @@ export async function getGitHubAppWebhookEvents(input: {
       appId: input.credentials?.appId,
       privateKey: input.credentials?.privateKey,
     });
-    response = await callGitHubApi({
+    response = await requestGitHubApi({
       api: input.api,
       method: "GET",
       options: { auth: false, headers: { authorization: `Bearer ${jwt}` } },
