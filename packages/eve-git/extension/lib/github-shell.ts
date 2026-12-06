@@ -257,8 +257,7 @@ export async function executeGitHubShell(
   if (tokenResult.status === "rejected") throw tokenResult.reason;
   const { sandbox, workingDirectory } = sandboxResult.value;
   const token = tokenResult.value;
-  const invocationId = crypto.randomUUID();
-  const bodyFile = `/tmp/eve-git-body-${invocationId}.md`;
+  const bodyFile = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
   const auth = dependencies.auth ?? null;
   if (!token)
     throw new Error(`Connect returned an empty token for ${JSON.stringify(config.connector)}.`);
@@ -288,13 +287,13 @@ export async function executeGitHubShell(
     commandArgv.some((arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`));
 
   const executable = executablePath(commandArgv[0]!);
-  const command = `cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
+  const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
     .slice(1)
     .map(shellQuote)
     .join(" ")}`;
   const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-  const placeholder = `eve-github-${invocationId}`;
-  const githubConfig = `/tmp/eve-code-gh-${invocationId}`;
+  const placeholder = `eve-github-${crypto.randomUUID()}`;
+  const githubConfig = `/tmp/eve-code-gh-${crypto.randomUUID()}`;
   const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
   const rules = leaseRules(commandArgv[0]!, owner, name, {
     authorization,
@@ -310,7 +309,6 @@ export async function executeGitHubShell(
     result = await withGitHubCredentialLease(
       sandbox,
       dependencies,
-      placeholder,
       rules,
       () => {
         ranCommand = true;
@@ -326,6 +324,11 @@ export async function executeGitHubShell(
           ["core.hooksPath", "/dev/null"],
           ["protocol.allow", "never"],
           ["protocol.https.allow", "always"],
+          ["core.fsmonitor", "false"],
+          ["core.askPass", ""],
+          ["credential.helper", ""],
+          ["http.proxy", ""],
+          ["http.sslVerify", "true"],
         ];
         env.GIT_CONFIG_COUNT = String(gitConfig.length);
         gitConfig.forEach(([key, value], index) => {
@@ -393,7 +396,6 @@ type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
 async function withGitHubCredentialLease<T>(
   sandbox: SandboxSession,
   { sessionId, abortSignal }: Pick<GitHubShellDependencies, "sessionId" | "abortSignal">,
-  placeholder: string,
   rules: LeaseRules,
   run: () => PromiseLike<T>,
   broker: GitHubConfig["broker"],
@@ -411,7 +413,7 @@ async function withGitHubCredentialLease<T>(
   try {
     return await withSandboxLeaseLock(
       sandbox,
-      placeholder,
+      crypto.randomUUID(),
       async () => {
         await broker(sandbox, rules);
         return await run();
