@@ -93,4 +93,6 @@ export default eveChannel({
     authenticateDefaultUser,
   ],
   trustedForwarders: (forwarder) => forwarder.principalId === "router-app",
+  // Fixture users take turns in one shared conversation; tenant services stay in their own.
+  sessionAccess: (caller) => caller.authenticator === "e2e-fixture",
 });
