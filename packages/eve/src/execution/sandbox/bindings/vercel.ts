@@ -230,14 +230,15 @@ export function createVercelSandbox(
     const artifact = requirePreparedVercelTemplate(artifactValue);
     const { mounts, networkPolicy, ...runtimeOptions } = options ?? {};
     const toolSession = context.kind === "tool-session";
-    const authoredCreateOptions = {
+    const baseCreateOptions = {
       ...createOptions,
       ...runtimeOptions,
-      ...(networkPolicy === undefined
-        ? {}
-        : { networkPolicy: toVercelNetworkPolicy(networkPolicy) }),
       env: { ...SANDBOX_AGENT_ENV, ...(runtimeOptions.env ?? createOptions.env) },
     };
+    const authoredCreateOptions =
+      networkPolicy === undefined
+        ? baseCreateOptions
+        : { ...baseCreateOptions, networkPolicy: toVercelNetworkPolicy(networkPolicy) };
     const sessionCreateOptions = toolSession
       ? withToolSessionRetention(authoredCreateOptions)
       : authoredCreateOptions;

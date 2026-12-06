@@ -526,13 +526,14 @@ function dimensionMeasure<V>(
     score: (column) => score(values.get(column)!),
     compare: (column, reference) => {
       const bounds = estimator.bounds(column, reference);
-      return {
+      const result: { delta: string; interval?: string; tie: boolean } = {
         delta: difference(values.get(column)!, values.get(reference)!),
-        ...(bounds
-          ? { interval: `${estimator.format(bounds[0])} to ${estimator.format(bounds[1])}` }
-          : {}),
         tie: bounds !== null && bounds[0] <= 0 && bounds[1] >= 0,
       };
+      if (bounds) {
+        result.interval = `${estimator.format(bounds[0])} to ${estimator.format(bounds[1])}`;
+      }
+      return result;
     },
   };
 }

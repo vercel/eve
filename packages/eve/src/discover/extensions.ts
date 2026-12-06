@@ -328,19 +328,22 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
+  const baseLocation = {
+    namespace,
+    specifier,
+    packageName,
+    packageRoot,
+    builtIn: builtInExtension !== null,
+    distRoot: resolve(packageRoot, extension.dist),
+    optionalDependencies: collectOptionalPackageDependencies(pkg),
+  };
+  const location =
+    extension.source === undefined
+      ? baseLocation
+      : { ...baseLocation, authoredSourceRoot: resolve(packageRoot, extension.source) };
+
   return {
-    location: {
-      namespace,
-      specifier,
-      packageName,
-      packageRoot,
-      ...(extension.source === undefined
-        ? {}
-        : { authoredSourceRoot: resolve(packageRoot, extension.source) }),
-      builtIn: builtInExtension !== null,
-      distRoot: resolve(packageRoot, extension.dist),
-      optionalDependencies: collectOptionalPackageDependencies(pkg),
-    },
+    location,
     diagnostics: [],
   };
 }

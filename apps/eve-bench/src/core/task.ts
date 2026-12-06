@@ -238,11 +238,13 @@ function artifacts(value: unknown): TaskArtifact[] {
       throw new Error("task.toml: artifacts entries must be paths or tables");
     }
     const entry = artifact as TomlTable;
-    return {
+    const result: { source: string; destination: string; service?: string } = {
       source: requiredString(entry, "source", "artifacts"),
       destination: requiredString(entry, "destination", "artifacts"),
-      ...(str(entry, "service") ? { service: str(entry, "service") } : {}),
     };
+    const service = str(entry, "service");
+    if (service) result.service = service;
+    return result;
   });
 }
 

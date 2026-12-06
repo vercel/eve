@@ -98,12 +98,11 @@ describe("the schedule handle an occurrence callback receives", () => {
       Response.json({
         createdAt: 1,
         expression,
-        name: "fired",
+        name: init?.body ? JSON.parse(String(init.body)).name : "fired",
         scheduleId: "sch_1",
         state: "active",
         timezone: "UTC",
         updatedAt: 2,
-        ...(init?.body ? { name: JSON.parse(String(init.body)).name } : {}),
       }),
     );
     const { client, definition } = setup(
