@@ -11,6 +11,7 @@ import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
 import inkboxConnection from "../../registry/connections/inkbox";
 import sentConnection from "../../registry/connections/sent";
+import shopConnection from "../../registry/connections/shop";
 
 // Connect's runtime pulls in channel auth; these tests exercise only the authored approval policy.
 vi.mock("@vercel/connect/eve", () => ({
@@ -232,6 +233,32 @@ describe("Exa connection setup", () => {
     expect(markdown).toContain("vercel connect create exa --name exa --connection-method mcp");
     expect(markdown).toContain(source.trim());
     expect(markdown).toContain('tools: { allow: ["web_search_exa", "web_fetch_exa"] }');
+  });
+});
+
+describe("Shop connection setup", () => {
+  it("documents BYO OAuth Connect setup and gates checkout, spend, and unknown tools", () => {
+    const integration = getIntegration("shop")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/shop.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/shop");
+    expect(markdown).toContain("vercel connect create shop --name shop --connection-method mcp");
+    expect(markdown).toContain(source.trim());
+
+    const { approval } = shopConnection;
+    if (typeof approval !== "function") {
+      throw new Error("Shop requires a per-tool approval policy.");
+    }
+    expect(approval({ toolName: "shop__search_catalog" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "shop__get_account" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "shop__complete_checkout" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "shop__create_spend_request" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "shop__get_spend_request" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "shop__future_tool" } as never)).toBe("user-approval");
   });
 });
 
