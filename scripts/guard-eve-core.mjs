@@ -20,16 +20,15 @@ const ALLOWED_COMPILED = new Set([
   "#compiled/zod/index.js",
 ]);
 
-const BANNED_BUILTINS = new Set([
-  "node:child_process",
-  "node:fs",
-  "node:fs/promises",
-  "node:http",
-  "node:http2",
-  "node:https",
-  "node:net",
-  "node:tls",
-  "node:worker_threads",
+const NODE_RUNTIME = "shared/node-runtime.ts";
+const NODE_GLOBALS = new Set([
+  "Buffer",
+  "__dirname",
+  "__filename",
+  "global",
+  "process",
+  "require",
+  "setImmediate",
 ]);
 
 function isAllowedPackage(spec) {
@@ -159,6 +158,7 @@ async function buildBundle() {
       return true;
     },
     input: ENTRY,
+    platform: "browser",
     plugins: [
       {
         name: "eve-hash-alias",
@@ -204,9 +204,9 @@ let totalLoc = 0;
 function checkSpecifier(spec, sourceLabel) {
   if (spec.startsWith("node:")) {
     builtinsFound.add(spec);
-    if (BANNED_BUILTINS.has(spec)) {
-      violations.push(`Core module "${sourceLabel}" loads banned Node builtin "${spec}"`);
-    }
+    violations.push(
+      `Core module "${sourceLabel}" loads Node builtin "${spec}"; @eve/core must run without Node polyfills. Use Web APIs, or feature-detect with nodeBuiltin() from ${NODE_RUNTIME}`,
+    );
     return;
   }
   if (spec.startsWith("#compiled/")) {
@@ -227,6 +227,8 @@ function checkSpecifier(spec, sourceLabel) {
 }
 
 const RUNTIME_LOAD_PATTERN = /\b(?:require|getBuiltinModule)\(\s*["']([^"']+)["']\s*\)/g;
+const OPTIONAL_LOAD_PATTERN = /\bnodeBuiltin\(\s*["']([^"']+)["']\s*\)/g;
+const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
 function isBannedPath(rel) {
@@ -248,8 +250,24 @@ function resolveInternalSpecifier(fromRel, spec) {
   return fs.existsSync(candidate) ? rel : null;
 }
 
+function isNodeGlobalReference(node) {
+  const parent = node.parent;
+  if (!NODE_GLOBALS.has(node.text) || parent === undefined) return false;
+  if (ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) {
+    return parent.name !== node && parent.right !== node;
+  }
+  return !(
+    (ts.isMethodDeclaration(parent) ||
+      ts.isMethodSignature(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isPropertySignature(parent)) &&
+    parent.name === node
+  );
+}
+
 function collectBannedTypeEdges(fromRel, text) {
-  const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, false);
+  const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, true);
   const targets = new Set();
   const recordSpecifier = (spec) => {
     const resolved = resolveInternalSpecifier(fromRel, spec);
@@ -268,6 +286,10 @@ function collectBannedTypeEdges(fromRel, text) {
       ts.isStringLiteral(node.argument.literal)
     ) {
       recordSpecifier(node.argument.literal.text);
+    } else if (ts.isIdentifier(node) && fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
+      violations.push(
+        `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
+      );
     }
     ts.forEachChild(node, visit);
   };
@@ -305,6 +327,9 @@ for (const chunk of unmin.chunks) {
     for (const match of text.matchAll(RUNTIME_LOAD_PATTERN)) {
       checkSpecifier(match[1], rel);
     }
+    for (const match of text.matchAll(OPTIONAL_LOAD_PATTERN)) {
+      optionalBuiltinsFound.add(match[1]);
+    }
 
     bannedTypeEdges.push(...collectBannedTypeEdges(rel, text));
   }
@@ -325,7 +350,7 @@ if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   );
 }
 
-const MAX_MIN_BYTES = 364 * 1024;
+const MAX_MIN_BYTES = 368 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
@@ -336,7 +361,7 @@ console.log(
   `[eve:guard:eve-core] files=${bundledFiles.size} loc=${totalLoc} bundleLines=${unmin.lines} chunks=${min.chunks.length} unmin=${(unmin.bytes / 1024).toFixed(1)}KB min=${(min.bytes / 1024).toFixed(1)}KB gzip=${(min.gzipBytes / 1024).toFixed(1)}KB bannedTypeEdges=${bannedTypeEdges.length}/${MAX_BANNED_TYPE_EDGES}`,
 );
 console.log(
-  `[eve:guard:eve-core] compiled=[${[...compiledFound].sort().join(", ")}] node=[${[...builtinsFound].sort().join(", ")}] pkgs=[${[...pkgsFound].sort().join(", ")}]`,
+  `[eve:guard:eve-core] compiled=[${[...compiledFound].sort().join(", ")}] node=[${[...builtinsFound].sort().join(", ")}] optionalNode=[${[...optionalBuiltinsFound].sort().join(", ")}] pkgs=[${[...pkgsFound].sort().join(", ")}]`,
 );
 
 if (violations.length > 0) {

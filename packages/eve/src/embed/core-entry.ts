@@ -7,7 +7,6 @@ export {
 export {
   createCoreSession,
   memory,
-  sqlite,
   type CoreSessionHandle,
   type CoreSessionOptions,
   type CoreSessionReader,

@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
-
+import { utf8ByteLength } from "#shared/bytes.js";
 import type { JsonValue } from "#shared/json.js";
+import { sha256Base64Url } from "#shared/sha256.js";
 
 export const MEMOS_CAP = 4 * 1024 * 1024;
 
 export function memoBytes(result: JsonValue): number {
-  return Buffer.byteLength(JSON.stringify(result));
+  return utf8ByteLength(JSON.stringify(result));
 }
 
 export function canonicalJson(value: JsonValue): string {
@@ -19,7 +19,7 @@ export function canonicalJson(value: JsonValue): string {
 }
 
 export function digestOf(value: JsonValue): string {
-  return createHash("sha256").update(canonicalJson(value)).digest("base64url").slice(0, 22);
+  return sha256Base64Url(canonicalJson(value)).slice(0, 22);
 }
 
 export function declarationVersionFor(declaration: JsonValue | undefined): string {

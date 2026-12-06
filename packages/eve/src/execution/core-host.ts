@@ -248,6 +248,8 @@ export function registerCoreHost(patch: Partial<CoreHost>): void {
 }
 
 export function withCoreHost<T>(host: HostPorts, run: () => T): T {
+  const current = contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE);
+  if (current?.raw === host) return run();
   return withContextScopeValue(
     CORE_HOST_SCOPE,
     { raw: host, resolved: resolveCoreHost(host) } satisfies ScopedHostState,

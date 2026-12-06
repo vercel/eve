@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { createMemoryStorage, createSqliteStorage } from "#execution/core-actors/storage.js";
+import { createSqliteStorage } from "#execution/core-actors/sqlite-storage.js";
+import { createMemoryStorage } from "#execution/core-actors/storage.js";
 
 describe.each([
   ["memory", createMemoryStorage],

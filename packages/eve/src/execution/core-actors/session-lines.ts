@@ -2,6 +2,7 @@ import type { SessionLineStore } from "#execution/session-line-store.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
+import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
 import type { SessionStorage } from "./storage.js";
 
 export interface StoredEventStreamOptions {
@@ -34,8 +35,8 @@ const chunkKey = (sessionId: string, index: number) =>
   `${chunksPrefix(sessionId)}${String(index).padStart(12, "0")}`;
 const closedKey = (sessionId: string) => `${linesPrefix(sessionId)}closed`;
 
-const encode = (chunk: Uint8Array): string => Buffer.from(chunk).toString("base64");
-const decode = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, "base64"));
+const encode = (chunk: Uint8Array): string => bytesToBase64(chunk);
+const decode = (value: string): Uint8Array => base64ToBytes(value);
 
 function wakeAll(waiters: Set<() => void>): void {
   for (const resolve of waiters) resolve();

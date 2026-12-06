@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
@@ -15,11 +13,7 @@ import {
   type StoredEventStreamOptions,
 } from "#execution/core-actors/session-lines.js";
 import { loadHistoryChunks } from "#execution/core-actors/session-record.js";
-import {
-  createMemoryStorage,
-  createSqliteStorage,
-  type SessionStorage,
-} from "#execution/core-actors/storage.js";
+import { createMemoryStorage, type SessionStorage } from "#execution/core-actors/storage.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { eventsOf } from "#harness/publication.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -83,14 +77,10 @@ export function memory(): SessionStorage {
   return createMemoryStorage();
 }
 
-export function sqlite(filename: string): SessionStorage {
-  return createSqliteStorage(filename);
-}
-
 export function createCoreSession(options: CoreSessionOptions): CoreSessionHandle {
   const ownsStorage = options.storage === undefined;
   const storage = options.storage ?? createMemoryStorage();
-  const sessionId = options.sessionId ?? `session_${randomUUID()}`;
+  const sessionId = options.sessionId ?? `session_${crypto.randomUUID()}`;
   const now = options.now ?? (() => Date.now());
   const lines = createStoredLineStore(storage);
 
@@ -133,8 +123,8 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
   return {
     agent: readerOf,
     async answer(interactionId, answer, deliverOptions) {
-      const deliveryId = `d_${randomUUID()}`;
-      const responseId = `r_${randomUUID()}`;
+      const deliveryId = `d_${crypto.randomUUID()}`;
+      const responseId = `r_${crypto.randomUUID()}`;
       return await runtime.deliver(
         sessionId,
         {

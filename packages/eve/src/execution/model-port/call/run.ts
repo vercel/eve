@@ -95,6 +95,7 @@ import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import type { HarnessCallRequest, HarnessRequest } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { readEnv } from "#shared/node-runtime.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { toModelSchema } from "#tools/schema.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
@@ -146,7 +147,7 @@ import {
   type TokenUsageDelta,
 } from "./usage.js";
 
-const environment = process.env.NODE_ENV ?? "unknown";
+const environment = readEnv("NODE_ENV") ?? "unknown";
 const log = createLogger("harness.tool-loop");
 const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
 const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
