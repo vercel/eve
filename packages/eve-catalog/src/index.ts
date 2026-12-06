@@ -880,6 +880,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "search1api",
+    name: "Search1API",
+    kind: "connection",
+    tagline: "Search the live web and news, crawl pages, map sites, and track trending topics.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+      mcp: { url: "https://mcp.search1api.com/mcp" },
+    },
+  },
+  {
     slug: "sentry",
     name: "Sentry",
     kind: "connection",

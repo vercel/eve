@@ -72,6 +72,7 @@ const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   exa: "mcp",
   inkbox: "mcp",
   sanity: "mcp",
+  search1api: "mcp",
   tavily: "mcp",
   vercel: "mcp",
 };
