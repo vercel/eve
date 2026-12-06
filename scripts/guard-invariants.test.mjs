@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
-import { createSourceFileCache } from "./guard-ast.mjs";
+import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
 import {
   checkRule13,
   checkRule19,
@@ -321,7 +324,7 @@ test("rule 70 and 71 enforce kernel import allowlist and synchronicity including
   assert.equal(v71.length, 3);
 });
 
-test("collectComments handles contextual-keyword division and control-flow regex literals accurately", () => {
+test("collectComments handles contextual-keyword division, control-flow regexes, and U+2028/U+2029 line terminators", () => {
   const file = makeFile(
     "packages/eve/src/sample.ts",
     `const half = type / 2; // hidden-1
@@ -331,4 +334,56 @@ if (cond) /a[/*]b/.test(url); // after-regex`,
   );
   const comments = collectComments(file.getAst()).map((c) => c.text);
   assert.deepEqual(comments, ["// hidden-1", "// hidden-2", "// after-regex"]);
+
+  for (const sep of ["\u2028", "\u2029"]) {
+    const unicodeFile = makeFile("packages/eve/src/unicode.ts", `// first${sep}// second`);
+    assert.deepEqual(
+      collectComments(unicodeFile.getAst()).map((c) => c.text),
+      ["// first", "// second"],
+    );
+  }
+});
+
+test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs (combined vs standalone parity)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "eve-guard-ast-parity-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
+    const globalPath = join(dir, "global.ts");
+    const entryPath = join(dir, "index.ts");
+    writeFileSync(globalPath, "/** Global doc. */\ninterface SharedGlobal { value: string; }\n");
+    writeFileSync(
+      entryPath,
+      '/// <reference path="./global.ts" />\nexport interface PublicApi { shared: SharedGlobal; }\n',
+    );
+
+    const resolveSharedGlobal = (program) => {
+      const checker = program.getTypeChecker();
+      const entrySf = program.getSourceFile(entryPath);
+      const moduleSym = checker.getSymbolAtLocation(entrySf);
+      const apiSym = checker.getExportsOfModule(moduleSym).find((s) => s.name === "PublicApi");
+      const apiDecl = apiSym.declarations[0];
+      const prop = apiDecl.members[0];
+      const typeNode = prop.type;
+      const refSym = checker.getSymbolAtLocation(typeNode.typeName);
+      return {
+        resolvedToGlobal:
+          refSym?.declarations?.some((d) => d.getSourceFile().fileName === globalPath) ?? false,
+        isExternalModule: ts.isExternalModule(program.getSourceFile(globalPath)),
+      };
+    };
+
+    const standalone = createTsProgram([entryPath], { bundler: true });
+    const standaloneResult = resolveSharedGlobal(standalone);
+
+    const sharedCache = createSourceFileCache();
+    createTsProgram([entryPath, globalPath], { sourceFileCache: sharedCache, bundler: false });
+    const combined = createTsProgram([entryPath], { sourceFileCache: sharedCache, bundler: true });
+    const combinedResult = resolveSharedGlobal(combined);
+
+    assert.equal(standaloneResult.resolvedToGlobal, true);
+    assert.equal(standaloneResult.isExternalModule, false);
+    assert.deepEqual(combinedResult, standaloneResult);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

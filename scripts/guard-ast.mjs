@@ -45,6 +45,8 @@ const normKey = (path) => (path.includes("\\") ? path.replace(/\\/g, "/") : path
 export function createSourceFileCache() {
   /** @type {Map<string, import("typescript").SourceFile>} */
   const files = new Map();
+  /** @type {Map<string, Map<string, import("typescript").SourceFile>>} */
+  const programCaches = new Map();
   /** @type {WeakMap<import("typescript").SourceFile, ReturnType<typeof extractImportsUncached>>} */
   const importsByFile = new WeakMap();
 
@@ -107,18 +109,27 @@ export function createSourceFileCache() {
       };
     },
     /**
-     * Creates a `ts.CompilerHost` that reads from and populates this cache.
+     * Creates a `ts.CompilerHost` whose `SourceFile` cache is scoped to
+     * compatible parsing/binding options (`module`, `moduleResolution`, `jsx`,
+     * `target`) so a `NodeNext`-bound `SourceFile` is never reused inside a
+     * `Bundler` program, while still populating `files` for read-only syntax passes.
      *
      * @param {import("typescript").CompilerOptions} options
      * @returns {import("typescript").CompilerHost}
      */
     createCompilerHost(options) {
+      const scopeKey = `${options.module ?? ""}:${options.moduleResolution ?? ""}:${options.jsx ?? ""}:${options.target ?? ""}`;
+      let scoped = programCaches.get(scopeKey);
+      if (scoped === undefined) {
+        scoped = new Map();
+        programCaches.set(scopeKey, scoped);
+      }
       const host = ts.createCompilerHost(options);
       const originalGetSourceFile = host.getSourceFile.bind(host);
       host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNew) => {
         const key = normKey(fileName);
         if (!shouldCreateNew) {
-          const cached = files.get(key);
+          const cached = scoped.get(key);
           if (cached !== undefined) return cached;
         }
         const sf = originalGetSourceFile(
@@ -127,7 +138,10 @@ export function createSourceFileCache() {
           onError,
           shouldCreateNew,
         );
-        if (sf !== undefined) files.set(key, sf);
+        if (sf !== undefined) {
+          scoped.set(key, sf);
+          if (!files.has(key)) files.set(key, sf);
+        }
         return sf;
       };
       return host;

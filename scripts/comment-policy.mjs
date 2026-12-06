@@ -184,6 +184,11 @@ function hasDocContent(text) {
   return body.length > 0 && body !== "@internal";
 }
 
+/** @param {number} code */
+function isLineBreak(code) {
+  return code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+}
+
 /**
  * @param {string} text
  * @param {number} pos
@@ -191,7 +196,13 @@ function hasDocContent(text) {
 function lineNumberAt(text, pos) {
   let line = 1;
   for (let i = 0; i < pos; i++) {
-    if (text.charCodeAt(i) === 10) line++;
+    const ch = text.charCodeAt(i);
+    if (ch === 13) {
+      line++;
+      if (i + 1 < pos && text.charCodeAt(i + 1) === 10) i++;
+    } else if (ch === 10 || ch === 0x2028 || ch === 0x2029) {
+      line++;
+    }
   }
   return line;
 }
@@ -234,7 +245,7 @@ export function collectComments(file) {
       const next = text.charCodeAt(i + 1);
       if (next === 47) {
         let end = i + 2;
-        while (end < len && text.charCodeAt(end) !== 10 && text.charCodeAt(end) !== 13) end++;
+        while (end < len && !isLineBreak(text.charCodeAt(end))) end++;
         out.push({ pos: i, end, text: text.slice(i, end) });
         i = end;
         continue;
