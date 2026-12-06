@@ -82,7 +82,6 @@ export async function authorizeCycle(
   if (await permitted(extension.config, ctx, "cycle")) return { prefix, trigger: "request" };
   throw new Error(cycleDenied);
 }
-/** The requested evidence window in hours, bounded by the observation retention. */
 export function windowSeconds(c: Config, hours: number = DEFAULT_WINDOW_HOURS): number {
   const limit = Math.min(MAX_WINDOW_HOURS, c.privacy.retentionDays * 24);
   if (!Number.isInteger(hours) || hours < 1 || hours > limit)

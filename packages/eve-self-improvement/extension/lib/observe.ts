@@ -25,11 +25,6 @@ export const feedbackScope = defineState<{
 }));
 
 const loadingSecrets = new Map<string, Promise<string>>();
-/**
- * Make the pseudonymization key available to `pseudonym`. A host key wins; otherwise the private
- * store returns its generated key, creating a random one on first use, and it is cached per
- * instance. Rotating it means deleting the stored key; older pseudonyms then stop matching.
- */
 export async function ensurePseudonymKey(c: Config): Promise<void> {
   if (configuredHmacSecret(c) !== undefined) return;
   const scope = namespace(c);

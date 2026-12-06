@@ -5,18 +5,12 @@ import { ensurePseudonymKey, pseudonym } from "./observe.js";
 import { store, type Storage } from "./store.js";
 import type { Experiment } from "./types.js";
 
-/** Pseudonym of a verified principal, stored on the experiment instead of its raw identity. */
 export function requesterKey(
   c: Config,
   auth: NonNullable<ToolContext["session"]["auth"]["current"]>,
 ): string {
   return pseudonym(c, `requester:${auth.authenticator}:${auth.principalId}`);
 }
-/**
- * Whether a delegated session acts for the cycle's starter: the app schedule, the configured
- * owner, or the person whose authorized request started the current cycle. Never while other
- * people's messages steer the session, since it would act on their requests.
- */
 export function authorizedPrincipal(
   c: Config,
   auth: Pick<ToolContext["session"]["auth"], "current" | "steeredBy">,
