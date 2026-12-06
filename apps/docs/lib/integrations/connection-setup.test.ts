@@ -235,6 +235,22 @@ describe("Exa connection setup", () => {
   });
 });
 
+describe("SpecStream connection setup", () => {
+  it("uses the native Vercel Connect service, matches the installed file, and gates billable calls", () => {
+    const integration = getIntegration("specstream")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/specstream.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/specstream");
+    expect(markdown).toContain("vercel connect create specstream --name specstream");
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain("approval: always()");
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;
