@@ -12,19 +12,18 @@ const PROCESS_PLATFORM = Symbol.for("eve.process-platform");
 
 const holder = globalThis as { [PROCESS_PLATFORM]?: ProcessPlatform };
 
-export function selectProcessPlatform(declaration: PlatformDeclaration<unknown>): void {
-  if (holder[PROCESS_PLATFORM]?.declaration !== declaration) {
-    holder[PROCESS_PLATFORM] = { declaration };
+export function selectProcessPlatform(
+  declaration: PlatformDeclaration<unknown>,
+  entities?: Entities,
+): void {
+  if (holder[PROCESS_PLATFORM]?.declaration !== declaration || entities !== undefined) {
+    holder[PROCESS_PLATFORM] = { declaration, ...(entities !== undefined && { entities }) };
   }
 }
 
 function selected(): ProcessPlatform {
   holder[PROCESS_PLATFORM] ??= { declaration: vercelRuntimePlatform };
   return holder[PROCESS_PLATFORM];
-}
-
-export function selectedProcessPlatformNow(): Entities | undefined {
-  return processPlatformNow();
 }
 
 export async function processPlatform(): Promise<Entities> {

@@ -1,3 +1,4 @@
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -42,14 +43,12 @@ vi.mock("#tracing/eve/agent-otel-provider.js", () => ({
   }),
 }));
 
-const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
-
 describe("installInstrumentationRuntime", () => {
   beforeEach(() => {
     forceFlush.mockClear();
     internalTerminalState.mockClear();
     shutdown.mockClear();
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
   });
 
   it("flushes and shuts down the registered tracer provider", async () => {
@@ -85,7 +84,7 @@ describe("installInstrumentationRuntime", () => {
       providers: [{ events: { "turn.started": vi.fn() }, name: "turns" }],
       serviceName: "weather",
     });
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
     const withMemory = installInstrumentationRuntime({
       collected: collectOtelPipeline([]),
       frameworkVersion: "test",

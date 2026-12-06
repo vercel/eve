@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { interactionJson } from "#protocol/interaction-json.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -425,7 +425,7 @@ function publicInvocationFailure(
 }
 
 function vercelDeploymentId(): string | undefined {
-  return processPlatformNow().deployment.invocationData?.()?.vercelDeploymentId;
+  return ambientPlatform().deployment.invocationData?.()?.vercelDeploymentId;
 }
 
 function conflict(message: string): AgentInvocationMutationResult {

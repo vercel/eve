@@ -14,7 +14,7 @@ import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
 } from "#shared/public-route-prefix.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
 /**
@@ -242,7 +242,7 @@ export function defineMemory(definition: MemoryDefinition): DefinedMemory {
  * local application roots do not share memory.
  */
 export function defaultNamespace(context: MemoryNamespaceContext): string {
-  const scope = processPlatformNow().deployment.scope();
+  const scope = ambientPlatform().deployment.scope();
   if (scope === undefined) {
     return JSON.stringify([
       "eve-memory-default-namespace-v1",

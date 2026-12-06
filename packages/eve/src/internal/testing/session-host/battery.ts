@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 
 import { startsNewAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
@@ -603,12 +604,7 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
           });
           finalizeInstrumentationProviders({ serviceName: agentName });
           onTestFinished(() => {
-            delete (globalThis as Record<symbol, unknown>)[
-              Symbol.for("eve.harness-instrumentation-providers")
-            ];
-            delete (globalThis as Record<symbol, unknown>)[
-              Symbol.for("eve.instrumentation-runtime")
-            ];
+            resetTestInstrumentation();
           });
           await withHost(
             {
