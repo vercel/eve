@@ -8,7 +8,6 @@ import {
 } from "#execution/session-inbox/address.js";
 import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
 import type { SessionCheckpointMigration } from "#execution/session/checkpoint-migrations.js";
-import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#execution/session/handoff-state.js";
 import { type SessionOwnerActivation } from "#execution/session/handoff.js";
 import {
@@ -32,13 +31,7 @@ import {
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
-import {
-  isRetiredSandboxSessionState,
-  resolvePersistedSandboxSessionState,
-} from "#sandbox/state.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import { traceSessionHandover } from "#execution/session/handover-tracing.js";
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
@@ -146,31 +139,7 @@ export async function prepareSuccessorStep(input: {
     if (error instanceof IncompatibleStateLayoutError) return unreadable(error.message);
     throw error;
   }
-  const agent = sessionAgent(context);
-  const session = readDurableSession(checkpoint.sessionState);
-  const sandboxState = session.sandboxState?.session;
-  if (
-    sandboxState !== null &&
-    sandboxState !== undefined &&
-    !isRetiredSandboxSessionState(sandboxState)
-  ) {
-    const registered = (await agent.sandbox())?.registry.sandbox;
-    if (registered === undefined) {
-      return refuse("Session checkpoint sandbox has no agent sandbox to resolve its provider.");
-    }
-    const definition = owningSandboxDefinition(registered);
-    if (definition.kind !== "independent") {
-      return refuse("Session checkpoint sandbox has no resolved provider.");
-    }
-    const provider = getSandboxEnvironmentRuntime(definition.environment);
-    const resolved = resolvePersistedSandboxSessionState(sandboxState, provider);
-    if (
-      resolved?.providerName !== provider.providerName ||
-      resolved.stateProtocolVersion !== provider.stateProtocolVersion
-    ) {
-      return refuse("Session checkpoint sandbox provider state is incompatible.");
-    }
-  }
+  sessionAgent(context);
   if (!isSessionStateIdleForHandoff(checkpoint)) {
     return refuse("Session checkpoint contains pending work and cannot be handed off.");
   }
