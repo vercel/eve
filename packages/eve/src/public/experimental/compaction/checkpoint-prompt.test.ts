@@ -28,6 +28,21 @@ describe("createCompactionPrompt", () => {
     expect(result.prompt).toContain(markerAfterTextLimit);
   });
 
+  it("instructs the summarizer to write a standalone replacement that preserves user rules verbatim and targets ~1,000 words", () => {
+    const { prompt } = createPrompt({
+      messages: [{ content: "R1: keep NOTES.md header exact.", role: "user" }],
+      previousCheckpoint: "R0: earlier checkpoint",
+    });
+
+    expect(prompt).not.toContain("Update the previous checkpoint");
+    expect(prompt).toMatch(/standalone/i);
+    expect(prompt).toMatch(/replaces the previous checkpoint/i);
+    expect(prompt).toMatch(/never.*refer back to an earlier checkpoint/i);
+    expect(prompt).toMatch(/user instructions, rules, and constraints verbatim/i);
+    expect(prompt).toMatch(/rewrite.*violation/i);
+    expect(prompt).toMatch(/about 1,000 words/i);
+  });
+
   it.each([
     [
       "error-text",
