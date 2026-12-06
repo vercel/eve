@@ -238,6 +238,7 @@ export function createInProcessDevelopmentServer(
   let releaseAgent: (() => void) | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
+  let unregisterWebhooks: (() => void) | undefined;
   let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
   let activePreboundServer: Server | undefined;
   let deferredHttpTimer: ReturnType<typeof setImmediate> | undefined;
@@ -294,6 +295,7 @@ export function createInProcessDevelopmentServer(
     await httpServer?.close().catch(() => undefined);
     unregisterSubscriptions?.();
     subscriptions?.close();
+    unregisterWebhooks?.();
     unregisterRuntime?.();
     await sharedRuntime?.dispose().catch(() => undefined);
     releaseAgent?.();
@@ -305,6 +307,7 @@ export function createInProcessDevelopmentServer(
     releaseAgent = undefined;
     unregisterRuntime = undefined;
     unregisterSubscriptions = undefined;
+    unregisterWebhooks = undefined;
     subscriptions = undefined;
     devHandle = undefined;
   };
@@ -409,16 +412,18 @@ export function createInProcessDevelopmentServer(
           assertOpen();
 
           const [
-            { registerInProcessRuntime, registerInProcessSubscriptions },
+            { registerInProcessRuntime, registerInProcessSubscriptions, registerInProcessWebhooks },
             { createInProcessRuntime },
             { passThroughBoundary },
             { createInProcessSubscriptionOwners },
+            { createInProcessWebhookDispatcher },
             { holdSessionAgent },
           ] = await Promise.all([
             import("#execution/hosts.js"),
             import("#execution/in-process/runtime.js"),
             import("#execution/in-process/step-boundary.js"),
             import("#execution/in-process/subscriptions.js"),
+            import("#execution/in-process/webhooks.js"),
             import("#runtime/sessions/session-agent.js"),
           ]);
           assertOpen();
@@ -452,6 +457,7 @@ export function createInProcessDevelopmentServer(
           unregisterRuntime = registerInProcessRuntime(runtime);
           subscriptions = createInProcessSubscriptionOwners();
           unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+          unregisterWebhooks = registerInProcessWebhooks(createInProcessWebhookDispatcher());
 
           ensureHttpServer = (): Promise<InProcessHttpServerHandle> => {
             bootHttpPromise ??= import("#cli/dev/in-process-http.js").then(

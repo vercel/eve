@@ -16,6 +16,7 @@ import {
   retireSubscriptionOwner,
   startSubscriptionOwner,
 } from "#runtime/subscriptions/owner.js";
+import { enqueueWebhookBatch } from "#runtime/webhooks/owner.js";
 import { cancelRun, getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
 
 const workflowLineStore: SessionLineStore = {
@@ -83,6 +84,9 @@ export const workflowHost: DurableHost = {
       emitSubscriptionEvent(channelName, key, occurrence, source),
     deliver: (bindingId, from, occurrence, source) =>
       deliverSubscriptionEvent(bindingId, from, occurrence, source),
+  },
+  webhooks: {
+    enqueueBatch: (input) => enqueueWebhookBatch(input),
   },
   callbackBaseUrl() {
     try {

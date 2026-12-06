@@ -6,6 +6,7 @@ import {
   type ChannelDeliverySource,
 } from "#channel/delivery-metadata.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { createEmitChannelEventFn } from "#runtime/subscriptions/emit.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import { createAttachSessionFn } from "#channel/session.js";
@@ -18,6 +19,7 @@ import {
   attachRemoteAgentStreamHeadersResolver,
   attachRouteChannelName,
   attachRouteSessionCreator,
+  attachRouteWebhookContext,
   attachSkillFileSource,
   type RemoteAgentStreamHeadersResolver,
 } from "#internal/nitro/routes/channel-route-context.js";
@@ -40,6 +42,7 @@ export interface ChannelRoutePorts {
   readonly skillFiles?: SkillFileSource;
   readonly subscriptionCatalog?: ChannelSubscriptionsDefinition["catalog"];
   readonly compiledArtifactsSource: () => RuntimeCompiledArtifactsSource;
+  readonly inProcessBundle?: () => CompiledBundle | undefined;
   readonly remoteAgentStreamHeaders?: RemoteAgentStreamHeadersResolver;
 }
 
@@ -107,6 +110,10 @@ export function createChannelRouteArgs(ports: ChannelRoutePorts): RouteHandlerAr
     },
   );
   if (ports.skillFiles !== undefined) attachSkillFileSource(args, ports.skillFiles);
+  attachRouteWebhookContext(args, {
+    compiledArtifactsSource: ports.compiledArtifactsSource,
+    inProcessBundle: ports.inProcessBundle,
+  });
   if (ports.remoteAgentStreamHeaders !== undefined) {
     attachRemoteAgentStreamHeadersResolver(args, ports.remoteAgentStreamHeaders);
   }
