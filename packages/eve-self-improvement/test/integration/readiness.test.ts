@@ -31,11 +31,16 @@ mock.module("../../extension/lib/agent-runs.js", {
 });
 const { GitHub, Vercel } = await import("../../extension/lib/providers.js");
 let repoPermissions: Record<string, boolean> | undefined = { push: true };
+let installationRepositories: string[] | undefined;
 mock.method(GitHub.prototype, "api", async (path: string) => {
   if (path.endsWith("/repos/fixture/agent")) {
     const repo: Record<string, unknown> = { id: 1, full_name: "fixture/agent" };
     if (repoPermissions !== undefined) repo.permissions = repoPermissions;
     return repo;
+  }
+  if (path.startsWith("/installation/repositories")) {
+    if (!installationRepositories) throw new Error("Not an installation token");
+    return { repositories: installationRepositories.map((full_name) => ({ full_name })) };
   }
   if (path.includes("/git/ref/heads/")) return { object: { sha: BASE } };
   if (path.includes("/contents/package.json"))
@@ -66,6 +71,17 @@ test("GitHub source access verifies push authority when reported and accepts omi
   repoPermissions = { push: false };
   check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
   assert.equal(check.status, "failed");
+  assert.match(check.reason, /push permission/);
+
+  installationRepositories = ["other/repo"];
+  check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
+  assert.equal(check.status, "failed");
+
+  installationRepositories = ["Fixture/Agent"];
+  check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
+  assert.equal(check.status, "passed");
+  assert.match(check.reason, /installation token that includes this repository/);
+  installationRepositories = undefined;
 });
 
 test("durable storage readiness probe purges control records without scanning observations", async () => {

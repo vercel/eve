@@ -103,9 +103,20 @@ export async function checkReadiness(
     const main = await stage("target branch head", () => git.main());
     await stage("package manifest read", () => git.manifest(main));
     if (repo.permissions != null) {
-      if (repo.permissions.push !== true)
+      if (repo.permissions.push === true)
+        return "Repository read and reported push authority verified; an actual signed PR remains a separate execution check";
+      const installation = await git
+        .api(`/installation/repositories?per_page=100`)
+        .catch(() => undefined);
+      const installed =
+        Array.isArray(installation?.repositories) &&
+        installation.repositories.some(
+          (entry: { full_name?: string }) =>
+            entry.full_name?.toLowerCase() === git.repo.toLowerCase(),
+        );
+      if (!installed)
         throw new StageError("push permission", "GitHub reported push: false for this token");
-      return "Repository read and reported push authority verified; an actual signed PR remains a separate execution check";
+      return "Repository read and manifest verified with a GitHub App installation token that includes this repository; GitHub reports push: false for installation tokens, so push authority remains verified by an actual signed PR";
     }
     return "Repository read and manifest verified; GitHub omitted permissions (expected for GitHub App installation tokens), and push authority remains verified by an actual signed PR";
   });
