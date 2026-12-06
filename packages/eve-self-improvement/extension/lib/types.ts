@@ -307,6 +307,7 @@ export interface Experiment {
   createdAt: number;
   updatedAt: number;
   rootSession: string;
+  previousRootSessions?: string[];
   /** Pseudonym of the person whose request started the current cycle; absent for the app schedule. */
   requester?: string;
   /** The evidence window the experiment's finding came from. */

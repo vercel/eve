@@ -255,6 +255,13 @@ export async function prepare(
       if (pending) await db.put("resume:experiment", null);
     }
     if (active.experiment) {
+      if (active.experiment.rootSession !== ctx.session.id)
+        active.experiment.previousRootSessions = [
+          ...new Set([
+            ...(active.experiment.previousRootSessions ?? []),
+            active.experiment.rootSession,
+          ]),
+        ].slice(-20);
       active.experiment.rootSession = ctx.session.id;
       if (requester) active.experiment.requester = requester;
       else delete active.experiment.requester;
@@ -325,7 +332,9 @@ export async function prepare(
       }
     }
     const history = await db.list<Experiment>("experiment:", 100);
-    const cycleSessions = new Set(history.map((e) => e.rootSession));
+    const cycleSessions = new Set(
+      history.flatMap((e) => [e.rootSession, ...(e.previousRootSessions ?? [])]),
+    );
     let traces: TraceInsights | undefined;
     let tracesCheck: Check | undefined;
     if (c.telemetry.traces && evidence.complete) {
@@ -380,7 +389,7 @@ export async function prepare(
       }
     }
     stage = "rank-and-save";
-    const excludedRoots = new Set(history.map((e) => pseudonym(c, e.rootSession)));
+    const excludedRoots = new Set([...cycleSessions].map((session) => pseudonym(c, session)));
     const gaps = telemetryGaps(evidence.observations);
     if (gaps > 0)
       evidence.reasons.push(

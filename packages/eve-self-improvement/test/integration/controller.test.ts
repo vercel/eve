@@ -1255,3 +1255,33 @@ test("trace insights add findings and travel with the experiment when trace read
     traceInsights = undefined;
   }
 });
+
+test("resuming in another session keeps earlier cycle roots excluded from evidence", async (t) => {
+  reset({ ...experiment(), status: "analyzing", rootSession: "old-root" });
+  const resumed = await prepare(ctx);
+  assert.equal(resumed.action, "analyze");
+  assert.equal(active.experiment!.rootSession, "scheduled");
+  assert.deepEqual(active.experiment!.previousRootSessions, ["old-root"]);
+
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const past = { ...active.experiment! };
+  reset(experiment());
+  active.experiment = null;
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [0, 1, 2].map((i) =>
+      observation(i, {
+        at: now - 1000 + i,
+        target: "bash",
+        outcome: "failed",
+        delegated: { parent: "p", root: pseudonym(c, "old-root") },
+      }),
+    ),
+  };
+  const list = t.mock.method(db, "list", async () => [past]);
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  list.mock.restore();
+  assert.equal(result.action, "done");
+});
