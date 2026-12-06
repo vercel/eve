@@ -7,7 +7,17 @@ export {
   type GitHubPostedComment,
   type GitHubReactionContent,
 } from "#public/channels/github/api.js";
-export { type GitHubHandle, type GitHubThread } from "#public/channels/github/binding.js";
+export {
+  type GitHubHandle,
+  type GitHubInstallationHandle,
+  type GitHubThread,
+} from "#public/channels/github/binding.js";
+export {
+  type GitHubEventRespondOptions,
+  type GitHubEventSendOptions,
+  type GitHubInboundEventContext,
+  type GitHubSessionTarget,
+} from "#public/channels/github/event-context.js";
 export {
   type GitHubAppId,
   type GitHubBotName,
@@ -24,6 +34,8 @@ export {
   type GitHubCiEvent,
   type GitHubCiPayload,
   type GitHubComment,
+  type GitHubCommitStatusEvent,
+  type GitHubCommitStatusState,
   type GitHubConversationKind,
   type GitHubConversationRef,
   type GitHubDelivery,
@@ -33,6 +45,7 @@ export {
   type GitHubPullRequestEvent,
   type GitHubRepositoryRef,
   type GitHubUser,
+  type GitHubWebhookEvent,
   type GitHubWorkflowRunEvent,
 } from "#public/channels/github/inbound.js";
 export {
