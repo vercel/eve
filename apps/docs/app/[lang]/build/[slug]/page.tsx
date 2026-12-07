@@ -311,7 +311,8 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         <section className="flex flex-col gap-4 border-b py-10">
           <h2 className="text-gray-1000 text-heading-20">Other {page.channel.label} providers</h2>
           <p className="text-gray-900">
-            The agent stays the same. Connect {page.channel.label} through another provider instead:
+            Keep the agent implementation the same, but use a different provider for{" "}
+            {page.channel.label}:
           </p>
           <ul className="grid gap-3 sm:grid-cols-2">
             {page.alternatives.map((alternative) => {
