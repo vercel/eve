@@ -188,7 +188,11 @@ export async function startTaskRun(
 
   let address: TaskRunAddress;
   let child: DirectChildPublication | undefined;
+  let directAttempted = false;
   try {
+    directAttempted =
+      input.prestarted?.direct !== undefined ||
+      (dispatch.directAgents !== undefined && isDirectLocalAgentCandidate(dispatch));
     const direct =
       input.prestarted?.direct !== undefined
         ? await input.prestarted.direct
@@ -197,9 +201,18 @@ export async function startTaskRun(
       address = direct.address;
       child = direct.child;
     } else {
+      directAttempted = false;
       address = await startWorkflowToolCallRun(input, entry);
     }
   } catch (error) {
+    const maxAttempts = input.directSendMaxAttempts ?? DEFAULT_DIRECT_SEND_MAX_ATTEMPTS;
+    if (
+      directAttempted &&
+      !isPermanentDirectSendError(error) &&
+      (currentStepAttempt() ?? maxAttempts) < maxAttempts
+    ) {
+      throw error;
+    }
     logError(log, "task run failed to start", error, { taskId, toolName: task.toolName });
     return {
       result: startFailureResult(task, error),

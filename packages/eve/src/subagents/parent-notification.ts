@@ -375,7 +375,7 @@ function directTaskCancelledMessage(input: {
   readonly reason?: string;
   readonly sessionId: string;
   readonly usage?: TokenUsage;
-}): WorkflowToolRunMessage | undefined {
+}): WorkflowToolRunMessage {
   const from = directTaskFrom(input.directTask, input.caller.callId, input.sessionId);
   const usageField = input.usage === undefined ? {} : { usage: input.usage };
   if (input.lifecycle === "terminal") {
@@ -389,7 +389,15 @@ function directTaskCancelledMessage(input: {
       ...usageField,
     };
   }
-  return input.usage === undefined ? undefined : { from, kind: "usage", usage: input.usage };
+  return {
+    from,
+    kind: "outcome",
+    result: {
+      error: `The agent's turn was cancelled before it finished, so it has no result.\nThis task has ended; to retry, call ${input.directTask.toolName} without taskId.`,
+      status: "failed",
+    },
+    ...usageField,
+  };
 }
 
 async function resumeCallerHook(token: string, payload: unknown, callId: string): Promise<void> {

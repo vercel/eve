@@ -215,11 +215,11 @@ export function redirectDirectTaskRun(
   sessionId: string,
   hookToken: string,
 ): TaskTable {
-  return updateTask(table, taskId, (record) =>
-    record.run === undefined
-      ? record
-      : { ...record, run: { ...record.run, hookToken, runId: sessionId } },
-  );
+  return updateTask(table, taskId, (record) => {
+    if (record.run === undefined) return record;
+    const { usage: _usage, ...rest } = record.run;
+    return { ...record, run: { ...rest, hookToken, runId: sessionId } };
+  });
 }
 
 export function markTaskRunStarted(
