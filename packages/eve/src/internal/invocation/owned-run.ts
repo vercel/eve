@@ -13,14 +13,9 @@ import {
 } from "#internal/invocation/metadata.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 
-export async function readOwnedInvocationRun(sessionId: string, auth: SessionAuthContext | null) {
+async function readRun(sessionId: string, options?: { resolveData: "none" }) {
   const inProcess = readInProcessRun(sessionId);
-  if (inProcess !== undefined) {
-    if (inProcess.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined) return undefined;
-    return inProcess.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth)
-      ? inProcess
-      : undefined;
-  }
+  if (inProcess !== undefined) return inProcess;
   let world: Awaited<ReturnType<typeof getWorld>>;
   try {
     world = await getWorld();
@@ -31,15 +26,27 @@ export async function readOwnedInvocationRun(sessionId: string, auth: SessionAut
     throw error;
   }
   try {
-    const run = await world.runs.get(sessionId);
-    if (run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined) return undefined;
-    return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth)
-      ? run
-      : undefined;
+    return await world.runs.get(sessionId, options);
   } catch (error) {
     if (isMissingRun(error)) return undefined;
     throw error;
   }
+}
+
+export async function readOwnedInvocationRun(sessionId: string, auth: SessionAuthContext | null) {
+  const run = await readRun(sessionId);
+  if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined) {
+    return undefined;
+  }
+  return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
+}
+
+export async function sessionOwnedBy(
+  sessionId: string,
+  auth: SessionAuthContext | null,
+): Promise<boolean> {
+  const run = await readRun(sessionId, { resolveData: "none" });
+  return run?.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth);
 }
 
 function isMissingRun(error: unknown): boolean {

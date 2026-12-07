@@ -46,7 +46,7 @@ curl -X POST https://<deployment>/eve/v1/session/wrun_A \
   -d '{"answers":[{"interactionId":"req_A","optionId":"approve"}]}'
 ```
 
-A follow-up message joins the running turn by default. Set `turnPolicy: "queue"` on `eveChannel(...)` to make follow-ups wait for running turns to finish. Set `turnPolicy: { mode: "steer", principal }` on `eveChannel(...)` to let a message from someone other than the running turn's caller join it. A request body's `turnPolicy` is `"steer"` or `"queue"`. It cannot set `principal`, and a request that steers keeps the channel's `principal`. See [Overlapping messages](/docs/channels#overlapping-messages). `answers` only answer the requests they name.
+A follow-up message joins the running turn by default. Set `turnPolicy: "queue"` on `eveChannel(...)` to make follow-ups wait for running turns to finish. Set `turnPolicy: { mode: "steer", principal }` on `eveChannel(...)` to let a message from someone other than the running turn's caller join it. A request body's `turnPolicy` is `"steer"` or `"queue"`. It cannot set `principal`, and a request that steers keeps the channel's `principal`. See [Overlapping messages](/docs/channels#overlapping-messages). With [`sessionAccess: "owner"`](#restrict-session-access) returned from the authenticator, a steering message from another principal is refused. `answers` only answer the requests they name.
 
 | Session state                | Response                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |

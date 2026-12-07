@@ -25,7 +25,13 @@ import type {
   SessionTimeoutControl,
   SessionTimeoutInput,
 } from "#execution/session/timeout-control.js";
-import { buildInvocationAttributes } from "#internal/invocation/metadata.js";
+import { sessionOwnerAuth } from "#channel/conversation-context.js";
+import {
+  buildInvocationAttributes,
+  INVOCATION_OWNER_ATTRIBUTE,
+  invocationOwnerKey,
+} from "#internal/invocation/metadata.js";
+import { sessionOwnedBy } from "#internal/invocation/owned-run.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { createUlid } from "#shared/ulid.js";
 import { createInProcessHost, type InProcessHost, type InProcessHostOptions } from "./host.js";
@@ -142,10 +148,12 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
   return {
     async createSession(input: RunInput): Promise<RunHandle> {
       const prepared = await prepareInitialEntry(config, input);
-      const attributes =
-        input.externalInvocation === undefined
+      const attributes = {
+        [INVOCATION_OWNER_ATTRIBUTE]: invocationOwnerKey(sessionOwnerAuth(input)),
+        ...(input.externalInvocation === undefined
           ? {}
-          : buildInvocationAttributes(input.externalInvocation);
+          : buildInvocationAttributes(input.externalInvocation)),
+      };
       const started = await bootEntry(prepared.entry, input.continuationToken, attributes);
       const delivery = prepared.input.delivery;
       if (!started.claimedContinuation) {
@@ -165,6 +173,8 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
         ...(delivery !== undefined && { deliveryId: delivery.deliveryId }),
       };
     },
+
+    ownsSession: sessionOwnedBy,
 
     startEntry: (entry) => startEntry(entry, undefined),
 
