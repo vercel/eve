@@ -1,10 +1,13 @@
 import type { ChildProcess } from "node:child_process";
+import type { EventEmitter } from "node:events";
 import { cp, rm, writeFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { Plugin, PluginOption, ProxyOptions, UserConfig, ViteBuilder } from "vite";
 
 import { escapeRegex } from "#internal/bundler/filters.js";
+import { stampDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
 import {
   parseVercelServicesConfig,
   type VercelServicesConfig,
@@ -13,6 +16,7 @@ import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
+  eveStateFsDeny,
   readEveBaseUrlOrigin,
   resolveEveAgentDevServer,
   resolveEveAgents,
@@ -81,6 +85,21 @@ function flattenPlugins(options: readonly PluginOption[]): Plugin[] {
   return plugins;
 }
 
+function attachViteDevelopmentProxyPeer(server: {
+  readonly httpServer: EventEmitter | null;
+  readonly middlewares: {
+    use(fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void): unknown;
+  };
+}): void {
+  server.middlewares.use((req, _res, next) => {
+    stampDevelopmentProxyPeerHeader(req);
+    next();
+  });
+  server.httpServer?.prependListener("upgrade", (req: IncomingMessage) => {
+    stampDevelopmentProxyPeerHeader(req);
+  });
+}
+
 export function createEveVitePlugin(input: {
   readonly host: EveFrameworkHost;
   readonly nitroOnly?: boolean;
@@ -93,6 +112,7 @@ export function createEveVitePlugin(input: {
   let viteRoot: string;
   let projectRoot: string;
   let agents: readonly EveFrameworkAgent[];
+  let hasDevProxy = false;
   let isPreview = false;
   let isVercelBuild = false;
   let nitroModuleInstalled = false;
@@ -231,6 +251,7 @@ export function createEveVitePlugin(input: {
         );
         const proxy: Record<string, ProxyOptions> = {};
         const routeRules: Record<string, { readonly proxy: string }> = {};
+        hasDevProxy = agents.length > 0;
         for (const [index, agent] of agents.entries()) {
           const origin = origins[index];
           const publicPrefix = joinEveRoutePath(agent.publicRoutePrefix, EVE_ROUTE_PREFIX);
@@ -247,7 +268,26 @@ export function createEveVitePlugin(input: {
         if (isPreview) {
           return { preview: { proxy } };
         }
-        return { nitro: { routeRules }, server: { proxy } };
+        return {
+          nitro: { routeRules },
+          server: { fs: { deny: eveStateFsDeny(config.server?.fs?.deny) }, proxy },
+        };
+      },
+    },
+    configureServer: {
+      order: "pre",
+      handler(server) {
+        if (hasDevProxy) {
+          attachViteDevelopmentProxyPeer(server);
+        }
+      },
+    },
+    configurePreviewServer: {
+      order: "pre",
+      handler(server) {
+        if (hasDevProxy) {
+          attachViteDevelopmentProxyPeer(server);
+        }
       },
     },
     configResolved() {
