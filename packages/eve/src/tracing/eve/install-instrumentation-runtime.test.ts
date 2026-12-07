@@ -78,6 +78,52 @@ describe("installInstrumentationRuntime", () => {
     expect(providerShutdown).toHaveBeenCalledOnce();
   });
 
+  it("flushes providers and OTel concurrently and shuts down providers before OTel", async () => {
+    const providerFlushGate = Promise.withResolvers<void>();
+    const otelFlushGate = Promise.withResolvers<undefined>();
+    const providerShutdownGate = Promise.withResolvers<void>();
+    const otelShutdownGate = Promise.withResolvers<undefined>();
+    const providerFlush = vi.fn(() => providerFlushGate.promise);
+    const providerShutdown = vi.fn(() => providerShutdownGate.promise);
+    forceFlush.mockImplementationOnce(() => otelFlushGate.promise);
+    shutdown.mockImplementationOnce(() => otelShutdownGate.promise);
+
+    const runtime = installInstrumentationRuntime({
+      collected: collectOtelPipeline([otelIntegration()]),
+      frameworkVersion: "test",
+      providers: [{ flush: providerFlush, name: "test", shutdown: providerShutdown }],
+      serviceName: "weather",
+    });
+
+    let flushSettled = false;
+    const flushPromise = runtime.forceFlush().then(() => {
+      flushSettled = true;
+    });
+    expect(providerFlush).toHaveBeenCalledOnce();
+    expect(forceFlush).toHaveBeenCalledOnce();
+    providerFlushGate.resolve();
+    await Promise.resolve();
+    expect(flushSettled).toBe(false);
+    otelFlushGate.resolve(undefined);
+    await flushPromise;
+    expect(flushSettled).toBe(true);
+
+    let shutdownSettled = false;
+    const shutdownPromise = runtime.shutdown().then(() => {
+      shutdownSettled = true;
+    });
+    expect(providerShutdown).toHaveBeenCalledOnce();
+    expect(shutdown).not.toHaveBeenCalled();
+    providerShutdownGate.resolve();
+    await vi.waitFor(() => {
+      expect(shutdown).toHaveBeenCalledOnce();
+    });
+    expect(shutdownSettled).toBe(false);
+    otelShutdownGate.resolve(undefined);
+    await shutdownPromise;
+    expect(shutdownSettled).toBe(true);
+  });
+
   it("enables memory operations only for OTel or a provider that handles them", () => {
     const withoutMemory = installInstrumentationRuntime({
       collected: collectOtelPipeline([]),
