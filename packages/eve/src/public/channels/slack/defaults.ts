@@ -54,6 +54,7 @@ import type {
 import {
   clearStatus,
   hideStatus,
+  lastStatusActivityAtMs,
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
@@ -564,7 +565,7 @@ export const defaultEvents: SlackChannelInternalEvents = {
     const { channel } = ctx;
     const label = data.label;
     if (!label || madeInsideCall(ctx.view, data.callId)) return;
-    if (heldWithin(channel.state.threadStatus?.atMs, Date.now())) return;
+    if (heldWithin(lastStatusActivityAtMs(channel), Date.now())) return;
     showStatusBehindTurn(ctx, () => ({ text: label }));
   },
 

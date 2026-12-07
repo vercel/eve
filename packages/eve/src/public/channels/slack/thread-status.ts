@@ -24,6 +24,7 @@ interface PendingStatus {
 
 interface StatusQueue {
   inFlight: Promise<void> | undefined;
+  lastActivityAtMs: number | undefined;
   pending: PendingStatus | undefined;
 }
 
@@ -32,10 +33,18 @@ const statusQueues = new WeakMap<SlackChannelState, StatusQueue>();
 function statusQueueFor(state: SlackChannelState): StatusQueue {
   let queue = statusQueues.get(state);
   if (queue === undefined) {
-    queue = { inFlight: undefined, pending: undefined };
+    queue = { inFlight: undefined, lastActivityAtMs: undefined, pending: undefined };
     statusQueues.set(state, queue);
   }
   return queue;
+}
+
+export function lastStatusActivityAtMs(channel: SlackEventContext): number | undefined {
+  const queuedAt = statusQueues.get(channel.state)?.lastActivityAtMs;
+  const shownAt = channel.state.threadStatus?.atMs;
+  if (queuedAt === undefined) return shownAt;
+  if (shownAt === undefined) return queuedAt;
+  return Math.max(queuedAt, shownAt);
 }
 
 function dropPendingStatus(channel: SlackEventContext): void {
@@ -84,6 +93,9 @@ export function showStatusBehindTurn(
 ): void {
   const { channel } = ctx;
   const queue = statusQueueFor(channel.state);
+  if (channel.state.quietStatus !== true) {
+    queue.lastActivityAtMs = Date.now();
+  }
   let resolve!: () => void;
   let reject!: (error: unknown) => void;
   const done = new Promise<void>((res, rej) => {
@@ -130,12 +142,15 @@ async function writeStatus(
 }
 
 export async function restoreStatus(channel: SlackEventContext): Promise<void> {
+  await statusWritesSettled(channel);
   const current = channel.state.threadStatus;
-  if (current) await showStatus(channel, current.text, { force: true });
+  if (current) await writeStatus(channel, current.text, { force: true });
 }
 
 export async function hideStatus(channel: SlackEventContext): Promise<void> {
   await statusWritesSettled(channel, { dropPending: true });
+  const queue = statusQueues.get(channel.state);
+  if (queue !== undefined) queue.lastActivityAtMs = undefined;
   const current = channel.state.threadStatus;
   if (current) channel.state.threadStatus = { ...current, atMs: 0 };
   if (isCodeChannel(channel)) {
@@ -151,6 +166,8 @@ function isCodeChannel(channel: SlackEventContext): boolean {
 
 export async function clearStatus(channel: SlackEventContext): Promise<void> {
   await statusWritesSettled(channel, { dropPending: true });
+  const queue = statusQueues.get(channel.state);
+  if (queue !== undefined) queue.lastActivityAtMs = undefined;
   channel.state.threadStatus = null;
   await channel.thread.startTyping();
 }

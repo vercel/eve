@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { defaultEvents } from "#public/channels/slack/defaults.js";
 import type { SlackChannelState, SlackEventContext } from "#public/channels/slack/slackChannel.js";
 import {
   clearStatus,
   hideStatus,
+  restoreStatus,
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
@@ -39,7 +41,7 @@ function createHarness() {
   const waitUntilTasks: Promise<unknown>[] = [];
   const ctx: ChannelEventContext<SlackEventContext> = {
     channel,
-    view: { calls: {}, tasks: {}, turns: {} } as never,
+    view: emptySessionView(),
     waitUntil: (task: Promise<unknown>) => {
       waitUntilTasks.push(task);
     },
@@ -154,5 +156,57 @@ describe("Slack thread status coalescing", () => {
 
     gates[1]!.resolve();
     await statusWritesSettled(channel);
+  });
+
+  it("waits for queued statuses before restoreStatus reads and re-applies threadStatus", async () => {
+    const { calls, channel, ctx, gates, waitUntilTasks } = createHarness();
+    channel.state.threadStatus = { atMs: Date.now() - 10_000, text: "Thinking..." };
+
+    showStatusBehindTurn(ctx, () => ({ text: "A" }));
+    showStatusBehindTurn(ctx, () => ({ text: "B" }));
+    const restoring = restoreStatus(channel);
+
+    expect(calls).toEqual(["A"]);
+    gates[0]!.resolve();
+    await vi.waitFor(() => expect(calls).toEqual(["A", "B"]));
+
+    gates[1]!.resolve();
+    await vi.waitFor(() => expect(calls).toEqual(["A", "B", "B"]));
+
+    gates[2]!.resolve();
+    await restoring;
+    await Promise.all(waitUntilTasks);
+    expect(channel.state.threadStatus?.text).toBe("B");
+  });
+
+  it("holds call.progress while a recently enqueued call.requested status is still in flight", async () => {
+    const { calls, channel, ctx, gates } = createHarness();
+    channel.state.threadStatus = { atMs: Date.now() - 10_000, text: "Thinking..." };
+
+    defaultEvents["call.requested"]!(
+      {
+        data: {
+          callId: "c1",
+          capability: { kind: "tool", name: "bash" },
+          owner: { runId: "run_0" },
+        },
+        scope: { runId: "run_0", turnId: "turn_0" },
+        type: "call.requested",
+      } as never,
+      ctx,
+    );
+    defaultEvents["call.progress"]!(
+      {
+        data: { callId: "c1", label: "Progress label" },
+        scope: { runId: "run_0", turnId: "turn_0" },
+        type: "call.progress",
+      } as never,
+      ctx,
+    );
+
+    expect(calls).toEqual(["Bash"]);
+    gates[0]!.resolve();
+    await statusWritesSettled(channel);
+    expect(calls).toEqual(["Bash"]);
   });
 });
