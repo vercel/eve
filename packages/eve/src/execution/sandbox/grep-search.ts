@@ -123,7 +123,11 @@ export async function executeGrepSearch(
     targetPath: path,
     workspacePath,
   });
-  const result = await runInternalCommand(sandbox, { signal: abortSignal, command });
+  const result = await runInternalCommand(sandbox, {
+    command,
+    readOnly: true,
+    signal: abortSignal,
+  });
   throwIfWorkspaceResolutionFailed(result);
   const commandOutput = truncateUtf8(result.stdout, MAX_GREP_COMMAND_BYTES);
   const commandTruncated = commandOutput.truncated;

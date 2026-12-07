@@ -33,32 +33,7 @@ export function readSessionEventStream(
   startIndex?: number,
   signal?: AbortSignal,
 ): ReadableStream<SessionStreamEvent> {
-  const cancellation = new AbortController();
-  const readSignal =
-    signal === undefined ? cancellation.signal : AbortSignal.any([signal, cancellation.signal]);
-  const lines = streamSessionLines(sessionId, { startIndex, signal: readSignal });
-  const reader = createEventReader();
-  return new ReadableStream<SessionStreamEvent>({
-    async pull(controller) {
-      while (true) {
-        const next = await lines.next();
-        if (next.done === true) {
-          controller.close();
-          return;
-        }
-        const { line, position } = next.value;
-        if (line === undefined) continue;
-        const events = reader.read(line, position);
-        if (events.length === 0) continue;
-        for (const event of events) controller.enqueue(event);
-        return;
-      }
-    },
-    async cancel() {
-      cancellation.abort();
-      await lines.return(undefined);
-    },
-  });
+  return sessionEventReadable(sessionId, { startIndex, signal });
 }
 
 export function readSessionEventHistory(
@@ -66,14 +41,26 @@ export function readSessionEventHistory(
   startIndex?: number,
   signal?: AbortSignal,
 ): ReadableStream<SessionStreamEvent> {
-  const events = streamSessionEvents(sessionId, { follow: false, startIndex, signal });
+  return sessionEventReadable(sessionId, { follow: false, startIndex, signal });
+}
+
+function sessionEventReadable(
+  sessionId: string,
+  { signal, ...options }: SessionEventStreamOptions,
+): ReadableStream<SessionStreamEvent> {
+  const cancellation = new AbortController();
+  const readSignal =
+    signal === undefined ? cancellation.signal : AbortSignal.any([signal, cancellation.signal]);
+  const events = streamSessionEvents(sessionId, { ...options, signal: readSignal });
   return new ReadableStream<SessionStreamEvent>({
     async pull(controller) {
       const next = await events.next();
+      if (cancellation.signal.aborted) return;
       if (next.done) controller.close();
       else controller.enqueue(next.value);
     },
     async cancel() {
+      cancellation.abort();
       await events.return(undefined);
     },
   });

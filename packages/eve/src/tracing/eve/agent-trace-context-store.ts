@@ -16,11 +16,8 @@ import type { SessionStateMap } from "#harness/types.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 
 import { createLogger } from "#internal/logging.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
-import {
-  decisionToTraceContentCeiling,
-  resolveForwardedTraceSeed,
-} from "#shared/forwarded-trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
+import { decisionToTraceContentCeiling, resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 import { parseJsonObject } from "#shared/json.js";
 
 export const AGENT_TRACE_CONTEXT_KEY = "eve.harness.agentTrace";

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";

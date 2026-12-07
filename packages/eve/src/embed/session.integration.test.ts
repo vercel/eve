@@ -1,9 +1,11 @@
 // @linux-only: in-process session handle behavior is OS-independent
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#embed/session.js";
+import { createMemoryStorage } from "#execution/core-actors/storage.js";
+import { createLocalRuntime } from "#execution/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -74,6 +76,72 @@ describe("in-process SessionHandle", () => {
       await (await handle.end()).result();
     } finally {
       await embedded.end().catch(() => {});
+    }
+  });
+
+  it("purges zero-retention session data before its owning runtime finishes disposal", async () => {
+    const agent = await createAgent({
+      experimental: { workflow: { retention: 0 } },
+      model: markMockModel(
+        new MockLanguageModelV4({
+          doStream: async () => textStreamResult("Alice, the summary is ready."),
+          modelId: "zero-retention-scripted",
+          provider: "eve-test",
+        }),
+      ),
+      modelContextWindowTokens: 200_000,
+      name: "zero-retention-agent",
+      sandbox: JustBashSandbox.environment(),
+    });
+    const storage = createMemoryStorage();
+    const embedded = await createSession(agent, { storage });
+    try {
+      const done = await (await embedded.send("Alice asks for the weekly summary.")).result();
+      expect(done.reply).toBe("Alice, the summary is ready.");
+      expect(await storage.list("")).not.toEqual([]);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await (await embedded.end()).result();
+
+      await expect(storage.list("")).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await embedded.end().catch(() => {});
+    }
+  });
+
+  it("keeps a session's events in its storage for a later runtime to read", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("Alice, the summary is ready."),
+        modelId: "session-storage-scripted",
+        provider: "eve-test",
+      }),
+    );
+    const agent = await createAgent({
+      experimental: { workflow: { retention: "default" } },
+      model,
+      modelContextWindowTokens: 200_000,
+      name: "session-storage-agent",
+      sandbox: JustBashSandbox.environment(),
+    });
+    const storage = createMemoryStorage();
+    const embedded = await createSession(agent, { storage });
+    const done = await (await embedded.send("Alice asks for the weekly summary.")).result();
+    expect(done.reply).toBe("Alice, the summary is ready.");
+    const written: string[] = [];
+    for await (const event of embedded.stream({ follow: false })) written.push(event.type);
+    await (await embedded.end()).result();
+
+    const later = createLocalRuntime({ agent }, { storage });
+    try {
+      const read: string[] = [];
+      for await (const event of await later.getEventStream(embedded.id, { follow: false }))
+        read.push(event.type);
+      expect(read.slice(0, written.length)).toEqual(written);
+      expect(read).toContain("session.ended");
+    } finally {
+      await later.dispose();
     }
   });
 });

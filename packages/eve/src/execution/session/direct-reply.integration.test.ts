@@ -12,7 +12,7 @@ import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { delivery } from "#protocol/session-projection/public-view.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";

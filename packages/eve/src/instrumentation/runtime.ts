@@ -48,11 +48,8 @@ import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
 import type { SamplingOperation as AgentSamplingOperation } from "#tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/trace-decision.js";
-import {
-  applyLiveDeliveryAudienceCeiling,
-  defaultContentCapture,
-} from "#shared/forwarded-trace-policy.js";
+import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
+import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
 import { readConversationId } from "#shared/conversation-identity.js";
 import { resolveTraceRootSessionId } from "#shared/trace-root.js";
 import {

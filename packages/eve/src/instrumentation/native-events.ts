@@ -22,7 +22,8 @@ import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { currentView, enteredView } from "#harness/session-machine/current.js";
 import { isTerminalType } from "#protocol/session-events/catalog.js";
-import { askedCall, decidingAnswer, responderOf } from "#protocol/session-projection/reader.js";
+import { askedCall } from "#protocol/session-projection/reader.js";
+import { decidingAnswer, responderOf } from "#protocol/session-projection/reader.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
@@ -32,7 +33,7 @@ import type { HandleEventFn } from "#harness/types.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationEnvironment } from "#shared/conversation-context.js";
-import { shouldCaptureInstrumentationContent } from "#shared/instrumentation-content.js";
+import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import { authorizationReasonCode } from "#tracing/eve/connection-authorization.js";
 
 export interface CreateInstrumentationHandleEventInput {

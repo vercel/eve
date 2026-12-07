@@ -48,7 +48,7 @@ import { agentDelegation } from "#tracing/eve/delegation.js";
 import {
   FAIL_CLOSED_FORWARDED_TRACE_ASSERTION,
   formatTraceContentCeiling,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
 import { localDev, routeAuth } from "#public/channels/auth.js";
 import { isLocalDevAuth } from "#channel/auth/definitions.js";

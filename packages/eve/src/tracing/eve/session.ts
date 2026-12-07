@@ -22,7 +22,7 @@ import type {
   AgentSessionTraceState,
   AgentTraceStateStore,
 } from "#tracing/eve/agent-trace-state.js";
-import { readInstrumentationDecision } from "#shared/instrumentation-decision.js";
+import { readInstrumentationDecision } from "#shared/trace-policy.js";
 import { eveActivationMetadata } from "#tracing/eve/metadata.js";
 import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
 import type { createEveCapturePolicy } from "#tracing/eve/policy.js";

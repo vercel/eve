@@ -1,8 +1,9 @@
-import { durableRunEnded } from "#execution/hosts.js";
+import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { workflowEntryReference } from "#execution/workflow-references.js";
 import { installWorkflowHost, workflowHost } from "#execution/workflow-host/host.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
+import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { context, trace } from "#compiled/@opentelemetry/api/index.js";
 import {
@@ -130,13 +131,18 @@ function sessionHandle(
   };
 }
 
-export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
+export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
   const startSession = async (
     input: RunInput,
     predecessor?: SessionPredecessor,
     attempt = 0,
   ): Promise<RunHandle> => {
+    if (config === undefined) {
+      throw new Error(
+        "Creating a workflow session requires a compiledArtifactsSource or agent config.",
+      );
+    }
     const prepared = await prepareInitialEntry(config, input, predecessor);
     input = prepared.input;
     const { agent, serializedContext } = prepared;
@@ -327,6 +333,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
         if (error instanceof StrandedSessionOwnerError) return false;
         throw error;
       }
+    },
+
+    async prewarmSession(sessionId: string): Promise<PrewarmSessionResult> {
+      return await prewarmWorkflowSession(sessionId, await resolveCurrentPrewarmDeploymentId());
     },
 
     resolveContinuation,
@@ -567,6 +577,14 @@ export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   return deploymentId;
 }
 
+async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
+  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  if (hosted !== undefined && hosted.length > 0) return hosted;
+  const world = await getWorld();
+  if (world.capabilities?.deploymentAffinity !== true) return undefined;
+  return (await world.getDeploymentId?.())?.trim() || undefined;
+}
+
 async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
   const activeContext = context.active();
   const workflowContext = isAgentTraceContext(activeContext)
@@ -574,3 +592,12 @@ async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult
     : activeContext;
   return await context.with(workflowContext, callback);
 }
+
+registerDefaultSessionRuntimeFactory((options) =>
+  options?.compiledArtifactsSource === undefined
+    ? createWorkflowRuntime()
+    : createWorkflowRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      }),
+);

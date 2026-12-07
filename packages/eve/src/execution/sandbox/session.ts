@@ -22,7 +22,7 @@ import {
   withSessionFastPaths,
   type InternalCommandOptions,
 } from "#execution/sandbox/internal-shell.js";
-import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
+import { emitSandboxLifecycle } from "#execution/sandbox/lifecycle.js";
 import { bufferToStream, streamToBuffer } from "./stream-utils.js";
 
 const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -39,7 +39,9 @@ export function createConnectionSession<Extensions extends object>(
   cacheScope?: string,
 ): SandboxSession & Extensions {
   const evict = (paths?: readonly string[]) => {
-    if (cacheScope !== undefined) evictCachedRefs(cacheScope, paths);
+    if (cacheScope !== undefined) {
+      emitSandboxLifecycle({ kind: "mutated", sessionId: cacheScope, ...(paths && { paths }) });
+    }
   };
   const workspaceRoot = connection.workspaceRoot ?? WORKSPACE_ROOT;
   if (!posix.isAbsolute(workspaceRoot)) {
@@ -205,7 +207,8 @@ export function createConnectionSession<Extensions extends object>(
   withSessionFastPaths(combined, {
     ...(connectionJobsRoot !== undefined && { jobsRoot: connectionJobsRoot }),
     runFast: async (options: InternalCommandOptions) => {
-      if (options.mutates === true) evict();
+      const mutates = options.readOnly !== true;
+      if (mutates) evict();
       try {
         if (connectionRunFast !== undefined) {
           const result = await connectionRunFast({
@@ -233,7 +236,7 @@ export function createConnectionSession<Extensions extends object>(
           resolveInternalMaxOutputBytes(options.maxOutputBytes),
         );
       } finally {
-        if (options.mutates === true) evict();
+        if (mutates) evict();
       }
     },
     ...(connectionSkillsRoot !== undefined && { skillsRoot: connectionSkillsRoot }),

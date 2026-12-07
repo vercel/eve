@@ -1,8 +1,9 @@
 // @linux-only: non-turn step retry adoption
 import { expect, it, onTestFinished } from "vitest";
 import { registerHost, registerSessionLineStore } from "#execution/hosts.js";
-import { createMemoryLineStore } from "#execution/in-process/line-store.js";
-import { createStepAttempts } from "#execution/in-process/step-attempts.js";
+import { createStoredLineStore } from "#execution/core-actors/session-lines.js";
+import { createMemoryStorage } from "#execution/core-actors/storage.js";
+import { createStepAttempts } from "#internal/testing/workflow-emulator/step-attempts.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
@@ -29,9 +30,9 @@ let nextSession = 0;
 
 function sessionSteps() {
   const sessionId = `session-nonturn-${++nextSession}`;
-  const lines = createMemoryLineStore();
+  const lines = createStoredLineStore(createMemoryStorage());
   const stream = lines.open(sessionId);
-  const attempts = createStepAttempts(undefined);
+  const attempts = createStepAttempts();
   const releases = [
     registerSessionLineStore(sessionId, lines),
     registerHost({

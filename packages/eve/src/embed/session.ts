@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
+import type { SessionStorage } from "#execution/core-actors/storage.js";
+import { createLocalRuntime, type LocalRuntime } from "#execution/local/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import {
   emptySessionView,
@@ -22,7 +23,8 @@ import type {
 
 export interface EmbeddedSessionOptions {
   readonly identity?: SessionAuthContext | null;
-  readonly runtime?: InProcessRuntime;
+  readonly runtime?: LocalRuntime;
+  readonly storage?: SessionStorage;
 }
 
 export interface EmbeddedSession extends SessionHandle, SubagentReadable {
@@ -37,7 +39,7 @@ export async function createSession(
 ): Promise<EmbeddedSession> {
   const auth = options.identity ?? null;
   const ownsRuntime = options.runtime === undefined;
-  const runtime = options.runtime ?? createInProcessRuntime({ agent });
+  const runtime = options.runtime ?? createLocalRuntime({ agent }, { storage: options.storage });
   let disposePromise: Promise<void> | undefined;
   const disposeOwned = (): Promise<void> => {
     if (!ownsRuntime) return Promise.resolve();
@@ -61,19 +63,11 @@ export async function createSession(
         id: childId,
         agent: childReader,
         async *stream(streamOptions: SessionStreamOptions = {}): AsyncIterable<SessionStreamEvent> {
-          const readable = await runtime.getEventStream(childId, {
+          yield* await runtime.getEventStream(childId, {
             follow: streamOptions.follow,
             signal: streamOptions.signal,
             startIndex: streamOptions.startIndex,
           });
-          const reader = readable.getReader();
-          try {
-            for (let next = await reader.read(); !next.done; next = await reader.read()) {
-              yield next.value;
-            }
-          } finally {
-            reader.releaseLock();
-          }
         },
       };
     };
@@ -104,10 +98,9 @@ export async function createSession(
       },
       stream: (streamOptions) => session.stream(streamOptions),
       async pending() {
-        const reader = (await runtime.getEventStream(id, { follow: false })).getReader();
         const events: SessionStreamEvent[] = [];
-        for (let next = await reader.read(); !next.done; next = await reader.read())
-          events.push(next.value);
+        for await (const event of await runtime.getEventStream(id, { follow: false }))
+          events.push(event);
         return openInteractions(foldEvents(emptySessionView(), events));
       },
     };

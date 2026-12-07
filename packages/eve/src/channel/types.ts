@@ -6,6 +6,7 @@ import type { RemoteChildBinding } from "#execution/child-binding.js";
 import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
+import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type {
   RuntimeSubagentChildResult,
   RuntimeSubagentDispatchFailure,
@@ -19,8 +20,8 @@ import type { ResponseOutcome } from "#protocol/session-events/families/response
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
-import type { ForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
+import type { ForwardedTraceAssertion } from "#shared/trace-policy.js";
 import type { ConversationContext } from "#shared/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
 
@@ -455,6 +456,8 @@ export interface Runtime {
   ): Promise<RemoteChildBinding | undefined>;
 
   hasRunnableOwner?(sessionId: string): Promise<boolean>;
+
+  prewarmSession?(sessionId: string): Promise<PrewarmSessionResult>;
 }
 
 export type { SessionStreamOptions } from "#shared/session.js";

@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  acrossStepBoundary,
-  received,
-  structuredCloneBoundary,
-  type StepBoundary,
-} from "#execution/in-process/step-boundary.js";
-import { workflowStepBoundary } from "#execution/workflow-host/step-boundary.js";
+import { type StepBoundary, workflowStepBoundary } from "#execution/workflow-host/step-boundary.js";
+import { acrossStepBoundary, received, structuredCloneBoundary } from "./step-boundary.js";
 
 const boundaries: readonly (readonly [string, StepBoundary])[] = [
   ["a structured clone", structuredCloneBoundary],

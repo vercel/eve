@@ -1185,7 +1185,7 @@ function checkRule66(file, violations) {
   if (
     file.posix.endsWith(".test.ts") ||
     (!HOST_NEUTRAL_FILES.has(file.posix) &&
-      !file.posix.startsWith("packages/eve/src/execution/in-process/"))
+      !file.posix.startsWith("packages/eve/src/execution/local/"))
   )
     return;
   checkImports(file, violations, 66, (_imp, resolved) =>
@@ -1249,7 +1249,24 @@ export function checkRule71(file, violations) {
   });
 }
 
-// ---------- Rule 73: core layers never import quarantined backcompat ----------
+// ---------- Rule 72 & 73: server runtime routing & backcompat quarantine ----------
+
+const PUBLIC_SERVER_FORBIDDEN_IMPORTS = new Set([
+  "#execution/workflow-runtime.js",
+  "#execution/session-prewarm.js",
+  "#execution/session-event-stream.js",
+  "#internal/workflow/runtime.js",
+]);
+
+export function checkRule72(file, violations) {
+  if (!file.posix.startsWith("packages/eve/src/public/server/") || file.posix.endsWith(".test.ts"))
+    return;
+  checkImports(file, violations, 72, (imp, resolved) =>
+    PUBLIC_SERVER_FORBIDDEN_IMPORTS.has(resolved) || WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved)
+      ? `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/public/server/\`. Route session operations through \`activeSessionRuntime()\` from \`#execution/hosts.js\` so \`eve/server\` works uniformly across local and Workflow hosts.`
+      : undefined,
+  );
+}
 
 const BACKCOMPAT_FORBIDDEN_DIRS = [
   "packages/eve/src/kernel/",
@@ -1306,5 +1323,6 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule66(file, v);
   checkRule70(file, v);
   checkRule71(file, v);
+  checkRule72(file, v);
   checkRule73(file, v);
 }

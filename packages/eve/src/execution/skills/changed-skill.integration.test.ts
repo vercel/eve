@@ -6,7 +6,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import {
   textStreamResult,
