@@ -6,7 +6,9 @@ import useCasesJson from "./use-cases.json";
 /**
  * Programmatic "Build X with eve" landing pages. `use-cases.json` declares each
  * use case once, with the template it showcases and the channels it can run on;
- * every use case × channel pair becomes one page at `/build/<use-case>-<channel>`.
+ * every use case × channel pair becomes one page at `/build/<use-case>-<channel>`,
+ * and each declared combination of channels becomes one page at
+ * `/build/<use-case>-<channel>-and-<channel>`.
  * Channel setup is read from the integration gallery and code highlights are
  * read from the template's source, so a page never drifts from either.
  *
@@ -105,6 +107,16 @@ const useCasesSchema = z.strictObject({
             }),
           )
           .min(1),
+        /** Multi-channel pages: the same agent on several channels at once. */
+        combinations: z
+          .array(
+            z.strictObject({
+              channels: z.array(slugSchema).min(2),
+              label: z.string().min(1),
+              why: z.string().min(1),
+            }),
+          )
+          .default([]),
       }),
     )
     .min(1),
@@ -118,10 +130,22 @@ type UseCaseData = z.infer<typeof useCasesSchema>["useCases"][number];
  * no extension so the docs proxy rewrites it to the locale route like a page.
  */
 export interface BuildMockup {
-  /** `<conversation>` for a phone, `<conversation>-thread` for messages only. */
+  /** `<platform>-<conversation>` for a phone, with `-thread` for messages only. */
   file: string;
   conversation: ChatConversation;
+  platform: ChatPlatform;
   variant: "device" | "thread";
+}
+
+/** One channel a page sets up. */
+export interface BuildChannel {
+  slug: string;
+  label: string;
+  why: string;
+  platform: ChatPlatform;
+  integration: Integration;
+  /** The registry item `eve add` installs, such as `channel/linq`. */
+  registryItem: string;
 }
 
 export type BuildDemoStep =
@@ -151,6 +175,11 @@ export interface BuildPage {
   description: string;
   intro: string;
   useCase: { slug: string; name: string };
+  /**
+   * What the page is about: one channel, or a combination named by its label
+   * (such as "email and iMessage"). `platform` and `integration` are the first
+   * channel's, for the page's lead logo and Open Graph image.
+   */
   channel: {
     slug: string;
     label: string;
@@ -158,6 +187,10 @@ export interface BuildPage {
     platform: ChatPlatform;
     integration: Integration;
   };
+  /** Every channel the page sets up, in order: one, or each in a combination. */
+  channels: BuildChannel[];
+  /** The few commands that copy the template and add the page's channels. */
+  quickstart: string;
   template: BuildTemplate;
   /** Key of the demo business's logo in `lib/build/brand-logos.ts`. */
   brand: string;
@@ -166,9 +199,9 @@ export interface BuildPage {
   highlights: BuildHighlight[];
   steps: BuildStep[];
   customize: string[];
-  /** Other providers of the same channel (iMessage through Photon instead of Linq), never other channels. */
+  /** Other providers of the same channels (iMessage through Photon instead of Linq), never other channels. */
   alternatives: Integration[];
-  /** The same use case on its other channels. */
+  /** The same use case on its other channels and combinations. */
   siblings: Array<{ slug: string; label: string; title: string }>;
   /** Every mockup the page shows, one entry per file. */
   mockups: BuildMockup[];
@@ -182,6 +215,17 @@ const requireChannelIntegration = (slug: string, page: string): Integration => {
     throw new Error(`Build page "${page}" references unknown channel integration "${slug}".`);
   }
   return integration;
+};
+
+/** The registry item an integration's install instructions add, such as `channel/linq`. */
+const registryItemOf = (integration: Integration, page: string): string => {
+  const item = integration.install?.match(/\beve add (channel\/[a-z0-9-]+)/)?.[1];
+  if (!item) {
+    throw new Error(
+      `Build page "${page}" needs an \`eve add channel/...\` command in integration "${integration.slug}".`,
+    );
+  }
+  return item;
 };
 
 const integrationSection = (
@@ -229,69 +273,142 @@ const templateOf = ({ name, path }: UseCaseData["template"]): BuildTemplate => (
 export const buildPages: BuildPage[] = useCasesSchema
   .parse(useCasesJson)
   .useCases.flatMap((useCase) => {
-    const pageSlug = (channelSlug: string) => `${useCase.slug}-${channelSlug}`;
     const titleFor = (label: string) => useCase.title.replaceAll("{channel}", label);
+    const template = templateOf(useCase.template);
 
-    return useCase.channels.map((channel): BuildPage => {
-      const slug = pageSlug(channel.slug);
-      const integration = requireChannelIntegration(channel.integration, slug);
-      const fill = (text: string) => text.replaceAll("{channel}", channel.label);
+    /** Each page: one channel, or a combination of several. */
+    const targets = [
+      ...useCase.channels.map((channel) => ({
+        slug: `${useCase.slug}-${channel.slug}`,
+        label: channel.label,
+        why: channel.why,
+        channels: [channel.slug],
+      })),
+      ...useCase.combinations.map((combination) => ({
+        slug: `${useCase.slug}-${combination.channels.join("-and-")}`,
+        label: combination.label,
+        why: combination.why,
+        channels: combination.channels,
+      })),
+    ];
+
+    return targets.map((target): BuildPage => {
+      const { slug } = target;
+      const channels = target.channels.map((channelSlug): BuildChannel => {
+        const channel = useCase.channels.find((candidate) => candidate.slug === channelSlug);
+        if (!channel) {
+          throw new Error(`Build page "${slug}" references unknown channel "${channelSlug}".`);
+        }
+        const integration = requireChannelIntegration(channel.integration, slug);
+        return {
+          slug: channel.slug,
+          label: channel.label,
+          why: channel.why,
+          platform: channel.platform as ChatPlatform,
+          integration,
+          registryItem: registryItemOf(integration, slug),
+        };
+      });
+      const [primary] = channels as [BuildChannel, ...BuildChannel[]];
+      const fill = (text: string, label = target.label) => text.replaceAll("{channel}", label);
       const conversation = (id: string): ChatConversation => {
         const found = useCase.conversations[id];
         if (!found)
           throw new Error(`Build page "${slug}" references unknown conversation "${id}".`);
         return found;
       };
-      const mockup = (id: string, variant: BuildMockup["variant"]): BuildMockup => ({
-        file: variant === "device" ? id : `${id}-thread`,
+      // A combination takes turns between its channels, so the page shows each UI.
+      const channelAt = (index: number) => channels[index % channels.length] ?? primary;
+      const mockup = (
+        id: string,
+        variant: BuildMockup["variant"],
+        platform: ChatPlatform,
+      ): BuildMockup => ({
+        file: variant === "device" ? `${platform}-${id}` : `${platform}-${id}-thread`,
         conversation: conversation(id),
+        platform,
         variant,
       });
-      const hero = useCase.hero.map((item) => ({
+      const hero = useCase.hero.map((item, index) => ({
         caption: item.caption,
-        mockup: mockup(item.conversation, "device"),
+        mockup: mockup(item.conversation, "device", channelAt(index).platform),
       }));
-      const demo = useCase.demo.map((step): BuildDemoStep =>
-        "conversation" in step
-          ? { title: step.title, body: step.body, mockup: mockup(step.conversation, "thread") }
-          : step,
-      );
+      let demoIndex = 0;
+      const demo = useCase.demo.map((step): BuildDemoStep => {
+        if (!("conversation" in step)) return step;
+        const platform = channelAt(demoIndex++).platform;
+        return {
+          title: step.title,
+          body: step.body,
+          mockup: mockup(step.conversation, "thread", platform),
+        };
+      });
+
+      // Setup steps read from the integration gallery repeat for each channel:
+      // a run of them is emitted once, at its first step, channel by channel.
+      type SetupStep = Extract<UseCaseData["steps"][number], { fromIntegration: unknown }>;
+      const isSetup = (step: UseCaseData["steps"][number] | undefined): step is SetupStep =>
+        step !== undefined && "fromIntegration" in step;
+      const steps = useCase.steps.flatMap((step, index, all): BuildStep[] => {
+        if (!isSetup(step)) {
+          return [{ title: fill(step.title), markdown: fill(step.markdown) }];
+        }
+        if (isSetup(all[index - 1])) {
+          return [];
+        }
+        const run: SetupStep[] = [];
+        for (let next = index; isSetup(all[next]); next += 1) {
+          run.push(all[next] as SetupStep);
+        }
+        return channels.flatMap((channel) =>
+          run.map((setup) => ({
+            title: fill(setup.title, channel.label),
+            markdown: setup.fromIntegration
+              .map((section) => integrationSection(channel.integration, section, slug))
+              .join("\n\n"),
+          })),
+        );
+      });
 
       return {
         slug,
-        title: titleFor(channel.label),
+        title: titleFor(target.label),
         description: fill(useCase.description),
         intro: fill(useCase.intro),
         useCase: { slug: useCase.slug, name: useCase.name },
         channel: {
-          slug: channel.slug,
-          label: channel.label,
-          why: channel.why,
-          platform: channel.platform as ChatPlatform,
-          integration,
+          slug: target.channels.join("-and-"),
+          label: target.label,
+          why: target.why,
+          platform: primary.platform,
+          integration: primary.integration,
         },
-        template: templateOf(useCase.template),
+        channels,
+        quickstart: [
+          `npx degit ${template.degitSource} ${useCase.slug}`,
+          `cd ${useCase.slug} && pnpm install`,
+          ...channels.map((channel) => `pnpm dlx eve add ${channel.registryItem}`),
+          "pnpm dev",
+        ].join("\n"),
+        template,
         brand: useCase.brand,
         hero,
         demo,
         highlights: useCase.highlights,
-        steps: useCase.steps.map((step) => ({
-          title: fill(step.title),
-          markdown:
-            "markdown" in step
-              ? fill(step.markdown)
-              : step.fromIntegration
-                  .map((section) => integrationSection(integration, section, slug))
-                  .join("\n\n"),
-        })),
+        steps,
         customize: useCase.customize,
-        alternatives: channel.alternatives.map((alternative) =>
-          requireChannelIntegration(alternative, slug),
-        ),
-        siblings: useCase.channels
-          .filter((sibling) => sibling.slug !== channel.slug)
+        alternatives: channels
+          .flatMap((channel) => {
+            const declared = useCase.channels.find(({ slug: s }) => s === channel.slug);
+            return (declared?.alternatives ?? []).map((alternative) =>
+              requireChannelIntegration(alternative, slug),
+            );
+          })
+          .filter((item, index, all) => all.findIndex(({ slug: s }) => s === item.slug) === index),
+        siblings: targets
+          .filter((sibling) => sibling.slug !== slug)
           .map((sibling) => ({
-            slug: pageSlug(sibling.slug),
+            slug: sibling.slug,
             label: sibling.label,
             title: titleFor(sibling.label),
           })),

@@ -83,7 +83,7 @@ const MockupImage = ({
   const size = rendered.get(mockup.file);
   return (
     <Image
-      alt={mockupAlt(page, mockup.conversation)}
+      alt={mockupAlt(mockup)}
       className={`h-auto ${className}`}
       height={size?.height}
       loading={loading}
@@ -141,8 +141,6 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
 
   const lang = await getRootLang();
   const excerpts = await loadHighlightExcerpts(page.template.path, page.highlights);
-  const { integration } = page.channel;
-  const ChannelLogo = logos[integration.logo];
   const pathname = buildPath(page.slug);
   const mockups = await renderMockups(page);
 
@@ -163,8 +161,18 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
       />
 
       <header className="flex flex-col gap-5 pb-10">
-        <span className="flex size-14 items-center justify-center rounded-xl border bg-background">
-          <ChannelLogo aria-hidden className="size-7" height={28} width={28} />
+        <span className="flex gap-2">
+          {page.channels.map((channel) => {
+            const ChannelLogo = logos[channel.integration.logo];
+            return (
+              <span
+                className="flex size-14 items-center justify-center rounded-xl border bg-background"
+                key={channel.slug}
+              >
+                <ChannelLogo aria-hidden className="size-7" height={28} width={28} />
+              </span>
+            );
+          })}
         </span>
         <div className="flex flex-col gap-3">
           <span className="w-fit rounded-full border px-2.5 py-0.5 text-gray-900 text-xs">
@@ -175,12 +183,13 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
           </h1>
           <p className="text-gray-900 text-lg">{page.description}</p>
         </div>
+        <Markdown>{`\`\`\`bash\n${page.quickstart}\n\`\`\``}</Markdown>
         <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
           <Link
             className="inline-flex items-center gap-1 font-medium text-gray-1000 hover:underline hover:underline-offset-4"
             href="#get-started"
           >
-            Get the template
+            Full setup guide
             <ArrowRightIcon aria-hidden className="size-3.5" />
           </Link>
           <a
@@ -192,14 +201,17 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
             View source
             <ArrowUpRightIcon aria-hidden className="size-3.5" />
           </a>
-          <Link
-            className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
-            href={integration.docsHref}
-            prefetch={integration.docsHref.startsWith("/")}
-          >
-            {integration.name} channel docs
-            <ArrowUpRightIcon aria-hidden className="size-3.5" />
-          </Link>
+          {page.channels.map(({ integration }) => (
+            <Link
+              className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
+              href={integration.docsHref}
+              key={integration.slug}
+              prefetch={integration.docsHref.startsWith("/")}
+            >
+              {integration.name} channel docs
+              <ArrowUpRightIcon aria-hidden className="size-3.5" />
+            </Link>
+          ))}
         </div>
       </header>
 

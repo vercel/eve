@@ -3,7 +3,7 @@
     {
       "slug": "support-agent",
       "name": "Support agent",
-      "title": "Build a support agent for {channel} with eve",
+      "title": "Build an AI support agent for {channel} with eve",
       "description": "Answer customer questions over {channel} with a customizable eve agent that can modify orders, send shipping updates, and hand off to your team.",
       "intro": "The eve support agent template is an out-of-the-box customer support agent for an ecommerce store. It links customers by order number and email, cancels and returns orders based on your store’s policies, lets customers know when their order is updated, and escalates to human support when necessary.",
       "template": {
@@ -259,6 +259,13 @@
           "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
           "alternatives": [],
           "platform": "telegram"
+        }
+      ],
+      "combinations": [
+        {
+          "channels": ["email", "imessage"],
+          "label": "email and iMessage",
+          "why": "Customers email about returns and text about deliveries. One agent answers on both channels with the same tools, store policy, and dashboard, and each customer's shipping updates arrive in the conversation where they asked."
         }
       ]
     }
