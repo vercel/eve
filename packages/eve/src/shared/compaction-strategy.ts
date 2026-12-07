@@ -19,10 +19,12 @@ export interface CompactionCallRequest {
   readonly promptCache?: "turn" | "none";
 }
 
-/** What `ctx.call()` returns: the assistant messages the model answered with, and their text. */
+/** What `ctx.call()` returns: the assistant messages the model answered with, their text, and why it stopped. */
 export interface CompactionCallResult {
   readonly messages: StoredHistoryMessage[];
   readonly text: string;
+  /** Why the model stopped, such as `"stop"`, or `"length"` when it ran out of output tokens. */
+  readonly finishReason: string;
 }
 
 /** What a compaction strategy reads, and the one model call it makes. */

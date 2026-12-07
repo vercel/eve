@@ -1,7 +1,7 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { queuedInput, storedProjection } from "#harness/session-machine/view.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
-import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { holdsHitlRequests } from "#harness/hitl/view.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";

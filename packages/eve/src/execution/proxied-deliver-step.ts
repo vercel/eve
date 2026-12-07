@@ -1,4 +1,4 @@
-import { userPartsOf } from "#harness/user-parts.js";
+import { userPartsOf } from "#execution/attachments/user-parts.js";
 import { selectDeliveryPayloads } from "#harness/messages.js";
 import { routeAnswer } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -37,6 +37,11 @@ import {
 } from "#execution/agent-sessions/remote.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 import { routeDeliverPayload, type RoutedDeliverPayload } from "#subagents/hitl-proxy.js";
+import {
+  hasDeliverableParentContent,
+  isStaleRelayedOrBudgetAnswer,
+  staleRelayedAnswerReason,
+} from "#kernel/relay.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { protocolTwoAnswersSettledOnForward } from "#subagents/protocol-two-callback.js";
 import { resumeRoutedSessionInbox } from "#execution/hosts.js";
@@ -81,12 +86,15 @@ export async function routeProxiedDeliverStep(
 async function routeProxiedDeliver(
   input: SessionStepState & { readonly delivery: DeliverHookPayload },
 ): Promise<RoutedDeliverResult> {
-  const requests = readHitlState(readDurableSession(input.sessionState).state).relays;
+  const durableSession = readDurableSession(input.sessionState);
+  const tables = storedProjection(durableSession.state).view;
+  const requests = readHitlState(durableSession.state).relays;
   const { delivery: sourceDelivery, serializedContext } = await deliverChannelAnswers({
     ...input,
-    routable: (response) => requests.has(response.interactionId),
+    routable: (response) =>
+      requests.has(response.interactionId) ||
+      isStaleRelayedOrBudgetAnswer(tables, response.interactionId),
   });
-  const durableSession = readDurableSession(input.sessionState);
   const parentPayloads = new Map<number, DeliverPayload>();
   const children = new Map<string, ChildBucket>();
   const parentActions: RoutedDeliverPayload["parentActions"][number][] = [];
@@ -101,7 +109,6 @@ async function routeProxiedDeliver(
   const resolvedRequests = new Set<string>();
   const answerDeliveryIds: string[] = [];
   let typedAnswer = false;
-  const tables = storedProjection(durableSession.state).view;
   const currentTurn = activeTurn(tables);
   const blocked = currentTurn === undefined ? undefined : waiting(tables, currentTurn.turnId);
   const askedTurn = (row: (typeof tables.interactions)[string]): string | undefined => {
@@ -113,6 +120,11 @@ async function routeProxiedDeliver(
       : undefined;
   };
   const routedDeliveries: Parameters<typeof routeAnswer>[1]["deliveries"][number][] = [];
+  const refusedDeliveries: {
+    readonly deliveryId: string;
+    readonly reason: string;
+    readonly source?: { readonly channel: string };
+  }[] = [];
   const answers: ResponseSubmittedData[] = [];
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
@@ -123,10 +135,29 @@ async function routeProxiedDeliver(
       state: durableSession.state,
     });
     parentActions.push(...routed.parentActions);
-    if (routed.forSelf !== undefined) parentPayloads.set(sourcePayloadIndex, routed.forSelf);
     const payloadMetadata = (sourceDelivery.deliveryMetadata ?? []).filter(
       (metadata) => metadata.payloadIndex === sourcePayloadIndex,
     );
+    const refusedOnly =
+      routed.forChildren.length === 0 &&
+      routed.refused.length > 0 &&
+      !hasDeliverableParentContent(routed.forSelf);
+    if (refusedOnly) {
+      const reason = staleRelayedAnswerReason(
+        routed.refused.map((answer) => answer.interactionId),
+        tables,
+      );
+      for (const metadata of payloadMetadata) {
+        refusedDeliveries.push({
+          deliveryId: metadata.deliveryId,
+          reason,
+          source:
+            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
+        });
+      }
+    } else if (routed.forSelf !== undefined) {
+      parentPayloads.set(sourcePayloadIndex, routed.forSelf);
+    }
     const answeredBy = payloadMetadata[0]?.deliveryId;
     if (routed.forChildren.length > 0 && answeredBy !== undefined) {
       const message = routed.forChildren.find((forChild) => forChild.message !== undefined);
@@ -209,6 +240,25 @@ async function routeProxiedDeliver(
         });
       }
       children.set(key, child);
+    }
+  }
+
+  if (refusedDeliveries.length > 0) {
+    const activeDeliveryIds = new Set([
+      ...routedDeliveries.map((delivery) => delivery.deliveryId),
+      ...(sourceDelivery.deliveryMetadata ?? [])
+        .filter((metadata) => parentPayloads.has(metadata.payloadIndex))
+        .map((metadata) => metadata.deliveryId),
+    ]);
+    for (const delivery of refusedDeliveries) {
+      if (activeDeliveryIds.has(delivery.deliveryId)) continue;
+      activeDeliveryIds.add(delivery.deliveryId);
+      routedDeliveries.push({
+        deliveryId: delivery.deliveryId,
+        principal: principalOf(sourceDelivery.auth),
+        refused: { reason: delivery.reason },
+        source: delivery.source,
+      });
     }
   }
 

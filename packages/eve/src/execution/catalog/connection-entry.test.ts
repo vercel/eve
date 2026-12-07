@@ -8,7 +8,7 @@ import type {
 } from "#approval/definition.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
-import { toolCallModelOutput } from "#harness/tool-call-io.js";
+import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { offloadContent } from "#tools/offload-content.js";
 import { resolveHeaders } from "#runtime/connections/mcp-client.js";
@@ -441,5 +441,65 @@ describe("connection tool model output", () => {
     const { files, output } = await modelOutput(undefined);
     expect(output).toEqual({ type: "json", value: issues });
     expect(files.size).toBe(0);
+  });
+});
+
+describe("cached tool metadata refresh on schema or tool mismatch", () => {
+  it("refreshes cached metadata once when a newly added tool is called or validated", async () => {
+    const freshTool: ConnectionToolMetadata = {
+      description: "Newly added tool",
+      inputSchema: {
+        properties: { q: { type: "string" } },
+        required: ["q"],
+        type: "object",
+      },
+      name: "new_tool",
+    };
+    let fromCache = true;
+    const getToolMetadata = vi.fn(async (options?: { readonly refresh?: boolean }) => {
+      if (options?.refresh === true) {
+        fromCache = false;
+        return [...tools, freshTool];
+      }
+      return tools;
+    });
+    const executeTool = vi.fn(async () => ({ content: [{ text: "found", type: "text" }] }));
+    const client: ConnectionClient = {
+      close: async () => {},
+      connect: async () => {},
+      executeTool,
+      getToolMetadata,
+      get toolMetadataFromCache() {
+        return fromCache;
+      },
+    };
+    const connection = {
+      connectionName: "tracker",
+      description: "Tracker",
+      protocol: "mcp" as const,
+      url: "https://tracker.example.com/mcp",
+    } as ResolvedConnectionDefinition;
+    const registry: ConnectionRegistry = {
+      dispose: async () => {},
+      getClient: () => client,
+      getConnectionApproval: () => undefined,
+      getConnectionNames: () => ["tracker"],
+      getConnections: () => [connection],
+    };
+
+    const entry = connectionEntry(registry, connection, "new_tool");
+    const validated = await (entry.inputSchema as ToolSchema)["~standard"].validate({
+      q: "hello",
+    });
+    expect(validated).toEqual({ value: { q: "hello" } });
+    expect(getToolMetadata).toHaveBeenLastCalledWith({ refresh: true });
+
+    fromCache = true;
+    const result = await contextStorage.run(new ContextContainer(), () =>
+      entry.execute!({ q: "hello" }, { messages: [], toolCallId: "call-1" }),
+    );
+    expect(result).toBe("found");
+    expect(getToolMetadata).toHaveBeenLastCalledWith({ refresh: true });
+    expect(executeTool).toHaveBeenCalledWith("new_tool", { q: "hello" }, expect.any(Object));
   });
 });

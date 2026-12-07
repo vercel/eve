@@ -7,6 +7,7 @@ import {
   acceptAnalysis,
   acceptReview,
   advance,
+  analysisPayload,
   codingComplete,
   fail,
   finish,
@@ -58,7 +59,7 @@ export default defineTool({
       case "abort":
         return finish(lease, await fail(lease));
       case "next":
-        if (e.status === "analyzing") return { action: "analyze", payload: JSON.stringify(e) };
+        if (e.status === "analyzing") return { action: "analyze", payload: analysisPayload(e) };
         if (e.status === "coding") return { action: "code", payload: JSON.stringify(e) };
         return advance(lease);
     }

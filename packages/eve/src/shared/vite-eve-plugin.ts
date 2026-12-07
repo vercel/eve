@@ -196,7 +196,7 @@ export function createEveVitePlugin(input: {
     }
   }
 
-  return {
+  const plugin: ReturnType<typeof createEveVitePlugin> = {
     name: `eve:${host.slug}`,
     enforce: "post",
     nitro: {
@@ -305,23 +305,22 @@ export function createEveVitePlugin(input: {
         }
       }
     },
-    ...(isVercel
-      ? {
-          buildApp: {
-            order: "post",
-            async handler(builder: ViteBuilder) {
-              if (nitroModuleInstalled) {
-                return;
-              }
-              for (const environment of Object.values(builder.environments)) {
-                if (!environment.isBuilt) {
-                  await builder.build(environment);
-                }
-              }
-              await addEveVercelServicesToOutput(adapterWritesVercelOutput ? undefined : builder);
-            },
-          },
-        }
-      : {}),
   };
+  if (isVercel) {
+    plugin.buildApp = {
+      order: "post",
+      async handler(builder: ViteBuilder) {
+        if (nitroModuleInstalled) {
+          return;
+        }
+        for (const environment of Object.values(builder.environments)) {
+          if (!environment.isBuilt) {
+            await builder.build(environment);
+          }
+        }
+        await addEveVercelServicesToOutput(adapterWritesVercelOutput ? undefined : builder);
+      },
+    };
+  }
+  return plugin;
 }
