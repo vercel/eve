@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-Fix Claude requests through AI Gateway that fail after a local tool call followed by multiple web searches in one step.
+Fix Claude requests through AI Gateway that fail when a local tool call is followed by provider-executed tool results and later output in the same step.
