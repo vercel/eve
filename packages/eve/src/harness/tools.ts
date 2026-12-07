@@ -17,7 +17,6 @@ import { createLogger } from "#internal/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { JsonObject } from "#shared/json.js";
-import { executeWithToolStub } from "#tool-stubs/execute.js";
 import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
@@ -66,7 +65,7 @@ export function invokeTool(
   let output: unknown;
   try {
     requireClearance(clearance, options.toolCallId);
-    output = executeWithToolStub(definition.name, input, options, () => execute(input, options));
+    output = execute(input, options);
   } catch (error) {
     return Promise.reject(error);
   }

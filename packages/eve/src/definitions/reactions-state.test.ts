@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
-import { clearLive, forgetSessionLive, readLive, writeLive } from "#definitions/state.js";
+import { clearLive, forgetSessionLive, readLive, writeLive } from "#definitions/cached-slot.js";
 
 const SLOT = { digest: "example", live: true as const, since: 0, value: null };
 

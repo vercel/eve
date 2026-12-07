@@ -12,6 +12,7 @@ import type { JsonObject } from "#shared/json.js";
 import { toModelSchema } from "#tools/schema.js";
 
 export async function prepareModelTools(input: {
+  readonly applyCacheBreakpoint?: boolean;
   readonly catalog: StepCatalog;
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly outputSchema?: JsonObject;
@@ -28,9 +29,10 @@ export async function prepareModelTools(input: {
     modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(input.outputSchema);
   }
 
-  const effectiveTools = profile.anthropicCache
-    ? applyLastToolCacheBreakpoint(modelTools, profile.anthropicCache)
-    : modelTools;
+  const effectiveTools =
+    input.applyCacheBreakpoint !== false && profile.anthropicCache
+      ? applyLastToolCacheBreakpoint(modelTools, profile.anthropicCache)
+      : modelTools;
   for (const tool of Object.values(effectiveTools)) {
     tool.inputSchema = toModelSchema(tool.inputSchema, "input");
     if (tool.outputSchema !== undefined) {

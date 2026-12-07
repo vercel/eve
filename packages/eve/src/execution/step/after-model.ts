@@ -1,5 +1,6 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
+import { coreAttachments } from "#execution/core-host.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 
 import type { StepResult } from "#harness/types.js";
@@ -23,7 +24,6 @@ import type { JsonValue } from "#shared/json.js";
 import {
   failTurnForEffect,
   hasQueuedTurnInput,
-  parkSession,
   type SessionStore,
   type StepRuntime,
 } from "#execution/step-session.js";
@@ -31,27 +31,19 @@ import {
   complete,
   fail,
   recordMissingFinalOutputRetry,
-  saveContinuations,
-  suspendStep,
 } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
-import { coreAttachments, resolvedCoreHost } from "#execution/core-host.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
 } from "#harness/action-result-helpers.js";
-import { askStepApprovals, stopForSignIn } from "#execution/hitl/intake.js";
+import { parkBatch } from "#execution/hitl/intake.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
-import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { isWorkflowTool } from "#execution/tasks/model-step.js";
-import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
-import { newProgram, programAsContinuation } from "#execution/code-mode/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
-import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#internal/logging.js";
 
@@ -87,11 +79,6 @@ export async function handleStepResult(
   const invalidInputToolErrors = getInvalidToolCallInputErrors({
     toolCalls: result.toolCalls as TypedToolCall<ToolSet>[],
   });
-  const invalidInputToolCallIds = new Set([
-    ...(result.invalidInputToolCallIds ?? []),
-    ...result.toolCalls.filter(isInvalidToolCall).map((toolCall) => toolCall.toolCallId),
-    ...invalidInputToolErrors.map((toolError) => toolError.toolCallId),
-  ]);
   const rawResponseMessages = appendMissingToolResultMessages({
     append: invalidInputToolErrors.map((toolError) =>
       createToolResultMessagePartFromToolError(toolError),
@@ -130,76 +117,44 @@ export async function handleStepResult(
 
   const approvalRequests = result.approvalRequests ?? [];
   const promotedTasks = result.promotedTasks ?? [];
-  const blockedCallIds = new Set([
-    ...approvalRequests.map((ask) => ask.call.callId),
-    ...promotedTasks.map((promoted) => promoted.callId),
-    ...extractToolResultCallIds(responseMessages),
-  ]);
-  const workflowToolCalls = ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[])
-    .filter((toolCall) => !invalidInputToolCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => !blockedCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => {
-      const definition = input.catalog.get(toolCall.toolName);
-      return isWorkflowTool(definition) && !isProgramTool(definition);
-    });
-  const programCalls = ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[])
-    .filter((toolCall) => !invalidInputToolCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => !blockedCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => isProgramTool(input.catalog.get(toolCall.toolName)));
-
-  const authorizationInterrupt = resolveInlineAuthorizationInterrupt({
-    signIns: result.signIns ?? [],
-  });
+  const continuations = result.continuations ?? [];
+  const workflow = result.workflow ?? [];
+  const signIns = result.signIns ?? [];
 
   if (
-    workflowToolCalls.length > 0 ||
+    workflow.length > 0 ||
     promotedTasks.length > 0 ||
-    programCalls.length > 0 ||
+    continuations.length > 0 ||
     approvalRequests.length > 0 ||
-    authorizationInterrupt
+    signIns.length > 0
   ) {
-    const { sequence, stepIndex, turnId } = store.position();
-    const dispatched = resolvedCoreHost().backgroundTasks.dispatchCalls(store.session(), {
-      calls: workflowToolCalls,
-      clearances: result.policyApprovals ?? {},
-      promoted: promotedTasks,
-      tools: input.catalog,
-      turnId,
-    });
-    store.setSession(changeHistory(dispatched.session, { extend: promptMessages }));
     const endsTurn =
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, responseMessages, input.endsTurnTools));
-    const parked = {
-      ...(endsTurn && { endsTurn: true as const }),
-      event: { sequence, stepIndex, turnId },
-      messages: answerCallsThatWontRun(responseMessages, result),
-      tasks: dispatched.requests,
-    };
-    if (approvalRequests.length > 0) {
-      await askStepApprovals(runtime, store, {
-        ...parked,
-        requests: approvalRequests,
+    return await parkBatch(
+      runtime,
+      store,
+      {
+        ...(endsTurn && { endsTurn: true as const }),
+        ...(result.excludedTools !== undefined && { excludedTools: result.excludedTools }),
+        event: store.position(),
+        extendHistory: promptMessages,
+        messages: answerCallsThatWontRun(responseMessages, result),
         tools: input.catalog,
-      });
-    } else {
-      await store.apply(suspendStep(store.view(), parked));
-    }
-    if (programCalls.length > 0) {
-      const programs = programCalls.map((toolCall) => {
-        const definition = input.catalog.get(toolCall.toolName);
-        return newProgram(
-          toolCall.toolCallId,
-          toolCall.toolName,
-          toolCall.input,
-          { sequence, stepIndex, turnId },
-          definition?.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
-        );
-      });
-      await store.apply(saveContinuations(store.view(), programs.map(programAsContinuation)));
-    }
-    if (authorizationInterrupt) return stopForSignIn(runtime, store, authorizationInterrupt);
-    return parkSession(runtime, store);
+      },
+      {
+        asks: approvalRequests,
+        clearances: result.policyApprovals,
+        continuations,
+        promoted: promotedTasks,
+        signIns,
+        workflowCalls: workflow.map(({ callId, input, toolName }) => ({
+          input,
+          toolCallId: callId,
+          toolName,
+        })),
+      },
+    );
   }
 
   const finalOutput =
@@ -445,8 +400,5 @@ export async function settleTurn(
 
   store.setSession({ ...store.session(), outputSchema: undefined });
   await store.apply(complete(store.view()), store.session().history);
-  return {
-    outcome: { kind: "settled", turn: { output: structured } },
-    session: store.session(),
-  };
+  return { outcome: { kind: "settled", turn: { output: structured } }, session: store.session() };
 }

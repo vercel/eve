@@ -22,6 +22,10 @@ export interface StrategyRun extends Pick<
   CompactionContext,
   "abortSignal" | "fixedTokens" | "overflow" | "requested"
 > {
+  readonly defaultOptions?: {
+    readonly model?: import("#shared/agent-definition.js").PublicAgentStaticModelDefinition;
+    readonly threshold?: number;
+  };
   readonly estimateRatio: number;
   readonly summaryRatio: number;
   readonly model: Pick<CompactionContext["model"], "contextWindowTokens" | "maxOutputTokens">;
@@ -58,6 +62,7 @@ export async function compactionContext(
       tokens: input.tokens,
     },
     {
+      ...(run.defaultOptions !== undefined && { defaultOptions: run.defaultOptions }),
       estimateRatio: run.estimateRatio,
       ...(nativeCompaction !== undefined && { nativeCompaction }),
       recompacting: run.recompacting,

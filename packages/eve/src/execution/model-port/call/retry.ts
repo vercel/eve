@@ -3,7 +3,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createLogger } from "#internal/logging.js";
 import { classifyModelCallError } from "#execution/model-port/call/errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
-import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import { decide, type Policy, type Restriction } from "#shared/restriction.js";
@@ -93,36 +92,26 @@ function readHeader(headers: Record<string, unknown>, name: string): string | un
   return undefined;
 }
 
-export async function runModelCallWithRetries<T>(
-  fn: () => Promise<T>,
+export async function retryTransientError(
+  error: unknown,
+  attempt: number,
   diag: {
     readonly sessionId: string;
     readonly turnId: string;
     readonly policies?: readonly RetryPolicy[];
-    readonly onRetry?: (error: unknown) => Promise<void>;
   },
   signal?: AbortSignal,
-): Promise<T> {
-  const policies = [...BUILT_IN, ...(diag.policies ?? [])];
-  for (let attempt = 1; ; attempt++) {
-    signal?.throwIfAborted();
-    try {
-      return await fn();
-    } catch (error) {
-      throwIfSessionStreamDead(error);
-      signal?.throwIfAborted();
-      const decision = decide(retryLaw, policies, { attempt, error });
-      if (!decision.retry) throw error;
-      const { delayMs } = decision;
-      log.warn("model call failed transiently — retrying", {
-        attempt,
-        delayMs,
-        sessionId: diag.sessionId,
-        turnId: diag.turnId,
-        error,
-      });
-      await diag.onRetry?.(error);
-      await delay(delayMs, undefined, { signal });
-    }
-  }
+): Promise<boolean> {
+  const decision = decide(retryLaw, [...BUILT_IN, ...(diag.policies ?? [])], { attempt, error });
+  if (!decision.retry) return false;
+  const { delayMs } = decision;
+  log.warn("model call failed transiently — retrying", {
+    attempt,
+    delayMs,
+    sessionId: diag.sessionId,
+    turnId: diag.turnId,
+    error,
+  });
+  await delay(delayMs, undefined, { signal });
+  return true;
 }

@@ -73,6 +73,10 @@
       "principalType": "anonymous"
     },
     "eve.conversationId": "wrun_<ulid0>",
+    "eve.harness.stackShape": {
+      "revision": "bundled",
+      "shape": "NocZ-VpbzOPXn5nraDGfGW"
+    },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
     "eve.model": {

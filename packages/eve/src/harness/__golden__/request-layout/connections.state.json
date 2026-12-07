@@ -79,6 +79,10 @@
       "principalType": "anonymous"
     },
     "eve.conversationId": "wrun_<ulid0>",
+    "eve.harness.stackShape": {
+      "revision": "bundled",
+      "shape": "zuNULrX2zXrCxi1lHMJyjD"
+    },
     "eve.historyState": {
       "announcements": {
         "catalog": "{\"connections\":{\"items\":[{\"description\":\"Linear issues for the release team.\",\"name\":\"linear\"},{\"description\":\"Alice's Notion workspace.\",\"name\":\"notion\"}],\"more\":false},\"kinds\":[],\"namespaces\":{\"items\":[],\"more\":false}}"

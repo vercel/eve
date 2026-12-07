@@ -13,12 +13,15 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { defineSkill } from "#public/definitions/skill.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { evaluateValues } from "#definitions/step.js";
-import { installDefinitions, restoreDefinitions } from "./kernel.js";
+import { evaluateValues } from "#definitions/harness/stack.js";
+import {
+  forgetSessionLive,
+  installStack as installDefinitions,
+  restoreStack as restoreDefinitions,
+} from "#definitions/cached-slot.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
 import { modelSkillRootOf } from "./skills.js";
-import { forgetSessionLive } from "#definitions/state.js";
 
 function sandbox(id: string) {
   const written: string[] = [];

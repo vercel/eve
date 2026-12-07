@@ -124,7 +124,7 @@ export function workflowToolContinuations(
   state: SessionStateMap | undefined,
   turnId?: string,
 ): readonly ContinuationSummary[] {
-  return getBlockingWorkflowToolRuns(state, turnId).map((entry) => ({
+  return getBlockingWorkflowToolRuns(state, turnId).map((entry): ContinuationSummary => ({
     callId: entry.callId,
     kind: "workflow-tool",
     onSteer: "keep",

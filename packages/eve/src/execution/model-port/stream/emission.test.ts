@@ -1,9 +1,51 @@
 import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+
+it("publishes a provider call before its delayed result arrives", async () => {
+  vi.useFakeTimers();
+  try {
+    const events: SessionEvent[] = [];
+    const result = Promise.withResolvers<void>();
+    const call = {
+      input: { query: "weather" },
+      providerExecuted: true,
+      toolCallId: "search-1",
+      toolName: "web_search",
+    } as const;
+    async function* stream(): AsyncGenerator<TextStreamPart<ToolSet>> {
+      yield { ...call, type: "tool-call" };
+      await result.promise;
+      yield { ...call, output: { matches: 1 }, type: "tool-result" };
+    }
+
+    const emission = emitStreamContent(
+      eachEvent(async (event) => {
+        events.push(event);
+      }),
+      { runId: "run_0", sequence: 0, sessionStarted: true, stepIndex: 0, turnId: "turn_0" },
+      stream(),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(events.map((event) => event.type)).toEqual(["call.requested", "call.started"]);
+    } finally {
+      result.resolve();
+    }
+    await emission;
+    expect(events.map((event) => event.type)).toEqual([
+      "call.requested",
+      "call.started",
+      "call.settled",
+    ]);
+    expect(events.at(-1)?.data).toMatchObject({ callId: "search-1", outcome: "completed" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each([
   { label: false as const, previews: 0, hidden: true },

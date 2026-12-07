@@ -139,22 +139,6 @@ export type RuntimeActionRequest =
   | RuntimeToolCallActionRequest
   | RuntimeWorkflowToolCallActionRequest;
 
-const RUNTIME_WORKFLOW_TOOL_ACTION = Symbol.for("eve:runtime-workflow-tool-action");
-
-export function markRuntimeWorkflowToolAction(
-  action: RuntimeToolCallActionRequest,
-): RuntimeToolCallActionRequest {
-  Object.defineProperty(action, RUNTIME_WORKFLOW_TOOL_ACTION, { value: true });
-  return action;
-}
-
-export function isRuntimeWorkflowToolAction(action: RuntimeActionRequest): boolean {
-  return (
-    action.kind === "workflow-tool-call" ||
-    (action.kind === "tool-call" && Reflect.get(action, RUNTIME_WORKFLOW_TOOL_ACTION) === true)
-  );
-}
-
 export type RuntimeAgentDispatchRequest =
   | RuntimeRemoteAgentDispatchRequest
   | RuntimeSubagentDispatchRequest;

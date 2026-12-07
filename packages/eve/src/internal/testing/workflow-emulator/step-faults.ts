@@ -1,4 +1,4 @@
-import { forgetSessionLive } from "#definitions/state.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
   createStepAttempts,
   type StepAttempt,

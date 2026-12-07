@@ -1,16 +1,19 @@
 import type { ModelMessage } from "ai";
 
-import type { AlsContext, ContextContainer } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
+import { resolveKey, type ContextKey } from "#context/key.js";
 import {
   ParentSessionKey,
   ScheduleIdKey,
   SessionCallbackKey,
   SessionPredecessorKey,
 } from "#context/keys.js";
-import { takeTurnFailure } from "#definitions/intents.js";
-import { DefinitionFailedError } from "#definitions/kernel.js";
-import { isDynamicModelSelectionError } from "#definitions/model.js";
-import { evaluateStepValues, type StepSource } from "#definitions/step.js";
+import {
+  DefinitionFailedError,
+  evaluateStepValues,
+  isDynamicModelSelectionError,
+  type StepSource,
+} from "#definitions/harness/stack.js";
 import { resolvedCoreHost, type ResolvedCoreHost } from "#execution/core-host.js";
 import { inspectContinuations } from "#execution/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
@@ -257,9 +260,26 @@ export async function failTurnForEffect(
   runtime: StepRuntime,
   store: SessionStore,
 ): Promise<StepResult | undefined> {
-  const reason = takeTurnFailure(runtime.ctx as ContextContainer);
-  if (reason === undefined) return undefined;
-  return failTurn(runtime, store, new Error(reason), "HOOK_FAILED");
+  const reactionsKey = resolveKey("eve.reactions") as
+    | ContextKey<{
+        readonly intents?: readonly {
+          readonly type: string;
+          readonly turnId?: string;
+          readonly reason?: string;
+        }[];
+      }>
+    | undefined;
+  const turnId = activeTurnIdOf(store.view().projection);
+  if (reactionsKey === undefined || turnId === undefined) return undefined;
+  const state = runtime.ctx.get(reactionsKey);
+  const intents = state?.intents ?? [];
+  const failure = intents.find((intent) => intent.type === "fail" && intent.turnId === turnId);
+  if (failure?.reason === undefined) return undefined;
+  runtime.ctx.set(reactionsKey, {
+    ...state,
+    intents: intents.filter((intent) => !(intent.type === "fail" && intent.turnId === turnId)),
+  });
+  return failTurn(runtime, store, new Error(failure.reason), "HOOK_FAILED");
 }
 
 export async function failTurn(

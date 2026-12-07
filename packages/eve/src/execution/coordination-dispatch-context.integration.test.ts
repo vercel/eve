@@ -7,7 +7,7 @@ import { prepareActionDispatch } from "#execution/coordination-dispatch-shared.j
 import { hydrateDurableSession } from "#execution/session.js";
 import { createTestSessionState } from "#internal/testing/session-state.js";
 import { withPublished } from "#internal/testing/session-machine.js";
-import { DefinitionsStateKey } from "#definitions/state.js";
+import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 

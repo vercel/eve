@@ -4,6 +4,7 @@ import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-prot
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
 import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
+import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { publishDispatchedCallsStep } from "#execution/coordination-dispatch-step.js";
 import type {
   CoordinationDispatchInput,
@@ -59,6 +60,7 @@ import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
 } from "#execution/tools/workflow/runs.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -99,6 +101,20 @@ export interface SessionExecutionInput {
   readonly queue: SessionInputQueue;
   readonly sessionId: string;
 }
+
+function wakeTaskHold(state: DurableSessionState): DurableSessionState {
+  const { session } = state.snapshot;
+  const hold = nextTaskHold.read(session.state);
+  if (hold === undefined) return state;
+  return {
+    ...state,
+    snapshot: {
+      session: { ...session, state: nextTaskHold.write(session.state, { ...hold, woke: true }) },
+    },
+  };
+}
+
+type TaskWake = { readonly taskWake: true; readonly input: TurnStepPayload | undefined };
 
 export class SessionExecution {
   private readonly input: SessionExecutionInput;
@@ -181,7 +197,7 @@ export class SessionExecution {
     turn: ActiveTurn,
     delivery: TurnStepPayload | undefined,
   ): Promise<TurnOutcome> {
-    let nextStepInput: TurnStepPayload | undefined = delivery;
+    let nextStepInput: TurnStepPayload | TaskWake | undefined = delivery;
     let bindCaller = turn.caller;
 
     while (true) {
@@ -191,6 +207,8 @@ export class SessionExecution {
       const observation = this.input.inbox.handoverObservation;
       const handover =
         observation?.attemptKey === this.observedHandoverAttemptKey ? undefined : observation;
+      const stepInput = nextStepInput;
+      const taskWake = stepInput !== undefined && "taskWake" in stepInput;
       const result = await cursor.advanceWithHistory((state) => {
         const run = (recover?: TurnStepInput["recover"]) =>
           this.input.host.runTurnStep({
@@ -198,7 +216,8 @@ export class SessionExecution {
             handover,
             abortSignal: turn.signal,
             caller,
-            input: nextStepInput,
+            input: taskWake ? stepInput.input : stepInput,
+            sessionState: taskWake ? wakeTaskHold(state.sessionState) : state.sessionState,
             recover,
             steeringSignal: turn.steeringSignal,
           });
@@ -275,7 +294,7 @@ export class SessionExecution {
     turn: ActiveTurn,
     paused: TurnPause,
     heldSince: number,
-  ): Promise<TurnStepPayload | undefined | "cancelled"> {
+  ): Promise<TurnStepPayload | TaskWake | undefined | "cancelled"> {
     const earlierCaller = earlierRemoteCaller(this.input.cursor.serializedContext);
     if (paused.on === "interaction" && earlierCaller !== undefined) {
       throw new Error(formatEarlierRemoteCallerInputError(earlierCaller));
@@ -310,12 +329,15 @@ export class SessionExecution {
         const steering = await turn.takeSteering({ heldSince });
         if (steering !== undefined) return steering;
       }
-      if (
-        paused.on === "tasks" &&
-        taskWaitResult(sessionTaskTable(this.input.cursor), { interrupted, timedOut: false }) !==
-          undefined
-      ) {
-        return await this.withSteering(turn, {});
+      if (paused.on === "tasks") {
+        const ready = taskWaitResult(sessionTaskTable(this.input.cursor), {
+          interrupted,
+          timedOut: false,
+        });
+        if (ready !== undefined) {
+          const input = await this.withSteering(turn, {});
+          return ready.status === "settled" ? { taskWake: true, input } : input;
+        }
       }
       const runtimeResults = await calls?.ready(interrupted);
       if (runtimeResults !== undefined) return await this.withSteering(turn, { runtimeResults });

@@ -1,4 +1,4 @@
-import { stepCatalog, type StepSource } from "#definitions/step.js";
+import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { resolvedCoreHost } from "#execution/core-host.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";

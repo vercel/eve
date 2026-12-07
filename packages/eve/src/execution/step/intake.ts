@@ -1,5 +1,5 @@
 import { coreAttachments } from "#execution/core-host.js";
-import { stepCatalog } from "#definitions/step.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn } from "#execution/step/after-model.js";
@@ -22,9 +22,21 @@ import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#internal/client-context.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+
+export function consumeTaskWake(runtime: StepRuntime, store: SessionStore): boolean {
+  const session = store.session();
+  const hold = nextTaskHold.read(session.state);
+  if (hold === undefined) return false;
+  store.setSession({ ...session, state: nextTaskHold.write(session.state, undefined) });
+  if (hold.turnId !== store.position().turnId) return false;
+  if (hold.woke === true) return true;
+  const working = runtime.hostPorts.backgroundTasks.workingTaskIds(session);
+  return hold.taskIds.some((taskId) => !working.includes(taskId));
+}
 
 export async function settleRuntimeWork(
   runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,

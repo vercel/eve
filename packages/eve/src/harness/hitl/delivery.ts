@@ -1,12 +1,6 @@
-import type { MessageContent } from "#shared/message-content.js";
 import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
 
 import { answerFromText } from "#shared/resolve-text.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
-import {
-  convertStaleResponsesToUserMessage,
-  dropStaleSessionLimitContinuationResponses,
-} from "#harness/hitl/stale-responses.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
 import { preserveClientContext } from "#internal/client-context.js";
 import { readAnswerText } from "#internal/input-text.js";
@@ -26,51 +20,6 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
         .map((ask) => ask.interactionId),
     ),
   ]);
-}
-
-export function deliver(
-  view: SessionView,
-  input: HarnessStepInput | undefined,
-  options: { readonly takeQueued: boolean; readonly typedAnswers?: boolean },
-): {
-  readonly ignoredDeliveryIds?: readonly string[];
-  readonly input?: HarnessStepInput;
-  readonly displayMessage?: MessageContent;
-  readonly takeQueued: boolean;
-} {
-  const queued = options.takeQueued ? view.turn.queued : undefined;
-  const limit = openRequests(view.projection.view).find((row) => row.request.kind === "budget");
-  const incoming =
-    queued !== undefined && limit !== undefined && options.typedAnswers !== false
-      ? resolveTextInput(view.projection.view, input)
-      : input;
-  const merged =
-    queued === undefined
-      ? incoming
-      : incoming === undefined
-        ? queued
-        : coalesceTurnInputs(queued, incoming);
-  const tables = view.projection.view;
-  const pendingRequestIds = awaitedRequestIds(view);
-  const converted = convertStaleResponsesToUserMessage({
-    awaitingPerson: pendingRequestIds.size > 0 || view.signIns.length > 0,
-    pendingRequestIds,
-    view: tables,
-    stepInput: dropStaleSessionLimitContinuationResponses({ pendingRequestIds, stepInput: merged }),
-  });
-  return converted.kind === "converted"
-    ? {
-        displayMessage: converted.displayMessage,
-        input: converted.stepInput,
-        takeQueued: options.takeQueued,
-      }
-    : {
-        ...(converted.ignoredDeliveryIds !== undefined && {
-          ignoredDeliveryIds: converted.ignoredDeliveryIds,
-        }),
-        input: converted.stepInput,
-        takeQueued: options.takeQueued,
-      };
 }
 
 export type ResolvedStepInput = HarnessStepInput & { readonly messageConsumed?: boolean };

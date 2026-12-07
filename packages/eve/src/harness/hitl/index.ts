@@ -27,9 +27,9 @@ export {
   DEFAULT_SESSION_USAGE_LIMIT,
   type SessionUsageLimitCheck,
 } from "./budget.js";
+export { staleAnswersPolicy, textAnswersPolicy } from "./default-intake.js";
 export {
   compactInput,
-  deliver,
   isEmptyInput,
   resolveTextInput,
   resolveTypedApproval,

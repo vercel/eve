@@ -1,13 +1,13 @@
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { ContextReader } from "#context/key.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import type { Definition } from "#definitions/definition.js";
+import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID, type AgentNodeBundle } from "#runtime/graph.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
@@ -20,7 +20,6 @@ import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
 export interface SessionAgentSettings {
   readonly compaction?: {
-    readonly strategy?: CompactionStrategy;
     readonly model?: RuntimeModelReference;
     readonly thresholdPercent?: number;
   };
@@ -61,7 +60,7 @@ export interface SessionAgent {
   readonly reference: SessionAgentReference;
   readonly nodeId?: string;
   readonly revision: () => Promise<string>;
-  readonly definitions: () => Promise<readonly Definition[]>;
+  readonly harness: () => Promise<HarnessStack>;
   readonly settings: SessionAgentSettings;
   readonly adapters: RuntimeAdapterRegistry;
   delegates(ctx: ContextReader): Readonly<Record<string, WorkflowAgentMetadata>>;

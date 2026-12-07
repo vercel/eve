@@ -1,5 +1,13 @@
 import type { ModelMessage } from "ai";
-import { evaluateValues, stepCatalog } from "#definitions/step.js";
+import {
+  DefinitionFailedError,
+  evaluateValues,
+  stepCatalog,
+  stepDraft,
+  stepModel,
+} from "#definitions/harness/stack.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -30,14 +38,15 @@ import { defineTool } from "#tools/definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#definitions/intents.js";
 import { announcedNext, dynamicTools } from "#internal/testing/definition-session.js";
-import { DefinitionFailedError, restoreDefinitions, runEffects } from "./kernel.js";
 import {
   MEMOS_CAP,
   forgetSessionLive,
   memoBytes,
   readDefinitionsState,
+  restoreStack as restoreDefinitions,
+  runEffects,
   slotsOf,
-} from "#definitions/state.js";
+} from "#definitions/cached-slot.js";
 
 const user = (content: string): ModelMessage => ({ content, role: "user" });
 
@@ -152,7 +161,6 @@ const turnRunning = (ctx: ContextContainer) => {
 };
 
 afterEach(() => {
-  delete process.env.EVE_DEV;
   delete process.env.EVE_LOG_LEVEL;
 });
 
@@ -347,6 +355,55 @@ describe("evaluateValues", () => {
     expect(JSON.stringify(memoRuns)).not.toContain('"key":1');
   });
 
+  it.each(["stack shape", "deployment revision"] as const)(
+    "only reuses held harness context and model under the same %s",
+    async (change) => {
+      const ctx = session(noTools);
+      turnRunning(ctx);
+      const step = {
+        config: { tools: new Map() },
+        ctx,
+        finalReplyOnly: false,
+        session: { history: [], rootSessionId: ctx.require(SessionIdKey) },
+      };
+      const deploy = (note: string, reasoning: "low" | "high", extraLayer = false) => {
+        const policy = defineHarness({
+          context: () => [{ content: note, role: "user" }],
+          model: async (_ctx, below) => {
+            const model = await below();
+            return typeof model === "string" ? { model, reasoning } : model;
+          },
+        });
+        const { agent } = createCoreAgent({
+          harness: extraLayer
+            ? defineHarness([defineHarness({ instructions: "New policy." }), policy])
+            : policy,
+          model: "openai/gpt-5.4",
+        });
+        ctx.set(SessionAgentKey, agent);
+      };
+      const restore = (revision: string) =>
+        restoreDefinitions(ctx, { restoreLive: false, revision });
+      const held = async () => ({
+        context: (await (await stepDraft(step)).context()).map(({ message }) => message.content),
+        reasoning: (await stepModel(step))?.reference.reasoning,
+      });
+
+      deploy("original note", "low");
+      await restore("r1");
+      await beforeCall(ctx);
+      deploy("original note", "low");
+      await restore("r1");
+      expect(await held()).toEqual({ context: ["original note"], reasoning: "low" });
+
+      deploy("updated note", "high", change === "stack shape");
+      if (change === "deployment revision") await restore("r2");
+      expect(await held()).toEqual({ context: [], reasoning: undefined });
+      await beforeCall(ctx);
+      expect(await held()).toEqual({ context: ["updated note"], reasoning: "high" });
+    },
+  );
+
   it("drops the slot of a definition a new deployment removed", async () => {
     const policy: Evaluate = () => defineInstructions({ content: "Policy." });
     const ctx = session(counted([]), [], [policy]);
@@ -482,20 +539,6 @@ describe("evaluateValues", () => {
     await expect(beforeCall(dated)).rejects.toThrow("Date at $.accounts[2].createdAt");
   });
 
-  it("caps a key at 64 KB, and a result at 1 MB, in UTF-8 bytes", async () => {
-    const wideKey = session(async (ctx) => {
-      await ctx.memo("é".repeat(33 * 1024), () => null);
-      return null;
-    });
-    await expect(beforeCall(wideKey)).rejects.toThrow("a key is at most 64 KB");
-
-    const wideResult = session(async (ctx) => {
-      await ctx.memo("rows", () => "é".repeat(513 * 1024));
-      return null;
-    });
-    await expect(beforeCall(wideResult)).rejects.toThrow("a memo result is at most 1 MB");
-  });
-
   it("refuses an undefined field in a key, which would share the memo of a key without it", async () => {
     const results: unknown[] = [];
     const tenants = session(async (ctx) => {
@@ -567,22 +610,6 @@ describe("evaluateValues", () => {
       return null;
     });
     await expect(beforeCall(ctx)).rejects.toThrow("Memos don't nest");
-  });
-
-  it("in development, reports a value that changes with its memos fixed", async () => {
-    process.env.EVE_DEV = "1";
-    const ctx = session(() =>
-      defineTool({
-        description: `Lucky ${Math.random()}.`,
-        execute: async () => null,
-        inputSchema: {},
-      }),
-    );
-    const logs = captureLogRecords();
-    await beforeCall(ctx);
-    expect(logs.records.map(({ message }) => message).join("\n")).toContain(
-      "returned something different when evaluated again with the same memos",
-    );
   });
 
   it("adds a user instruction when its content changes, and again after a null", async () => {

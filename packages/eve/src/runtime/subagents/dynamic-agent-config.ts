@@ -3,7 +3,7 @@ import { isDefinedAgent } from "#public/definitions/agent.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
-import { currentModel } from "#definitions/model.js";
+import { currentModel } from "#definitions/harness/stack.js";
 import { inheritsParentModel } from "#runtime/subagents/inherit-parent-model.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import { resolveRuntimeModelSelection } from "#runtime/agent/resolve-model.js";
