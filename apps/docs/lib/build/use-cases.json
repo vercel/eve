@@ -4,46 +4,72 @@
       "slug": "support-agent",
       "name": "Support agent",
       "title": "Build a support agent for {channel} with eve",
-      "description": "Answer customer questions over {channel} with a durable eve agent that knows your policies, keeps the context of every conversation, and hands off to your team when it should.",
-      "intro": "A support agent answers the questions your team answers every day: order status, refunds, account changes, and how-to questions. With eve, the agent is a directory in your repository. Its instructions, policies, and tools are files you review and deploy like the rest of your stack, and {channel} is one more file you plug in.",
-      "capabilities": [
+      "description": "Answer customer questions over {channel} with a durable eve agent that verifies orders, follows your store policy, sends shipping updates, and hands off to your team.",
+      "intro": "The eve support agent template is a working customer support agent for Fieldmade, a demo store. It verifies customers by order number and email, cancels and returns orders only when your policy allows, messages customers when their shipment moves, and escalates to a human who can take over the conversation from a dashboard. The template ships without a channel, so {channel} is one command away.",
+      "template": {
+        "name": "eve support agent template",
+        "path": "apps/templates/eve-support-agent-template",
+        "image": "imessage",
+        "imageAlt": "Fieldmade support conversations in iMessage: a delivery update, a return within policy, and a specialist taking over a damaged-item ticket"
+      },
+      "demo": [
         {
-          "title": "Every conversation is durable",
-          "body": "Customers reply minutes or days later. Each conversation keeps its own session, parks while it waits, and resumes with full context, even across deploys.",
-          "href": "/docs/concepts/execution-model-and-durability"
+          "title": "Ask about an order",
+          "body": "Send “What's the status of my order? My order ID is FM-1042 for maya@example.com.” Then mark FM-1042 as Delivered in the dashboard, and the agent messages you in the same thread.",
+          "image": "step-imessage-update",
+          "imageAlt": "A customer asks about order FM-1042, and the agent later messages that it was delivered"
         },
         {
-          "title": "Policies load only when needed",
-          "body": "Refund rules, shipping times, and troubleshooting guides live in skills the model loads on demand, so every reply follows your current policy without bloating each turn.",
-          "href": "/docs/skills"
+          "title": "Ask for something the policy doesn't allow",
+          "body": "Ask to cancel the delivered order. The cancel tool isn't available for shipped orders, so the agent explains why and offers a return instead.",
+          "image": "step-imessage-cancel",
+          "imageAlt": "A customer asks to cancel FM-1042, and the agent explains it was already delivered and offers a return"
         },
         {
-          "title": "A clean handoff to your team",
-          "body": "A typed tool opens a ticket in your helpdesk with a summary of the conversation, so a person picks up where the agent stopped.",
-          "href": "/docs/tools"
+          "title": "Escalate to a person",
+          "body": "Say the order arrived damaged. The agent opens a ticket, and a specialist can reply from the dashboard, take over the conversation, and hand it back when the ticket is resolved.",
+          "image": "step-takeover-light",
+          "imageAlt": "An escalated ticket in the dashboard with the customer, agent, and specialist messages and Take over support switched on"
+        }
+      ],
+      "highlights": [
+        {
+          "title": "Verify once, remember for the whole conversation",
+          "body": "`lookup_order` checks the order number and email, then saves the verified customer and order in durable session state. Follow-up questions never ask the customer to verify again, even days later.",
+          "href": "/docs/concepts/state",
+          "file": "agent/lib/session.ts",
+          "start": "export const supportSession = defineState",
+          "end": "}));"
         },
         {
-          "title": "Catch regressions before customers do",
-          "body": "Evals send real messages to your agent and grade what it did, so a prompt or model change never quietly breaks a policy.",
-          "href": "/docs/evals"
+          "title": "Actions appear only when policy allows",
+          "body": "`cancel_order` is a dynamic tool. The model only sees it while the verified order is still unshipped, so it can't cancel a shipped order, however the customer asks.",
+          "href": "/docs/guides/dynamic-capabilities",
+          "file": "agent/tools/cancel_order.ts",
+          "start": "export default defineDynamic",
+          "end": "if (!check.eligible) return null;"
+        },
+        {
+          "title": "Shipping updates in the same thread",
+          "body": "The orders channel declares an `order.updated` event. After verifying an order, the agent subscribes to it, and each carrier update arrives in the customer's existing conversation on whichever channel they used.",
+          "href": "/docs/channels/custom",
+          "file": "agent/channels/orders.ts",
+          "start": "catalog: () => [",
+          "end": "return { input: { orderId } };"
+        },
+        {
+          "title": "Escalate to your team",
+          "body": "`escalate_to_human` opens at most one ticket per order and links it to the conversation, so a specialist can reply or take over from the dashboard, or from your helpdesk once you connect it.",
+          "href": "/docs/tools",
+          "file": "agent/tools/escalate_to_human.ts",
+          "start": "async execute({ reason, summary, priority }, ctx) {",
+          "end": "});"
         }
       ],
       "steps": [
         {
-          "title": "Create the project",
-          "markdown": "Scaffold an agent and open the terminal UI:\n\n```bash\nnpx eve@latest init support-agent\ncd support-agent\n```\n\n`eve init` writes `agent/`, `package.json`, and `AGENTS.md`, and connects to a model with credentials you already have."
-        },
-        {
-          "title": "Write the support playbook",
-          "markdown": "Replace `agent/instructions.md` with your agent's identity and standing rules. These apply on every turn:\n\n```md\nYou are the support agent for Acme. You help customers with orders,\nrefunds, and account questions.\n\n- Answer from Acme's policies. Load the matching skill before you\n  quote a policy, price, or deadline.\n- Never promise a refund, credit, or exception the policy doesn't allow.\n- If you can't resolve the request, or the customer asks for a person,\n  call `escalate_to_human` and tell the customer a teammate will follow up.\n{channelInstructions}\n```"
-        },
-        {
-          "title": "Add your policies as skills",
-          "markdown": "Each policy is a markdown file under `agent/skills/`, such as `agent/skills/refund-policy.md`. The model sees only the name and description until a question needs the full text:\n\n```md\n---\ndescription: Use when a customer asks about a refund, return, or cancellation.\n---\n\nOrders can be refunded within 30 days of delivery.\n\n1. Ask for the order number if the customer hasn't shared it.\n2. Refunds go back to the original payment method in 5–10 business days.\n3. Orders older than 30 days need a teammate: escalate them.\n```\n\nAdd one skill per policy, such as shipping, billing, or account security."
-        },
-        {
-          "title": "Let it hand off to a human",
-          "markdown": "A tool is a typed function the model can call. This one opens a ticket in your helpdesk, using the call ID as an idempotency key so a retried call doesn't open a second ticket:\n\n```ts\n// agent/tools/escalate_to_human.ts\nimport { defineTool } from \"eve/tools\";\nimport { z } from \"zod\";\n\nexport default defineTool({\n  description:\n    \"Hand the conversation to a human support teammate. Use when the customer asks for a person or you can't resolve the request from policy.\",\n  inputSchema: z.object({\n    summary: z.string().describe(\"What the customer needs and what you already tried.\"),\n    priority: z.enum([\"low\", \"normal\", \"urgent\"]),\n  }),\n  async execute({ summary, priority }, ctx) {\n    const response = await fetch(process.env.HELPDESK_WEBHOOK_URL!, {\n      method: \"POST\",\n      headers: { \"content-type\": \"application/json\", \"idempotency-key\": ctx.callId },\n      body: JSON.stringify({ sessionId: ctx.session.id, summary, priority }),\n    });\n    if (!response.ok) {\n      throw new Error(`The helpdesk returned ${response.status}. Tell the customer a teammate will follow up.`);\n    }\n    return { escalated: true };\n  },\n});\n```\n\nPoint `HELPDESK_WEBHOOK_URL` at your helpdesk's ticket API, or swap the `fetch` for its SDK."
+          "title": "Get the template",
+          "markdown": "Copy the template and start it locally:\n\n```bash\nnpx degit vercel/eve/apps/templates/eve-support-agent-template support-agent\ncd support-agent\npnpm install\npnpm dev\n```\n\nOpen `/dashboard` next to the `eve dev` terminal to see the demo orders and the escalation queue."
         },
         {
           "title": "Add the {channel} channel",
@@ -54,33 +80,36 @@
           "fromIntegration": ["configure"]
         },
         {
-          "title": "Test and deploy",
-          "markdown": "Chat with the agent locally with `npx eve dev`. Then pin the behavior you care about with an eval, so a prompt or model change can't quietly break it:\n\n```ts\n// evals/refund-policy.eval.ts\nimport { defineEval } from \"eve/evals\";\n\nexport default defineEval({\n  description: \"Refund questions follow the refund policy.\",\n  async test(t) {\n    await t.send(\"Can I get a refund for an order I received last week?\");\n    t.succeeded();\n    t.calledSkill(\"refund-policy\");\n  },\n});\n```\n\nRun it with `npx eve eval`, then run `/deploy` in the terminal UI to ship the agent to Vercel, or see [Deployment](/docs/guides/deployment) to host it yourself."
+          "title": "Deploy",
+          "markdown": "Deploy to Vercel so your channel's webhook and the dashboard are live:\n\n```bash\npnpm exec eve deploy\n```\n\nSet `DASHBOARD_SECRET` and `ORDER_WEBHOOK_SECRET` in your project's environment variables. Both fail closed outside `eve dev`. Connect a private Vercel Blob store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist between requests."
         }
+      ],
+      "customize": [
+        "**Commerce:** replace the functions in `agent/lib/orders.ts` with calls to Shopify, Stripe, Postgres, or your own backend.",
+        "**Helpdesk:** replace the functions in `agent/lib/helpdesk.ts` to connect Zendesk, Gorgias, Front, HubSpot, or Linear.",
+        "**Store policy:** change the cancel and return rules in `agent/lib/policy.ts`.",
+        "**Demo UI:** delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` to remove the dashboard, and `agent/lib/demo-store.ts` once your adapters use real backends."
       ],
       "channels": [
         {
           "slug": "imessage",
           "label": "iMessage and SMS",
           "integration": "linq",
-          "why": "Customers already live in Messages. A Linq line gives your agent a real phone number for iMessage and SMS, so support starts with a text instead of a ticket form. The agent marks messages as read, can react with tapbacks, and receives the photos customers send as files.",
-          "instructions": "- Replies arrive as text messages. Keep each one to a few short sentences,\n  and don't use markdown, headings, or tables.\n- Send links as plain URLs.",
+          "why": "Customers already live in Messages. A Linq line gives your agent a real phone number for iMessage and SMS, so support starts with a text instead of a ticket form, and shipping updates arrive where customers will see them.",
           "alternatives": ["photon", "chat-sdk-sendblue", "twilio"]
         },
         {
           "slug": "email",
           "label": "email",
           "integration": "chat-sdk-resend",
-          "why": "Email is still the front door for most support teams. With Resend, inbound mail reaches your agent through a webhook, and replies go out in the same thread from your verified domain, with attachments included.",
-          "instructions": "- Replies are emails. Open with a one-line answer, then the details,\n  in plain paragraphs and short lists.\n- Sign off as the Acme support team. Never invent a person's name.",
+          "why": "Email is still the front door for most support teams. With Resend, inbound mail reaches your agent through a webhook, and replies and shipping updates go out in the same thread from your verified domain.",
           "alternatives": ["chat-sdk-gmail"]
         },
         {
           "slug": "web-chat",
           "label": "web chat",
           "integration": "eve",
-          "why": "A chat window in your site or app reaches customers while they're signed in and looking at the problem. The built-in eve channel streams replies to a React, Vue, Svelte, or Solid UI on your own origin, behind your app's own authentication.",
-          "instructions": "- Replies render as markdown in a chat window. Use short paragraphs,\n  lists, and links to help-center pages.",
+          "why": "A chat window in your site or app reaches customers while they're signed in and looking at the problem. The built-in eve channel streams replies to a React, Vue, Svelte, or Solid UI on your own origin.",
           "alternatives": []
         },
         {
@@ -88,7 +117,6 @@
           "label": "Telegram",
           "integration": "telegram",
           "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
-          "instructions": "- Replies are Telegram messages. Keep them short and conversational,\n  with simple formatting only.\n- In group chats, answer only the question you were asked.",
           "alternatives": ["chat-sdk-whatsapp", "discord"]
         }
       ]
