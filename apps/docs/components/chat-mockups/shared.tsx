@@ -52,10 +52,12 @@ export const ThreadFrame = ({
 }) => (
   <div
     style={{
+      position: "relative",
       display: "flex",
       flexDirection: "column",
       justifyContent: "flex-end",
       gap: 7,
+      overflow: "hidden",
       padding: "16px 16px 18px",
       borderRadius: 24,
       background,
