@@ -252,29 +252,24 @@ export function createConnectionSession<Extensions extends object>(
           }),
         ),
     }),
-    writeCanonicalFiles: async (options) => {
-      try {
-        if (connectionWriteCanonicalFiles !== undefined) {
+    ...(connectionWriteCanonicalFiles !== undefined && {
+      writeCanonicalFiles: async (options) => {
+        try {
           await connectionWriteCanonicalFiles({
             files: options.files,
             signal: options.signal,
           });
-        } else {
-          await connection.writeFiles({
-            files: options.files,
-            signal: options.signal,
-          });
-        }
-      } finally {
-        const paths = options.files.map((file) => file.path);
-        if (options.evictPaths !== undefined) {
-          for (const path of options.evictPaths) {
-            paths.push(resolveSandboxPath(path));
+        } finally {
+          const paths = options.files.map((file) => file.path);
+          if (options.evictPaths !== undefined) {
+            for (const path of options.evictPaths) {
+              paths.push(resolveSandboxPath(path));
+            }
           }
+          evict(paths);
         }
-        evict(paths);
-      }
-    },
+      },
+    }),
   });
   return combined;
 }

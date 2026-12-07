@@ -757,7 +757,7 @@ describe("createVercelSandbox", () => {
       stop: vi.fn().mockResolvedValue(undefined),
       writeFiles: vi.fn().mockResolvedValue(undefined),
     };
-    const { withConnectionFastPaths } = await import("#execution/sandbox/internal-shell.js");
+    const { withConnectionFastPaths } = await import("#sandbox/runtime/internal-shell.js");
     const writeCanonical = vi.fn().mockResolvedValue(undefined);
     withConnectionFastPaths(connection, {
       runFast: vi.fn().mockResolvedValue({
@@ -777,6 +777,51 @@ describe("createVercelSandbox", () => {
     expect(writeCanonical).toHaveBeenCalledOnce();
     expect(readCachedRefBytes(scope, undefined, symlinkRef)).toBeUndefined();
     expect(readCachedRefBytes(scope, undefined, canonicalRef)).toBeUndefined();
+  });
+
+  it("keeps plain test -e probe, requested-path write, and alias cache eviction without a canonical writer", async () => {
+    const scope = "sbx_plain_fallback";
+    const requestedRef = {
+      kind: "sandbox" as const,
+      mediaType: "text/markdown",
+      path: "/source/new.md",
+      size: 1,
+    };
+    cacheRefBytes(scope, undefined, requestedRef, new Uint8Array([1]));
+
+    const runFast = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      stderr: "",
+      stdout: "",
+    });
+    const writeFiles = vi.fn().mockResolvedValue(undefined);
+    const connection = {
+      delete: vi.fn().mockResolvedValue(undefined),
+      readFile: vi.fn().mockResolvedValue(null),
+      removePath: vi.fn().mockResolvedValue(undefined),
+      spawn: vi.fn(),
+      stop: vi.fn().mockResolvedValue(undefined),
+      writeFiles,
+    };
+    const { withConnectionFastPaths } = await import("#sandbox/runtime/internal-shell.js");
+    withConnectionFastPaths(connection, { runFast });
+    const session = createConnectionSession(connection, scope);
+
+    const result = await executeWriteFileOnSandbox(session, {
+      content: "fresh",
+      filePath: "/source/new.md",
+    });
+
+    expect(result).toEqual({ existed: false, path: "/source/new.md" });
+    expect(runFast).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "test -e '/source/new.md'" }),
+    );
+    expect(writeFiles).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: [{ content: Buffer.from("fresh", "utf-8"), path: "/source/new.md" }],
+      }),
+    );
+    expect(readCachedRefBytes(scope, undefined, requestedRef)).toBeUndefined();
   });
 
   it("splits the realpath arguments of a large batch across calls and still uploads once", async () => {
