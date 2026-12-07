@@ -88,15 +88,16 @@ describe("truncateHead", () => {
     expect(Buffer.byteLength(result.output, "utf8")).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
   });
 
-  it("keeps exactly the UTF-8 byte budget and drops the next line", () => {
+  it("keeps lines through the exact UTF-8 byte budget and drops the next line", () => {
     const line = `${"é".repeat(511)}x\n`;
-    const kept = line.repeat(MAX_OUTPUT_BYTES / 1024);
+    const lineCount = MAX_OUTPUT_BYTES / Buffer.byteLength(line, "utf8");
+    const kept = line.repeat(lineCount);
     const result = truncateHead(`${kept}extra\n`);
 
     expect(result).toEqual({
       output: kept.slice(0, -1),
-      outputLines: MAX_OUTPUT_BYTES / 1024,
-      totalLines: MAX_OUTPUT_BYTES / 1024 + 1,
+      outputLines: lineCount,
+      totalLines: lineCount + 1,
       truncated: true,
       lineTruncated: false,
     });
