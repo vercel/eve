@@ -919,8 +919,13 @@ describe("SessionExecution checkpoints", () => {
     { capabilities: { requestInput: true }, holds: true, serializedContext: {} },
     {
       capabilities: { requestInput: true },
-      holds: false,
+      holds: true,
       serializedContext: { "eve.scheduleId": "daily-summary" },
+    },
+    {
+      capabilities: { requestInput: true },
+      holds: false,
+      serializedContext: { "eve.scheduleId": "workflows", "eve.scheduleInstance": "daily-summary" },
     },
     {
       capabilities: undefined,

@@ -130,7 +130,7 @@ async function withChainRun(
   options: {
     readonly firstApproval?: Approval;
     readonly message?: string;
-    readonly scheduleId?: string;
+    readonly scheduleInstance?: string;
     readonly stubs?: readonly ToolStub[];
     readonly model?: MockLanguageModelV4;
     readonly hooks?: Readonly<Record<string, unknown>>;
@@ -189,7 +189,10 @@ async function withChainRun(
             ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
             "eve.capabilities": { requestInput: true },
           };
-          if (options.scheduleId !== undefined) context["eve.scheduleId"] = options.scheduleId;
+          if (options.scheduleInstance !== undefined) {
+            context["eve.scheduleId"] = "workflows";
+            context["eve.scheduleInstance"] = options.scheduleInstance;
+          }
           if (options.stubs !== undefined) {
             context[STUB_CONTEXT_KEY] = { token: `${name}-stubs`, rules: options.stubs };
           }
@@ -327,7 +330,7 @@ describe("approval caller", () => {
         await run.send(BOB, "Use deploy_change.");
         await run.approve(BOB);
       },
-      { message: "Summarize the day.", model, scheduleId: "daily-summary" },
+      { message: "Summarize the day.", model, scheduleInstance: "daily-summary" },
     );
 
     expect(seen).toEqual([{ tool: "deploy_change", caller: "bob" }]);
