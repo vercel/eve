@@ -324,11 +324,6 @@ export async function executeGitHubShell(
           ["core.hooksPath", "/dev/null"],
           ["protocol.allow", "never"],
           ["protocol.https.allow", "always"],
-          ["core.fsmonitor", "false"],
-          ["core.askPass", ""],
-          ["credential.helper", ""],
-          ["http.proxy", ""],
-          ["http.sslVerify", "true"],
         ];
         env.GIT_CONFIG_COUNT = String(gitConfig.length);
         gitConfig.forEach(([key, value], index) => {

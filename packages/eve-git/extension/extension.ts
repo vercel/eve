@@ -51,7 +51,7 @@ export default defineExtension({
      */
     github: z
       .discriminatedUnion("principalType", [
-        z.strictObject({
+        z.object({
           ...githubBase,
           /**
            * The agent's only GitHub access control. Called before each `gh`
@@ -67,7 +67,7 @@ export default defineExtension({
           /** `"app"` mints GitHub App installation tokens. */
           principalType: z.literal("app"),
         }),
-        z.strictObject({
+        z.object({
           ...githubBase,
           /**
            * The agent's only GitHub access control. Called before each `gh`

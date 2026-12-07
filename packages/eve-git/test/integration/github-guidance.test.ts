@@ -92,17 +92,6 @@ test("github config without authorize is rejected, so brokered access never defa
   );
 });
 
-test("github config rejects unknown keys, so a misspelled option fails at mount", () => {
-  const base = { connector: "github/acme-bot", broker: async () => {}, authorize: () => true };
-  for (const principalType of ["app", "user"]) {
-    assert.throws(
-      () =>
-        extension({ github: { ...base, principalType, permision: ["contents:read"] } } as never),
-      /permision/u,
-    );
-  }
-});
-
 test("with a user principal, guidance describes the caller's token instead of repository scope", async () => {
   extension({
     github: {

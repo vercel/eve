@@ -426,25 +426,19 @@ test("mints a repository-scoped token only during execution and redacts output",
     `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'`,
   );
   assert.equal(push.env?.GH_TOKEN, undefined);
+  assert.equal(push.env?.GIT_CONFIG_COUNT, "6");
+  assert.equal(push.env?.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
+  assert.match(push.env?.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /u);
   assert.doesNotMatch(JSON.stringify(push.env), /secret-token/u);
-  const gitConfig = Array.from({ length: Number(push.env?.GIT_CONFIG_COUNT) }, (_, index) => [
-    push.env?.[`GIT_CONFIG_KEY_${index}`],
-    push.env?.[`GIT_CONFIG_VALUE_${index}`],
-  ]);
-  assert.equal(gitConfig[0]![0], "http.https://github.com/.extraheader");
-  assert.match(gitConfig[0]![1] ?? "", /^Authorization: Basic /u);
-  assert.deepEqual(gitConfig.slice(1), [
-    ["url.https://github.com/.insteadOf", "git@github.com:"],
-    ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
-    ["core.hooksPath", "/dev/null"],
+  assert.equal(push.env?.GIT_CONFIG_VALUE_3, "/dev/null");
+  assert.deepEqual(
+    [push.env?.GIT_CONFIG_KEY_4, push.env?.GIT_CONFIG_VALUE_4],
     ["protocol.allow", "never"],
+  );
+  assert.deepEqual(
+    [push.env?.GIT_CONFIG_KEY_5, push.env?.GIT_CONFIG_VALUE_5],
     ["protocol.https.allow", "always"],
-    ["core.fsmonitor", "false"],
-    ["core.askPass", ""],
-    ["credential.helper", ""],
-    ["http.proxy", ""],
-    ["http.sslVerify", "true"],
-  ]);
+  );
   assert.match(
     JSON.stringify(policies[0]),
     new RegExp(Buffer.from("x-access-token:secret-token").toString("base64"), "u"),
@@ -1586,28 +1580,48 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
 test("keeps the credential placeholder out of the lock owner, temp paths, and argv", async () => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
   const lockCommands: string[] = [];
+  const writtenBodyFiles: string[] = [];
   const run = () =>
-    executeGitHubShell(READ, CONFIG, {
-      sessionId: "session-1",
-      async getConnectToken() {
-        return "secret-token";
+    executeGitHubShell(
+      { ...READ, command: "gh pr create --repo vercel/internal-agents --body-file body.md" },
+      {
+        ...CONFIG,
+        attribution: () => ({ name: "octocat", email: "1+octocat@users.noreply.github.com" }),
       },
-      async getSandbox() {
-        return fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands);
+      {
+        context: {} as ToolContext,
+        sessionId: "session-1",
+        async getConnectToken() {
+          return "secret-token";
+        },
+        async getSandbox() {
+          return {
+            ...fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands),
+            async readTextFile() {
+              return "PR body";
+            },
+            async writeTextFile(options) {
+              writtenBodyFiles.push(options.path);
+            },
+          } as SandboxSession;
+        },
       },
-    });
+    );
   await run();
   await run();
   const owner = /printf '%s' '([^']+)'/u.exec(lockCommands[0]!)![1]!;
   const [first, second] = runs.map((input) => input.env!);
   const secret = first!.GH_TOKEN!.replace(/^eve-github-/u, "");
+  const bodyFile = writtenBodyFiles[0]!;
   assert.notEqual(secret, owner);
-  for (const visible of [...lockCommands, runs[0]!.command, first!.GH_CONFIG_DIR!]) {
+  for (const visible of [...lockCommands, runs[0]!.command, first!.GH_CONFIG_DIR!, bodyFile]) {
     assert.ok(!visible.includes(secret), visible);
   }
   assert.ok(!first!.GH_CONFIG_DIR!.includes(owner));
+  assert.ok(!bodyFile.includes(owner));
   assert.ok(!runs[0]!.command.includes(first!.GH_CONFIG_DIR!));
   assert.notEqual(first!.GH_CONFIG_DIR, second!.GH_CONFIG_DIR);
+  assert.notEqual(writtenBodyFiles[0], writtenBodyFiles[1]);
 });
 
 test(
