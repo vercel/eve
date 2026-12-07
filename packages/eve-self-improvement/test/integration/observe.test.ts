@@ -574,6 +574,20 @@ test("thrown errors keep their class and code but never their message", async ()
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
 });
 
+test("error classes and codes that are not short identifiers are never stored", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "failed",
+      error: { name: "PRIVATE class name", code: `PRIVATE ${"x".repeat(200)}`, message: "m" },
+    }),
+    "failed",
+  );
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].error, { code: "unrecognized" });
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
 test("a non-zero exit code is a degraded result that is written immediately with its status", async () => {
   samples.length = 0;
   await settle(

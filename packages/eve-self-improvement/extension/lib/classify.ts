@@ -5,6 +5,7 @@ const MAX_ATTRIBUTES = 16;
 const MAX_VALUE_LENGTH = 100;
 const attributeKey = /^[A-Za-z][A-Za-z0-9_.-]{0,39}$/;
 const statusValue = /^[A-Za-z][A-Za-z0-9_.-]{0,39}$/;
+export const errorIdentifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -19,6 +20,18 @@ function printable(text: string): string {
     result += code < 32 || code === 127 ? " " : character;
   }
   return result;
+}
+
+export function errorIdentity(error: { name?: unknown; code?: unknown }): {
+  name?: string;
+  code: string;
+} {
+  const valid = (value: unknown): value is string =>
+    typeof value === "string" && errorIdentifier.test(value);
+  return {
+    ...(valid(error.name) && { name: error.name }),
+    code: valid(error.code) ? error.code : "unrecognized",
+  };
 }
 
 export function defaultClassification(facts: ToolCallFacts): ToolCallClassification {

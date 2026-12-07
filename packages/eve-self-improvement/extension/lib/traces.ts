@@ -1,9 +1,9 @@
 import { credential, digest, type Config } from "./config.js";
+import { errorIdentifier as code } from "./classify.js";
 import type { Finding, Run, TraceInsights, Window } from "./types.js";
 
 const endpoint = "https://vercel.com/api/observability/agent-runs";
 const toolName = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
-const code = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 const word = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const BURST = 8;
 

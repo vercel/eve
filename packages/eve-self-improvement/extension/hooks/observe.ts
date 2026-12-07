@@ -2,7 +2,7 @@ import { defineHook } from "eve/hooks";
 import { call, turn } from "eve/events";
 import { isScheduleAuth } from "eve/schedules";
 import extension from "../extension.js";
-import { classifyCall } from "../lib/classify.js";
+import { classifyCall, errorIdentity } from "../lib/classify.js";
 import {
   ensurePseudonymKey,
   feedbackScope,
@@ -143,10 +143,7 @@ export default defineHook({
         return;
       const turnId = observed.turnId;
       const delegated = delegationOf(ctx);
-      const error = observed.error && {
-        ...(observed.error.name && { name: observed.error.name }),
-        code: observed.error.code,
-      };
+      const error = observed.error && errorIdentity(observed.error);
       let sample: Observation | undefined;
       try {
         const started = observed.startedAt ? Date.parse(observed.startedAt) : undefined;
@@ -242,12 +239,7 @@ export default defineHook({
           outcome: event.data.outcome,
           durationMs: started !== undefined && ended >= started ? ended - started : undefined,
           revision: process.env.VERCEL_GIT_COMMIT_SHA,
-          ...(observed?.error && {
-            error: {
-              ...(observed.error.name && { name: observed.error.name }),
-              code: observed.error.code,
-            },
-          }),
+          ...(observed?.error && { error: errorIdentity(observed.error) }),
         });
       } catch {
         warnTelemetry();
