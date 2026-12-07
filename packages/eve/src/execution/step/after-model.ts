@@ -6,13 +6,7 @@ import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
-import {
-  anchorToTurn,
-  createFrameworkUserMessage,
-  resolveAssistantStepText,
-} from "#harness/messages.js";
-import { activeTurnId } from "#harness/session-machine/view.js";
+import { resolveAssistantStepText } from "#harness/messages.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import {
   appendMissingToolResultMessages,
@@ -27,11 +21,7 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/step-session.js";
-import {
-  complete,
-  fail,
-  recordMissingFinalOutputRetry,
-} from "#harness/session-machine/transitions.js";
+import { complete, fail } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import {
@@ -43,6 +33,7 @@ import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
+import { runNextStage } from "#execution/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#internal/logging.js";
@@ -167,22 +158,14 @@ export async function handleStepResult(
     ? rejectFinalOutput(runtime, responseMessages, result, workingTasks)
     : responseMessages;
   const hasOutputSchema = store.session().outputSchema !== undefined;
-  const turnId = activeTurnId(store.position());
-  const retryRecord = store.view().turn.missingFinalOutputRetries;
   const decision = decideAfterModel({
     calledFinalOutput,
     endsTurn,
     finishReason: result.finishReason,
     hasOutputSchema,
     hasQueuedTurnInput: hasQueuedTurnInput(store.view()),
-    hasSuspendedWork: false,
     lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
-    missingFinalOutputRetries: retryRecord?.turnId === turnId ? retryRecord.count : 0,
     outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
-    trailingLengthContinuations: countTrailingLengthContinuations([
-      ...promptMessages,
-      ...responseTail,
-    ]),
     workingTaskIds: workingTasks,
   });
   const historyTail: readonly ModelMessage[] =
@@ -191,56 +174,27 @@ export async function handleStepResult(
       : responseTail;
   store.setSession(changeHistory(store.session(), { extend: [...promptMessages, ...historyTail] }));
 
-  if (decision.kind === "continue") {
-    if (decision.retry === "length") {
-      const updated = store.session();
-      store.setSession(
-        changeHistory(updated, {
-          extend: [
-            ...updated.history,
-            createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
-          ],
-        }),
-      );
-    } else if (decision.retry === "missing_final_output") {
-      await store.apply(recordMissingFinalOutputRetry(store.view(), turnId));
-      store.setSession(
-        changeHistory(store.session(), {
-          append: [
-            anchorToTurn(
-              createFrameworkUserMessage("execution.retry", FINAL_OUTPUT_MISSING),
-              turnId,
-            ),
-          ],
-        }),
-      );
-    }
-    return { outcome: { kind: "continue" }, session: store.session() };
-  }
-  if (decision.kind === "hold_tasks") {
-    return {
-      outcome: { kind: "waiting", hold: { kind: "tasks", taskIds: [...decision.taskIds] } },
-      session: store.session(),
-    };
-  }
-  return settleTurn(runtime, store, { result, stepOutput: endsTurn ? null : stepOutput });
-}
-
-const LENGTH_CONTINUATION_PROMPT =
-  "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
-
-function countTrailingLengthContinuations(history: readonly ModelMessage[]): number {
-  let count = 0;
-  for (let i = history.length - 1; i >= 0; i--) {
-    const message = history[i];
-    if (message?.role === "assistant") continue;
-    if (message?.role === "user" && message.content === LENGTH_CONTINUATION_PROMPT) {
-      count++;
-      continue;
-    }
-    break;
-  }
-  return count;
+  return await runNextStage(runtime, store, {
+    defaultAction: () => {
+      if (decision.kind === "continue") return { model: true };
+      if (decision.kind === "hold_tasks") return { wait: "tasks" };
+      return { settle: { ...(stepOutput !== null && !endsTurn && { text: stepOutput }) } };
+    },
+    lastStep: () => ({
+      finishReason: result.finishReason,
+      text: result.text ?? "",
+      toolCalls: ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).map((call) => ({
+        input: call.input,
+        tool: call.toolName,
+      })),
+    }),
+    modelResult: result,
+    ...(decision.kind === "settle_turn" &&
+      decision.retry !== undefined && { modelRetry: decision.retry }),
+    modelTextEmitted: !endsTurn && stepOutput !== null && stepOutput.length > 0,
+    reason: "model",
+    settle: (settled) => settleTurn(runtime, store, settled),
+  });
 }
 
 function answerCallsThatWontRun(

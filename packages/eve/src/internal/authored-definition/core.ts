@@ -1,4 +1,3 @@
-import { compactionStrategy } from "#shared/compaction-strategy.js";
 import { validateScheduleTimezone } from "#shared/schedule-timezone.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { normalizeAgentApproval } from "#internal/authored-definition/approval.js";
@@ -27,6 +26,7 @@ import {
 } from "#shared/agent-definition.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
 import { isDefinedModel } from "#models/definition.js";
+import { isHarness } from "#shared/harness-definition.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -257,18 +257,21 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["compaction", "workflow"], message);
+  if ("compaction" in record) {
+    throw new Error(
+      `${message} Move "experimental.compaction" to "experimental.harness: defineHarness({ compact })" (import defineHarness from "eve/experimental/harness").`,
+    );
+  }
+  expectOnlyKnownKeys(record, ["harness", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
 
-  if (record.compaction !== undefined) {
-    try {
-      normalizedDefinition.compaction = compactionStrategy(
-        record.compaction,
-        "experimental.compaction",
+  if (record.harness !== undefined) {
+    if (!isHarness(record.harness)) {
+      throw new Error(
+        `${message} "experimental.harness" must be a harness returned by defineHarness().`,
       );
-    } catch (error) {
-      throw new Error(`${message} ${(error as Error).message}`, { cause: error });
     }
+    normalizedDefinition.harness = record.harness;
   }
 
   if (record.workflow !== undefined) {

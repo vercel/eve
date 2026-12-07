@@ -1,6 +1,6 @@
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Harness } from "#shared/harness-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
@@ -226,16 +226,13 @@ export type SessionUsageLimit = (usage: {
  */
 export interface AgentExperimentalDefinition {
   /**
-   * Replaces when and how eve compacts the history. eve calls it before every model call with the
-   * history and a `below()` that runs eve's built-in compaction, which `compaction` configures.
-   * Return the history to keep, or `undefined` to keep it as it is.
-   */
-  readonly compaction?: CompactionStrategy;
-  readonly harness?: unknown;
-  /**
    * Durable Workflow runtime configuration.
    */
   readonly workflow?: AgentWorkflowDefinition;
+  /**
+   * Custom harness stack authored with `defineHarness()` from `eve/experimental/harness`.
+   */
+  readonly harness?: Harness;
 }
 
 /**
@@ -340,11 +337,8 @@ export interface AgentWorkflowDefinition {
  */
 export type AgentToolExposure = boolean | "deferred";
 
-export type InternalAgentExperimentalDefinition = Omit<
-  AgentExperimentalDefinition,
-  "compaction"
-> & {
-  readonly compaction?: true;
+export type InternalAgentExperimentalDefinition = Omit<AgentExperimentalDefinition, "harness"> & {
+  readonly harness?: true;
 };
 
 export type InternalAgentDefinition = {

@@ -17,6 +17,7 @@ import {
   defineInstructions,
 } from "#public/definitions/instructions.js";
 import { defineDynamic } from "#public/definitions/model.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("usage a session's code records", () => {
@@ -34,6 +35,15 @@ describe("usage a session's code records", () => {
     const runtime = await createTestRuntime({
       agent: {
         definition: defineAgent({
+          experimental: {
+            harness: defineHarness({
+              on: {
+                async "call.settled"() {
+                  await recordUsage({ inputTokens: 4, outputTokens: 1 });
+                },
+              },
+            }),
+          },
           model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
         }),
         name: "usage-sink",
@@ -103,7 +113,7 @@ describe("usage a session's code records", () => {
         data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 5 }) },
       }),
     );
-    for (const inputTokens of [2, 3]) {
+    for (const inputTokens of [2, 3, 4]) {
       expect(auxiliary).toContainEqual(
         expect.objectContaining({
           data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },
