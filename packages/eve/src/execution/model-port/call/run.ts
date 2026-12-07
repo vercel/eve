@@ -13,10 +13,14 @@ import { failModelCredential, pauseForModelSignIn } from "./credential-failure.j
 import { isScopedAuthorizationRequiredError } from "#runtime/connections/scoped-authorization.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
+  requestAndStartRun as requestAndStartRunFact,
   requestRun as requestRunFact,
   startRun as startRunFact,
 } from "#harness/session-machine/runs.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
+import type { ContextReader } from "#context/key.js";
+import { ChannelKey, compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { declared } from "#runtime/types.js";
 import { nextRunId } from "#protocol/session-projection.js";
 import {
   failBoundaryEvent,
@@ -42,7 +46,7 @@ import type { StepResult } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
-import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
+import { credentialErrorIn, ModelCredentialFailure, RunBoundaryError } from "./errors.js";
 import { type EndsTurnTools, endsTurnTools } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
@@ -57,6 +61,19 @@ export interface ModelResponse {
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
+}
+
+function observesModelRequested(ctx: ContextReader): boolean {
+  const bundle = compiledBundleOf(ctx);
+  if (bundle !== undefined) {
+    for (const hook of declared(bundle.resolvedAgent, "hook")) {
+      if (hook.events["model.requested"] !== undefined || hook.events["*"] !== undefined) {
+        return true;
+      }
+    }
+  }
+  const adapter = ctx.get(ChannelKey);
+  return adapter?.["model.requested"] !== undefined;
 }
 
 export async function runModelStep(
@@ -81,8 +98,11 @@ export async function runModelStep(
   const resolved = await resolveModel(runtime, store);
   if ("failed" in resolved) return resolved.failed;
   const { reference } = resolved;
-  const requested = await requestRun(runtime, store, prompt);
-  if (requested !== undefined) return requested;
+  const separateModelRequested = observesModelRequested(runtime.ctx);
+  if (separateModelRequested) {
+    const requested = await requestRun(runtime, store, prompt);
+    if (requested !== undefined) return requested;
+  }
   const projectedMessages = projectPrompt(prompt);
   const catalog = await stepCatalog(stepSourceOf(runtime, store));
   const { approvalMemory } = humanInputContext(store);
@@ -98,14 +118,12 @@ export async function runModelStep(
   const caller = new ModelCaller(runtime, store, prompt, {
     approvalMemory,
     catalog,
+    ensureRunRequested: async () => await ensureRunRequested(store, prompt),
     generation,
     model: resolved.model,
     reference,
     renewCredential: resolved.renew,
-    newRun: async () => {
-      const next = await requestRun(runtime, store, prompt);
-      if (next !== undefined) throw new Error("eve couldn't request the replacement model run.");
-    },
+    separateModelRequested,
     onBeforeInlineCalls: (pendingUsage) => {
       earlyUsageRecord = recordUsage({
         pendingUsage,
@@ -115,7 +133,7 @@ export async function runModelStep(
         () => false,
       );
     },
-    startRun: async (attempt) => await startRun(store, attempt, reference.id),
+    startRun: async (attempt) => await startRun(store, prompt, attempt, reference.id),
     projectedMessages,
     turnMessages: input.turn.messages,
   });
@@ -126,6 +144,8 @@ export async function runModelStep(
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(runtime.config.abortSignal);
+    if (error instanceof RunBoundaryError)
+      return await failBoundaryEvent(runtime, store, error.cause);
     if (error instanceof DefinitionFailedError)
       return await failTurn(runtime, store, error, "REACTION_FAILED");
     const credentialError = credentialErrorIn(error);
@@ -239,10 +259,46 @@ async function requestRun(
   return undefined;
 }
 
-async function startRun(store: SessionStore, attempt: number, modelId: string): Promise<void> {
-  const runId = store.position().runId;
-  if (runId === undefined) return;
-  await store.apply(startRunFact({ attempt, modelId, runId }));
+async function ensureRunRequested(store: SessionStore, prompt: Prompt): Promise<void> {
+  if (store.position().runId !== undefined) return;
+  try {
+    await store.apply(
+      requestRunFact(
+        { turnId: activeTurnId(store.position()) },
+        nextRunId(store.view().projection),
+      ),
+      validateHarnessModelMessages(withClientContext(prompt)),
+    );
+  } catch (error) {
+    throwIfSessionStreamDead(error);
+    throw new RunBoundaryError(error);
+  }
+}
+
+async function startRun(
+  store: SessionStore,
+  prompt: Prompt,
+  attempt: number,
+  modelId: string,
+): Promise<void> {
+  const existingRunId = store.position().runId;
+  try {
+    if (existingRunId === undefined) {
+      const runId = nextRunId(store.view().projection);
+      await store.apply(
+        requestAndStartRunFact(
+          { turnId: activeTurnId(store.position()) },
+          { attempt, modelId, runId },
+        ),
+        validateHarnessModelMessages(withClientContext(prompt)),
+      );
+      return;
+    }
+    await store.apply(startRunFact({ attempt, modelId, runId: existingRunId }));
+  } catch (error) {
+    throwIfSessionStreamDead(error);
+    throw new RunBoundaryError(error);
+  }
 }
 
 async function failOrAsk(

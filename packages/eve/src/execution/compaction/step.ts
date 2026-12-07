@@ -144,6 +144,7 @@ export async function compactHistory(
 }
 
 interface HistoryBeforeCallInput {
+  readonly beforeCompact?: () => Promise<void>;
   readonly messages: readonly HarnessModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly model: LanguageModel;
@@ -179,6 +180,7 @@ async function compactUnder(
   const { projection } = store.view();
   const turnId = store.position().turnId;
   const change = lazyChange(runtime, store, {
+    beforeOpen: input.beforeCompact,
     changeId: nextChangeId(projection),
     prompt,
     runId: nextRunId(projection),
@@ -210,6 +212,7 @@ function lazyChange(
   runtime: StepRuntime,
   store: SessionStore,
   input: {
+    readonly beforeOpen?: () => Promise<void>;
     readonly changeId: string;
     readonly runId: string;
     readonly started: Omit<Parameters<typeof startChange>[0], "changeId">;
@@ -217,14 +220,21 @@ function lazyChange(
   },
 ): LazyChange {
   let opened = false;
+  let runId = input.runId;
   return {
     changeId: input.changeId,
-    runId: input.runId,
+    get runId() {
+      return runId;
+    },
     get opened() {
       return opened;
     },
     async open() {
       if (opened) return;
+      if (input.beforeOpen !== undefined) {
+        await input.beforeOpen();
+        runId = nextRunId(store.view().projection);
+      }
       opened = true;
       await store.publish(
         startChange({ changeId: input.changeId, ...input.started }),

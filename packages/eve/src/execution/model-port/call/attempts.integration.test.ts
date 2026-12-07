@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
+import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { defineHook } from "#public/definitions/hook.js";
+import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
+import { createUserMessage } from "#harness/messages.js";
+import { eventsOf } from "#harness/publication.js";
+import { foldPublication } from "#harness/session-machine/current.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -296,6 +302,198 @@ describe("model attempts", () => {
       { attempt: 0, runId: "run_0", type: "model.started" },
       { outcome: "abandoned", runId: "run_0", type: "model.settled" },
     ]);
+  });
+
+  it("coalesces model.requested and model.started into one publication when no model.requested hook subscribes", async () => {
+    const batches: string[][] = [];
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:coalesce",
+      history: [],
+      sessionId: "coalesce",
+    };
+    await createTestKernel({
+      agent: { model: { id: "m" } },
+      handleEvent: async (publication) => {
+        const types = eventsOf(publication).map((event) => event.type);
+        if (types.includes("model.requested") || types.includes("model.started")) {
+          batches.push(types);
+        }
+      },
+      resolveModel: async () =>
+        new MockLanguageModelV3({ doStream: async () => streamOf(reply("Done.")) }),
+      tools: new Map(),
+    })(session, { message: "Hello." });
+
+    expect(batches).toEqual([["model.requested", "model.started"]]);
+  });
+
+  it("publishes model.requested separately when a wildcard hook or channel adapter observes it", async () => {
+    const collectBatches = async (setup: (ctx: ContextContainer) => void): Promise<string[][]> => {
+      const batches: string[][] = [];
+      const ctx = new ContextContainer();
+      setup(ctx);
+      const session: HarnessSession = {
+        compaction: {},
+        continuationToken: "http:separate",
+        history: [],
+        sessionId: "separate",
+      };
+      await contextStorage.run(ctx, () =>
+        createTestKernel({
+          agent: { model: { id: "m" } },
+          handleEvent: async (publication) => {
+            foldPublication(ctx, publication);
+            const types = eventsOf(publication).map((event) => event.type);
+            if (types.includes("model.requested") || types.includes("model.started")) {
+              batches.push(types);
+            }
+          },
+          resolveModel: async () =>
+            new MockLanguageModelV3({ doStream: async () => streamOf(reply("Done.")) }),
+          tools: new Map(),
+        })(session, { message: "Hello." }),
+      );
+      return batches;
+    };
+
+    const wildcardHookBatches = await collectBatches((ctx) => {
+      const hook = defineHook({ events: { "*": () => {} } });
+      ctx.set(
+        SessionAgentKey,
+        fromCompiledBundle({
+          graph: { nodesByNodeId: new Map() },
+          modelMetadata: async () => ({}),
+          nodeId: "root",
+          resolvedAgent: {
+            channels: [],
+            config: {},
+            definitions: [
+              {
+                events: hook.events,
+                kind: "hook",
+                name: "wildcard",
+                owner: { kind: "application" },
+              },
+            ],
+            instructions: [],
+            skills: [],
+          },
+          subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
+          toolRegistry: { toolsByName: new Map() },
+          turnAgent: { id: "agent", model: { id: "m" } },
+        } as never),
+      );
+    });
+    expect(wildcardHookBatches).toEqual([["model.requested"], ["model.started"]]);
+
+    const channelAdapterBatches = await collectBatches((ctx) => {
+      ctx.set(ChannelKey, {
+        kind: "test",
+        "model.requested": async () => {},
+      } as never);
+    });
+    expect(channelAdapterBatches).toEqual([["model.requested"], ["model.started"]]);
+  });
+
+  it("flushes model.requested before compaction opens and assigns distinct run IDs to summary and turn runs", async () => {
+    const timeline: Array<{ readonly runId?: string; readonly type: string }> = [];
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:compact-order",
+      history: [
+        createUserMessage("user", "Earlier context."),
+        { content: "Earlier reply.", role: "assistant" },
+      ],
+      sessionId: "compact-order",
+    };
+    const model = new MockLanguageModelV3({
+      doStream: vi
+        .fn()
+        .mockResolvedValueOnce(streamOf(reply("Compacted summary.")))
+        .mockResolvedValueOnce(streamOf(reply("Final answer."))),
+    });
+
+    await createTestKernel({
+      agent: {
+        compactionStrategy: async (ctx) => {
+          if (ctx.history.length <= 2) return undefined;
+          const { text } = await ctx.call({
+            messages: [{ content: "Summarize.", kind: "context.compaction", role: "user" }],
+          });
+          return [{ content: text, role: "assistant" }, ctx.history.at(-1)!];
+        },
+        model: { id: "m" },
+      },
+      handleEvent: async (publication) => {
+        for (const event of eventsOf(publication)) {
+          if (
+            event.type === "model.requested" ||
+            event.type === "context.started" ||
+            event.type === "model.started"
+          ) {
+            timeline.push({
+              runId: "runId" in event.data ? event.data.runId : undefined,
+              type: event.type,
+            });
+          }
+        }
+      },
+      resolveModel: async () => model,
+      tools: new Map(),
+    })(session, { message: "Hello." });
+
+    expect(timeline.map((entry) => entry.type)).toEqual([
+      "model.requested",
+      "context.started",
+      "model.requested",
+      "model.started",
+      "model.started",
+    ]);
+    const [requested, , summaryRequested, summaryStarted, turnStarted] = timeline;
+    expect(requested?.runId).toBeDefined();
+    expect(summaryRequested?.runId).toBeDefined();
+    expect(summaryRequested?.runId).not.toBe(requested?.runId);
+    expect(summaryStarted?.runId).toBe(summaryRequested?.runId);
+    expect(turnStarted?.runId).toBe(requested?.runId);
+  });
+
+  it("propagates non-provider errors from committing model.requested/model.started without entering provider retries", async () => {
+    for (const error of [
+      new Error("boundary write rejected"),
+      Object.assign(new Error("fetch failed"), { code: "ECONNRESET" }),
+      Object.assign(new Error("Unauthorized"), { statusCode: 401 }),
+      Object.assign(new Error("prompt is too long: 250000 tokens > 200000 maximum"), {
+        statusCode: 400,
+      }),
+    ]) {
+      const doStream = vi.fn(async () => streamOf(reply("Never reached.")));
+      const session: HarnessSession = {
+        compaction: {},
+        continuationToken: "http:boundary-error",
+        history: [
+          createUserMessage("user", "Earlier message."),
+          { content: "Earlier reply.", role: "assistant" },
+        ],
+        sessionId: "boundary-error",
+      };
+      let calls = 0;
+      await expect(
+        createTestKernel({
+          agent: { model: { id: "m" } },
+          handleEvent: async (publication) => {
+            if (eventsOf(publication).some((event) => event.type === "model.requested")) {
+              calls += 1;
+              throw error;
+            }
+          },
+          resolveModel: async () => new MockLanguageModelV3({ doStream }),
+          tools: new Map(),
+        })(session, { message: "Hello." }),
+      ).rejects.toBe(error);
+      expect(calls).toBe(1);
+      expect(doStream).not.toHaveBeenCalled();
+    }
   });
 });
 
