@@ -291,6 +291,7 @@ async function decideHistory(
     let called: Awaited<ReturnType<typeof run>>;
     try {
       called = await run({
+        maxTextTokens: request.maxTextTokens,
         messages: await hydrateSandboxAttachments(request.messages as HarnessModelMessage[]),
         promptCache: request.promptCache,
         providerOptions: request.providerOptions,
@@ -539,6 +540,7 @@ async function compactionModel(
 }
 
 interface ModelRequest {
+  readonly maxTextTokens?: number | undefined;
   readonly messages: ModelMessage[];
   readonly tools?: ToolSet;
   readonly system: RequestInstructions;
@@ -620,7 +622,6 @@ async function modelExecutor(
         reference?.contextWindowTokens,
         estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
         maxOutputTokensOverride,
-        COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
       );
       try {
         return await runModelCallWithRetries(
@@ -628,9 +629,6 @@ async function modelExecutor(
             streamCompactionCall({
               ...call,
               ...rest,
-              ...(profile.nativeCompaction?.isTrigger(providerOptions) !== true && {
-                reasoning: "none" as const,
-              }),
               ...(maxOutputTokens !== undefined && { maxOutputTokens }),
               ...prepareNativeCompactionRequest(profile, {
                 messages: strippedImages ? stripInlineImages(rest.messages) : rest.messages,
@@ -720,7 +718,6 @@ export function compactedTurnInput<Message extends ModelMessage>(
   return messages.findLast((message) => isUserModelMessage(message) && message.kind === "user");
 }
 
-const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 const COMPACTION_SUMMARY_TIMEOUT_MS = 10 * 60_000;
 
 async function streamCompactionCall(
@@ -732,7 +729,6 @@ async function streamCompactionCall(
       | "model"
       | "onLanguageModelCallEnd"
       | "providerOptions"
-      | "reasoning"
       | "telemetry"
     > & { readonly maxOutputTokens?: number },
 ): Promise<{
@@ -741,9 +737,14 @@ async function streamCompactionCall(
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
 }> {
-  const { maxOutputTokens, ...rest } = input;
+  const { abortSignal, maxOutputTokens, maxTextTokens, ...rest } = input;
+  const overBudget = new AbortController();
   const result = streamText({
     ...rest,
+    abortSignal:
+      abortSignal === undefined
+        ? overBudget.signal
+        : AbortSignal.any([abortSignal, overBudget.signal]),
     ...(maxOutputTokens !== undefined && { maxOutputTokens }),
     onError: () => {},
     timeout: {
@@ -751,8 +752,22 @@ async function streamCompactionCall(
       firstChunkMs: COMPACTION_SUMMARY_TIMEOUT_MS,
     },
   });
+  let streamed = "";
+  let textBytes = 0;
   for await (const part of result.fullStream) {
     if (part.type === "error") throw normalizeModelStreamError(part.error);
+    if (part.type !== "text-delta" || maxTextTokens === undefined) continue;
+    streamed += part.text;
+    textBytes += Buffer.byteLength(part.text);
+    if (Math.ceil(textBytes / 4) > maxTextTokens) {
+      overBudget.abort();
+      return {
+        finishReason: "length",
+        messages: [{ content: [{ text: streamed, type: "text" }], role: "assistant" }],
+        text: streamed,
+        usage: undefined,
+      };
+    }
   }
   const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
     result.text,

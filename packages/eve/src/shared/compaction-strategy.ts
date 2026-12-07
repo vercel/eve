@@ -17,6 +17,11 @@ export interface CompactionCallRequest {
   readonly tools?: "turn";
   /** `"turn"` keeps the turn's prompt cache settings. Defaults to `"none"`, which turns the cache off. */
   readonly promptCache?: "turn" | "none";
+  /**
+   * Stops the answer once its text passes this many tokens, and returns the text so far with `finishReason: "length"`.
+   * Reasoning doesn't count, and eve doesn't send it to the provider as `maxOutputTokens`.
+   */
+  readonly maxTextTokens?: number;
 }
 
 /** What `ctx.call()` returns: the assistant messages the model answered with, their text, and why it stopped. */

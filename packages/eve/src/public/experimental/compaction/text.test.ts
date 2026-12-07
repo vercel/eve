@@ -78,6 +78,8 @@ const compact = async (history: readonly StoredHistoryMessage[], ctx: Compaction
   ...(await textCompaction()(withHistory(ctx, history)))!,
 ];
 
+const longHistory = [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")];
+
 describe("textCompaction()", () => {
   it("summarizes through ctx.call() and keeps the checkpoint head first", async () => {
     const { ctx, requests } = context("automatic");
@@ -95,13 +97,64 @@ describe("textCompaction()", () => {
   it.each([
     { finishReason: "length", hint: /used its whole output token budget/ },
     { finishReason: "stop", hint: /\(finish reason: stop\)\.$/ },
-  ])("names the finish reason when the summary is empty ($finishReason)", async (empty) => {
-    const { call, ctx } = context("automatic");
-    call.mockResolvedValueOnce({ finishReason: empty.finishReason, messages: [], text: " " });
+  ])(
+    "asks again, then names the finish reason when the summary stays empty ($finishReason)",
+    async (empty) => {
+      const { call, ctx } = context("automatic");
+      call.mockResolvedValue({ finishReason: empty.finishReason, messages: [], text: " " });
 
-    await expect(
-      compact([user("First."), answer(filler), user("Second."), answer(filler), user("Now.")], ctx),
-    ).rejects.toThrow(empty.hint);
+      await expect(compact(longHistory, ctx)).rejects.toThrow(empty.hint);
+
+      expect(call.mock.calls).toHaveLength(3);
+      expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(
+        "Your reply had no summary text.",
+      );
+    },
+  );
+
+  it("caps the summary text at a tenth of the threshold and says so in the prompt", async () => {
+    const { ctx, requests } = context("automatic");
+
+    await compact(longHistory, ctx);
+
+    expect(requests[0]!.maxTextTokens).toBe(9_000);
+    expect(requests[0]!.system).toContain("Keep the summary under 9000 tokens.");
+  });
+
+  it("caps the summary text at the author's maxSummaryTokens", async () => {
+    const { ctx, requests } = context("automatic");
+
+    await textCompaction({ maxSummaryTokens: 2_000 })(withHistory(ctx, longHistory));
+
+    expect(requests[0]!.maxTextTokens).toBe(2_000);
+  });
+
+  it("rejects a maxSummaryTokens below 1", () => {
+    expect(() => textCompaction({ maxSummaryTokens: 0 })).toThrow(/maxSummaryTokens/);
+  });
+
+  it("asks for a shorter summary when one passes the limit", async () => {
+    const { call, ctx } = context("automatic");
+    call.mockResolvedValueOnce({ finishReason: "length", messages: [], text: "Too long" });
+
+    const kept = await compact(longHistory, ctx);
+
+    expect(call.mock.calls).toHaveLength(2);
+    expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(
+      "Your summary passed the 9000-token limit and was cut off.",
+    );
+    expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
+  });
+
+  it("keeps the cut-off summary when every attempt passes the limit", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { call, ctx } = context("automatic");
+    call.mockResolvedValue({ finishReason: "length", messages: [], text: "CUT" });
+
+    const kept = await compact(longHistory, ctx);
+
+    expect(call.mock.calls).toHaveLength(3);
+    expect(kept.slice(0, 2)).toEqual(checkpointHead("CUT"));
   });
 
   it("adds the author's instructions to eve's checkpoint prompt", async () => {
