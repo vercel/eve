@@ -440,9 +440,8 @@ test("delegated calls count, but the self-improvement subtree is excluded from r
   assert.equal(finding?.samples, 3);
   const described = describeFinding(window, finding!, undefined, excluded);
   assert.deepEqual(described.delegated, { calls: 2, failures: 2 });
-  assert.equal(described.examples.length, 2);
-  assert.ok(described.examples.every((example) => example.delegated === true));
   assert.ok(!JSON.stringify(described).includes("session-"));
+  assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(JSON.stringify(described)), "no per-call timestamps");
 });
 
 test("a declined or interrupted retry does not count as recovery", () => {

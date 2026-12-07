@@ -171,21 +171,10 @@ export interface FindingEvidence {
   turnImpact: Record<string, number>;
   recovery: { recoveredInTurn: number; retriedSameInput: number; unrecovered: number };
   revisions: { revision: string; calls: number; failures: number }[];
-  hourly: { hour: string; calls: number; failures: number }[];
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
   baseline?: { window: Window; samples: number; failures: number };
   telemetryGaps: number;
-  examples: {
-    at: string;
-    outcome?: string;
-    error?: string;
-    attributes?: ObservationAttributes;
-    durationMs?: number;
-    delegated?: true;
-    turnOutcome?: string;
-    recovered?: boolean;
-  }[];
 }
 export interface Evidence {
   window: Window;

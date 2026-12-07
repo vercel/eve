@@ -158,7 +158,6 @@ export function summarizeUsage(evidence: Evidence) {
   };
 }
 
-const MAX_EXAMPLES = 25;
 const MAX_ATTRIBUTE_KEYS = 12;
 const MAX_ATTRIBUTE_VALUES = 8;
 const turnKey = (o: Observation) => `${o.session}:${o.turn}`;
@@ -227,13 +226,9 @@ export function describeFinding(
   }
   let recoveredInTurn = 0,
     retriedSameInput = 0;
-  const recovered = new Set<Observation>();
   for (const o of failed) {
     const later = calls.filter((c) => c.at >= o.at && c !== o && turnKey(c) === turnKey(o));
-    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) {
-      recoveredInTurn++;
-      recovered.add(o);
-    }
+    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) recoveredInTurn++;
     if (o.fingerprint && later.some((c) => c.fingerprint === o.fingerprint)) retriedSameInput++;
   }
   const revisions = new Map<string, { calls: number; failures: number }>();
@@ -243,14 +238,6 @@ export function describeFinding(
     entry.calls++;
     if (isFailure(o)) entry.failures++;
     revisions.set(key, entry);
-  }
-  const hours = new Map<string, { calls: number; failures: number }>();
-  for (const o of calls) {
-    const key = new Date(Math.floor(o.at / 3_600_000) * 3_600_000).toISOString().slice(0, 13);
-    const entry = hours.get(key) ?? { calls: 0, failures: 0 };
-    entry.calls++;
-    if (isFailure(o)) entry.failures++;
-    hours.set(key, entry);
   }
   const durations = calls.flatMap((o) =>
     o.durationMs !== undefined && Number.isFinite(o.durationMs) && o.durationMs >= 0
@@ -301,10 +288,6 @@ export function describeFinding(
       revision,
       ...counts,
     })),
-    hourly: [...hours.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .slice(-168)
-      .map(([hour, counts]) => ({ hour, ...counts })),
     ...(sorted.length && {
       latencyMs: {
         p50: sorted[Math.ceil(sorted.length * 0.5) - 1]!,
@@ -322,16 +305,6 @@ export function describeFinding(
         },
       }),
     telemetryGaps: telemetryGaps(evidence.observations),
-    examples: (failed.length ? failed : calls).slice(-MAX_EXAMPLES).map((o) => ({
-      at: new Date(o.at).toISOString(),
-      ...(o.outcome && { outcome: o.outcome }),
-      ...(errorKey(o) && { error: errorKey(o) }),
-      ...(o.attributes && { attributes: o.attributes }),
-      ...(o.durationMs !== undefined && { durationMs: o.durationMs }),
-      ...(o.delegated && { delegated: true as const }),
-      ...(turnOutcomes.has(turnKey(o)) && { turnOutcome: turnOutcomes.get(turnKey(o)) }),
-      ...(isFailure(o) && { recovered: recovered.has(o) }),
-    })),
   };
 }
 
