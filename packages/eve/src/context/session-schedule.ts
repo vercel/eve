@@ -42,6 +42,9 @@ export function isUnattendedTurn(schedule: SessionSchedule | undefined): boolean
 export function turnCapabilities(
   capabilities: SessionCapabilities | undefined,
   schedule: SessionSchedule | undefined,
-): SessionCapabilities | undefined {
-  return isUnattendedTurn(schedule) ? { ...capabilities, requestInput: false } : capabilities;
+): SessionCapabilities {
+  return {
+    ...capabilities,
+    requestInput: capabilities?.requestInput === true && !isUnattendedTurn(schedule),
+  };
 }
