@@ -240,8 +240,7 @@ function commitMessage(headline, body) {
 }
 
 function syncStagedCheckout(oid, expectedTree) {
-  const shallow = isShallowRepository();
-  git("fetch", "--no-tags", ...(shallow ? ["--depth", "2"] : []), "origin", options.branch);
+  git("fetch", "--no-tags", "origin", options.branch);
   if (git("rev-parse", "FETCH_HEAD^{tree}").toString().trim() !== expectedTree) {
     throw new Error("GitHub created commit " + oid + " on " + options.branch + ", but its tree differs from the staged tree, so the checkout was left unchanged. The local HEAD may not match the remote branch, or GitHub did not keep a file mode. Inspect git diff --cached FETCH_HEAD before you continue.");
   }
