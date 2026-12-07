@@ -25,7 +25,6 @@ import {
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
 import { importInMemoryEsm, supportsInMemoryEsm } from "#internal/in-memory-esm.js";
-import { readMaterializedAuthoredModuleIndex } from "#internal/materialized-authored-modules.js";
 import type {
   RuntimeDiskCompiledArtifactsSource,
   RuntimeMemoryCompiledArtifactsSource,
@@ -35,9 +34,10 @@ import { formatValidationError } from "#runtime/validation.js";
 import { renameWithTransientBusyRetry } from "#shared/rename-with-retry.js";
 
 export async function loadCompiledModuleMapFromAuthoredSource(input: {
-  readonly compiledArtifactsSource:
+  readonly compiledArtifactsSource?:
     | RuntimeDiskCompiledArtifactsSource
     | RuntimeMemoryCompiledArtifactsSource;
+  readonly runtimeAppRoot?: string;
   readonly authoredAppRoot?: string;
   readonly manifest?: CompiledAgentManifest;
   readonly moduleGraph?: AuthoredModuleGraph | "shared";
@@ -45,11 +45,13 @@ export async function loadCompiledModuleMapFromAuthoredSource(input: {
   const manifest =
     input.manifest ??
     (await loadCompiledManifest({
-      compiledArtifactsSource: input.compiledArtifactsSource,
+      compiledArtifactsSource: input.compiledArtifactsSource!,
     }));
+  const runtimeAppRoot =
+    input.runtimeAppRoot ?? input.compiledArtifactsSource?.appRoot ?? manifest.appRoot;
   return await hydrateCompiledModuleMapFromManifest(
     manifest,
-    input.compiledArtifactsSource.appRoot,
+    runtimeAppRoot,
     input.authoredAppRoot,
     input.moduleGraph,
   );
@@ -61,14 +63,6 @@ async function hydrateCompiledModuleMapFromManifest(
   authoredAppRoot: string = manifest.appRoot,
   moduleGraph?: AuthoredModuleGraph | "shared",
 ): Promise<CompiledModuleMap> {
-  const materializedIndex = await readMaterializedAuthoredModuleIndex(runtimeAppRoot);
-  if (materializedIndex !== undefined) {
-    return await loadMaterializedCompiledModuleMap({
-      moduleMapPath: materializedIndex.moduleMap,
-      runtimeAppRoot,
-    });
-  }
-
   if (
     [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some(
       (node) => node.extensionMounts.length > 0,

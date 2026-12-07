@@ -74,18 +74,13 @@ describe("resolveAgent", () => {
     });
     const { manifest, moduleMap } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Execute a query.",
-              execute: (input) => input,
-              inputSchema: schema,
-            }),
-          }),
-          logicalPath: "tools/query.ts",
-        },
-      ],
+      tools: {
+        query: defineTool({
+          description: "Execute a query.",
+          execute: (input) => input,
+          inputSchema: schema,
+        }),
+      },
     });
 
     const resolved = await resolveAgent({ manifest, moduleMap });

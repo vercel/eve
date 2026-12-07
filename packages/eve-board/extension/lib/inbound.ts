@@ -25,6 +25,7 @@ export function defaultBoardAuth(
   board: {
     readonly key?: string;
     readonly name?: string;
+    readonly selfSchedule?: boolean;
     readonly shorthand?: boolean;
     readonly watch?: string;
   },
@@ -41,6 +42,8 @@ export function defaultBoardAuth(
       message_id: message.id,
       principal: message.by.principal,
       ...(message.by.profile !== null && { profile: message.by.profile }),
+      ...(message.schedule !== undefined && { schedule_id: message.schedule.id }),
+      ...(board.selfSchedule === true && { self_schedule: "true" }),
       thread_id: boardThreadId(message),
       ...(board.watch !== undefined && { watch: board.watch }),
     },

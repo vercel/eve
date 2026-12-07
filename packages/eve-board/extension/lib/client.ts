@@ -268,6 +268,7 @@ export interface BoardClient {
   ): Promise<void>;
   post(channel: string, options: BoardPostOptions): Promise<BoardWrittenMessage>;
   reply(id: string, options: BoardPostOptions): Promise<BoardWrittenMessage>;
+  edit(id: string, text: string): Promise<void>;
   upload(file: {
     readonly data: Uint8Array;
     readonly name: string;
@@ -536,6 +537,9 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     },
     post: async (channel, post) => writtenOf(await handle.post(channel, postOf(post))),
     reply: async (id, post) => writtenOf(await handle.reply(id, postOf(post))),
+    async edit(id, text) {
+      await handle.edit(id, text);
+    },
     upload: async (file) =>
       await handle.upload({
         data: file.data as Uint8Array<ArrayBuffer>,

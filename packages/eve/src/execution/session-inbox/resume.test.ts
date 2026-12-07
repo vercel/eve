@@ -12,7 +12,6 @@ import {
   resumeSessionInbox,
 } from "#execution/session-inbox/resume.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { DevelopmentRunUnavailableError } from "#internal/workflow/development-run-unavailable-error.js";
 
 const getHookByTokenMock = vi.fn();
 const getWorldMock = vi.fn();
@@ -276,31 +275,6 @@ describe("session inbox resume", () => {
 
     expect(HookNotFoundError.is(refusal)).toBe(true);
     expect(world.runs.get).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["retires a dormant eve dev run another eve version built", "0.0.1", true],
-    ["keeps a dormant eve dev run this eve version built", undefined, false],
-  ])("%s", async (_name, ownerEveVersion, stranded) => {
-    getWorldMock.mockResolvedValue(
-      singleDeploymentWorld(ownerEveVersion ?? resolveInstalledPackageInfo().version),
-    );
-    const dormant = async (token: string) => {
-      if (!token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
-      throw new DevelopmentRunUnavailableError({ availability: "dormant", runId: "owner-1" });
-    };
-    getHookByTokenMock.mockImplementation(dormant);
-    resumeHookMock.mockImplementation(dormant);
-
-    const refusal = await resumeSessionInbox(
-      { sessionId: "session-1" },
-      { kind: "send", payload: { message: "Bob checks in." } },
-    ).catch((error: unknown) => error);
-
-    expect(refusal).toBeInstanceOf(
-      stranded ? StrandedSessionOwnerError : DevelopmentRunUnavailableError,
-    );
-    if (stranded) expect(resumeHookMock).not.toHaveBeenCalled();
   });
 });
 

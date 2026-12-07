@@ -1,5 +1,6 @@
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
+import type { ToolContext } from "eve/tools";
 
 /** The observed state of one independent verification check. */
 export type Verdict = "passed" | "failed" | "unavailable" | "pending";
@@ -23,15 +24,30 @@ export interface Run {
   createdAt: number;
   completedAt?: number;
   scheduled: boolean;
-  usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number };
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedInputTokens?: number;
+    reasoningTokens?: number;
+    costUsd?: number;
+  };
+  sessionId?: string;
+  trigger?: string;
+  commitSha?: string;
+  frameworkVersion?: string;
+  turns?: number;
+  subagents?: number;
+  remoteSubagent?: boolean;
 }
+/** Content-free facts about one call, such as an exit code, status or subcommand. */
+export type ObservationAttributes = Record<string, string | number | boolean>;
 export interface Observation {
   id: string;
   at: number;
   session: string;
   turn: string;
   principal: string;
-  kind: "tool" | "turn" | "reply" | "feedback";
+  kind: "tool" | "turn" | "reply" | "feedback" | "gap";
   target: string;
   outcome?: string;
   durationMs?: number;
@@ -39,6 +55,126 @@ export interface Observation {
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
   revision?: string;
+  error?: { name?: string; code: string };
+  attributes?: ObservationAttributes;
+  degraded?: boolean;
+  delegated?: { parent: string; root: string };
+  count?: number;
+}
+/** What `telemetry.classify` sees about one settled tool call. Inputs and outputs never leave the hook. */
+export interface ToolCallFacts {
+  name: string;
+  outcome: string;
+  input?: unknown;
+  output?: unknown;
+  error?: { name?: string; code: string };
+  delegated: boolean;
+}
+/** Content-free attributes for one call, and whether its returned result reports a failure. */
+export interface ToolCallClassification {
+  attributes?: ObservationAttributes;
+  degraded?: boolean;
+}
+type Spread = { p50: number; p95: number; max: number };
+/** Content-free aggregates over the Agent Runs traces in a window. */
+export interface TraceInsights {
+  window: Window;
+  coverage: {
+    runs: number;
+    requested: number;
+    read: number;
+    unavailable: number;
+    failed: number;
+    contentOmitted: number;
+    truncated: boolean;
+    reasons: string[];
+  };
+  runs: {
+    byStatus: Record<string, number>;
+    byTrigger: Record<string, number>;
+    byModel: Record<string, number>;
+    byFrameworkVersion: Record<string, number>;
+    byCommit: { commit: string; runs: number; failed: number }[];
+  };
+  turns: {
+    total: number;
+    byStatus: Record<string, number>;
+    errorCodes: { key: string; count: number }[];
+    finishReasons: Record<string, number>;
+    principals: Record<string, number>;
+    sessionLimitContinuations: number;
+    humanInputRequests: number;
+    durationMs?: Spread;
+    steps?: Spread;
+  };
+  tools: {
+    name: string;
+    calls: number;
+    statuses: Record<string, number>;
+    errorCodes: { key: string; count: number }[];
+    maxPerTurn: number;
+    turnsWithBurst: number;
+    subagentCalls: number;
+    durationMs?: Spread;
+  }[];
+  decisions: Record<string, number>;
+  usage: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    cacheCreationInputTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+    cacheHitRatio: number;
+    tokensPerTurn?: Spread;
+    costPerTurnUsd?: Spread;
+  };
+}
+/** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
+export interface TelemetryOverview {
+  window: Window;
+  tools: { target: string; calls: number; failures: number; delegated: number }[];
+  turns: Record<string, number>;
+  rejectedCalls: number;
+  feedback: Record<string, number>;
+  runs: Record<string, number>;
+  telemetryGaps: number;
+}
+/** What the analyst receives with a new finding, kept on the experiment until analysis ends. */
+export interface AnalysisContext {
+  source: {
+    window: Window;
+    complete: boolean;
+    observationsComplete: boolean;
+    reasons: string[];
+    checks: Check[];
+  };
+  overview: TelemetryOverview;
+  otherFindings: Finding[];
+  history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
+}
+/** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
+export interface FindingEvidence {
+  target: string;
+  metric: Metric;
+  window: Window;
+  samples: number;
+  failures: number;
+  sessions: number;
+  turns: number;
+  principals: number;
+  delegated: { calls: number; failures: number };
+  outcomes: Record<string, number>;
+  errors: { key: string; count: number }[];
+  attributes: Record<string, { value: string; calls: number; failures: number }[]>;
+  concentration: { topSessionShare: number; topPrincipalShare: number };
+  turnImpact: Record<string, number>;
+  recovery: { recoveredInTurn: number; retriedSameInput: number; unrecovered: number };
+  revisions: { revision: string; calls: number; failures: number }[];
+  latencyMs?: { p50: number; p95: number; max: number };
+  feedback: { corrections: number; failures: number; successes: number };
+  baseline?: { window: Window; samples: number; failures: number };
+  telemetryGaps: number;
 }
 export interface Evidence {
   window: Window;
@@ -160,6 +296,11 @@ export interface Experiment {
   createdAt: number;
   updatedAt: number;
   rootSession: string;
+  previousRootSessions?: string[];
+  /** Pseudonym of the person whose request started the current cycle; absent for the app schedule. */
+  requester?: string;
+  /** The evidence window the experiment's finding came from. */
+  window?: Window;
   runId?: string;
   coordinatorSession?: string;
   writerSession?: string;
@@ -179,6 +320,9 @@ export interface Experiment {
     | "rolled-back";
   base: string;
   finding: Finding;
+  evidence?: FindingEvidence;
+  traces?: TraceInsights;
+  context?: AnalysisContext;
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;
@@ -221,6 +365,8 @@ export interface Report {
     "id" | "status" | "reason" | "hypothesis" | "candidate" | "release"
   >;
   usage?: { runs: number; pricedRuns: number; reportedCostUsd: number | null };
+  /** The evidence window this report analyzed, when the cycle read new evidence. */
+  window?: Window;
 }
 
 /** An independent analyst or maintainer model and its actual context and reasoning settings. */
@@ -231,14 +377,42 @@ export type RoleModel =
       modelContextWindowTokens?: number;
       reasoning?: AgentReasoningDefinition;
     };
+/** A privileged extension operation a person asks for. */
+export type AccessOperation = "cycle" | "status" | "doctor";
+/**
+ * The verified caller and conversation a host `authorize` callback decides on. It is never asked
+ * while other people's messages steer the turn (`auth.steeredBy`); those requests are refused.
+ */
+export interface AccessRequest {
+  operation: AccessOperation;
+  /** Verified session identities: the current caller and, when present, who started the session. */
+  auth: ToolContext["session"]["auth"];
+  /** The conversation the request arrived in, when the channel reports one. */
+  conversation: ToolContext["conversation"] | undefined;
+  /** The schedule that started this session, when one did. */
+  schedule: ToolContext["session"]["schedule"] | null;
+}
 /** Host-owned identities, services, models, policy, proofs, reporting, and trusted release configuration. */
 export interface SelfImprovementOptions {
   instance: string;
   project: { teamId: string; projectId: string; productionUrl: string };
   repository: { owner: string; name: string; branch?: string; directory?: string };
 
-  /** Trusted authenticator identity; never infer ownership from a message. */
-  owner: { authenticator: string; principalId: string };
+  /**
+   * One trusted principal allowed to start cycles and read the ledger in a private direct
+   * conversation or their own schedule. Ignored when `authorize` is set. Never infer ownership
+   * from a message.
+   */
+  owner?: { authenticator: string; principalId: string };
+  /**
+   * Host policy for who may start a cycle (`self-improvement__cycle`), read the ledger
+   * (`status`), or inspect setup (`doctor`), in any conversation the host allows. Replaces the
+   * `owner` check. Decide from the verified `auth`, never from message text. The built-in app
+   * schedule is always allowed, and the work itself always runs with the configured service
+   * credentials, never the caller's. While other people's messages steer the caller's turn, these
+   * operations refuse without asking.
+   */
+  authorize?: (request: AccessRequest) => boolean | Promise<boolean>;
   models: { analyst: RoleModel; maintainer: RoleModel };
 
   /** Standard five-field cron expression for the built-in schedule; defaults to "0 10 * * *". */
@@ -289,6 +463,26 @@ export interface SelfImprovementOptions {
 
   /** Optional host-provided findings (for example thumbs-down feedback or online evals) merged into ranking. */
   signals?: (window: Window) => Promise<Finding[]>;
+
+  telemetry?: {
+    /**
+     * Derives content-free attributes for each settled tool call, such as a subcommand, exit
+     * code, status or error category, and whether its returned result reports a failure. Return
+     * only short enums, identifiers of capabilities and counts; never prompts, arguments, outputs,
+     * file paths, messages or personal data. Runs synchronously in the observation hook; it must
+     * not perform I/O. Without it, a numeric `exitCode` and short `status` in the output are kept,
+     * and a non-zero `exitCode` marks the call degraded.
+     */
+    classify?: (call: ToolCallFacts) => ToolCallClassification | undefined;
+    /**
+     * Read the Agent Runs trace of up to `maxRuns` recent runs per cycle (default 200) with the
+     * configured Vercel credential, `concurrency` at a time (default 6), and keep only
+     * content-free aggregates: run, turn and tool-call statuses, error codes, finish reasons,
+     * step counts, decision outcomes, durations and token usage. Messages, reasoning, tool inputs
+     * and outputs are discarded as each trace is read and are never stored. Off unless set.
+     */
+    traces?: { maxRuns?: number; concurrency?: number };
+  };
 
   /** Reports through the host bot/connector with a stable idempotency ID and confirmed receipt. */
   report?: (report: Report) => Promise<Receipt>;

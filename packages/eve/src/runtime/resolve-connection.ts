@@ -1,28 +1,133 @@
 import type { CompiledConnectionDefinition } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { expectObjectRecord } from "#internal/authored-module.js";
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
 import {
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
 } from "#internal/authored-definition/connection.js";
-import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import {
   connectionDefinitionKey,
   registerDefinitionSource,
 } from "#internal/authored-definition/source-identity.js";
-import { toErrorMessage } from "#shared/errors.js";
+import { expectObjectRecord } from "#internal/authored-module.js";
+import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
+import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
+import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
+import { loadResolvedModuleExport, ResolveAgentError } from "#runtime/resolve-helpers.js";
+import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
   ConnectionAuthResolver,
   HeadersDefinition,
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
-import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
-import { loadResolvedModuleExport, ResolveAgentError } from "#runtime/resolve-helpers.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { toErrorMessage } from "#shared/errors.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
-import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
+import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
+
+export function hydrateResolvedConnection(
+  definition: CompiledConnectionDefinition,
+  record: Record<string, unknown>,
+): ResolvedConnectionDefinition {
+  registerDefinitionSource(
+    record,
+    { kind: "connection", logicalPath: definition.logicalPath, name: definition.connectionName },
+    connectionDefinitionKey(definition.url, definition.description),
+  );
+
+  let authorization: ResolvedConnectionDefinition["authorization"];
+  if (record.auth !== undefined) {
+    if (typeof record.auth === "function") {
+      authorization = record.auth as ConnectionAuthResolver;
+    } else {
+      try {
+        authorization = normalizeAuthorizationSpec(
+          record.auth,
+          `Connection "${definition.connectionName}" at "${definition.logicalPath}":`,
+        );
+      } catch (error) {
+        throw new ResolveAgentError(toErrorMessage(error), {
+          logicalPath: definition.logicalPath,
+          sourceId: definition.sourceId,
+        });
+      }
+    }
+  }
+
+  let protocolVersionDiscovery: boolean | undefined;
+  let forwardPrincipal: boolean | undefined;
+  if (definition.protocol === "mcp") {
+    if (record.protocolVersionDiscovery !== undefined) {
+      if (typeof record.protocolVersionDiscovery !== "boolean") {
+        throw new Error('"protocolVersionDiscovery" must be a boolean.');
+      }
+      protocolVersionDiscovery = record.protocolVersionDiscovery;
+    }
+    if (record.forwardPrincipal !== undefined) {
+      if (typeof record.forwardPrincipal !== "boolean") {
+        throw new Error('"forwardPrincipal" must be a boolean.');
+      }
+      forwardPrincipal = record.forwardPrincipal;
+    }
+  }
+
+  let experimentalEvents: ResolvedConnectionDefinition["experimental_events"];
+  if (definition.experimental_events === true) {
+    const callbacks = normalizeMcpClientConnectionDefinition(
+      record,
+      `Connection "${definition.connectionName}":`,
+    ).experimental?.events;
+    const staticAuth = typeof authorization === "object" ? authorization : undefined;
+    if (callbacks === undefined || staticAuth?.vercelConnect?.experimental_events === undefined) {
+      throw new ResolveAgentError(
+        `Connection "${definition.connectionName}": experimental.events requires a static Connect auth provider with the events bridge.`,
+        { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
+      );
+    }
+    experimentalEvents = {
+      authorization: staticAuth,
+      backend: staticAuth.vercelConnect.experimental_events,
+      callbacks,
+      connector: staticAuth.vercelConnect.connector,
+    };
+  }
+
+  const filter = definition.protocol === "openapi" ? record.operations : record.tools;
+  return omitUndefined({
+    approval:
+      record.approval === undefined
+        ? undefined
+        : normalizeApproval(
+            record.approval,
+            '"approval" must be a policy function or { request, response?, prompt? }.',
+          ),
+    authorization,
+    connectionName: definition.connectionName,
+    description: definition.description,
+    experimental_events: experimentalEvents,
+    exportName: definition.exportName,
+    forwardPrincipal,
+    headers: record.headers as Readonly<HeadersDefinition> | undefined,
+    instanceId: createConnectionInstanceId({
+      connectionName: definition.connectionName,
+      instanceKey: typeof record.instanceKey === "string" ? record.instanceKey : undefined,
+      protocol: definition.protocol,
+      sourceId: definition.sourceId,
+      url: definition.url,
+    }),
+    logicalPath: definition.logicalPath,
+    protocol: definition.protocol,
+    protocolVersionDiscovery,
+    sourceId: definition.sourceId,
+    sourceKind: "module" as const,
+    spec:
+      definition.protocol === "openapi"
+        ? (record.spec as ResolvedConnectionDefinition["spec"])
+        : undefined,
+    toolCall: record.toolCall as Readonly<ConnectionToolCallDefinition> | undefined,
+    tools: filter as Readonly<ToolFilterDefinition> | undefined,
+    url: definition.url,
+  });
+}
 
 export async function resolveConnectionDefinition(
   definition: CompiledConnectionDefinition,
@@ -36,149 +141,16 @@ export async function resolveConnectionDefinition(
       moduleMap,
       nodeId,
     });
-    const resolvedRecord = expectObjectRecord(
+    const record = expectObjectRecord(
       resolvedExportValue,
       `Expected the connection export "${definition.exportName ?? "default"}" from "${definition.logicalPath}" to return an object.`,
     );
-
-    registerDefinitionSource(
-      resolvedRecord,
-      { kind: "connection", logicalPath: definition.logicalPath, name: definition.connectionName },
-      connectionDefinitionKey(definition.url, definition.description),
-    );
-
-    const hasAuth = resolvedRecord.auth !== undefined;
-    const hasHeaders = resolvedRecord.headers !== undefined;
-    const filter =
-      definition.protocol === "openapi" ? resolvedRecord.operations : resolvedRecord.tools;
-
-    const result: {
-      experimental_events?: ResolvedConnectionDefinition["experimental_events"];
-      approval?: ResolvedConnectionDefinition["approval"];
-      authorization?: ResolvedConnectionDefinition["authorization"];
-      connectionName: string;
-      description: string;
-      exportName: typeof definition.exportName;
-      headers?: Readonly<HeadersDefinition>;
-      instanceId: string;
-      logicalPath: string;
-      protocol: ResolvedConnectionDefinition["protocol"];
-      protocolVersionDiscovery?: boolean;
-      forwardPrincipal?: boolean;
-      sourceId: string;
-      sourceKind: "module";
-      spec?: ResolvedConnectionDefinition["spec"];
-      toolCall?: Readonly<ConnectionToolCallDefinition>;
-      tools?: Readonly<ToolFilterDefinition>;
-      url: string;
-    } = {
-      connectionName: definition.connectionName,
-      description: definition.description,
-      exportName: definition.exportName,
-      logicalPath: definition.logicalPath,
-      instanceId: createConnectionInstanceId({
-        connectionName: definition.connectionName,
-        instanceKey:
-          typeof resolvedRecord.instanceKey === "string" ? resolvedRecord.instanceKey : undefined,
-        protocol: definition.protocol,
-        sourceId: definition.sourceId,
-        url: definition.url,
-      }),
-      protocol: definition.protocol,
-      sourceId: definition.sourceId,
-      sourceKind: "module",
-      url: definition.url,
-    };
-
-    if (hasAuth) {
-      if (typeof resolvedRecord.auth === "function") {
-        result.authorization = resolvedRecord.auth as ConnectionAuthResolver;
-      } else {
-        try {
-          result.authorization = normalizeAuthorizationSpec(
-            resolvedRecord.auth,
-            `Connection "${definition.connectionName}" at "${definition.logicalPath}":`,
-          );
-        } catch (error) {
-          throw new ResolveAgentError(toErrorMessage(error), {
-            logicalPath: definition.logicalPath,
-            sourceId: definition.sourceId,
-          });
-        }
-      }
-    }
-
-    if (definition.protocol === "mcp" && resolvedRecord.protocolVersionDiscovery !== undefined) {
-      if (typeof resolvedRecord.protocolVersionDiscovery !== "boolean") {
-        throw new Error('"protocolVersionDiscovery" must be a boolean.');
-      }
-      result.protocolVersionDiscovery = resolvedRecord.protocolVersionDiscovery;
-    }
-
-    if (definition.protocol === "mcp" && resolvedRecord.forwardPrincipal !== undefined) {
-      if (typeof resolvedRecord.forwardPrincipal !== "boolean") {
-        throw new Error('"forwardPrincipal" must be a boolean.');
-      }
-      result.forwardPrincipal = resolvedRecord.forwardPrincipal;
-    }
-
-    if (definition.experimental_events === true) {
-      const callbacks = normalizeMcpClientConnectionDefinition(
-        resolvedRecord,
-        `Connection "${definition.connectionName}":`,
-      ).experimental?.events;
-      const authorization =
-        typeof result.authorization === "object" ? result.authorization : undefined;
-      if (
-        callbacks === undefined ||
-        authorization?.vercelConnect?.experimental_events === undefined
-      )
-        throw new ResolveAgentError(
-          `Connection "${definition.connectionName}": experimental.events requires a static Connect auth provider with the events bridge.`,
-          { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
-        );
-      result.experimental_events = {
-        callbacks,
-        authorization,
-        connector: authorization.vercelConnect.connector,
-        backend: authorization.vercelConnect.experimental_events,
-      };
-    }
-
-    if (hasHeaders) {
-      result.headers = resolvedRecord.headers as Readonly<HeadersDefinition>;
-    }
-
-    if (resolvedRecord.toolCall !== undefined) {
-      result.toolCall = resolvedRecord.toolCall as Readonly<ConnectionToolCallDefinition>;
-    }
-
-    if (filter !== undefined) {
-      result.tools = filter as Readonly<ToolFilterDefinition>;
-    }
-
-    if (definition.protocol === "openapi" && resolvedRecord.spec !== undefined) {
-      result.spec = resolvedRecord.spec as ResolvedConnectionDefinition["spec"];
-    }
-
-    if (resolvedRecord.approval !== undefined) {
-      result.approval = normalizeApproval(
-        resolvedRecord.approval,
-        '"approval" must be a policy function or { request, response?, prompt? }.',
-      );
-    }
-
-    return result;
+    return hydrateResolvedConnection(definition, record);
   } catch (error) {
-    if (error instanceof ResolveAgentError) {
-      throw error;
-    }
+    if (error instanceof ResolveAgentError) throw error;
     throw new ResolveAgentError(
       `Failed to resolve connection "${definition.connectionName}" from "${definition.logicalPath}": ${toErrorMessage(error)}`,
-      {
-        logicalPath: definition.logicalPath,
-        sourceId: definition.sourceId,
-      },
+      { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
     );
   }
 }
@@ -191,9 +163,7 @@ export function resolveDynamicConnectionValue(
   const message =
     `Dynamic connection "${source.connectionName}" from "${source.logicalPath}" must be created by ` +
     "defineMcpClientConnection() or defineOpenAPIConnection().";
-  if (protocol === undefined) {
-    throw new Error(message);
-  }
+  if (protocol === undefined) throw new Error(message);
 
   registerDefinitionSource(value as object, {
     kind: "connection",
@@ -202,77 +172,78 @@ export function resolveDynamicConnectionValue(
   });
 
   if (protocol === "openapi") {
-    const normalized = normalizeOpenApiConnectionDefinition(value, message);
-    assertAuthenticatedDynamicInstanceKey(normalized.auth, normalized.instanceKey, message);
+    const n = normalizeOpenApiConnectionDefinition(value, message);
+    assertAuthenticatedDynamicInstanceKey(n.auth, n.instanceKey, message);
     return omitUndefined({
-      approval: normalized.approval,
-      authorization: normalized.auth as ResolvedConnectionDefinition["authorization"],
+      approval: n.approval,
+      authorization: n.auth as ResolvedConnectionDefinition["authorization"],
       connectionName: source.connectionName,
-      description: normalized.description,
+      description: n.description,
       exportName: source.exportName,
-      headers: normalized.headers,
+      headers: n.headers,
       instanceId: createConnectionInstanceId({
         connectionName: source.connectionName,
-        instanceKey: normalized.instanceKey,
+        instanceKey: n.instanceKey,
         protocol,
         sourceId: source.sourceId,
-        url: normalized.baseUrl ?? "",
+        url: n.baseUrl ?? "",
       }),
       logicalPath: source.logicalPath,
       protocol,
       sourceId: source.sourceId,
       sourceKind: "module" as const,
-      spec: normalized.spec,
-      toolCall: normalized.toolCall,
-      tools: normalized.operations,
-      url: normalized.baseUrl ?? "",
+      spec: n.spec,
+      toolCall: n.toolCall,
+      tools: n.operations,
+      url: n.baseUrl ?? "",
     });
   }
 
-  const normalized = normalizeMcpClientConnectionDefinition(value, message);
-  if (normalized.experimental?.events !== undefined) {
+  const n = normalizeMcpClientConnectionDefinition(value, message);
+  if (n.experimental?.events !== undefined) {
     throw new Error(
       `${message} experimental_events requires a statically authored connection so eve can mount its receiver at build time.`,
     );
   }
-  assertAuthenticatedDynamicInstanceKey(normalized.auth, normalized.instanceKey, message);
+  assertAuthenticatedDynamicInstanceKey(n.auth, n.instanceKey, message);
   return omitUndefined({
-    approval: normalized.approval,
-    authorization: normalized.auth as ResolvedConnectionDefinition["authorization"],
+    approval: n.approval,
+    authorization: n.auth as ResolvedConnectionDefinition["authorization"],
     connectionName: source.connectionName,
-    description: normalized.description,
+    description: n.description,
     exportName: source.exportName,
-    headers: normalized.headers,
+    forwardPrincipal: n.forwardPrincipal,
+    headers: n.headers,
     instanceId: createConnectionInstanceId({
       connectionName: source.connectionName,
-      instanceKey: normalized.instanceKey,
+      instanceKey: n.instanceKey,
       protocol,
       sourceId: source.sourceId,
-      url: normalized.url,
+      url: n.url,
     }),
     logicalPath: source.logicalPath,
     protocol,
+    protocolVersionDiscovery: n.protocolVersionDiscovery,
     sourceId: source.sourceId,
     sourceKind: "module" as const,
-    toolCall: normalized.toolCall,
-    protocolVersionDiscovery: normalized.protocolVersionDiscovery,
-    forwardPrincipal: normalized.forwardPrincipal,
-    tools: normalized.tools,
-    url: normalized.url,
+    toolCall: n.toolCall,
+    tools: n.tools,
+    url: n.url,
   });
-}
-
-function assertAuthenticatedDynamicInstanceKey(
-  authorization: unknown,
-  instanceKey: string | undefined,
-  message: string,
-): void {
-  if (authorization === undefined || instanceKey !== undefined) return;
-  throw new Error(
-    `${message} Authenticated dynamic connections must set "instanceKey" to a stable, non-secret account or tenant identifier.`,
-  );
 }
 
 function omitUndefined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T;
+}
+
+function assertAuthenticatedDynamicInstanceKey(
+  auth: unknown,
+  instanceKey: string | undefined,
+  message: string,
+): void {
+  if (auth !== undefined && instanceKey === undefined) {
+    throw new Error(
+      `${message} Authenticated dynamic connections must set "instanceKey" so eve can isolate their cached schemas and auth state across principals.`,
+    );
+  }
 }

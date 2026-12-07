@@ -26,7 +26,6 @@ import {
   createWorkflowToolRuntime,
 } from "#internal/testing/workflow-tool-run-harness.js";
 import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
 import { defineChannel, isChannel, POST } from "#public/channels/index.js";
 import { callSlackApi, openCodeChannel } from "#public/channels/slack/index.js";
 import { type SlackChannel, slackChannel } from "#public/channels/slack/slackChannel.js";
@@ -51,25 +50,20 @@ describe("ctx.to() in tools", () => {
     const { modelInputs, recordModelInputs } = modelInputRecorder();
     const runtime = await createWorkflowToolRuntime({
       agentName: "workflow-tool-channel-retry",
+      channels: {
+        dm: defineChannel({
+          routes: [POST("/dm", async () => new Response("ok"))],
+          async receive({ message, target, ...send }, { from }) {
+            const delivery = await from(`dm:${String(target.userId)}`).send(message, send);
+            deliveredTo.push(delivery.sessionId);
+            if (deliveredTo.length === 1) throw new Error("The delivery response was lost.");
+            return delivery;
+          },
+        }),
+      },
       execute: sendThenSleepWorkflow,
-      modules: [
-        recordModelInputs,
-        {
-          logicalPath: "channels/dm.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              routes: [POST("/dm", async () => new Response("ok"))],
-              async receive({ message, target, ...send }, { from }) {
-                const delivery = await from(`dm:${String(target.userId)}`).send(message, send);
-                deliveredTo.push(delivery.sessionId);
-                if (deliveredTo.length === 1) throw new Error("The delivery response was lost.");
-                return delivery;
-              },
-            }),
-          }),
-        },
-      ],
       toolName: "deploy_service",
+      tools: { "record-model-input": recordModelInputs },
     });
 
     await runtime.run(async () => {
@@ -127,12 +121,10 @@ describe("ctx.to() in tools", () => {
     const { modelInputs, recordModelInputs } = modelInputRecorder();
     const runtime = await createToolRuntime({
       agentName: "tool-slack-fork",
+      channels: { slack },
       execute: forkToSlackDm(slack),
-      modules: [
-        { logicalPath: "channels/slack.ts", loadNamespace: async () => ({ default: slack }) },
-        recordModelInputs,
-      ],
       toolName: "fork_to_dm",
+      tools: { "record-model-input": recordModelInputs },
     });
     const threadRoots = () =>
       slackCalls
@@ -225,6 +217,7 @@ describe("ctx.to() in tools", () => {
     const { modelInputs, recordModelInputs } = modelInputRecorder();
     const runtime = await createToolRuntime<{ message: string; name: string }>({
       agentName: "tool-slack-code-channel",
+      channels: { slack },
       execute: async ({ message, name }, ctx) =>
         await openCodeChannel(ctx, slack, message, { name }),
       inputSchema: {
@@ -233,11 +226,8 @@ describe("ctx.to() in tools", () => {
         required: ["message", "name"],
         type: "object",
       },
-      modules: [
-        { logicalPath: "channels/slack.ts", loadNamespace: async () => ({ default: slack }) },
-        recordModelInputs,
-      ],
       toolName: "open_code_channel",
+      tools: { "record-model-input": recordModelInputs },
     });
     const request =
       'Run open_code_channel with name "Fix the login test" and message "Start by reproducing it."';
@@ -350,9 +340,9 @@ describe("ctx.to() in tools", () => {
     const runtime = await createToolRuntime({
       agentName: "tool-slack-fork-thread",
       execute: forkToSlackThread(slack),
-      modules: [
-        { logicalPath: "channels/slack.ts", loadNamespace: async () => ({ default: slack }) },
-      ],
+      channels: {
+        slack: slack,
+      },
       toolName: "fork_thread",
     });
 
@@ -392,13 +382,12 @@ describe("ctx.to() in tools", () => {
     "refuses ctx.to() in a %s tool that a root copy calls",
     async (kind) => {
       const dm = defineChannel({ routes: [POST("/dm", async () => new Response("ok"))] });
-      const modules: ProgrammaticAgentModule[] = [
-        { logicalPath: "channels/dm.ts", loadNamespace: async () => ({ default: dm }) },
-      ];
+      const channels = { dm };
       const runtime =
         kind === "ordinary"
           ? await createToolRuntime({
               agentName: "delegated-ordinary-to",
+              channels,
               execute: async (_input, ctx) => {
                 try {
                   ctx.to(dm, { userId: "alice" });
@@ -407,13 +396,12 @@ describe("ctx.to() in tools", () => {
                   return { refused: (error as Error).message };
                 }
               },
-              modules,
               toolName: "send_note",
             })
           : await createWorkflowToolRuntime({
               agentName: "delegated-workflow-to",
+              channels,
               execute: sendFromStepWorkflow,
-              modules,
               toolName: "send_note",
             });
 
@@ -461,44 +449,36 @@ function slackSourceContext(name: string, userId: string): Record<string, unknow
 
 async function createToolRuntime<TInput = Record<string, never>>(input: {
   readonly agentName: string;
+  readonly channels?: Readonly<Record<string, unknown>>;
   readonly execute: (input: TInput, ctx: ToolContext) => Promise<unknown>;
   readonly inputSchema?: JsonObject;
-  readonly modules: readonly ProgrammaticAgentModule[];
   readonly toolName: string;
+  readonly tools?: Readonly<Record<string, unknown>>;
 }) {
   return await createTestRuntime({
     agent: { name: input.agentName },
-    modules: [
-      ...input.modules,
-      {
-        logicalPath: `tools/${input.toolName}.ts`,
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: `Forks the conversation (${input.toolName}).`,
-            inputSchema: input.inputSchema ?? {
-              additionalProperties: false,
-              properties: {},
-              type: "object",
-            },
-            execute: input.execute as (input: unknown, ctx: ToolContext) => Promise<unknown>,
-          }),
-        }),
-      },
-    ],
+    ...(input.channels !== undefined && { channels: input.channels }),
+    tools: {
+      ...input.tools,
+      [input.toolName]: defineTool({
+        description: `Forks the conversation (${input.toolName}).`,
+        inputSchema: input.inputSchema ?? {
+          additionalProperties: false,
+          properties: {},
+          type: "object",
+        },
+        execute: input.execute as (input: unknown, ctx: ToolContext) => Promise<unknown>,
+      }),
+    },
   });
 }
 
 function modelInputRecorder() {
   const modelInputs: { readonly sessionId: string; readonly text: string }[] = [];
-  const recordModelInputs: ProgrammaticAgentModule = {
-    logicalPath: "tools/record-model-input.ts",
-    loadNamespace: async () => ({
-      default: defineDynamic(async (ctx) => {
-        modelInputs.push({ sessionId: ctx.session.id, text: JSON.stringify(await ctx.messages()) });
-        return null;
-      }),
-    }),
-  };
+  const recordModelInputs = defineDynamic(async (ctx) => {
+    modelInputs.push({ sessionId: ctx.session.id, text: JSON.stringify(await ctx.messages()) });
+    return null;
+  });
   return { modelInputs, recordModelInputs };
 }
 

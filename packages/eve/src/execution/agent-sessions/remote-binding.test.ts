@@ -54,10 +54,6 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   }),
 }));
 
-vi.mock("#runtime/durable-compiled-artifacts-source.js", () => ({
-  resolveDurableCompiledArtifactsSource: (source: unknown) => source,
-}));
-
 const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
 const { remoteAgentCredentials } = await import("#execution/agent-sessions/remote-credentials.js");
 

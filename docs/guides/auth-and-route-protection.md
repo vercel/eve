@@ -21,6 +21,8 @@ The route-auth policy lives on `eveChannel()` in `agent/channels/eve.ts` and gua
 - `GET /eve/v1/session/:sessionId/descendants/stream`
 - `GET /eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`
 
+Routes that name a session also serve only that session's members; see [Session access](../channels/eve#session-access) for who they are and how `sessionAccess` admits others.
+
 eve fails closed: production traffic is rejected unless an authenticator accepts it, and anonymous access requires an explicit `none()`.
 
 These `eveChannel()` routes skip the `auth` walk:
@@ -134,7 +136,7 @@ Accepts the request as a stand-in `local-dev` caller, but only on a local develo
 
 On a development server, `localDev()` refuses browser requests for another website. It refuses a request when its host or `Origin` is neither a loopback host nor one of this machine's addresses. A web page the developer opens can't call the local agent, even through DNS rebinding. A frontend on any loopback host and port, such as `http://localhost:3000` calling `http://127.0.0.1:2000`, still authenticates.
 
-On `eve dev`, `localDev()` also refuses connections from another machine, so LAN callers of `eve dev --host 0.0.0.0` aren't accepted as `local-dev`. A tunnel or reverse proxy on the same machine, such as ngrok or a local nginx, connects locally, so its callers still get `local-dev`.
+On `eve dev`, `localDev()` also refuses connections from another machine, so LAN callers of `eve dev --host 0.0.0.0`, or of the dev proxy of an eve framework integration, aren't accepted as `local-dev`. A tunnel or reverse proxy on the same machine, such as ngrok or a local nginx, connects locally, so its callers still get `local-dev`.
 
 `localDev()` is safe to leave in the walk. Still put a real authenticator ahead of it so production traffic has something to match.
 

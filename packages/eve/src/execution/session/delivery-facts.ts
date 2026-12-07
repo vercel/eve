@@ -3,7 +3,7 @@ import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
 import type { HarnessStepInput, StepInput } from "#harness/types.js";
 import { defined } from "#harness/facts.js";
 import type { AdmittedDelivery } from "#harness/session-machine/deliveries.js";
-import { userPartsOf } from "#harness/user-parts.js";
+import { userPartsOf } from "#execution/attachments/user-parts.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { DeliveryRow } from "#protocol/session-projection/tables.js";

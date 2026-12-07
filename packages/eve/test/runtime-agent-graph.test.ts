@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { compileFromMemory } from "../src/internal/testing/compile-from-memory.js";
-import { disableTool } from "../src/tools/definition.js";
+import { defineTool, disableTool } from "../src/tools/definition.js";
 import { resolveRuntimeAgentGraph } from "../src/runtime/resolve-agent-graph.js";
 
 describe("resolveRuntimeAgentGraph", () => {
@@ -34,19 +34,14 @@ describe("resolveRuntimeAgentGraph", () => {
   it("uses authored replacement and disable decisions already recorded by the compiler", async () => {
     const { manifest, moduleMap } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({ default: disableTool() }),
-          logicalPath: "tools/web_fetch.ts",
-        },
-      ],
-      tools: [
-        {
+      tools: {
+        bash: defineTool({
           description: "Application-owned shell.",
           execute: (input) => input,
-          name: "bash",
-        },
-      ],
+          inputSchema: { additionalProperties: true, type: "object" },
+        }),
+        web_fetch: disableTool(),
+      },
     });
 
     const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });

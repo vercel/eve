@@ -24,7 +24,7 @@ import {
 } from "#client/open-stream.js";
 import { prewarmClientSession, sendClientControl } from "#client/session-controls.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
-import { serializeOutputSchema } from "#tools/schema.js";
+import { serializeOutputSchema } from "#tools/schema-emission.js";
 import { createClientUrl } from "#client/url.js";
 import type { Answer } from "#shared/input.js";
 import type {

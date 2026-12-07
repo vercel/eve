@@ -2,78 +2,52 @@
 import { describe, expect, it } from "vitest";
 
 import { defineDynamic } from "#dynamic/definition.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createAgent } from "#embed/create-agent.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("a compiled agent's definitions", () => {
   it("come in the order their contract sets, whatever kind of file each is", async () => {
-    const runtime = await createTestRuntime({
-      agent: { name: "definition-order" },
-      modules: [
-        {
-          logicalPath: "hooks/audit.ts",
-          loadNamespace: async () => ({ default: defineHook({ events: {} }) }),
-        },
-        {
-          logicalPath: "instructions/policy.ts",
-          loadNamespace: async () => ({
-            default: defineDynamic(() => defineInstructions({ content: "Ship carefully." })),
+    const agent = await createAgent({
+      connections: {
+        docs: defineMcpClientConnection({
+          description: "Team docs.",
+          url: "https://example.com/mcp",
+        }),
+      },
+      hooks: { audit: defineHook({ events: {} }) },
+      instructions: defineDynamic(() => defineInstructions({ content: "Ship carefully." })),
+      memory: {
+        notes: defineMemory({
+          provider: { recall: { "turn.started": () => ({ messages: [] }) } },
+          scope: "test",
+        }),
+      },
+      model: "openai/gpt-5.4",
+      name: "definition-order",
+      sandbox: JustBashSandbox.environment(),
+      tools: {
+        lookup: defineDynamic(() => ({
+          lookup: defineTool({
+            description: "Look something up.",
+            execute: async () => ({ found: true }),
+            inputSchema: {},
           }),
-        },
-        {
-          logicalPath: "connections/docs.ts",
-          loadNamespace: async () => ({
-            default: defineMcpClientConnection({
-              description: "Team docs.",
-              url: "https://example.com/mcp",
-            }),
-          }),
-        },
-        {
-          logicalPath: "memory/notes.ts",
-          loadNamespace: async () => ({
-            default: defineMemory({
-              provider: { recall: { "turn.started": () => ({ messages: [] }) } },
-              scope: "test",
-            }),
-          }),
-        },
-        {
-          logicalPath: "tools/lookup.ts",
-          loadNamespace: async () => ({
-            default: defineDynamic(() => ({
-              lookup: defineTool({
-                description: "Look something up.",
-                execute: async () => ({ found: true }),
-                inputSchema: {},
-              }),
-            })),
-          }),
-        },
-      ],
+        })),
+      },
     });
 
-    const ids = await runtime.run(async () => {
-      const bundle = await getCompiledRuntimeAgentBundle({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      });
-      const definitions = await fromCompiledBundle(bundle).definitions();
-      return definitions.map(({ id }) => id);
-    });
-
+    const ids = (await agent.definitions()).map(({ id }) => id);
     expect(ids).toMatchInlineSnapshot(`
       [
         "hook:audit",
         "eve.model",
         "eve.instructions",
-        "instructions:policy",
+        "instructions:instructions",
         "eve.workspace",
         "eve.connections",
         "eve.tools",

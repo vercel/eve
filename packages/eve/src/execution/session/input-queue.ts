@@ -1,11 +1,16 @@
 import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#channel/types.js";
-import {
-  CONNECTION_EVENT_CHANNEL_KIND,
-  SUBSCRIPTION_CHANNEL_KIND,
-} from "#channel/delivery-metadata.js";
 import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
 import { coalesceDeliveries } from "#harness/messages.js";
-import { ANONYMOUS_PRINCIPAL, principalOf } from "#execution/session/principal.js";
+import {
+  canCoalesceFollowup,
+  isSteeringDelivery,
+  isSteeringMessage,
+  type SteeringOptions,
+  type SteeringTurn,
+} from "#kernel/admission.js";
+import { principalOf } from "#kernel/principal.js";
+
+export { isSteeringDelivery, isSteeringMessage, type SteeringOptions, type SteeringTurn };
 
 export type SessionControl = "clear" | "compact" | "expired" | "reset";
 
@@ -222,14 +227,7 @@ export class SessionInputQueue {
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];
-      if (
-        next?.kind !== "delivery" ||
-        principal === ANONYMOUS_PRINCIPAL ||
-        principalOf(next.delivery.auth) !== principal ||
-        (callId !== undefined &&
-          next.delivery.caller !== undefined &&
-          next.delivery.caller.callId !== callId)
-      ) {
+      if (next?.kind !== "delivery" || !canCoalesceFollowup(principal, callId, next.delivery)) {
         break;
       }
       following.push(next);
@@ -243,58 +241,6 @@ export class SessionInputQueue {
     const kept = this.entries.filter(predicate);
     this.entries.splice(0, this.entries.length, ...kept);
   }
-}
-
-export interface SteeringTurn {
-  readonly callerCallId: string | undefined;
-  readonly principal: string;
-}
-
-export interface SteeringOptions {
-  readonly heldSince?: number;
-  readonly paused?: boolean;
-}
-
-export function isSteeringDelivery(
-  delivery: DeliverHookPayload,
-  turn: SteeringTurn,
-  options?: { readonly heldOnPerson?: boolean; readonly paused?: boolean },
-): boolean {
-  if (delivery.deliveryMetadata?.some(({ channelKind }) => isEventChannelKind(channelKind)))
-    return false;
-  const paused = options?.paused === true || options?.heldOnPerson === true;
-  return (
-    (options?.heldOnPerson === true || (delivery.turnPolicy ?? "steer") === "steer") &&
-    (delivery.caller === undefined || delivery.caller.callId === turn.callerCallId) &&
-    (delivery.auth === undefined ||
-      principalOf(delivery.auth) === turn.principal ||
-      (!paused && joinsAnotherTurn(delivery)))
-  );
-}
-
-function isEventChannelKind(channelKind: string): boolean {
-  return channelKind === SUBSCRIPTION_CHANNEL_KIND || channelKind === CONNECTION_EVENT_CHANNEL_KIND;
-}
-
-function joinsAnotherTurn(delivery: DeliverHookPayload): boolean {
-  return (
-    delivery.principalPolicy === "retain" &&
-    delivery.auth != null &&
-    principalOf(delivery.auth) !== ANONYMOUS_PRINCIPAL
-  );
-}
-
-export function isSteeringMessage(
-  delivery: DeliverHookPayload,
-  turn: SteeringTurn,
-  options?: { readonly paused?: boolean },
-): boolean {
-  return (
-    isSteeringDelivery(delivery, turn, options) &&
-    delivery.payloads.some(
-      (payload) => payload.message !== undefined && payload.answers === undefined,
-    )
-  );
 }
 
 function combine(entries: readonly DeliveryAdmission[]): DeliverHookPayload {

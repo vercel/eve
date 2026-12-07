@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionContext } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
@@ -166,7 +166,11 @@ const history = [
 
 function context(overrides: Partial<CompactionContext> & { window?: number | null } = {}) {
   const { window = 10_000, ...rest } = overrides;
-  const call = vi.fn(async () => ({ messages: [answer("SUMMARY")], text: "SUMMARY" }));
+  const call = vi.fn(async () => ({
+    finishReason: "stop",
+    messages: [answer("SUMMARY")],
+    text: "SUMMARY",
+  }));
   const ctx: CompactionContext = {
     abortSignal: new AbortController().signal,
     call,

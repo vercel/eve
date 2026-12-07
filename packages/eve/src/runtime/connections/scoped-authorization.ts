@@ -12,13 +12,7 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
-import {
-  type AuthorizationSignal,
-  consumeAuthorizationResult,
-  createAuthorizationAttempt,
-  requestAuthorization,
-  SignInCompletedKey,
-} from "#harness/authorization.js";
+import type { AuthorizationSignal } from "#harness/authorization.js";
 import { toError } from "#shared/errors.js";
 import type { JsonValue } from "#shared/json.js";
 import {
@@ -31,8 +25,6 @@ import {
   resolveConnectionPrincipal,
   resolveConnectionPrincipalFromAuth,
 } from "#runtime/connections/principal.js";
-import { liveProjection } from "#harness/session-machine/current.js";
-import { SIGN_IN_DECLINED, terminalSignInFailure } from "#harness/hitl/sign-ins.js";
 import { AuthKey, type SessionAuthContext } from "#context/keys.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 import {
@@ -202,6 +194,10 @@ export async function handleAuthorizationError(
     });
   }
 
+  const [{ liveProjection }, { terminalSignInFailure }] = await Promise.all([
+    import("#harness/session-machine/current.js"),
+    import("#harness/hitl/sign-ins.js"),
+  ]);
   const projection = liveProjection();
   const refused =
     projection === undefined
@@ -340,6 +336,8 @@ export async function completeScopedAuthorization(
   if (!supportsInteractiveAuthorization(authorization)) return false;
 
   const ctx: AlsContext = loadContext();
+  const { SignInCompletedKey, consumeAuthorizationResult } =
+    await import("#harness/authorization.js");
   const report = ctx.get(SignInCompletedKey);
   const owner: object = report ?? ctx;
   const result = consumeAuthorizationResult(scope, input.instanceId);
@@ -356,12 +354,15 @@ export async function completeScopedAuthorization(
   const key = tryCompletionKey(input, ctx, result.principal);
   const run = async (): Promise<void> => {
     try {
-      if (result.callback.params.error === SIGN_IN_DECLINED)
-        throw new ConnectionAuthorizationFailedError(scope, {
-          message: `Sign-in to "${scope}" was declined.`,
-          reason: SIGN_IN_DECLINED,
-          retryable: false,
-        });
+      if (result.callback.params.error !== undefined) {
+        const { SIGN_IN_DECLINED } = await import("#harness/hitl/sign-ins.js");
+        if (result.callback.params.error === SIGN_IN_DECLINED)
+          throw new ConnectionAuthorizationFailedError(scope, {
+            message: `Sign-in to "${scope}" was declined.`,
+            reason: SIGN_IN_DECLINED,
+            retryable: false,
+          });
+      }
       const interactive = authorization as InteractiveAuthorizationDefinition<JsonValue>;
       const principal = result.principal ?? resolveScopedPrincipal(input, ctx);
       const token = await interactive.completeAuthorization({
@@ -435,6 +436,8 @@ async function startScopedAuthorization(
   const { scope, authorization, connection } = input;
   if (!supportsInteractiveAuthorization(authorization)) return undefined;
 
+  const { createAuthorizationAttempt, requestAuthorization } =
+    await import("#harness/authorization.js");
   const attempt = createAuthorizationAttempt(scope);
   if (attempt === undefined) return undefined;
 

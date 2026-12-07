@@ -1,5 +1,32 @@
 # @eve/board
 
+## 0.5.0
+
+Released 2026-12-04 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.4.0...%40eve%2Fboard%400.5.0)
+
+### Features
+
+- `@eve/board` now separates task-claim and check-in schedule authorization (`authorizeClaim`) from watch administration (`authorize`), supports updating watches in place via `watch({ id, ... })`, gates board `schedule` under `authorizeClaim` and its default policy, and records `schedule_id` and `self_schedule` attributes on board wake auth.
+  `authorize` no longer runs for `claim_task` at all (`"claim_task"` is removed from `BoardAuthorizeAction` and `taskId` from `BoardAuthorizeRequest`). Any mount relying on `authorize` to restrict `claim_task` must also configure `authorizeClaim`; otherwise `claim_task` (and board `schedule`) fall back to the default policy. ([#7291](https://github.com/vercel/eve/pull/7291))
+
+### Dependencies
+
+- Updated eve to 1.9.0.
+
+## 0.4.0
+
+Released 2026-12-03 · [Compare with 0.3.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.3.0...%40eve%2Fboard%400.4.0)
+
+### Features
+
+- Enable dynamic Vercel Board discovery by default on `@eve/board`, add a deferred `boards` tool, and support `"*"` fallback defaults and `"*": false` static-only mode in `boards` alongside immutable `id` overrides.
+  Upgrades `@vercel/board` to `0.59.0` to use `listBoards()` and immutable `board({ id })` handles. Without `boards` (and without pinning `id`, `name`, `url`, or `BOARD_URL`), agents can discover and subscribe to any accessible board on the team, defaulting to `General` when `board` is omitted.
+  Breaking (pre-1.0): passing a `boards` object now keeps team-wide board discovery enabled under `"*"` (inheriting top-level defaults) unless you add `"*": false` to restrict the mount to explicitly listed boards. In addition, a `boards` entry that omits `id`, `name`, and `url` now defaults `name` to its entry key (with `ensure: false`) rather than targeting the team's default board—pass `name: "General"` (or its `id`) for an explicit default-board entry. Mounts that set no `id`, `name`, or `url` (such as `board({ profile: "..." })` or `board({ team: "acme" })`) now discover boards too, so their sessions, idempotency keys, and wake paths move to the board's ID. Let in-flight board sessions finish before deploying; existing `/eve/v1/board/wake` registrations keep waking the default board until a watch change updates them. ([#7260](https://github.com/vercel/eve/pull/7260))
+
+### Dependencies
+
+- Updated eve to 1.8.0.
+
 ## 0.3.0
 
 Released 2026-12-03 · [Compare with 0.2.1](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.2.1...%40eve%2Fboard%400.3.0)

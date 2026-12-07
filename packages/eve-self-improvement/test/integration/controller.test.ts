@@ -35,6 +35,7 @@ let verified: string[] = [];
 let verifiedBaselines: string[] = [];
 let releasedLeases = 0;
 let mergeError: Error | undefined;
+const readWindows: { from: number; to: number }[] = [];
 const db = {
   async active() {
     return structuredClone(active);
@@ -102,7 +103,25 @@ mock.module("../../extension/lib/review.js", {
   },
 });
 mock.module("../../extension/lib/agent-runs.js", {
-  exports: { readAgentRuns: async () => structuredClone(metadata) },
+  exports: {
+    readAgentRuns: async (_config: unknown, window: { from: number; to: number }) => {
+      readWindows.push(window);
+      return structuredClone(metadata);
+    },
+  },
+});
+let traceInsights: unknown;
+let tracedRuns: { id: string }[] = [];
+const traces = await import("../../extension/lib/traces.js");
+mock.module("../../extension/lib/traces.js", {
+  exports: {
+    ...traces,
+    readTraces: async (_config: unknown, runs: { id: string }[]) => {
+      tracedRuns = runs;
+      if (traceInsights instanceof Error) throw traceInsights;
+      return structuredClone(traceInsights);
+    },
+  },
 });
 const hosted = await import("../../extension/lib/hosted.js");
 mock.module("../../extension/lib/hosted.js", {
@@ -130,7 +149,7 @@ mock.module("../../extension/lib/verify.js", {
     },
   },
 });
-const { prepare, advance, acceptReview, isSubDailyCron } =
+const { prepare, advance, acceptAnalysis, acceptReview, isSubDailyCron, finish } =
   await import("../../extension/lib/controller.js");
 const ctx = {
   toolName: "self-improvement__cycle",
@@ -446,7 +465,7 @@ test("quiet completed scheduled cycles settle readiness and release their lease"
   t.mock.method(GitHub.prototype, "main", async () => BASE);
   active.experiment = null;
   const cycle = (await import("../../extension/tools/cycle.js")).default;
-  await cycle.execute!({}, ctx as never);
+  await cycle.execute!({ hours: 24 }, ctx as never);
   const occurrence = records.get("occurrence:last") as {
     settled: boolean;
     outcome: string;
@@ -460,7 +479,7 @@ test("quiet completed scheduled cycles settle readiness and release their lease"
 test("recovery-blocked cycles release their acquired lease", async () => {
   reset({ ...experiment(), id: "revert-fixture", status: "rejected" });
   const cycle = (await import("../../extension/tools/cycle.js")).default;
-  await cycle.execute!({}, ctx as never);
+  await cycle.execute!({ hours: 24 }, ctx as never);
   assert.equal(releasedLeases, 1);
 });
 test("only verified feedback threads owned by the publishing bot are auto-resolved", async (t) => {
@@ -795,7 +814,7 @@ test("authenticated owner can start ad-hoc and personal-schedule cycles without 
   for (const denied of deniedContexts) {
     await assert.rejects(
       prepare(denied as never),
-      /configured app schedule or an authenticated private session/,
+      /configured app schedule or a caller the host authorizes/,
     );
   }
 
@@ -806,7 +825,7 @@ test("authenticated owner can start ad-hoc and personal-schedule cycles without 
     conversation: { space: { type: "direct", visibility: "private" } },
   } as never);
   assert.equal(dmResult.action, "done");
-  assert.match(dmResult.report!.id, /^run:[^:]+:owner-adhoc-1$/);
+  assert.match(dmResult.report!.id, /^run:[^:]+:owner-adhoc-1-[0-9a-f]{12}$/);
   assert.equal(records.get("occurrence:last"), undefined);
 
   const personalScheduleResult = await prepare({
@@ -820,8 +839,188 @@ test("authenticated owner can start ad-hoc and personal-schedule cycles without 
     conversation: {},
   } as never);
   assert.equal(personalScheduleResult.action, "done");
-  assert.match(personalScheduleResult.report!.id, /^run:[^:]+:owner-sched-1$/);
+  assert.match(personalScheduleResult.report!.id, /^run:[^:]+:owner-sched-1-[0-9a-f]{12}$/);
   assert.equal(records.get("occurrence:last"), undefined);
+});
+
+test("a host authorize callback lets any caller it approves run a cycle over their chosen window in a shared thread", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const requests: { operation: string; principalId?: string; space?: unknown }[] = [];
+  c.authorize = (request) => {
+    requests.push({
+      operation: request.operation,
+      principalId: request.auth.current?.principalId,
+      space: request.conversation?.space,
+    });
+    return request.auth.current?.principalId !== "blocked";
+  };
+  t.after(() => {
+    delete c.authorize;
+  });
+  const person = (principalId: string) => ({
+    authenticator: "slack",
+    principalId,
+    principalType: "user" as const,
+    attributes: {},
+  });
+  const thread = { type: "shared", visibility: "private" };
+  const request = (principalId: string, callId: string) =>
+    ({
+      toolName: "self-improvement__cycle",
+      callId,
+      session: { id: "thread-1", auth: { current: person(principalId) } },
+      conversation: { space: thread },
+    }) as never;
+
+  await assert.rejects(
+    prepare(request("blocked", "b1")),
+    /configured app schedule or a caller the host authorizes/,
+  );
+  await assert.rejects(prepare(request("anyone", "w1"), { hours: 0 }), /whole-hour window/);
+  await assert.rejects(prepare(request("anyone", "w2"), { hours: 24 * 8 }), /whole-hour window/);
+
+  readWindows.length = 0;
+  const day = await prepare(request("anyone", "r1"));
+  assert.equal(day.action, "done");
+  assert.match(day.report!.id, /^run:[^:]+:thread-1-[0-9a-f]{12}$/);
+  assert.equal(readWindows[0]!.to - readWindows[0]!.from, 24 * 3600);
+  assert.deepEqual(day.report!.window, metadata.window);
+
+  const week = await prepare(request("someone-else", "r2"), { hours: 72 });
+  assert.notEqual(week.report!.id, day.report!.id);
+  assert.equal(readWindows[1]!.to - readWindows[1]!.from, 72 * 3600);
+  assert.equal(records.get("occurrence:last"), undefined);
+  assert.deepEqual(
+    requests.map((r) => [r.operation, r.principalId, r.space]),
+    [
+      ["cycle", "blocked", thread],
+      ["cycle", "anyone", thread],
+      ["cycle", "anyone", thread],
+      ["cycle", "anyone", thread],
+      ["cycle", "someone-else", thread],
+    ],
+  );
+});
+
+test("a requested cycle records its requester so only that person's delegated sessions can continue it", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  observationWindow = {
+    complete: false,
+    values: [
+      observation(1, { target: "search", outcome: "failed" }),
+      observation(2, { target: "search", outcome: "failed" }),
+    ],
+  };
+  c.authorize = () => true;
+  t.after(() => {
+    delete c.authorize;
+  });
+  const { authorizedPrincipal, requesterKey } = await import("../../extension/lib/delegation.js");
+  const requester = {
+    authenticator: "slack",
+    principalId: "requester",
+    principalType: "user" as const,
+    attributes: {},
+  };
+  const other = { ...requester, principalId: "other" };
+  const started = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "r",
+    session: { id: "thread-2", auth: { current: requester } },
+    conversation: { space: { type: "shared", visibility: "public" } },
+  } as never);
+  assert.equal(started.action, "analyze");
+  assert.equal(active.experiment!.requester, requesterKey(c, requester));
+  assert.ok(!JSON.stringify(active.experiment).includes("slack"));
+  assert.equal(authorizedPrincipal(c, { current: requester }, active.experiment), true);
+  assert.equal(authorizedPrincipal(c, { current: other }, active.experiment), false);
+  assert.equal(
+    authorizedPrincipal(c, { current: requester, steeredBy: [other] }, active.experiment),
+    false,
+  );
+  assert.deepEqual(active.experiment!.window, metadata.window);
+  const final = await finish(active.lease);
+  assert.deepEqual(final.window, metadata.window);
+  assert.equal(
+    authorizedPrincipal(
+      c,
+      {
+        current: {
+          authenticator: "app",
+          principalId: "eve:app",
+          principalType: "runtime",
+          attributes: {},
+        },
+      },
+      active.experiment,
+    ),
+    true,
+  );
+});
+
+test("status follows the host authorize callback when configured", async (t) => {
+  reset(experiment());
+  const status = (await import("../../extension/tools/status.js")).default;
+  c.authorize = (request) =>
+    request.operation === "status" && request.auth.current?.principalId === "member";
+  t.after(() => {
+    delete c.authorize;
+  });
+  const context = (principalId: string) =>
+    ({
+      session: {
+        auth: {
+          current: { authenticator: "slack", principalId, principalType: "user", attributes: {} },
+        },
+      },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    }) as never;
+  const result = await status.execute!({}, context("member"));
+  assert.ok(result && "active" in result);
+  await assert.rejects(async () => status.execute!({}, context("visitor")), /did not authorize/);
+});
+
+test("another participant steering an authorized caller's turn cannot use cycle, status or doctor", async (t) => {
+  reset(experiment());
+  const status = (await import("../../extension/tools/status.js")).default;
+  const { permitted } = await import("../../extension/lib/config.js");
+  const { authorizeCycle } = await import("../../extension/lib/controller.js");
+  const asked: string[] = [];
+  c.authorize = (request) => {
+    asked.push(request.operation);
+    return request.auth.current?.principalId === "member";
+  };
+  t.after(() => {
+    delete c.authorize;
+  });
+  const person = (principalId: string) => ({
+    authenticator: "slack",
+    principalId,
+    principalType: "user" as const,
+    attributes: {},
+  });
+  const turn = (steeredBy?: ReturnType<typeof person>[]) =>
+    ({
+      toolName: "self-improvement__cycle",
+      callId: "steered",
+      session: {
+        id: "shared-thread",
+        auth: steeredBy ? { current: person("member"), steeredBy } : { current: person("member") },
+      },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    }) as never;
+  const steered = turn([person("visitor")]);
+  await assert.rejects(async () => status.execute!({}, steered), /joined this turn/);
+  await assert.rejects(authorizeCycle(steered), /their own turn/);
+  assert.equal(await permitted(c, steered, "doctor"), false);
+  assert.deepEqual(asked, []);
+  const result = await status.execute!({}, turn());
+  assert.ok(result && "active" in result);
+  assert.deepEqual(asked, ["status"]);
 });
 
 test("sub-daily cron schedules run fresh analysis per session while daily schedules keep daily keys", async (t) => {
@@ -900,4 +1099,189 @@ test("host signals callback merges validated findings and degrades cleanly when 
   } finally {
     c.signals = originalSignals;
   }
+});
+
+test("a selected finding carries its pseudonymous breakdown into the ledger and analyst payload", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [
+      ...[0, 1, 2].map((i) =>
+        observation(i, {
+          at: now - 1000 + i,
+          session: "s",
+          turn: "t",
+          target: "git__gh",
+          outcome: "completed",
+          degraded: true,
+          attributes: { subcommand: "pr checks", exitCode: 8 },
+        }),
+      ),
+      observation(3, {
+        at: now - 900,
+        session: "s",
+        turn: "t",
+        target: "git__gh",
+        outcome: "failed",
+        error: { code: "ACCESS_DENIED" },
+      }),
+      observation(4, { at: now - 800, session: "s", turn: "t", target: "git__gh" }),
+      observation(5, { at: now - 700, session: "s", turn: "t", kind: "turn", target: "agent" }),
+      observation(6, { at: now - 600, kind: "gap", target: "telemetry", count: 4 }),
+    ],
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  const e = active.experiment!;
+  assert.equal(e.finding.target, "git__gh");
+  assert.match(e.finding.summary, /4\/5 .*3 returned a failure result/);
+  assert.equal(e.evidence?.failures, 4);
+  assert.equal(e.evidence?.telemetryGaps, 4);
+  assert.deepEqual(e.evidence?.errors[0], { key: "degraded:8", count: 3 });
+  assert.equal(e.evidence?.attributes.subcommand?.[0]?.failures, 3);
+  assert.equal(e.evidence?.recovery.recoveredInTurn, 4);
+  assert.deepEqual(e.evidence?.turnImpact, { completed: 1 });
+  const payload = JSON.parse(result.payload!);
+  assert.equal(payload.overview.tools[0].target, "git__gh");
+  assert.match(payload.source.reasons.join(" "), /4 observation\(s\) could not be written/);
+  assert.equal(payload.experiment.context, undefined);
+  assert.equal(e.context?.overview.tools[0]?.target, "git__gh");
+  const { analysisPayload } = await import("../../extension/lib/controller.js");
+  assert.deepEqual(JSON.parse(analysisPayload(e)), payload);
+});
+
+test("the analyst can close a finding without inventing a change", async () => {
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  const result = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: "failure-fixture",
+      decision: "no-action",
+      reason: "Failures are expected pending-check exits",
+    }),
+  );
+  assert.equal(result.action, "done");
+  assert.equal(active.experiment!.status, "rejected");
+  assert.match(active.experiment!.reason!, /No change justified.*pending-check/);
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: "other", decision: "no-action", reason: "x" }),
+    ),
+  );
+});
+
+test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  c.telemetry.traces = { maxRuns: 10, concurrency: 2 };
+  traceInsights = {
+    window: { from: 1, to: 2 },
+    coverage: {
+      runs: 4,
+      requested: 4,
+      read: 3,
+      unavailable: 1,
+      failed: 0,
+      contentOmitted: 0,
+      truncated: false,
+      reasons: [],
+    },
+    runs: { byStatus: {}, byTrigger: {}, byModel: {}, byFrameworkVersion: {}, byCommit: [] },
+    turns: {
+      total: 9,
+      byStatus: {},
+      errorCodes: [],
+      finishReasons: { length: 4 },
+      principals: {},
+      sessionLimitContinuations: 0,
+      humanInputRequests: 0,
+    },
+    tools: [],
+    decisions: {},
+    usage: {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      costUsd: 0,
+      cacheHitRatio: 0,
+    },
+  };
+  metadata = {
+    ...evidence(),
+    runs: [
+      { id: "user-run", status: "completed", scheduled: false, createdAt: 1 },
+      { id: "nightly", status: "completed", scheduled: true, createdAt: 2 },
+      {
+        id: "cycle-run",
+        sessionId: "cycle-root",
+        status: "completed",
+        scheduled: false,
+        createdAt: 3,
+      },
+    ],
+  };
+  const list = t.mock.method(db, "list", async () => [
+    { ...experiment(), rootSession: "cycle-root" },
+  ]);
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  try {
+    const result = await prepare(ctx);
+    list.mock.restore();
+    assert.deepEqual(
+      tracedRuns.map((run) => run.id),
+      ["user-run"],
+    );
+    assert.equal(result.action, "analyze");
+    assert.equal(active.experiment!.finding.target, "model-output-limit");
+    assert.equal(active.experiment!.traces?.coverage.read, 3);
+    const payload = JSON.parse(result.payload!);
+    assert.match(payload.source.checks[0].reason, /Read 3 of 4 runs' traces/);
+    traceInsights = new Error("PRIVATE provider failure");
+    reset(experiment());
+    active.experiment = null;
+    const quiet = await prepare(ctx);
+    assert.equal(quiet.action, "done");
+    const check = quiet.report!.checks.find((entry) => entry.name === "Agent Runs traces");
+    assert.equal(check?.status, "unavailable");
+    assert.ok(!JSON.stringify(quiet.report).includes("PRIVATE"));
+  } finally {
+    c.telemetry.traces = undefined;
+    traceInsights = undefined;
+  }
+});
+
+test("resuming in another session keeps earlier cycle roots excluded from evidence", async (t) => {
+  reset({ ...experiment(), status: "analyzing", rootSession: "old-root" });
+  const resumed = await prepare(ctx);
+  assert.equal(resumed.action, "analyze");
+  assert.equal(active.experiment!.rootSession, "scheduled");
+  assert.deepEqual(active.experiment!.previousRootSessions, ["old-root"]);
+
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const past = { ...active.experiment! };
+  reset(experiment());
+  active.experiment = null;
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [0, 1, 2].map((i) =>
+      observation(i, {
+        at: now - 1000 + i,
+        target: "bash",
+        outcome: "failed",
+        delegated: { parent: "p", root: pseudonym(c, "old-root") },
+      }),
+    ),
+  };
+  const list = t.mock.method(db, "list", async () => [past]);
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  list.mock.restore();
+  assert.equal(result.action, "done");
 });

@@ -27,16 +27,16 @@ The default eve channel serves these routes:
 | `GET`, `HEAD`                           | `/eve/v1/health`                                                            | Public                                        | Check whether the application is reachable                                               |
 | `GET`                                   | `/eve/v1/info`                                                              | Channel `auth` + operator or `allowAgentInfo` | Inspect the agent                                                                        |
 | `POST`                                  | `/eve/v1/session`                                                           | Channel `auth`                                | Create a session, optionally sending its first message                                   |
-| `POST`                                  | `/eve/v1/session/:sessionId`                                                | Channel `auth`                                | Send a follow-up, answer an input request, or prepare an idle session with an empty body |
-| `POST`                                  | `/eve/v1/session/:sessionId/cancel`                                         | Channel `auth`                                | Cancel the in-flight turn                                                                |
-| `POST`                                  | `/eve/v1/session/:sessionId/compact`                                        | Channel `auth`                                | Compact the session's context                                                            |
-| `POST`                                  | `/eve/v1/session/:sessionId/clear`                                          | Channel `auth`                                | Clear the session's model history                                                        |
-| `POST`                                  | `/eve/v1/session/:sessionId/end`                                            | Channel `auth`                                | Retire the session                                                                       |
-| `POST`                                  | `/eve/v1/session/:sessionId/reset`                                          | Channel `auth`                                | Alias for `POST /eve/v1/session/:sessionId/end`                                          |
-| `GET`                                   | `/eve/v1/session/:sessionId/stubs`                                          | Channel `auth` + `allowToolStubs`             | Read matched tool stub rules and failures                                                |
-| `GET`                                   | `/eve/v1/session/:sessionId/stream`                                         | Channel `auth`                                | Stream session events as NDJSON                                                          |
-| `GET`                                   | `/eve/v1/session/:sessionId/descendants/stream`                             | Channel `auth`                                | Stream a descendant subagent session as NDJSON                                           |
-| `GET`                                   | `/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream` | Channel `auth`                                | Proxy a direct remote subagent's NDJSON stream                                           |
+| `POST`                                  | `/eve/v1/session/:sessionId`                                                | Channel `auth` + members                      | Send a follow-up, answer an input request, or prepare an idle session with an empty body |
+| `POST`                                  | `/eve/v1/session/:sessionId/cancel`                                         | Channel `auth` + members                      | Cancel the in-flight turn                                                                |
+| `POST`                                  | `/eve/v1/session/:sessionId/compact`                                        | Channel `auth` + members                      | Compact the session's context                                                            |
+| `POST`                                  | `/eve/v1/session/:sessionId/clear`                                          | Channel `auth` + members                      | Clear the session's model history                                                        |
+| `POST`                                  | `/eve/v1/session/:sessionId/end`                                            | Channel `auth` + members                      | Retire the session                                                                       |
+| `POST`                                  | `/eve/v1/session/:sessionId/reset`                                          | Channel `auth` + members                      | Alias for `POST /eve/v1/session/:sessionId/end`                                          |
+| `GET`                                   | `/eve/v1/session/:sessionId/stubs`                                          | Channel `auth` + members + `allowToolStubs`   | Read matched tool stub rules and failures                                                |
+| `GET`                                   | `/eve/v1/session/:sessionId/stream`                                         | Channel `auth` + members                      | Stream session events as NDJSON                                                          |
+| `GET`                                   | `/eve/v1/session/:sessionId/descendants/stream`                             | Channel `auth` + members                      | Stream a descendant subagent session as NDJSON                                           |
+| `GET`                                   | `/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream` | Channel `auth` + members                      | Proxy a direct remote subagent's NDJSON stream                                           |
 | `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:attemptId/:token`                      | Path token                                    | Receive a connection sign-in callback                                                    |
 | `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:token`                                 | None (always `410`)                           | Reject expired connection sign-in callback URLs                                          |
 | `POST`                                  | `/eve/v1/callback/:token`                                                   | Path token                                    | Receive a remote subagent reply or input-request callback                                |
@@ -75,6 +75,29 @@ Neither admits browser users or external clients in production. For a public app
 `/eve/v1/info` also requires an operator caller. To let your own operator credential read it, return `principalType: "service"` from its `AuthFn`, as `jwtHmac()` and `jwtEcdsa()` do, or return `allowAgentInfo: true` from an `EveAuthFn`. See [Agent info access](../guides/auth-and-route-protection#agent-info-access). Keep end-user strategies returning `"user"` without the grant, so end users can't read it.
 
 For the full auth model and helper list, see [Auth & route protection](../guides/auth-and-route-protection).
+
+## Session access
+
+Every route under `/eve/v1/session/:sessionId`, and the subagent stream route under its parent's ID, serves only the session's members. A session records its members when it is created: the authenticated caller, the principal `onMessage` chose, and the forwarded principal when a [trusted forwarder](../guides/auth-and-route-protection#accepting-forwarded-identity-from-another-deployment) created it. A caller that is not a member gets the same response as for a session that doesn't exist: `404` on stream and stubs routes, `409` with code `session_not_active` on send, answer, and control routes, and `{ ok: true, status: "no_active_session" }` on preparation. Sending a message does not make the sender a member.
+
+Two kinds of caller use every session: callers `localDev()` admits on a development server, and the deployment's own `runtime` principal from `vercelOidc()`, a Vercel OIDC token for the same project and environment. Other same-project tokens, including the development token the CLI and `eve eval --url` use against a deployment, are `service` principals that are members only of the sessions they create. With default `vercelOidc()`, teammates' dev and CLI `service` tokens share one principal, so session membership does not separate teammates from each other. Callers that authenticate as the same principal, such as every anonymous caller under `none()`, share sessions.
+
+To admit other callers, pass `sessionAccess`. eve calls it with the verified route-auth principal when a caller is not a member, and records nothing, so it decides every request:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { localDev, vercelOidc } from "eve/channels/auth";
+import { isTeammate } from "../lib/team";
+
+export default eveChannel({
+  auth: [vercelOidc(), localDev()],
+  sessionAccess: async (caller, { sessionId }) => await isTeammate(caller, sessionId),
+});
+```
+
+Admit callers who answer approvals or share sessions across teammates this way: a pending approval's response policy runs only after the request reaches the session. A trusted forwarder may still speak for a principal that is already a member.
+
+Sessions created before eve recorded members stay open to every caller the channel's `auth` admits until they age out; eve doesn't call `sessionAccess` for them, because it can't tell their creators from other callers.
 
 ## Web Chat with Sign in with Vercel
 

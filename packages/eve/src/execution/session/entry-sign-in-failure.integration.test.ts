@@ -84,16 +84,12 @@ describe("workflowEntry sign-in failure", () => {
         });
       },
     };
-    const issuesTool = (name: string) => ({
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: `Run ${name}.`,
-          execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
-          inputSchema: {},
-        }),
-      }),
-      logicalPath: `tools/${name}.ts`,
-    });
+    const issuesTool = (name: string) =>
+      defineTool({
+        description: `Run ${name}.`,
+        execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
+        inputSchema: {},
+      });
     const runtime = await createTestRuntime({
       agent: {
         definition: defineAgent({
@@ -104,7 +100,7 @@ describe("workflowEntry sign-in failure", () => {
         }),
         name: "workflow-entry-sign-in-failure",
       },
-      modules: [issuesTool("list_issues"), issuesTool("create_issue")],
+      tools: { create_issue: issuesTool("create_issue"), list_issues: issuesTool("list_issues") },
     });
 
     await runtime.run(async () => {
