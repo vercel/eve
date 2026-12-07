@@ -1,5 +1,11 @@
 import type { ContextReader } from "#context/key.js";
-import { ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/keys.js";
+import type { SessionCapabilities } from "#channel/types.js";
+import {
+  CapabilitiesKey,
+  ScheduleIdKey,
+  ScheduleInstanceKey,
+  OccurrenceIdKey,
+} from "#context/keys.js";
 
 /** Framework-owned provenance for the scheduled work that started the current turn. */
 export interface SessionSchedule {
@@ -32,4 +38,13 @@ export function readSessionSchedule(
     instance: context.get(ScheduleInstanceKey),
     occurrenceId: context.get(OccurrenceIdKey),
   };
+}
+
+export function readTurnCapabilities(
+  context: Pick<ContextReader, "get">,
+): SessionCapabilities | undefined {
+  const capabilities = context.get(CapabilitiesKey);
+  return context.get(ScheduleIdKey) === undefined
+    ? capabilities
+    : { ...capabilities, requestInput: false };
 }

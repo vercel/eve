@@ -9,6 +9,7 @@ import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#context/prewarm.js";
+import { readTurnCapabilities } from "#context/session-schedule.js";
 import { runStep, withContextScope } from "#context/run-step.js";
 import { sessionProvider } from "#context/providers/session.js";
 import { ConnectionRegistryKey, connectionProvider } from "#context/providers/connection.js";
@@ -25,7 +26,6 @@ import {
   SandboxKey,
   SessionPredecessorKey,
   SessionKey,
-  CapabilitiesKey,
   ChannelDeliveryKey,
   ChannelInstrumentationKey,
   HandleEventKey,
@@ -672,7 +672,7 @@ async function runSessionStepBody(
     }
 
     const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
-    const capabilities = ctx.get(CapabilitiesKey);
+    const capabilities = readTurnCapabilities(ctx);
     const nodeTools = createNodeHarnessTools({ node: effectiveNode });
     const resolveModel = createRuntimeModelResolver({
       moduleMap: bundle.moduleMap,

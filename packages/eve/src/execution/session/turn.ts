@@ -1,5 +1,6 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { readSerializedSessionSchedule } from "#context/session-schedule.js";
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
@@ -283,7 +284,8 @@ export class SessionExecution {
     if (
       paused.on === "interaction" &&
       paused.requestIds.length > 0 &&
-      this.input.capabilities?.requestInput !== true &&
+      (this.input.capabilities?.requestInput !== true ||
+        readSerializedSessionSchedule(this.input.cursor.serializedContext) !== undefined) &&
       !hasDelegatedCallerContext(this.input.cursor.serializedContext)
     ) {
       throw new Error(NO_INPUT_CAPABILITY_ERROR_MESSAGE);

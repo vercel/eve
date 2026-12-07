@@ -3,7 +3,6 @@ import { type ChannelAdapter, type ChannelAdapterContext } from "#channel/adapte
 import type { SandboxState } from "#sandbox/state.js";
 import {
   AuthKey,
-  CapabilitiesKey,
   ChannelInstrumentationKey,
   InitiatorAuthKey,
   LocalDevRequestKey,
@@ -14,6 +13,7 @@ import {
 } from "#context/keys.js";
 import { ConversationContextKey } from "#shared/conversation-context.js";
 import { ContextContainer } from "#context/container.js";
+import { readTurnCapabilities } from "#context/session-schedule.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import { sessionAgent } from "#definitions/agent.js";
@@ -145,7 +145,7 @@ export async function prepareActionDispatch<PlanEntry>(input: {
     adapterCtx: buildAdapterContext(adapter, ctx),
     auth: ctx.get(AuthKey) ?? null,
     batch,
-    capabilities: ctx.get(CapabilitiesKey),
+    capabilities: readTurnCapabilities(ctx),
     channelMetadata: ctx.get(ChannelInstrumentationKey),
     dynamicSubagentSelections: readDynamicSubagentSelections(ctx),
     inheritedConversation: ctx.get(ConversationContextKey),
