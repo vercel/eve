@@ -155,6 +155,8 @@ export async function observeBatch(
     if (rejected > 0) failed = true;
     if (rejected === chunk.length) break;
   }
-  if (written > 0 && !options.signal?.aborted) await purgeExpired(c, backend);
+  if (written > 0 && !options.signal?.aborted) {
+    await awaitChunkWithSignal(purgeExpired(c, backend), options.signal);
+  }
   return { status: failed ? "failed" : "ok", unwritten: samples.length - written };
 }

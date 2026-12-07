@@ -38,6 +38,7 @@ mock.module("../../extension/extension.js", {
   },
 });
 let purgeScope = "observe-fixture";
+let purgeGate: (() => Promise<void>) | undefined;
 const purges: string[] = [];
 const purgeRecords = new Map<string, unknown>();
 mock.module("../../extension/lib/store.js", {
@@ -52,6 +53,7 @@ mock.module("../../extension/lib/store.js", {
         purgeRecords.set(`${purgeScope}:${key}`, value);
       },
       async purge() {
+        if (purgeGate) await purgeGate();
         purges.push(purgeScope);
         return 0;
       },
@@ -800,4 +802,42 @@ test("observation writes purge expired records at most once per interval across 
   await observeBatch(c, [sample]);
   assert.deepEqual(purges, ["purge-a", "purge-c"]);
   purgeScope = "observe-fixture";
+});
+
+test("observeBatch stops waiting on a slow purge when the flush signal aborts", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const sample: Observation = {
+    at: Date.now(),
+    id: "slow-purge-sample",
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  };
+  let releasePurge!: () => void;
+  const purgeHung = new Promise<void>((resolve) => {
+    releasePurge = resolve;
+  });
+  let purgeStarted!: () => void;
+  const purgeEntered = new Promise<void>((resolve) => {
+    purgeStarted = resolve;
+  });
+  purgeGate = () => {
+    purgeStarted();
+    return purgeHung;
+  };
+  purgeScope = "purge-slow";
+  const abort = new AbortController();
+  try {
+    const flushing = observeBatch(c, [sample], { signal: abort.signal });
+    await purgeEntered;
+    abort.abort();
+    assert.deepEqual(await flushing, { status: "ok", unwritten: 0 });
+  } finally {
+    purgeGate = undefined;
+    releasePurge();
+    purgeScope = "observe-fixture";
+  }
 });
