@@ -103,7 +103,7 @@ const Bubble = ({
       style={{
         position: "relative",
         alignSelf: sent ? "flex-end" : "flex-start",
-        maxWidth: "80%",
+        maxWidth: "84%",
         margin: sent ? "0 6px 0 0" : "0 0 0 6px",
         padding: "6px 10px 7px",
         borderRadius: 16,
@@ -114,7 +114,7 @@ const Bubble = ({
         display: "flex",
         flexWrap: "wrap",
         alignItems: "flex-end",
-        justifyContent: "flex-end",
+        justifyContent: "flex-start",
       }}
     >
       {joinsNext ? null : <Tail color={color} sent={sent} />}
@@ -123,6 +123,39 @@ const Bubble = ({
     </div>
   );
 };
+
+/** Telegram's file message: a white circle with a document glyph, then the name and size. */
+const FileRow = ({ color, sent }: { color: string; sent: boolean }) => (
+  <span style={{ display: "flex", alignItems: "center", gap: 10, padding: "2px 18px 0 0" }}>
+    <span
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        background: "white",
+        flexShrink: 0,
+      }}
+    >
+      <svg height={17} viewBox="0 0 14 17" width={14}>
+        <path
+          d="M2 0h6l6 6v9a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2Zm6 1v4a1 1 0 0 0 1 1h4Z"
+          fill={color}
+        />
+      </svg>
+    </span>
+    <span style={{ display: "flex", flexDirection: "column" }}>
+      <span style={{ fontSize: 14, lineHeight: "18px" }}>return-label.pdf</span>
+      <span
+        style={{ fontSize: 12, lineHeight: "16px", color: sent ? TG.sentMeta : TG.receivedMeta }}
+      >
+        48 KB
+      </span>
+    </span>
+  </span>
+);
 
 /** Whether `lines[index]` and the line at `index + step` are text or media from one sender. */
 const sameSender = (lines: ChatLine[], index: number, step: 1 | -1): boolean => {
@@ -162,9 +195,18 @@ const Lines = ({ lines }: { lines: ChatLine[] }) => {
     }
     const sent = line.from === "customer";
     if ("attachment" in line) {
-      return (
+      return line.attachment === "label" ? (
+        <Bubble
+          joinsNext={sameSender(lines, index, 1)}
+          joinsPrevious={sameSender(lines, index, -1)}
+          key={index}
+          sent={sent}
+          time={times[index] ?? ""}
+        >
+          <FileRow color={sent ? TG.sent : TG.received} sent={sent} />
+        </Bubble>
+      ) : (
         <Attachment
-          background={sent ? TG.sent : TG.received}
           key={index}
           kind={line.attachment}
           style={{
