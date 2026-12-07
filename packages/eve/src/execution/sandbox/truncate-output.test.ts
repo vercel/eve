@@ -80,6 +80,20 @@ describe("truncateHead", () => {
     expect(result.output).not.toContain(`line ${MAX_OUTPUT_LINES + 500}`);
   });
 
+  it("keeps multibyte text that ends exactly at the byte limit", () => {
+    const line = `${"é".repeat(255)}x\n`;
+    const lineCount = MAX_OUTPUT_BYTES / Buffer.byteLength(line, "utf8");
+    const text = line.repeat(lineCount);
+
+    expect(truncateHead(text)).toEqual({
+      output: text,
+      truncated: false,
+      lineTruncated: false,
+      totalLines: lineCount,
+      outputLines: lineCount,
+    });
+  });
+
   it("keeps the first lines when truncating by bytes", () => {
     const lines = Array.from({ length: 200 }, (_, i) => `${i}: ${"x".repeat(490)}`);
     const result = truncateHead(lines.join("\n"));
