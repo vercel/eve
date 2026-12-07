@@ -115,7 +115,22 @@ describe("build pages", () => {
     ]);
     for (const page of buildPages) {
       expect(page.hero).toHaveLength(3);
-      expect(page.demo.filter((step) => "conversation" in step)).toHaveLength(2);
+      expect(page.demo.filter((step) => "mockup" in step)).toHaveLength(2);
+    }
+  });
+
+  it("lists each page's mockups once, as phones for the hero and threads for the demo", () => {
+    for (const page of buildPages) {
+      const files = page.mockups.map(({ file }) => file);
+      expect(new Set(files).size).toBe(files.length);
+      expect(page.hero.map(({ mockup }) => mockup.variant)).toEqual(["device", "device", "device"]);
+      expect(files).toEqual(
+        expect.arrayContaining([
+          ...page.hero.map(({ mockup }) => mockup.file),
+          ...page.demo.flatMap((step) => ("mockup" in step ? [step.mockup.file] : [])),
+        ]),
+      );
+      expect(files.every((file) => /^[a-z0-9-]+$/.test(file))).toBe(true);
     }
   });
 

@@ -112,8 +112,20 @@ const useCasesSchema = z.strictObject({
 
 type UseCaseData = z.infer<typeof useCasesSchema>["useCases"][number];
 
+/**
+ * One conversation drawn in the page's channel UI, prerendered to a static SVG
+ * at `/build/<slug>/mockups/<file>` by `lib/build/mockups.tsx`. The path has
+ * no extension so the docs proxy rewrites it to the locale route like a page.
+ */
+export interface BuildMockup {
+  /** `<conversation>` for a phone, `<conversation>-thread` for messages only. */
+  file: string;
+  conversation: ChatConversation;
+  variant: "device" | "thread";
+}
+
 export type BuildDemoStep =
-  | { title: string; body: string; conversation: ChatConversation }
+  | { title: string; body: string; mockup: BuildMockup }
   | { title: string; body: string; image: string; imageAlt: string };
 
 /** A code excerpt from the template, located by its first and last lines. */
@@ -149,7 +161,7 @@ export interface BuildPage {
   template: BuildTemplate;
   /** Key of the demo business's logo in `lib/build/brand-logos.ts`. */
   brand: string;
-  hero: Array<{ caption: string; conversation: ChatConversation }>;
+  hero: Array<{ caption: string; mockup: BuildMockup }>;
   demo: BuildDemoStep[];
   highlights: BuildHighlight[];
   steps: BuildStep[];
@@ -158,6 +170,8 @@ export interface BuildPage {
   alternatives: Integration[];
   /** The same use case on its other channels. */
   siblings: Array<{ slug: string; label: string; title: string }>;
+  /** Every mockup the page shows, one entry per file. */
+  mockups: BuildMockup[];
 }
 
 const repository = "vercel/eve";
@@ -228,6 +242,20 @@ export const buildPages: BuildPage[] = useCasesSchema
           throw new Error(`Build page "${slug}" references unknown conversation "${id}".`);
         return found;
       };
+      const mockup = (id: string, variant: BuildMockup["variant"]): BuildMockup => ({
+        file: variant === "device" ? id : `${id}-thread`,
+        conversation: conversation(id),
+        variant,
+      });
+      const hero = useCase.hero.map((item) => ({
+        caption: item.caption,
+        mockup: mockup(item.conversation, "device"),
+      }));
+      const demo = useCase.demo.map((step): BuildDemoStep =>
+        "conversation" in step
+          ? { title: step.title, body: step.body, mockup: mockup(step.conversation, "thread") }
+          : step,
+      );
 
       return {
         slug,
@@ -244,15 +272,8 @@ export const buildPages: BuildPage[] = useCasesSchema
         },
         template: templateOf(useCase.template),
         brand: useCase.brand,
-        hero: useCase.hero.map((item) => ({
-          caption: item.caption,
-          conversation: conversation(item.conversation),
-        })),
-        demo: useCase.demo.map((step) =>
-          "conversation" in step
-            ? { ...step, conversation: conversation(step.conversation) }
-            : step,
-        ),
+        hero,
+        demo,
         highlights: useCase.highlights,
         steps: useCase.steps.map((step) => ({
           title: fill(step.title),
@@ -274,6 +295,10 @@ export const buildPages: BuildPage[] = useCasesSchema
             label: sibling.label,
             title: titleFor(sibling.label),
           })),
+        mockups: [
+          ...hero.map((item) => item.mockup),
+          ...demo.flatMap((step) => ("mockup" in step ? [step.mockup] : [])),
+        ].filter((item, index, all) => all.findIndex(({ file }) => file === item.file) === index),
       };
     });
   });

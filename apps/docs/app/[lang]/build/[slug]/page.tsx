@@ -3,10 +3,9 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ChatMockup } from "@/components/chat-mockups";
 import { JsonLd } from "@/components/geistdocs/json-ld";
-import { brandLogos } from "@/lib/build/brand-logos";
-import { buildPages, getBuildPage } from "@/lib/build/data";
+import { type BuildMockup, type BuildPage, buildPages, getBuildPage } from "@/lib/build/data";
+import { mockupAlt, mockupSrc, renderMockup } from "@/lib/build/mockups";
 import { templateImages } from "@/lib/build/template-images";
 import { loadHighlightExcerpts } from "@/lib/build/template-source";
 import { buildPath, canonicalAlternates, integrationPath } from "@/lib/geistdocs/canonical";
@@ -51,6 +50,51 @@ export const generateMetadata = async ({
   };
 };
 
+/** Prerenders every mockup on the page, for the image sizes. */
+const renderMockups = async (page: BuildPage) => {
+  const entries = await Promise.all(
+    page.mockups.map(async ({ file }) => {
+      const rendered = await renderMockup(page.slug, file);
+      if (!rendered) {
+        throw new Error(`Mockup "${file}" on build page "${page.slug}" did not render.`);
+      }
+      return [file, rendered] as const;
+    }),
+  );
+  return new Map(entries);
+};
+
+/** A chat mockup, prerendered to SVG by the page's mockup route. */
+const MockupImage = ({
+  className,
+  loading = "lazy",
+  mockup,
+  page,
+  rendered,
+  sizes,
+}: {
+  className: string;
+  loading?: "eager" | "lazy";
+  mockup: BuildMockup;
+  page: BuildPage;
+  rendered: Awaited<ReturnType<typeof renderMockups>>;
+  sizes: string;
+}) => {
+  const size = rendered.get(mockup.file);
+  return (
+    <Image
+      alt={mockupAlt(page, mockup.conversation)}
+      className={`h-auto ${className}`}
+      height={size?.height}
+      loading={loading}
+      sizes={sizes}
+      src={mockupSrc(page, mockup.file)}
+      unoptimized
+      width={size?.width}
+    />
+  );
+};
+
 const requireImage = (key: string) => {
   const image = templateImages[key];
   if (!image) {
@@ -76,7 +120,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
   const { integration } = page.channel;
   const ChannelLogo = logos[integration.logo];
   const pathname = buildPath(page.slug);
-  const logo = brandLogos[page.brand];
+  const mockups = await renderMockups(page);
 
   return (
     <main className="mx-auto w-full max-w-[768px] px-4 pt-16 pb-32 sm:px-6">
@@ -141,13 +185,14 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
             className="flex shrink-0 snap-center flex-col items-center gap-3"
             key={item.caption}
           >
-            <div style={{ zoom: 0.86 }}>
-              <ChatMockup
-                conversation={item.conversation}
-                logo={logo}
-                platform={page.channel.platform}
-              />
-            </div>
+            <MockupImage
+              className="w-[224px] drop-shadow-xl"
+              loading="eager"
+              mockup={item.mockup}
+              page={page}
+              rendered={mockups}
+              sizes="224px"
+            />
             <figcaption className="font-medium text-gray-1000 text-sm">{item.caption}</figcaption>
           </figure>
         ))}
@@ -175,15 +220,14 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
                 </h3>
                 <p className="text-gray-900 text-sm leading-relaxed">{step.body}</p>
               </div>
-              {"conversation" in step ? (
-                <div className="w-full max-w-[320px] justify-self-center sm:justify-self-end">
-                  <ChatMockup
-                    conversation={step.conversation}
-                    logo={logo}
-                    platform={page.channel.platform}
-                    variant="thread"
-                  />
-                </div>
+              {"mockup" in step ? (
+                <MockupImage
+                  className="w-full max-w-[320px] justify-self-center sm:justify-self-end"
+                  mockup={step.mockup}
+                  page={page}
+                  rendered={mockups}
+                  sizes="(min-width: 640px) 300px, 100vw"
+                />
               ) : (
                 <Image
                   alt={step.imageAlt}
