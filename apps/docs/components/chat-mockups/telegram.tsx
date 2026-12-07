@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { Attachment, DEVICE, DeviceFrame, StatusBar, ThreadFrame } from "./shared";
+import { Attachment, DeviceFrame, StatusBar, ThreadFrame } from "./shared";
 import type { ChatLine, ChatMockupProps } from "./types";
 
 /**
  * Telegram for iOS in dark mode, matched to a current iPhone screenshot:
- * floating glass pills for the header and composer over a black wallpaper,
+ * floating glass pills for the header and composer over a solid black background,
  * violet outgoing bubbles, and translucent incoming ones.
  */
 const TG = {
@@ -231,74 +231,6 @@ const Lines = ({ lines }: { lines: ChatLine[] }) => {
   });
 };
 
-/** Line doodles of Telegram's default pattern wallpaper. */
-const DOODLES = [
-  "M12 20s-7-4.4-7-9.5A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.5C19 15.6 12 20 12 20Z",
-  "M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z",
-  "M7 18h10a4 4 0 0 0 0-8 5 5 0 0 0-9.6-1.5A3.5 3.5 0 0 0 7 18Z",
-  "M4 7h16v11H4zM4 7l8 6 8-6",
-  "M12 21 4 6c5-3 11-3 16 0ZM9.5 10.5h.01M14 13h.01M12 8.5h.01",
-  "M12 4a5 5 0 0 1 5 5c0 4-5 7-5 7s-5-3-5-7a5 5 0 0 1 5-5ZM12 16c-1 2 1 3 0 5",
-  "M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM19 16a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
-  "M12 12a2 2 0 1 1 2 2 4 4 0 1 1-4-4 6 6 0 1 1 6 6",
-];
-
-/** Warm at the top, violet in the middle, blue at the bottom: the pattern's tint. */
-const DOODLE_TINT = [
-  [0x5c, 0x2f, 0x28],
-  [0x4c, 0x2b, 0x5c],
-  [0x2c, 0x34, 0x66],
-] as const;
-
-/** The tint at `t` (0 at the top, 1 at the bottom). SVG gradients won't work: each doodle is transformed. */
-const doodleColor = (t: number) => {
-  const clamped = Math.min(Math.max(t, 0), 1) * (DOODLE_TINT.length - 1);
-  const index = Math.min(Math.floor(clamped), DOODLE_TINT.length - 2);
-  const from = DOODLE_TINT[index];
-  const to = DOODLE_TINT[index + 1];
-  const mix = (channel: 0 | 1 | 2) =>
-    Math.round(from[channel] + (to[channel] - from[channel]) * (clamped - index));
-  return `rgb(${mix(0)},${mix(1)},${mix(2)})`;
-};
-
-/**
- * The pattern wallpaper: doodles on black, tinted warm at the top and blue at
- * the bottom like Telegram's default dark pattern. Laid out on a fixed grid.
- */
-const Wallpaper = ({ height }: { height: number }) => {
-  const step = 46;
-  const rows = Math.ceil(height / step) + 1;
-  const columns = Math.ceil(300 / step) + 1;
-  return (
-    <svg
-      fill="none"
-      height={height}
-      style={{ position: "absolute", top: 0, left: 0 }}
-      viewBox={`0 0 300 ${height}`}
-      width={300}
-    >
-      <g strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.3}>
-        {Array.from({ length: rows * columns }, (_, index) => {
-          const row = Math.floor(index / columns);
-          const column = index % columns;
-          const jitter = ((row * 7 + column * 13) % 9) - 4;
-          const x = column * step + (row % 2 ? step / 2 : 0) - 12 + jitter;
-          const y = row * step - 8 - jitter;
-          const angle = ((row * 37 + column * 53) % 40) - 20;
-          return (
-            <path
-              d={DOODLES[(row * 3 + column) % DOODLES.length]}
-              key={index}
-              stroke={doodleColor(y / height)}
-              transform={`translate(${x} ${y}) rotate(${angle} 12 12)`}
-            />
-          );
-        })}
-      </g>
-    </svg>
-  );
-};
-
 const glass = {
   background: TG.glass,
   border: `1px solid ${TG.glassBorder}`,
@@ -512,7 +444,6 @@ export const TelegramMockup = ({ conversation, logo, variant = "device" }: ChatM
   if (variant === "thread") {
     return (
       <ThreadFrame background={TG.screen}>
-        <Wallpaper height={480} />
         <Lines lines={conversation.lines} />
       </ThreadFrame>
     );
@@ -520,7 +451,6 @@ export const TelegramMockup = ({ conversation, logo, variant = "device" }: ChatM
   return (
     <DeviceFrame background={TG.screen}>
       <div style={{ position: "relative", flex: 1, fontSize: 14, lineHeight: "19px" }}>
-        <Wallpaper height={DEVICE.height} />
         <div
           style={{
             position: "absolute",
