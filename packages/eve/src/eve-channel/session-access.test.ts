@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { WorkflowRunNotFoundError } from "#compiled/@workflow/errors/index.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import {
+  RunExpiredError,
+  WorkflowRunNotFoundError,
+  WorkflowWorldError,
+} from "#compiled/@workflow/errors/index.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { registerInProcessRun } from "#execution/hosts.js";
-import {
-  MAX_SESSION_GRANTS,
-  SESSION_GRANTS_NAMESPACE,
-  SESSION_MEMBERS_ATTRIBUTE,
-  sessionMembersAttribute,
-} from "#execution/session-members.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { localDev } from "#public/channels/auth.js";
 import {
   EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
@@ -31,32 +31,10 @@ import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operati
 
 const world = vi.hoisted(() => ({
   get: vi.fn(),
-  streams: new Map<string, string[]>(),
 }));
 vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
   getWorld: async () => ({ runs: { get: world.get } }),
-  getRun: (runId: string) => ({
-    getReadable: ({ namespace }: { namespace: string }) => {
-      const chunks = [...(world.streams.get(`${runId}:${namespace}`) ?? [])];
-      return Object.assign(
-        new ReadableStream<string>({
-          start(controller) {
-            for (const chunk of chunks) controller.enqueue(chunk);
-          },
-        }),
-        { getTailIndex: async () => chunks.length - 1 },
-      );
-    },
-    getWritable: ({ namespace }: { namespace: string }) =>
-      new WritableStream<string>({
-        async write(chunk) {
-          await Promise.resolve();
-          const name = `${runId}:${namespace}`;
-          world.streams.set(name, [...(world.streams.get(name) ?? []), chunk]);
-        },
-      }),
-  }),
 }));
 
 const alice = user("alice");
@@ -159,13 +137,8 @@ function createdBy(input: Parameters<typeof sessionMembersAttribute>[0]) {
   });
 }
 
-function grantedKeys(): readonly string[] {
-  return world.streams.get(`session:${SESSION_GRANTS_NAMESPACE}`) ?? [];
-}
-
 beforeEach(() => {
   world.get.mockReset();
-  world.streams.clear();
 });
 
 describe("session access", () => {
@@ -207,7 +180,6 @@ describe("session access", () => {
       attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }) },
       createdAt: new Date(),
       runId: "session",
-      sessionGrants: [],
       status: "running",
     }));
     try {
@@ -259,17 +231,116 @@ describe("session access", () => {
     }
   });
 
-  it("keeps sessions started before members were recorded open without consulting sessionAccess", async () => {
-    world.get.mockResolvedValue({ attributes: {} });
-    const sessionAccess = vi.fn(() => false);
-    expect((await read(bob, STREAM, { sessionAccess })).attached).toEqual(["session"]);
-    expect((await send(bob, { sessionAccess })).dispatched).toEqual(["send"]);
+  it.each(["session", "subagent"] as const)(
+    "keeps positively old pre-release %s runs open without consulting sessionAccess",
+    async (type) => {
+      world.get.mockResolvedValue({
+        attributes: { [EVE_TYPE_ATTRIBUTE]: type, [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+      });
+      const sessionAccess = vi.fn(() => false);
+      expect((await read(bob, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+      expect((await send(bob, { sessionAccess })).dispatched).toEqual(["send"]);
+      expect(sessionAccess).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "current version missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
+        },
+      },
+    ],
+    [
+      "release version missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.10.0",
+        },
+      },
+    ],
+    [
+      "prerelease of the members release missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.10.0-canary.1",
+        },
+      },
+    ],
+    [
+      "future version missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "2.0.0",
+        },
+      },
+    ],
+    ["missing version attribute", { attributes: { [EVE_TYPE_ATTRIBUTE]: "session" } }],
+    [
+      "unrecognized version attribute",
+      { attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "unknown" } },
+    ],
+    ["empty attributes", { attributes: {} }],
+    [
+      "non-session workflow with an old version",
+      { attributes: { [EVE_TYPE_ATTRIBUTE]: "timeout", [EVE_VERSION_ATTRIBUTE]: "1.8.0" } },
+    ],
+    [
+      "expired pre-release session",
+      {
+        attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+        expiredAt: new Date(Date.now() - 1_000),
+      },
+    ],
+  ])("denies %s instead of treating it as legacy", async (_label, run) => {
+    world.get.mockResolvedValue(run);
+    const sessionAccess = vi.fn(() => true);
+    const readResult = await read(bob, STREAM, { sessionAccess });
+    expect(readResult.response.status).toBe(404);
+    expect(readResult.attached).toEqual([]);
+    const sendResult = await send(bob, { sessionAccess });
+    expect(sendResult.response.status).toBe(409);
+    expect(sendResult.dispatched).toEqual([]);
     expect(sessionAccess).not.toHaveBeenCalled();
   });
 
-  it("leaves an unknown session to the route's own not-found handling", async () => {
-    world.get.mockRejectedValue(new WorkflowRunNotFoundError("session"));
-    expect((await read(bob)).attached).toEqual(["session"]);
+  it("denies an in-process run that is missing the members attribute", async () => {
+    const unregister = registerInProcessRun("session", () => ({
+      attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+      createdAt: new Date(),
+      runId: "session",
+      status: "running",
+    }));
+    try {
+      const { response, attached } = await read(bob);
+      expect(response.status).toBe(404);
+      expect(attached).toEqual([]);
+    } finally {
+      unregister();
+    }
+  });
+
+  it.each([
+    ["not found", new WorkflowRunNotFoundError("session")],
+    ["expired", new RunExpiredError("session")],
+    ["unsafe entity id", Object.assign(new Error("unsafe"), { name: "UnsafeEntityIdError" })],
+    ["bad request", new WorkflowWorldError("bad id", { status: 400 })],
+  ])("denies when the run lookup reports %s", async (_label, error) => {
+    world.get.mockRejectedValue(error);
+    const sessionAccess = vi.fn(() => true);
+    const readResult = await read(bob, STREAM, { sessionAccess });
+    expect(readResult.response.status).toBe(404);
+    expect(readResult.attached).toEqual([]);
+    const sendResult = await send(bob, { sessionAccess });
+    expect(sendResult.response.status).toBe(409);
+    expect(sendResult.dispatched).toEqual([]);
+    expect(sessionAccess).not.toHaveBeenCalled();
   });
 
   it("fails closed with a retryable 503 when access can't be checked", async () => {
@@ -294,7 +365,6 @@ describe("sessionAccess", () => {
       sessionId: "session",
     });
     expect((await read(bob)).response.status).toBe(404);
-    expect(grantedKeys()).toEqual([]);
   });
 
   it("is not consulted for members", async () => {
@@ -318,11 +388,11 @@ describe("sessionAccess", () => {
 describe("forwarded principals", () => {
   const trustedForwarders = () => true;
 
-  it("lets a member forwarder admit the principal it forwards once the message is accepted", async () => {
+  it("does not grant membership to a principal forwarded after creation", async () => {
     createdBy({ auth: alice, audienceAuth: router });
     const sent = await send(router, { forwardedPrincipal: { current: carol }, trustedForwarders });
     expect(sent.dispatched).toEqual(["send"]);
-    expect((await read(carol)).attached).toEqual(["session"]);
+    expect((await read(carol)).response.status).toBe(404);
     expect((await read(bob)).response.status).toBe(404);
   });
 
@@ -331,7 +401,6 @@ describe("forwarded principals", () => {
     const sent = await send(router, { forwardedPrincipal: { current: alice }, trustedForwarders });
     expect(sent.dispatched).toEqual(["send"]);
     expect((await read(router)).response.status).toBe(404);
-    expect(grantedKeys()).toEqual([]);
   });
 
   it("refuses a non-member forwarder speaking for a non-member", async () => {
@@ -339,68 +408,6 @@ describe("forwarded principals", () => {
     const sent = await send(router, { forwardedPrincipal: { current: carol }, trustedForwarders });
     expect(sent.response.status).toBe(409);
     expect(sent.dispatched).toEqual([]);
-  });
-
-  it("records nothing when the session refuses the message", async () => {
-    createdBy({ auth: alice, audienceAuth: router });
-    const sent = await send(router, {
-      forwardedPrincipal: { current: carol },
-      trustedForwarders,
-      sendError: new SessionNotActiveError(),
-    });
-    expect(sent.response.status).toBe(409);
-    expect(grantedKeys()).toEqual([]);
-    expect((await read(carol)).response.status).toBe(404);
-  });
-
-  it("records nothing for a forwarder admitted only by sessionAccess", async () => {
-    createdBy({ auth: alice });
-    const sent = await send(router, {
-      forwardedPrincipal: { current: carol },
-      sessionAccess: () => true,
-      trustedForwarders,
-    });
-    expect(sent.dispatched).toEqual(["send"]);
-    expect(grantedKeys()).toEqual([]);
-  });
-
-  it("counts one principal once however many times it is admitted", async () => {
-    createdBy({ auth: alice, audienceAuth: router });
-    world.streams.set(
-      `session:${SESSION_GRANTS_NAMESPACE}`,
-      Array.from({ length: MAX_SESSION_GRANTS - 2 }, (_, index) => `key-${index}`),
-    );
-    const forward = (current: SessionAuthContext) =>
-      send(router, { forwardedPrincipal: { current }, trustedForwarders });
-    const sends = await Promise.all([forward(carol), forward(carol), forward(carol)]);
-    expect(sends.map((sent) => sent.dispatched)).toEqual([["send"], ["send"], ["send"]]);
-    expect((await read(carol)).attached).toEqual(["session"]);
-
-    expect((await forward(bob)).dispatched).toEqual(["send"]);
-    expect((await read(bob)).attached).toEqual(["session"]);
-    expect((await forward(carol)).dispatched).toEqual(["send"]);
-
-    const full = await forward(user("dave"));
-    expect(full.response.status).toBe(409);
-    expect(await full.response.json()).toMatchObject({ code: "session_members_full" });
-    expect(full.dispatched).toEqual([]);
-  });
-
-  it("records only one of two new principals that race for the last place", async () => {
-    createdBy({ auth: alice, audienceAuth: router });
-    world.streams.set(
-      `session:${SESSION_GRANTS_NAMESPACE}`,
-      Array.from({ length: MAX_SESSION_GRANTS - 1 }, (_, index) => `key-${index}`),
-    );
-    await Promise.all(
-      [bob, carol].map((current) =>
-        send(router, { forwardedPrincipal: { current }, trustedForwarders }),
-      ),
-    );
-    const readable = await Promise.all(
-      [bob, carol].map(async (caller) => (await read(caller)).attached.length > 0),
-    );
-    expect(readable.filter(Boolean)).toHaveLength(1);
   });
 });
 
@@ -416,17 +423,13 @@ async function send(
   caller: SessionAuthContext,
   options: Omit<EveChannelConfig, "auth"> & {
     readonly forwardedPrincipal?: unknown;
-    readonly sendError?: Error;
   } = {},
 ) {
-  const { forwardedPrincipal, sendError, ...config } = options;
-  return await request(
-    { ...config, auth: () => caller },
-    "POST",
-    EVE_SESSION_ROUTE_PATTERN,
-    { ...MESSAGE, ...(forwardedPrincipal !== undefined && { forwardedPrincipal }) },
-    sendError,
-  );
+  const { forwardedPrincipal, ...config } = options;
+  return await request({ ...config, auth: () => caller }, "POST", EVE_SESSION_ROUTE_PATTERN, {
+    ...MESSAGE,
+    ...(forwardedPrincipal !== undefined && { forwardedPrincipal }),
+  });
 }
 
 async function request(
@@ -434,7 +437,6 @@ async function request(
   method: "GET" | "POST",
   path: string,
   body?: Record<string, unknown>,
-  sendError?: Error,
 ): Promise<{
   readonly attached: string[];
   readonly dispatched: string[];
@@ -446,7 +448,6 @@ async function request(
   const attached: string[] = [];
   const dispatched: string[] = [];
   const receipt = (operation: string) => async () => {
-    if (operation === "send" && sendError !== undefined) throw sendError;
     dispatched.push(operation);
     return operation === "prewarm"
       ? { status: "ready" }

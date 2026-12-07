@@ -80,7 +80,7 @@ For the full auth model and helper list, see [Auth & route protection](../guides
 
 Every route under `/eve/v1/session/:sessionId`, and the subagent stream route under its parent's ID, serves only the session's members. A session records its members when it is created: the authenticated caller, the principal `onMessage` chose, and the forwarded principal when a [trusted forwarder](../guides/auth-and-route-protection#accepting-forwarded-identity-from-another-deployment) created it. A caller that is not a member gets the same response as for a session that doesn't exist: `404` on stream and stubs routes, `409` with code `session_not_active` on send, answer, and control routes, and `{ ok: true, status: "no_active_session" }` on preparation. Sending a message does not make the sender a member.
 
-Two kinds of caller use every session: callers `localDev()` admits on a development server, and the deployment's own `runtime` principal from `vercelOidc()`, a Vercel OIDC token for the same project and environment. Other same-project tokens, including the development token the CLI and `eve eval --url` use against a deployment, are `service` principals that are members only of the sessions they create. Callers that authenticate as the same principal, such as every anonymous caller under `none()`, share sessions.
+Two kinds of caller use every session: callers `localDev()` admits on a development server, and the deployment's own `runtime` principal from `vercelOidc()`, a Vercel OIDC token for the same project and environment. Other same-project tokens, including the development token the CLI and `eve eval --url` use against a deployment, are `service` principals that are members only of the sessions they create. With default `vercelOidc()`, teammates' dev and CLI `service` tokens share one principal, so session membership does not separate teammates from each other. Callers that authenticate as the same principal, such as every anonymous caller under `none()`, share sessions.
 
 To admit other callers, pass `sessionAccess`. eve calls it with the verified route-auth principal when a caller is not a member, and records nothing, so it decides every request:
 
@@ -95,9 +95,9 @@ export default eveChannel({
 });
 ```
 
-Admit callers who answer approvals in someone else's session this way: a pending approval's response policy runs only after the request reaches the session. A trusted forwarder that is a member may also forward a new principal into a session. Once that message is accepted, the forwarded principal becomes a member, up to 64 per session; past that, eve rejects the request with `409` and code `session_members_full` before delivering it. A trusted forwarder may always speak for a principal that is already a member.
+Admit callers who answer approvals or share sessions across teammates this way: a pending approval's response policy runs only after the request reaches the session. A trusted forwarder may still speak for a principal that is already a member.
 
-Sessions created before eve recorded members stay open to every caller the channel's `auth` admits; eve doesn't call `sessionAccess` for them, because it can't tell their creators from other callers.
+Sessions created before eve recorded members stay open to every caller the channel's `auth` admits until they age out; eve doesn't call `sessionAccess` for them, because it can't tell their creators from other callers.
 
 ## Web Chat with Sign in with Vercel
 

@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
-  MAX_SESSION_GRANTS,
   readSessionMembers,
   SESSION_MEMBERS_ATTRIBUTE,
   sessionMembersAttribute,
 } from "#execution/session-members.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { parkedAnchorWorkflow } from "#internal/testing/session-inbox-workflow.js";
 import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
 import { resumeHook, start } from "#internal/workflow/runtime.js";
@@ -22,52 +23,64 @@ function user(name: string): SessionAuthContext {
   };
 }
 
-async function sessionCreatedBy(creator: SessionAuthContext, token: string) {
+async function startParkedRun(attributes: Record<string, string>, token: string) {
   const run = await start(parkedAnchorWorkflow, [{ token }], {
     allowReservedAttributes: true,
-    attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: creator }) },
+    attributes,
   });
   await waitForHook(run, { token });
   return run;
 }
 
-async function members(sessionId: string) {
-  const recorded = await readSessionMembers(sessionId);
-  if (recorded === undefined) throw new Error(`Session ${sessionId} recorded no members.`);
-  return recorded;
-}
-
 describe("session members on Workflow", () => {
-  it("keeps granted principals after the run finishes", async () => {
-    const [alice, bob, carol] = [user("alice"), user("bob"), user("carol")];
+  it("enforces recorded creators while running and after completion", async () => {
+    const [alice, bob] = [user("alice"), user("bob")];
     const token = `members-${crypto.randomUUID()}`;
-    const run = await sessionCreatedBy(alice, token);
+    const run = await startParkedRun(
+      { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }) },
+      token,
+    );
 
-    expect(await (await members(run.runId)).includes(bob)).toBe(false);
-    await (await members(run.runId)).grant(bob);
-    expect(await (await members(run.runId)).includes(alice)).toBe(true);
-    expect(await (await members(run.runId)).includes(bob)).toBe(true);
-    expect(await (await members(run.runId)).includes(carol)).toBe(false);
+    const active = await readSessionMembers(run.runId);
+    expect(active.kind).toBe("members");
+    if (active.kind === "members") {
+      expect(active.includes(alice)).toBe(true);
+      expect(active.includes(bob)).toBe(false);
+    }
 
     await resumeHook(token, undefined);
     await run.returnValue;
-    expect(await (await members(run.runId)).includes(bob)).toBe(true);
+
+    const completed = await readSessionMembers(run.runId);
+    expect(completed.kind).toBe("members");
+    if (completed.kind === "members") {
+      expect(completed.includes(alice)).toBe(true);
+      expect(completed.includes(bob)).toBe(false);
+    }
   });
 
-  it("grants distinct principals up to the limit, counting repeats once", async () => {
-    const token = `members-${crypto.randomUUID()}`;
-    const run = await sessionCreatedBy(user("alice"), token);
+  it("recognizes pre-release sessions as legacy and denies new or missing runs without the attribute", async () => {
+    const legacyToken = `legacy-${crypto.randomUUID()}`;
+    const modernToken = `modern-${crypto.randomUUID()}`;
+    const [legacyRun, modernRun] = await Promise.all([
+      startParkedRun(
+        { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+        legacyToken,
+      ),
+      startParkedRun(
+        {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
+        },
+        modernToken,
+      ),
+    ]);
     try {
-      const recorded = await members(run.runId);
-      const granted = Array.from({ length: MAX_SESSION_GRANTS }, (_, index) => user(`m-${index}`));
-      await Promise.all([granted[0]!, granted[0]!].map((auth) => recorded.grant(auth)));
-      for (const auth of granted.slice(1)) await recorded.grant(auth);
-      expect(await recorded.hasRoomFor(user("late"))).toBe(false);
-      await recorded.grant(user("late"));
-      expect(await recorded.includes(granted.at(-1)!)).toBe(true);
-      expect(await recorded.includes(user("late"))).toBe(false);
+      await expect(readSessionMembers(legacyRun.runId)).resolves.toEqual({ kind: "legacy" });
+      await expect(readSessionMembers(modernRun.runId)).resolves.toEqual({ kind: "denied" });
+      await expect(readSessionMembers("wrun_missing_session")).resolves.toEqual({ kind: "denied" });
     } finally {
-      await resumeHook(token, undefined);
+      await Promise.all([resumeHook(legacyToken, undefined), resumeHook(modernToken, undefined)]);
     }
   });
 });

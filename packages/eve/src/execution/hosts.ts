@@ -45,7 +45,6 @@ export interface InProcessRunRecord {
   readonly attributes: Readonly<Record<string, string>>;
   readonly createdAt: Date;
   readonly expiredAt?: Date;
-  readonly sessionGrants: string[];
   readonly runId: string;
   readonly status: "completed" | "running";
 }

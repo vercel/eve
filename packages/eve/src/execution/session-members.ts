@@ -1,26 +1,20 @@
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { readInProcessRun } from "#execution/hosts.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import { readWorldRun } from "#internal/invocation/owned-run.js";
-import { getRun } from "#internal/workflow/runtime.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
-export const SESSION_GRANTS_NAMESPACE = "eve.session-grants";
-export const MAX_SESSION_GRANTS = 64;
 
-const MAX_GRANT_ENTRIES = MAX_SESSION_GRANTS * 4;
 const NO_MEMBERS = "-";
+const FIRST_SESSION_MEMBERS_VERSION: readonly [number, number, number] = [1, 10, 0];
+const SEMVER_PREFIX = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
-export interface SessionMembers {
-  includes(auth: SessionAuthContext): Promise<boolean>;
-  hasRoomFor(auth: SessionAuthContext): Promise<boolean>;
-  grant(auth: SessionAuthContext): Promise<void>;
-}
-
-interface GrantStore {
-  read(): Promise<readonly string[]>;
-  append(key: string): Promise<void>;
-}
+export type SessionMembers =
+  | { readonly kind: "members"; includes(auth: SessionAuthContext): boolean }
+  | { readonly kind: "legacy" }
+  | { readonly kind: "denied" };
 
 export function isSessionOperator(auth: SessionAuthContext): boolean {
   return (
@@ -39,77 +33,63 @@ export function sessionMembersAttribute(
   return keys.size === 0 ? NO_MEMBERS : [...keys].join(" ");
 }
 
-export async function readSessionMembers(sessionId: string): Promise<SessionMembers | undefined> {
+export async function readSessionMembers(sessionId: string): Promise<SessionMembers> {
   const inProcess = readInProcessRun(sessionId);
   if (inProcess !== undefined) {
     const attribute = inProcess.attributes[SESSION_MEMBERS_ATTRIBUTE];
-    if (attribute === undefined) return undefined;
-    const grants = inProcess.sessionGrants;
-    return sessionMembers(attribute, {
-      read: async () => [...grants],
-      append: async (key) => void grants.push(key),
-    });
+    return attribute === undefined ? { kind: "denied" } : sessionMembers(attribute);
   }
   const run = await readWorldRun(sessionId, { resolveData: "none" });
-  if (run === undefined) return undefined;
+  if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
-  if (attribute === undefined) return undefined;
-  const expired = run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now();
-  return sessionMembers(attribute, {
-    read: async () => (expired ? [] : await readGrants(sessionId)),
-    append: async (key) => await appendGrant(sessionId, key),
-  });
+  if (attribute !== undefined) return sessionMembers(attribute);
+  return isLegacySessionRun(run) ? { kind: "legacy" } : { kind: "denied" };
 }
 
-function sessionMembers(attribute: string, store: GrantStore): SessionMembers {
-  const creators = attribute.split(" ");
-  const status = async (key: string) => {
-    if (creators.includes(key)) return "member";
-    const granted = [...new Set(await store.read())].slice(0, MAX_SESSION_GRANTS);
-    if (granted.includes(key)) return "member";
-    return granted.length < MAX_SESSION_GRANTS ? "room" : "full";
-  };
+function sessionMembers(attribute: string): SessionMembers {
+  const creators =
+    attribute === NO_MEMBERS || attribute.length === 0
+      ? new Set<string>()
+      : new Set(attribute.split(" "));
   return {
-    includes: async (auth) => (await status(invocationOwnerKey(auth))) === "member",
-    hasRoomFor: async (auth) => (await status(invocationOwnerKey(auth))) !== "full",
-    async grant(auth) {
-      const key = invocationOwnerKey(auth);
-      if ((await status(key)) === "room") await store.append(key);
-    },
+    kind: "members",
+    includes: (auth) => creators.has(invocationOwnerKey(auth)),
   };
 }
 
-async function readGrants(sessionId: string): Promise<readonly string[]> {
-  const stream = getRun(sessionId).getReadable<string>({ namespace: SESSION_GRANTS_NAMESPACE });
-  const count = Math.min((await stream.getTailIndex()) + 1, MAX_GRANT_ENTRIES);
-  if (count <= 0) {
-    await stream.cancel();
-    return [];
-  }
-  const reader = stream.getReader();
-  const keys: string[] = [];
-  try {
-    while (keys.length < count) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      keys.push(value);
-    }
-    return keys;
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
-  }
+function isLegacySessionRun(run: {
+  readonly attributes?: Readonly<Record<string, string | undefined>>;
+  readonly expiredAt?: Date;
+}): boolean {
+  if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) return false;
+  const type = run.attributes?.[EVE_TYPE_ATTRIBUTE];
+  if (type !== "session" && type !== "subagent") return false;
+  const version = run.attributes?.[EVE_VERSION_ATTRIBUTE];
+  return version !== undefined && isPreMembersVersion(version);
 }
 
-async function appendGrant(sessionId: string, key: string): Promise<void> {
-  const ops: Promise<unknown>[] = [];
-  const writer = getRun(sessionId)
-    .getWritable<string>({ namespace: SESSION_GRANTS_NAMESPACE, ops })
-    .getWriter();
-  try {
-    await writer.write(key);
-  } finally {
-    writer.releaseLock();
-  }
-  await Promise.all(ops);
+function isPreMembersVersion(runVersion: string): boolean {
+  const run = parseVersionCore(runVersion);
+  if (run === undefined) return false;
+  const installed = parseVersionCore(resolveInstalledPackageInfo().version);
+  const cutoff =
+    installed !== undefined && compareVersionCore(installed, FIRST_SESSION_MEMBERS_VERSION) < 0
+      ? installed
+      : FIRST_SESSION_MEMBERS_VERSION;
+  return compareVersionCore(run, cutoff) < 0;
+}
+
+function parseVersionCore(value: string): readonly [number, number, number] | undefined {
+  const match = SEMVER_PREFIX.exec(value.trim());
+  if (match === null) return undefined;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareVersionCore(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] - b[1];
+  return a[2] - b[2];
 }

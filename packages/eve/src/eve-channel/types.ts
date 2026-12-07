@@ -190,11 +190,11 @@ export interface EveChannelConfig {
   readonly trustedForwarders?: TrustedForwarders;
   /**
    * Admits callers to sessions they are not members of. A session's members are the principals
-   * that created it and the principals a member trusted forwarder forwarded into it. Every
-   * session route (stream, send, answer, prepare, cancel, compact, clear, end, and stubs) admits
-   * members, `localDev()` callers, and the deployment's own `vercelOidc()` `runtime` principal,
-   * and answers anyone else the way it answers a session that doesn't exist. Omit the option to
-   * admit no one else.
+   * recorded when it was created (the route-auth caller, the principal `onMessage` chose, and
+   * any forwarded principal from a trusted forwarder). Every session route (stream, send, answer,
+   * prepare, cancel, compact, clear, end, and stubs) admits members, `localDev()` callers, and
+   * the deployment's own `vercelOidc()` `runtime` principal, and answers anyone else the way it
+   * answers a session that doesn't exist. Omit the option to admit no one else.
    */
   readonly sessionAccess?: EveSessionAccess;
   /**

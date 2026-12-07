@@ -198,8 +198,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
     if (authResult instanceof Response) return authResult;
     const sessionId = requireSessionId(params);
     if (sessionId instanceof Response) return sessionId;
-    const admitted = await admit(request, sessionId, authResult, unavailable);
-    return admitted instanceof Response ? admitted : { authResult, sessionId };
+    const denied = await admit(request, sessionId, authResult, unavailable);
+    return denied ?? { authResult, sessionId };
   };
 
   const channel = defineChannel<undefined, EveEventContext>({
@@ -508,8 +508,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const payload = await parseOptionalJsonRequest(req);
         if (payload instanceof Response) return payload;
         if (Object.keys(payload).length === 0) {
-          const admitted = await admit(req, sessionId, authResult, noActiveSessionResponse);
-          if (admitted instanceof Response) return admitted;
+          const denied = await admit(req, sessionId, authResult, noActiveSessionResponse);
+          if (denied !== undefined) return denied;
           try {
             const result = await attachSession(sessionId).prewarm();
             return Response.json(
@@ -533,14 +533,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           payload,
         });
         if (forwarded instanceof Response) return forwarded;
-        const admitted = await admit(
+        const denied = await admit(
           req,
           sessionId,
           authResult,
           sessionNotActiveResponse,
           forwarded.accepted ? forwarded.auth : undefined,
         );
-        if (admitted instanceof Response) return admitted;
+        if (denied !== undefined) return denied;
         const body = parseSessionMessageBody(payload);
         if (body instanceof Response) return body;
 
@@ -605,7 +605,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             { status: 500 },
           );
         }
-        await admitted.recordForwarded();
         return deliveryResponse(result);
       }),
 
@@ -716,8 +715,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         }
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
-        const admitted = await admit(req, sessionId, authResult, sessionNotFoundResponse);
-        if (admitted instanceof Response) return admitted;
+        const denied = await admit(req, sessionId, authResult, sessionNotFoundResponse);
+        if (denied !== undefined) return denied;
         try {
           if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
             return sessionNotFoundResponse();
@@ -771,13 +770,13 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           );
         }
 
-        const admitted = await admit(
+        const denied = await admit(
           req,
           parentSessionId,
           authResult,
           subagentStreamNotFoundResponse,
         );
-        if (admitted instanceof Response) return admitted;
+        if (denied !== undefined) return denied;
 
         const startIndex = parseStartIndex(req);
         if (startIndex instanceof Response) return startIndex;

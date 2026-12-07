@@ -1,7 +1,7 @@
 // @linux-only: descendant stream auth proxies
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
-import { StreamExpiredError, WorkflowRunNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { StreamExpiredError } from "#compiled/@workflow/errors/index.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InternalSession } from "#channel/session.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
@@ -23,12 +23,17 @@ import { convertLegacyEvents } from "#execution/v26-history.js";
 import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
+
+const ALICE_MEMBER = sessionMembersAttribute({
+  auth: { authenticator: "test", principalId: "alice", principalType: "user", attributes: {} },
+});
 
 vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
   getWorld: async () => ({
-    runs: { get: async (id: string) => Promise.reject(new WorkflowRunNotFoundError(id)) },
+    runs: { get: async () => ({ attributes: { [SESSION_MEMBERS_ATTRIBUTE]: ALICE_MEMBER } }) },
   }),
 }));
 

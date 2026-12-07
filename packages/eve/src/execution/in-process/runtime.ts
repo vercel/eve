@@ -94,12 +94,10 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
     const sessionWritable = lines.open(sessionId);
     host.onDispose(registerSessionLineStore(sessionId, lines));
     let completed = false;
-    const sessionGrants: string[] = [];
     host.onDispose(
       registerInProcessRun(sessionId, () => ({
         attributes,
         createdAt,
-        sessionGrants,
         runId: sessionId,
         status: completed ? "completed" : "running",
       })),

@@ -1,19 +1,9 @@
 import type { SessionAuthContext } from "#channel/types.js";
-import {
-  isSessionOperator,
-  MAX_SESSION_GRANTS,
-  readSessionMembers,
-} from "#execution/session-members.js";
+import { isSessionOperator, readSessionMembers } from "#execution/session-members.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 
 const log = createLogger("eve.channel.session-access");
-
-export interface SessionAdmission {
-  recordForwarded(): Promise<void>;
-}
-
-const ADMITTED: SessionAdmission = { recordForwarded: async () => {} };
 
 export async function admitToSession(input: {
   readonly sessionAccess: EveChannelConfig["sessionAccess"];
@@ -22,24 +12,12 @@ export async function admitToSession(input: {
   readonly caller: SessionAuthContext;
   readonly forwarded?: SessionAuthContext;
   readonly unavailable: () => Response;
-}): Promise<SessionAdmission | Response> {
+}): Promise<Response | undefined> {
   const { caller, forwarded, sessionId } = input;
-  const operator = isSessionOperator(caller);
-  if (operator && forwarded === undefined) return ADMITTED;
+  if (isSessionOperator(caller)) return undefined;
+  let members: Awaited<ReturnType<typeof readSessionMembers>>;
   try {
-    const members = await readSessionMembers(sessionId);
-    if (members === undefined) return ADMITTED;
-    if (operator || (await members.includes(caller))) {
-      if (forwarded === undefined) return ADMITTED;
-      if (!(await members.hasRoomFor(forwarded))) return sessionMembersFullResponse();
-      return {
-        recordForwarded: () =>
-          members.grant(forwarded).catch((error: unknown) => {
-            logError(log, "session grant could not be recorded", error, { sessionId });
-          }),
-      };
-    }
-    if (forwarded !== undefined && (await members.includes(forwarded))) return ADMITTED;
+    members = await readSessionMembers(sessionId);
   } catch (error) {
     const errorId = logError(log, "session access check failed", error, { sessionId });
     return Response.json(
@@ -47,10 +25,14 @@ export async function admitToSession(input: {
       { status: 503 },
     );
   }
+  if (members.kind === "legacy") return undefined;
+  if (members.kind === "denied") return input.unavailable();
+  if (members.includes(caller)) return undefined;
+  if (forwarded !== undefined && members.includes(forwarded)) return undefined;
   if (input.sessionAccess === undefined) return input.unavailable();
   try {
     const allowed = await input.sessionAccess(caller, { request: input.request, sessionId });
-    return allowed ? ADMITTED : input.unavailable();
+    return allowed ? undefined : input.unavailable();
   } catch (error) {
     const errorId = logError(log, "sessionAccess handler failed", error, {
       caller: caller.principalId,
@@ -61,15 +43,4 @@ export async function admitToSession(input: {
       { status: 500 },
     );
   }
-}
-
-function sessionMembersFullResponse(): Response {
-  return Response.json(
-    {
-      code: "session_members_full",
-      error: `This session already has ${MAX_SESSION_GRANTS} forwarded principals beyond the ones that created it, so it can't admit another one.`,
-      ok: false,
-    },
-    { status: 409 },
-  );
 }
