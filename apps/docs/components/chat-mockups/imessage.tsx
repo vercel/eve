@@ -107,7 +107,7 @@ const Lines = ({ lines }: { lines: ChatLine[] }) =>
     );
   });
 
-const Header = ({ name }: { name: string }) => (
+const Header = ({ name, logo }: { name: string; logo: ChatMockupProps["logo"] }) => (
   <>
     <div
       style={{
@@ -157,22 +157,30 @@ const Header = ({ name }: { name: string }) => (
         zIndex: 2,
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: 40,
-          height: 40,
-          borderRadius: 20,
-          background: "linear-gradient(to bottom, #a6abb8, #858994)",
-          color: "white",
-          fontSize: 17,
-          fontWeight: 500,
-        }}
-      >
-        {name[0]}
-      </div>
+      {logo ? (
+        <span
+          style={{ display: "flex", borderRadius: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.18)" }}
+        >
+          {logo({ size: 40, shape: "circle" })}
+        </span>
+      ) : (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 40,
+            height: 40,
+            borderRadius: 20,
+            background: "linear-gradient(to bottom, #a6abb8, #858994)",
+            color: "white",
+            fontSize: 17,
+            fontWeight: 500,
+          }}
+        >
+          {name[0]}
+        </div>
+      )}
       <div
         style={{
           ...IMSG.glass,
@@ -248,7 +256,7 @@ const Composer = () => (
 );
 
 /** An iMessage conversation with the business, as the customer sees it. */
-export const IMessageMockup = ({ conversation, variant = "device" }: ChatMockupProps) => {
+export const IMessageMockup = ({ conversation, logo, variant = "device" }: ChatMockupProps) => {
   if (variant === "thread") {
     return (
       <ThreadFrame background={IMSG.screen}>
@@ -273,7 +281,7 @@ export const IMessageMockup = ({ conversation, variant = "device" }: ChatMockupP
         >
           <Lines lines={conversation.lines} />
         </div>
-        <Header name={conversation.business} />
+        <Header logo={logo} name={conversation.business} />
         <StatusBar />
         <Composer />
       </div>
