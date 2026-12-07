@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
   type CompactionCallRequest,
   type CompactionContext,
@@ -42,7 +42,7 @@ function context(
   const requests: CompactionCallRequest[] = [];
   const call = vi.fn(async (request: CompactionCallRequest) => {
     requests.push(request);
-    return { messages: [answer("SUMMARY")], text: "SUMMARY" };
+    return { finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" };
   });
   const ctx = withCompactionInternals(
     {

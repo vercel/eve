@@ -11,8 +11,8 @@ import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { runEntryCall } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { isProgramTool } from "#harness/program-calls.js";
-import { checkToolCallInput } from "#harness/tool-call-io.js";
+import { isProgramTool } from "#execution/code-mode/program-calls.js";
+import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import type {
   CallResolver,
   HarnessSession,

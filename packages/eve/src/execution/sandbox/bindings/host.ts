@@ -384,16 +384,17 @@ function createHostConnection(input: {
     const stderr = Readable.toWeb(child.stderr!) as ReadableStream<Uint8Array>;
     const tracked = trackHostChildProcess(sessionKey, child, stdout, stderr, options.signal);
 
-    return {
+    const baseProc = {
       pid: child.pid,
-      ...(options.stdin === true && child.stdin !== null
-        ? { stdin: Writable.toWeb(child.stdin) as WritableStream<Uint8Array> }
-        : {}),
       stderr,
       stdout,
       kill: tracked.kill,
       wait: () => tracked.completed,
     };
+    if (options.stdin === true && child.stdin !== null) {
+      return { ...baseProc, stdin: Writable.toWeb(child.stdin) as WritableStream<Uint8Array> };
+    }
+    return baseProc;
   };
 
   const connection: SandboxConnection = {
@@ -425,38 +426,37 @@ function createHostConnection(input: {
     },
   };
 
-  return withConnectionFastPaths(connection, {
-    jobsRoot: jobsDir,
-    ...(bashShell || loginShell
-      ? {
-          async runFast(cmdOptions): Promise<SandboxCommandResult> {
-            const proc = await spawnWithArgs(fastArgs, cmdOptions);
-            let overflowed = false;
-            const onOverflow = () => {
-              if (overflowed) return;
-              overflowed = true;
-              void Promise.resolve(proc.kill()).catch(() => {});
-            };
-            const [stdoutBytes, stderrBytes, { exitCode }] = await Promise.all([
-              streamToBuffer(proc.stdout, { maxBytes: MAX_FAST_OUTPUT_BYTES, onOverflow }),
-              streamToBuffer(proc.stderr, { maxBytes: MAX_FAST_OUTPUT_BYTES, onOverflow }),
-              proc.wait(),
-            ]);
-            if (overflowed) {
-              throw new Error(
-                `Sandbox internal command output exceeded the ${MAX_FAST_OUTPUT_BYTES}-byte limit.`,
-              );
-            }
-            return {
-              exitCode,
-              stderr: stderrBytes.toString("utf8"),
-              stdout: stdoutBytes.toString("utf8"),
-            };
-          },
+  if (bashShell || loginShell) {
+    return withConnectionFastPaths(connection, {
+      jobsRoot: jobsDir,
+      skillsRoot: skillsDir,
+      async runFast(cmdOptions): Promise<SandboxCommandResult> {
+        const proc = await spawnWithArgs(fastArgs, cmdOptions);
+        let overflowed = false;
+        const onOverflow = () => {
+          if (overflowed) return;
+          overflowed = true;
+          void Promise.resolve(proc.kill()).catch(() => {});
+        };
+        const [stdoutBytes, stderrBytes, { exitCode }] = await Promise.all([
+          streamToBuffer(proc.stdout, { maxBytes: MAX_FAST_OUTPUT_BYTES, onOverflow }),
+          streamToBuffer(proc.stderr, { maxBytes: MAX_FAST_OUTPUT_BYTES, onOverflow }),
+          proc.wait(),
+        ]);
+        if (overflowed) {
+          throw new Error(
+            `Sandbox internal command output exceeded the ${MAX_FAST_OUTPUT_BYTES}-byte limit.`,
+          );
         }
-      : {}),
-    skillsRoot: skillsDir,
-  });
+        return {
+          exitCode,
+          stderr: stderrBytes.toString("utf8"),
+          stdout: stdoutBytes.toString("utf8"),
+        };
+      },
+    });
+  }
+  return withConnectionFastPaths(connection, { jobsRoot: jobsDir, skillsRoot: skillsDir });
 }
 
 function trackHostChildProcess(

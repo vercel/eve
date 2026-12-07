@@ -33,13 +33,12 @@ import {
   ToolStubsKey,
   TurnDeliveryIdsKey,
   SteeredByKey,
-  DeferCallerSteeredClearKey,
 } from "#context/keys.js";
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
-import { RuntimeActionSettlementTimesKey } from "#harness/runtime-action-settlement-state.js";
+import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
 import * as agentTraceState from "#tracing/eve/agent-trace-context-store.js";
 import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
@@ -67,12 +66,7 @@ import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { coalesceTurnInputs, validateHarnessModelMessages } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, StepInput, StepResult } from "#harness/types.js";
 import { attributeAnswers } from "#execution/session/answer-caller.js";
-import {
-  ANONYMOUS_PRINCIPAL,
-  continueTurnAuth,
-  principalOf,
-  steeredByAfter,
-} from "#execution/session/principal.js";
+import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel/principal.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
@@ -115,9 +109,11 @@ import {
   createDurableSessionValues,
   readDurableSession,
 } from "#execution/durable-session-store.js";
+import { createKernel } from "#execution/kernel-host.js";
 import {
   buildRuntimeIdentity,
-  createExecutionNodeStep,
+  createNodeHarnessTools,
+  createRuntimeModelResolver,
   type CreateRuntime,
 } from "#execution/node-step.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
@@ -265,95 +261,50 @@ async function runSessionStepBody(
 
   if (host.callbackBaseUrl !== undefined) ctx.set(CallbackBaseUrlKey, host.callbackBaseUrl);
 
-  const { signIns } = readHitlState(durableSession.state);
-  let completedAuths: ReturnType<typeof matchAuthorizationCallbacks>["matches"] | undefined;
-  if (signIns.length > 0 && delivery !== undefined) {
-    const { matches, remainingPayloads } = matchAuthorizationCallbacks(signIns, delivery.payloads);
-    delivery = { ...delivery, payloads: remainingPayloads };
-    if (matches.length > 0) {
-      const matchedAttemptIds = matches.map((match) => match.result.attemptId);
-      const authResults = matches.map((match) => match.result);
-      const baseUrl = ctx.get(CallbackBaseUrlKey);
-      if (baseUrl !== undefined && host.deliver !== undefined) {
-        const own = ownCallbacks(durableSession.sessionId, baseUrl);
-        const tables = checkpointProjection.view;
-        await settleSignIns(
-          signInDelivery(host.deliver),
-          matches.flatMap(({ challenge, result }) => {
-            const answer = ownSignInAnswer(tables, challenge, result.callback);
-            if (answer !== undefined) return signInsAnswered(tables, answer, own);
-            const error = result.callback.params["error"];
-            return error === undefined
-              ? []
-              : signInsEnded(
-                  tables,
-                  { interactionId: signInInteractionId(challenge), reason: error },
-                  own,
-                );
-          }),
-        );
-      }
-      ctx.set(PendingAuthorizationResultKey, authResults);
-      const view = sessionView(checkpointProjection, durableSession.state);
-      const transition = matchSignIns(view, { attemptIds: matchedAttemptIds });
-      if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
-      durableSession = saveTransition(durableSession, transition);
-      completedAuths = matches;
-      if (remainingPayloads.length === 0) delivery = undefined;
-    }
-  }
+  const matchedSignIns = await matchStepSignIns(
+    durableSession,
+    checkpointProjection,
+    delivery,
+    ctx,
+    host,
+  );
+  durableSession = matchedSignIns.durableSession;
+  delivery = matchedSignIns.delivery;
+  const completedAuths = matchedSignIns.completedAuths;
 
-  if (delivery?.payloads.some((payload) => payload.message !== undefined)) {
-    ctx.delete(ScheduleIdKey);
-    ctx.delete(ScheduleInstanceKey);
-    ctx.delete(OccurrenceIdKey);
-    if (delivery.schedule !== undefined) {
-      ctx.set(ScheduleIdKey, delivery.schedule.definition);
-      if (delivery.schedule.instance !== undefined)
-        ctx.set(ScheduleInstanceKey, delivery.schedule.instance);
-      if (delivery.schedule.occurrenceId !== undefined)
-        ctx.set(OccurrenceIdKey, delivery.schedule.occurrenceId);
-    }
-  }
+  const hasMessagePayload =
+    delivery?.payloads.some((payload) => payload.message !== undefined) === true;
+  if (hasMessagePayload && delivery !== undefined) applyScheduleContext(ctx, delivery.schedule);
+
   const previousAuth = ctx.get(AuthKey);
   const previousSteeredBy = ctx.get(SteeredByKey);
   const hadInitiator = ctx.has(InitiatorAuthKey);
   const initialEmissionState = turnPosition(checkpointProjection);
   const startedBetweenTurns = isBetweenTurns(checkpointProjection);
-  const hasMessagePayload =
-    delivery?.payloads.some((payload) => payload.message !== undefined) === true;
   const hasOpenApproval =
     !startedBetweenTurns &&
     openRequests(checkpointProjection.view).some((row) => row.request.kind === "approval");
-  const deferCallerSteeredClear =
-    hasOpenApproval &&
-    hasMessagePayload &&
-    (previousSteeredBy?.length ?? 0) > 0 &&
-    delivery?.steeredBy === undefined &&
-    delivery?.auth != null &&
-    principalOf(delivery.auth) !== ANONYMOUS_PRINCIPAL &&
-    principalOf(delivery.auth) === principalOf(previousAuth);
 
-  if (startedBetweenTurns && initialEmissionState.sessionStarted) setSteeredBy(ctx, []);
-  if (delivery?.auth !== undefined) {
-    if (startedBetweenTurns) {
-      ctx.set(AuthKey, delivery.auth ?? null);
-      if (!ctx.has(InitiatorAuthKey)) ctx.set(InitiatorAuthKey, delivery.auth ?? null);
-    } else if (hasMessagePayload && principalOf(delivery.auth) === principalOf(previousAuth)) {
-      ctx.set(AuthKey, delivery.auth ?? null);
-    }
+  const prePrincipal = resolvePreDeliverPrincipal({
+    deliveryAuth: delivery?.auth,
+    deliverySteeredBy: delivery?.steeredBy,
+    hasDelivery: delivery !== undefined,
+    hasMessagePayload,
+    hasOpenApproval,
+    principalPolicy: delivery?.principalPolicy,
+    previousAuth,
+    previousSteeredBy,
+    sessionStarted: initialEmissionState.sessionStarted,
+    startedBetweenTurns,
+  });
+  if (prePrincipal.turnAuth !== previousAuth && prePrincipal.turnAuth !== undefined) {
+    ctx.set(AuthKey, prePrincipal.turnAuth);
   }
-  if (delivery !== undefined && hasMessagePayload) {
-    if (delivery.steeredBy !== undefined) setSteeredBy(ctx, delivery.steeredBy);
-    else if (
-      !startedBetweenTurns &&
-      !deferCallerSteeredClear &&
-      (delivery.principalPolicy === "retain" ||
-        (delivery.auth !== undefined && principalOf(delivery.auth) === principalOf(previousAuth)))
-    ) {
-      setSteeredBy(ctx, steeredByAfter(previousSteeredBy ?? [], previousAuth, delivery.auth));
-    }
+  if (prePrincipal.setInitiator !== undefined && !ctx.has(InitiatorAuthKey)) {
+    ctx.set(InitiatorAuthKey, prePrincipal.setInitiator);
   }
+  if (prePrincipal.steeredBy !== undefined) setSteeredBy(ctx, prePrincipal.steeredBy);
+
   const requester =
     delivery === undefined
       ? completedAuths?.find(({ challenge }) => challenge.candidateId === undefined)?.challenge
@@ -492,42 +443,30 @@ async function runSessionStepBody(
             state: durableSession.state,
             stepInput: resolved,
           });
-    if (answers !== undefined) {
-      resolved = answers;
-      if (!hadInitiator) ctx.delete(InitiatorAuthKey);
-    }
+    if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
-    let turnAuth = ctx.get(AuthKey);
-    if (answers !== undefined || ignoredActiveDelivery) turnAuth = previousAuth;
-    else if (delivery !== undefined && !startedBetweenTurns) {
-      turnAuth =
-        resolved?.message === undefined
-          ? previousAuth
-          : continueTurnAuth(previousAuth, delivery.auth, delivery.principalPolicy);
-    }
-    if (turnAuth === undefined) ctx.delete(AuthKey);
-    else ctx.set(AuthKey, turnAuth);
-    if (startedBetweenTurns && initialEmissionState.sessionStarted) setSteeredBy(ctx, []);
-    const shouldDeferCallerClear =
-      deferCallerSteeredClear &&
-      delivery !== undefined &&
-      answers === undefined &&
-      !ignoredActiveDelivery &&
-      resolved?.message !== undefined;
-    if (
-      delivery !== undefined &&
-      answers === undefined &&
-      !ignoredActiveDelivery &&
-      resolved?.message !== undefined
-    ) {
-      if (delivery.steeredBy !== undefined) setSteeredBy(ctx, delivery.steeredBy);
-      else if (!startedBetweenTurns && !shouldDeferCallerClear) {
-        setSteeredBy(ctx, steeredByAfter(previousSteeredBy ?? [], turnAuth, delivery.auth));
-      }
-    } else if (!startedBetweenTurns) {
-      setSteeredBy(ctx, previousSteeredBy ?? []);
-    }
+    const postPrincipal = resolvePostDeliverPrincipal({
+      currentAuth: ctx.get(AuthKey),
+      deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
+      deliveryAuth: delivery?.auth,
+      deliverySteeredBy: delivery?.steeredBy,
+      hadInitiator,
+      hasAnswers: answers !== undefined,
+      hasDelivery: delivery !== undefined,
+      ignoredActiveDelivery,
+      principalPolicy: delivery?.principalPolicy,
+      previousAuth,
+      previousSteeredBy,
+      resolvedHasMessage: resolved?.message !== undefined,
+      sessionStarted: initialEmissionState.sessionStarted,
+      startedBetweenTurns,
+    });
+    if (postPrincipal.clearInitiator) ctx.delete(InitiatorAuthKey);
+    if (postPrincipal.turnAuth === undefined) ctx.delete(AuthKey);
+    else ctx.set(AuthKey, postPrincipal.turnAuth);
+    if (postPrincipal.steeredBy !== undefined) setSteeredBy(ctx, postPrincipal.steeredBy);
+    const shouldDeferCallerClear = postPrincipal.shouldDeferCallerClear;
     if (ignoredActiveDelivery) {
       adapterCtx.state = previousAdapterState!;
     } else {
@@ -734,38 +673,46 @@ async function runSessionStepBody(
 
     const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
     const capabilities = ctx.get(CapabilitiesKey);
+    const nodeTools = createNodeHarnessTools({ node: effectiveNode });
+    const resolveModel = createRuntimeModelResolver({
+      moduleMap: bundle.moduleMap,
+      nodeId: bundle.nodeId,
+    });
+    const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
       stepInput: HarnessStepInput | undefined,
       signInCompletions: readonly AuthorizationChallenge[] | undefined,
       lastCall: boolean,
+      deferCallerSteeredClear: boolean,
     ): Promise<StepResult> => {
-      const step = createExecutionNodeStep({
-        steeringSignal: input.steeringSignal,
+      const step = createKernel({
         abortSignal,
         capabilities,
         clearOnly: input.input?.control === "clear",
         compactOnly: input.input?.control === "compact",
         controlDelivery: input.input?.controlDelivery,
-        createRuntime: host.createRuntime,
+        deferCallerSteeredClear,
         handleEvent,
-        signInCompletions,
-        typedAnswers: !hasDelegatedSessionContext(input.serializedContext),
-        instrumentation,
-        modelResolutionScope: {
-          moduleMap: bundle.moduleMap,
-          nodeId: bundle.nodeId,
-        },
-        agent,
-        node: effectiveNode,
+        instrumentation: instrumentation?.prepareExecution(),
+        resolveModel,
+        runtimeIdentity,
         sessionUsageLimit,
         setAttributes: async (attributes) => {
           recordPendingUsage(pendingAttributes, attributes);
           if (lastCall) void writePendingUsage(pendingAttributes, host);
         },
+        signInCompletions,
+        steeringSignal: input.steeringSignal,
+        tools: nodeTools,
+        typedAnswers,
       });
-      return step(lifecycleSession, stepInput);
+      try {
+        return await step(lifecycleSession, stepInput);
+      } finally {
+        await instrumentation?.flush();
+      }
     };
 
     let completedModelCall: CompletedModelCallCheckpoint | undefined;
@@ -787,9 +734,6 @@ async function runSessionStepBody(
                 startSessionPrewarmers(ctx, "turn");
               }
               ctx.setVirtualContext(HandleEventKey, handleEvent);
-              if (firstCall && shouldDeferCallerClear) {
-                ctx.setVirtualContext(DeferCallerSteeredClearKey, true);
-              }
               if (host.deliver !== undefined)
                 ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
               const stubs = ctx.get(ToolStubsKey);
@@ -817,6 +761,7 @@ async function runSessionStepBody(
                 stepInput,
                 completions,
                 lastCall,
+                firstCall && shouldDeferCallerClear,
               );
               if (
                 !canContinueModelCallBatch({
@@ -923,4 +868,75 @@ function ownSignInAnswer(
   const error = callback.params["error"];
   if (signIn === undefined || (error !== undefined && error !== SIGN_IN_DECLINED)) return undefined;
   return { interactionId, outcome: error === undefined ? "accepted" : "declined", signIn };
+}
+
+function applyScheduleContext(
+  ctx: ContextContainer,
+  schedule:
+    | { readonly definition: string; readonly instance?: string; readonly occurrenceId?: string }
+    | undefined,
+): void {
+  ctx.delete(ScheduleIdKey);
+  ctx.delete(ScheduleInstanceKey);
+  ctx.delete(OccurrenceIdKey);
+  if (schedule === undefined) return;
+  ctx.set(ScheduleIdKey, schedule.definition);
+  if (schedule.instance !== undefined) ctx.set(ScheduleInstanceKey, schedule.instance);
+  if (schedule.occurrenceId !== undefined) ctx.set(OccurrenceIdKey, schedule.occurrenceId);
+}
+
+async function matchStepSignIns(
+  durableSession: ReturnType<typeof readDurableSession>,
+  checkpointProjection: ReturnType<typeof storedProjection>,
+  delivery: NonNullable<TurnStepInput["input"]>["delivery"],
+  ctx: ContextContainer,
+  host: SessionStepHost,
+): Promise<{
+  readonly completedAuths: ReturnType<typeof matchAuthorizationCallbacks>["matches"] | undefined;
+  readonly delivery: NonNullable<TurnStepInput["input"]>["delivery"];
+  readonly durableSession: ReturnType<typeof readDurableSession>;
+}> {
+  const { signIns } = readHitlState(durableSession.state);
+  if (signIns.length === 0 || delivery === undefined) {
+    return { completedAuths: undefined, delivery, durableSession };
+  }
+  const { matches, remainingPayloads } = matchAuthorizationCallbacks(signIns, delivery.payloads);
+  const remaining = { ...delivery, payloads: remainingPayloads };
+  if (matches.length === 0) {
+    return { completedAuths: undefined, delivery: remaining, durableSession };
+  }
+  const baseUrl = ctx.get(CallbackBaseUrlKey);
+  if (baseUrl !== undefined && host.deliver !== undefined) {
+    const own = ownCallbacks(durableSession.sessionId, baseUrl);
+    const tables = checkpointProjection.view;
+    await settleSignIns(
+      signInDelivery(host.deliver),
+      matches.flatMap(({ challenge, result }) => {
+        const answer = ownSignInAnswer(tables, challenge, result.callback);
+        if (answer !== undefined) return signInsAnswered(tables, answer, own);
+        const error = result.callback.params["error"];
+        return error === undefined
+          ? []
+          : signInsEnded(
+              tables,
+              { interactionId: signInInteractionId(challenge), reason: error },
+              own,
+            );
+      }),
+    );
+  }
+  ctx.set(
+    PendingAuthorizationResultKey,
+    matches.map((match) => match.result),
+  );
+  const view = sessionView(checkpointProjection, durableSession.state);
+  const transition = matchSignIns(view, {
+    attemptIds: matches.map((match) => match.result.attemptId),
+  });
+  if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
+  return {
+    completedAuths: matches,
+    delivery: remainingPayloads.length === 0 ? undefined : remaining,
+    durableSession: saveTransition(durableSession, transition),
+  };
 }

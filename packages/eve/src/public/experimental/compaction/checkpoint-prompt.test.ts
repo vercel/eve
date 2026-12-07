@@ -8,7 +8,7 @@ import {
   sliceUtf16Safe,
   TRANSCRIPT_PAYLOAD_LIMIT,
 } from "./checkpoint-prompt.js";
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 
 const createPrompt = (input: Omit<Parameters<typeof createCompactionPrompt>[0], "estimate">) =>
   createCompactionPrompt({ estimate: estimateTokens, ...input });

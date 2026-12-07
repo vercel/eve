@@ -2133,21 +2133,22 @@ async function dispatchSlackEvent(input: {
           typeof input.envelope.event.user === "string" ? input.envelope.event.user : undefined,
         ),
       }),
-    send: async (message, options) =>
-      await receiveOnSlack(
+    send: async (message, options) => {
+      const baseContext = {
+        from: input.from,
+        api: input.api,
+        codeChannels: input.codeChannels,
+        credentials: input.credentials,
+        installationTeamId: input.installationTeamId,
+        teamId,
+      };
+      return await receiveOnSlack(
         { ...toSessionSendOptions(options), target: options.target, message },
-        {
-          from: input.from,
-          api: input.api,
-          codeChannels: input.codeChannels,
-          credentials: input.credentials,
-          installationTeamId: input.installationTeamId,
-          teamId,
-          ...(typeof input.envelope.event.user === "string"
-            ? { triggeringUserId: input.envelope.event.user }
-            : {}),
-        },
-      ),
+        typeof input.envelope.event.user === "string"
+          ? { ...baseContext, triggeringUserId: input.envelope.event.user }
+          : baseContext,
+      );
+    },
     slack: buildSlackWorkspaceHandle({
       api: input.api,
       botToken: input.credentials?.botToken,

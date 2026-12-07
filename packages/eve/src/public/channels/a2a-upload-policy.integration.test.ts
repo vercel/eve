@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
-import { stageAttachmentsToSandbox } from "#harness/attachment-staging.js";
+import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";

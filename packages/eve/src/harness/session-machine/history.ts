@@ -3,7 +3,7 @@ import type { ModelMessage } from "ai";
 import { contextStorage } from "#context/container.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { keptAnnouncements } from "#harness/announcements.js";
-import { withoutPromptMeasurement } from "#harness/compaction/engine.js";
+import { withoutPromptMeasurement } from "#execution/compaction/engine.js";
 import { validateHarnessModelMessages } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
