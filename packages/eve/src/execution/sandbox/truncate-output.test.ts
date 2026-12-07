@@ -92,6 +92,7 @@ describe("truncateHead", () => {
     const line = `${"é".repeat(511)}x\n`;
     const lineCount = MAX_OUTPUT_BYTES / Buffer.byteLength(line, "utf8");
     const output = line.repeat(lineCount);
+    expect(Buffer.byteLength(output, "utf8")).toBe(MAX_OUTPUT_BYTES);
 
     expect(truncateHead(output)).toEqual({
       output,
