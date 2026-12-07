@@ -1,6 +1,9 @@
 ---
 title: "Agent Runs"
 description: "Inspect eve sessions in Vercel and configure the Agent Runs destination."
+related:
+  - /docs/observability/otel
+  - /docs/guides/deployment/vercel
 ---
 
 <Callout type="info" icon={<Flag aria-hidden="true" className="size-5" />}>
@@ -105,8 +108,3 @@ Input redaction removes eve's known prompt, instruction, document, and
 tool-argument attributes. Output redaction removes response, reasoning,
 tool-result, exception, and status attributes. Redaction applies only to Agent
 Runs, not to spans sent to other destinations.
-
-## What to read next
-
-- [OpenTelemetry](./otel): configure process-wide settings and third-party destinations.
-- [Vercel deployment](/docs/guides/deployment/vercel): deploy an eve agent and inspect its runtime.

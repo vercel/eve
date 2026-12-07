@@ -1,6 +1,10 @@
 ---
 title: "CLI"
 description: "Complete reference for eve CLI commands to initialize, run, inspect, test, evaluate, and deploy durable AI agents."
+related:
+  - /docs/reference/agent-files
+  - /docs/observability/instrumentation
+  - /docs/guides/deployment
 ---
 
 The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the application root or any directory beneath it. Running `eve` with no command runs `eve init` outside an eve project and `eve dev` inside one.
@@ -194,9 +198,3 @@ See [Evals](/docs/evals) for authoring evals.
 3. `eve dev` while iterating locally.
 4. `eve build` before shipping.
 5. `eve start` to smoke-test the built output locally.
-
-## What to read next
-
-- [Agent Files](/docs/reference/agent-files): what `eve info` discovers
-- [Instrumentation](/docs/observability/instrumentation): tracing and the error catalog
-- [Deployment](/docs/guides/deployment): `eve build` and `eve start` in production
