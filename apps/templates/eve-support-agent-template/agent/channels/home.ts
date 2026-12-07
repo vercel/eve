@@ -99,6 +99,37 @@ function requireDashboardAuth(request: Request, isHtml = false): Response | null
     : Response.json({ error: "Unauthorized" }, { status: 401, headers });
 }
 
+function isSameOriginRequest(request: Request): boolean {
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (fetchSite) return fetchSite === "same-origin" || fetchSite === "none";
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  try {
+    return new URL(origin).host === (host ?? new URL(request.url).host);
+  } catch {
+    return false;
+  }
+}
+
+function requireDashboardMutation(request: Request): Response | null {
+  const denied = requireDashboardAuth(request);
+  if (denied) return denied;
+  if (!isSameOriginRequest(request)) {
+    return Response.json(
+      { error: "Cross-site dashboard requests are not allowed." },
+      { status: 403 },
+    );
+  }
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!/^application\/json\b/i.test(contentType)) {
+    return Response.json({ error: "Dashboard updates require a JSON body." }, { status: 415 });
+  }
+  return null;
+}
+
+const resetSchema = z.object({ confirm: z.literal(true) });
+
 interface TranscriptEntry {
   role: "customer" | "agent" | "specialist" | "system";
   text: string;
@@ -364,7 +395,7 @@ export default defineChannel({
       );
     }),
     POST("/dashboard/tickets/:ticketId/reply", async (request, { attachSession, params }) => {
-      const denied = requireDashboardAuth(request);
+      const denied = requireDashboardMutation(request);
       if (denied) return denied;
       let body: unknown;
       try {
@@ -419,7 +450,7 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/tickets/:ticketId/status", async (request, { params }) => {
-      const denied = requireDashboardAuth(request);
+      const denied = requireDashboardMutation(request);
       if (denied) return denied;
       let body: unknown;
       try {
@@ -445,7 +476,7 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/tickets/:ticketId/takeover", async (request, { params }) => {
-      const denied = requireDashboardAuth(request);
+      const denied = requireDashboardMutation(request);
       if (denied) return denied;
       let body: unknown;
       try {
@@ -471,7 +502,7 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/orders/:orderId/status", async (request, { params }) => {
-      const denied = requireDashboardAuth(request);
+      const denied = requireDashboardMutation(request);
       if (denied) return denied;
       let body: unknown;
       try {
@@ -511,8 +542,17 @@ export default defineChannel({
       });
     }),
     POST("/dashboard/reset", async (request) => {
-      const denied = requireDashboardAuth(request);
+      const denied = requireDashboardMutation(request);
       if (denied) return denied;
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+      }
+      if (!resetSchema.safeParse(body).success) {
+        return Response.json({ error: 'Send { "confirm": true } to reset.' }, { status: 400 });
+      }
       await resetDemoStore();
       return Response.json({ ok: true });
     }),

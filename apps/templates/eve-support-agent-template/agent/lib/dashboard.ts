@@ -1373,7 +1373,11 @@ export function renderDashboardHtml(): string {
         const btn = e.currentTarget;
         btn.disabled = true;
         try {
-          const res = await fetch("/dashboard/reset", { method: "POST" });
+          const res = await fetch("/dashboard/reset", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ confirm: true }),
+          });
           if (res.ok) {
             transcriptCache.clear();
             recentSpecialistReplies.clear();
