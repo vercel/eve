@@ -177,6 +177,7 @@ export type SessionCommand =
       /** @internal */
       readonly steeredBy?: readonly SessionAuthContext[];
       readonly caller?: TurnCaller;
+      readonly capabilities?: SessionCapabilities;
       readonly title?: string;
       readonly kind: "send";
       readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
@@ -263,6 +264,7 @@ export interface DeliverHookPayload {
   /** @internal */
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly caller?: TurnCaller;
+  readonly capabilities?: SessionCapabilities;
   readonly deliveryMetadata?: readonly ChannelDeliveryMetadataEntry[];
   readonly requestId?: string;
   readonly kind: "deliver";

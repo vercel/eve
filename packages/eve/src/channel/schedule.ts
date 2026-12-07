@@ -140,14 +140,17 @@ export class ScheduleDispatcher {
         .update(JSON.stringify([occurrence.executionId, digest, repeat]))
         .digest("hex")}`;
     };
+    const capabilities = { requestInput: false };
     const freshRun = (run: RunInput): RunInput => ({
       ...run,
       auth,
       initiatorAuth: auth,
-      capabilities: { requestInput: false },
+      capabilities,
       continuationToken: scheduledToken(run),
       continuationConflictCommand:
-        run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,
+        run.idempotencyKey === undefined || run.continuationConflictCommand === undefined
+          ? undefined
+          : { ...run.continuationConflictCommand, capabilities },
     });
     return await contextStorage.run(scope, async () => {
       const runtime: Runtime = {

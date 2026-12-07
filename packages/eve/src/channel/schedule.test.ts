@@ -195,7 +195,11 @@ describe("ScheduleDispatcher", () => {
       expect(started[1]!.continuationToken).toBe(started[0]!.continuationToken);
       expect(started[1]).toMatchObject({
         idempotencyKey: expect.stringMatching(/^eve-occurrence:[0-9a-f]{64}$/u),
-        continuationConflictCommand: { idempotencyKey: started[0]!.idempotencyKey, kind: "send" },
+        continuationConflictCommand: {
+          capabilities: { requestInput: false },
+          idempotencyKey: started[0]!.idempotencyKey,
+          kind: "send",
+        },
       });
       expect(runtime.dispatchContinuation).not.toHaveBeenCalled();
     });

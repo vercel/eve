@@ -73,6 +73,11 @@ export function hasDelegatedCallerContext(serializedContext: Record<string, unkn
   );
 }
 
+function canRequestInput(serializedContext: Record<string, unknown>): boolean {
+  const capabilities = serializedContext["eve.capabilities"] as SessionCapabilities | undefined;
+  return capabilities?.requestInput === true;
+}
+
 function earlierRemoteCaller(serializedContext: Record<string, unknown>): number | undefined {
   const version = serializedContext[EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME];
   return typeof version === "number" ? version : undefined;
@@ -92,7 +97,6 @@ export interface SessionTurnHost {
 }
 
 export interface SessionExecutionInput {
-  readonly capabilities?: SessionCapabilities;
   readonly cursor: SessionStateCursor;
   readonly host: SessionTurnHost;
   readonly inbox: SessionInboxReader;
@@ -283,7 +287,7 @@ export class SessionExecution {
     if (
       paused.on === "interaction" &&
       paused.requestIds.length > 0 &&
-      this.input.capabilities?.requestInput !== true &&
+      !canRequestInput(this.input.cursor.serializedContext) &&
       !hasDelegatedCallerContext(this.input.cursor.serializedContext)
     ) {
       throw new Error(NO_INPUT_CAPABILITY_ERROR_MESSAGE);

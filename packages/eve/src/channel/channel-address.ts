@@ -126,6 +126,7 @@ export function createChannelAddress<TState = undefined>(input: {
         ...(schedule !== undefined && { schedule }),
         idempotencyKey: options.idempotencyKey,
         auth: options.auth,
+        capabilities: { requestInput: true },
         delivery,
         kind: "send" as const,
         payload: {

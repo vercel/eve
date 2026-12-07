@@ -6,6 +6,7 @@ import type {
   ChannelDeliveryMetadataEntry,
   DeliverPayload,
   SessionAuthContext,
+  SessionCapabilities,
   TurnCaller,
 } from "#channel/types.js";
 import type { Answer } from "#shared/input.js";
@@ -483,6 +484,7 @@ export function userContentOf(message: MessageContent): string | UserContent {
 interface DeliverLike {
   readonly auth?: SessionAuthContext | null;
   readonly caller?: TurnCaller;
+  readonly capabilities?: SessionCapabilities;
   readonly deliveryMetadata?: readonly ChannelDeliveryMetadataEntry[];
   readonly kind: "deliver";
   readonly payloads: readonly DeliverPayload[];
@@ -498,6 +500,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
 
   let auth = first.auth;
   let caller = first.caller;
+  let capabilities = first.capabilities;
   let steeredBy = first.steeredBy;
   const payloads = [...first.payloads];
   const deliveryMetadata = [...(first.deliveryMetadata ?? [])];
@@ -513,6 +516,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
       }
       caller = item.caller;
     }
+    capabilities = item.capabilities ?? capabilities;
     steeredBy = item.steeredBy;
     payloads.push(...item.payloads);
     deliveryMetadata.push(
@@ -527,6 +531,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
     ...first,
     auth,
     caller,
+    ...(capabilities !== undefined && { capabilities }),
     deliveryMetadata: deliveryMetadata.length === 0 ? undefined : deliveryMetadata,
     payloads,
   };

@@ -45,6 +45,7 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
         schedule: command.schedule,
         title: command.title,
         caller: command.caller,
+        ...(command.capabilities !== undefined && { capabilities: command.capabilities }),
         deliveryMetadata:
           command.delivery === undefined ? undefined : [{ ...command.delivery, payloadIndex: 0 }],
         kind: "deliver",

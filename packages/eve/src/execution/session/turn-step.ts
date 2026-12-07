@@ -521,6 +521,7 @@ async function runSessionStepBody(
       !ignoredActiveDelivery &&
       resolved?.message !== undefined
     ) {
+      if (delivery.capabilities !== undefined) ctx.set(CapabilitiesKey, delivery.capabilities);
       if (delivery.steeredBy !== undefined) setSteeredBy(ctx, delivery.steeredBy);
       else if (!startedBetweenTurns && !shouldDeferCallerClear) {
         setSteeredBy(ctx, steeredByAfter(previousSteeredBy ?? [], turnAuth, delivery.auth));
