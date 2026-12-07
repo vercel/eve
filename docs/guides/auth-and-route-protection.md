@@ -1,6 +1,11 @@
 ---
 title: "Authentication"
 description: "Secure your agent's HTTP routes with an ordered auth walk, verifier helpers, and connection OAuth via Vercel Connect."
+related:
+  - /docs/concepts/security-model
+  - /docs/connections
+  - /docs/patterns/multi-tenant-auth
+  - /docs/guides/deployment
 ---
 
 eve has two independent auth systems:
@@ -282,10 +287,3 @@ You don't have to keep `vercelOidc()`. For a self-hosted app, an app-embedded fr
 Keep secret values (`ROUTE_AUTH_BASIC_PASSWORD`, signing keys) in environment variables. Route-auth secrets are never written into build output. eve reads them from your channel file when the server starts.
 
 [Forwarded Identity, Session Auth, Tool Replacement, and Connection Auth](./_parts/auth-and-route-protection/forwarded-identity-and-tool-auth.md "eve:include")
-
-## What to read next
-
-- [Security model](../concepts/security-model): trust boundaries and the pre-production checklist
-- [Connections](../connections): connection auth shapes (`connect()` vs static token)
-- [Multi-tenant outbound auth](../patterns/multi-tenant-auth): select tenant-scoped outbound credentials from the verified inbound identity
-- [Deployment](/docs/guides/deployment): where route-auth secrets live in production
