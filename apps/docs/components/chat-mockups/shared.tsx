@@ -168,60 +168,149 @@ const DamagedBoxPhoto = () => (
 );
 
 /** A prepaid return label, drawn just well enough to read as one in a thumbnail. */
+/** Deterministic noise in [0, 1), for the label's 2D code and barcode. */
+const noise = (index: number) => {
+  const x = Math.sin(index * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+/**
+ * The first page of the return label PDF, slightly blurred like a chat app's
+ * small preview: the shapes of a shipping label read, the text does not.
+ */
 const ReturnLabel = () => (
   <div
     style={{
       display: "flex",
       flexDirection: "column",
-      gap: 6,
+      gap: 5,
       flexGrow: 1,
-      padding: 10,
-      background: "#fbfaf7",
+      minHeight: 0,
+      overflow: "hidden",
+      padding: "9px 10px",
+      background: "#ffffff",
       color: "#111",
-      fontSize: 7,
-      lineHeight: "9px",
+      fontSize: 6,
+      lineHeight: "7px",
       fontFamily: systemFont,
+      filter: "blur(1.1px)",
     }}
   >
-    <div style={{ fontWeight: 700, fontSize: 9 }}>UPS GROUND · RETURN SERVICE</div>
-    <div>
-      SHIP TO:
-      <br />
-      <b>FIELDMADE RETURNS</b>
-      <br />
-      1200 WAREHOUSE WAY, DOCK 4
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+      <div style={{ display: "flex", flexDirection: "column" }}>
+        <span style={{ fontWeight: 700 }}>DEVON BROOKS</span>
+        <span>418 ALDER ST APT 3</span>
+        <span>PORTLAND OR 97205</span>
+      </div>
+      <span style={{ fontWeight: 700, fontSize: 8 }}>2 LBS</span>
     </div>
-    <div style={{ height: 1, background: "#111" }} />
-    <div style={{ display: "flex", height: 34, gap: 1 }}>
-      {Array.from({ length: 46 }, (_, i) => (
+    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", width: 30, height: 30 }}>
+        {Array.from({ length: 100 }, (_, i) => (
+          <div
+            key={i}
+            style={{
+              width: 3,
+              height: 3,
+              background: noise(i + 101) < 0.5 ? "#111" : "transparent",
+            }}
+          />
+        ))}
+      </div>
+      <div style={{ display: "flex", flexDirection: "column" }}>
+        <span style={{ fontSize: 5.5 }}>SHIP TO:</span>
+        <span style={{ fontWeight: 700, fontSize: 7.5, lineHeight: "9px" }}>FIELDMADE RETURNS</span>
+        <span>1200 WAREHOUSE WAY DOCK 4</span>
+        <span style={{ fontWeight: 700, fontSize: 11, lineHeight: "13px" }}>NV 891 9-04</span>
+      </div>
+    </div>
+    <div style={{ height: 3, background: "#111" }} />
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
+      <span style={{ fontWeight: 800, fontSize: 13, lineHeight: "14px" }}>GROUND</span>
+      <span style={{ fontWeight: 700, fontSize: 18, lineHeight: "16px" }}>RS</span>
+    </div>
+    <span style={{ fontSize: 5.5 }}>TRACKING #: 1Z 4F8 E21 90 4471 2093</span>
+    <div style={{ display: "flex", height: 26, gap: 1 }}>
+      {Array.from({ length: 52 }, (_, i) => (
         <div
           key={i}
           style={{
-            width: [1, 2, 1, 3, 1, 2][i % 6],
-            background: i % 3 === 2 ? "transparent" : "#111",
+            width: 1 + Math.floor(noise(i) * 3),
+            background: noise(i + 500) < 0.35 ? "transparent" : "#111",
           }}
         />
       ))}
     </div>
-    <div style={{ fontWeight: 700, fontSize: 9 }}>RMA-1038 · FM-1038</div>
+  </div>
+);
+
+/** The file row under a document preview, as chat apps show a sent PDF. */
+const FileBar = () => (
+  <div
+    style={{
+      display: "flex",
+      alignItems: "center",
+      gap: 7,
+      height: 36,
+      padding: "0 9px",
+      background: "#2c2c2e",
+      color: "white",
+      fontFamily: systemFont,
+    }}
+  >
+    <span
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: 20,
+        height: 24,
+        borderRadius: 3,
+        background: "#e5483d",
+        fontSize: 6,
+        fontWeight: 700,
+      }}
+    >
+      PDF
+    </span>
+    <span style={{ display: "flex", flexDirection: "column" }}>
+      <span style={{ fontSize: 11, lineHeight: "13px", fontWeight: 500 }}>return-label.pdf</span>
+      <span style={{ fontSize: 9.5, lineHeight: "12px", color: "rgba(255,255,255,0.55)" }}>
+        PDF · 48 KB
+      </span>
+    </span>
   </div>
 );
 
 export const attachmentLabel = { photo: "Photo of a damaged box", label: "Prepaid return label" };
 
-export const Attachment = ({ kind, style }: { kind: "photo" | "label"; style?: CSSProperties }) => (
+/**
+ * A photo or the return label PDF in a chat bubble. `preview` draws only the
+ * image, for email's attachment chip, which names the file itself.
+ */
+export const Attachment = ({
+  kind,
+  preview = false,
+  style,
+}: {
+  kind: "photo" | "label";
+  preview?: boolean;
+  style?: CSSProperties;
+}) => (
   <div
     aria-label={attachmentLabel[kind]}
     role="img"
     style={{
       display: "flex",
+      flexDirection: "column",
       width: 150,
-      height: kind === "label" ? 150 : 186,
+      height: kind === "label" ? (preview ? 150 : 186) : 186,
       overflow: "hidden",
       flexShrink: 0,
       ...style,
     }}
   >
     {kind === "label" ? <ReturnLabel /> : <DamagedBoxPhoto />}
+    {kind === "label" && !preview ? <FileBar /> : null}
   </div>
 );

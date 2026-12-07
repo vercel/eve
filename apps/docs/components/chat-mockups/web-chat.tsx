@@ -68,8 +68,8 @@ const Lines = ({ business, lines }: { business: string; lines: ChatLine[] }) =>
           style={{
             alignSelf: sent ? "flex-end" : "flex-start",
             borderRadius: 12,
-            width: 120,
-            height: 150,
+            // The label keeps its full size so its file row fits; the photo is a smaller thumbnail.
+            ...(line.attachment === "photo" ? { width: 120, height: 150 } : {}),
           }}
         />
       );
