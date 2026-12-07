@@ -98,14 +98,14 @@ RUN set -eux; \
   chmod 0440 /etc/sudoers.d/vercel-sandbox; \
   visudo -cf /etc/sudoers.d/vercel-sandbox
 
+RUN set -eux; \
+  npm install --global corepack@0.36.0 --ignore-scripts --cache /tmp/eve-npm-cache; \
+  rm -rf /tmp/eve-npm-cache; \
+  rm -f /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg; \
+  corepack --version
+
 ENV NPM_CONFIG_PREFIX=/home/vercel-sandbox/.local
 ENV PATH=/home/vercel-sandbox/.local/bin:${PATH}
 
 USER vercel-sandbox
 WORKDIR /workspace
-
-RUN set -eux; \
-  npm install --global corepack@0.36.0 --ignore-scripts --cache /tmp/eve-npm-cache; \
-  rm -rf /tmp/eve-npm-cache; \
-  rm -f /home/vercel-sandbox/.local/bin/pnpm /home/vercel-sandbox/.local/bin/pnpx /home/vercel-sandbox/.local/bin/yarn /home/vercel-sandbox/.local/bin/yarnpkg; \
-  corepack --version
