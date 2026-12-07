@@ -5,7 +5,7 @@ import {
 } from "#approval/requester-only.js";
 import { isSteeredApprovalPolicy } from "#approval/steered-marker.js";
 import { transition } from "#harness/session-machine/commit.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";

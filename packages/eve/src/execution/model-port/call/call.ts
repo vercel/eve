@@ -1,7 +1,7 @@
 import type { ToolResultPart, ToolSet } from "ai";
 
 import { SandboxKey } from "#context/keys.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 import {
   ContentFilteredModelResponseError,
   EmptyModelResponseError,

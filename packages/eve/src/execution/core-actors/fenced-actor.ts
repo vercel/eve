@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ModelMessage } from "ai";
 
-import type { SessionCapabilities } from "#channel/types.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import type { HostPorts } from "#execution/core-host.js";
 import { runCoreStep, type CoreSnapshot, type CoreStop } from "#execution/core-step.js";

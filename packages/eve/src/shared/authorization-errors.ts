@@ -1,5 +1,5 @@
-import type { SessionAuthContext } from "#channel/types.js";
-import type { ConnectionAuthorizationFailedError } from "#connections/errors.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { ConnectionAuthorizationFailedError } from "#shared/connection-errors.js";
 import type {
   AuthorizationDefinition,
   ConnectionAuthorizationContext,

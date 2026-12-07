@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import type { ContextAccessor } from "#context/key.js";
-import type { SessionFrame } from "#dynamic/definition.js";
+import type { SessionFrame } from "#dynamic/session-frame.js";
 import type { RetryPolicy } from "#execution/model-port/call/retry.js";
 import type { ResolvedStepInput } from "#harness/hitl/index.js";
 import type { SessionView } from "#harness/session-machine/view.js";

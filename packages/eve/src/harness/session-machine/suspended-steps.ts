@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolCallPart } from "ai";
 
-import type { SkillLoadProvenance } from "#execution/catalog/skills.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import { TASK_WAIT_DEFAULT_TIMEOUT_MS, type TaskToolCall } from "#execution/tasks/calls.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import {
@@ -12,7 +12,7 @@ import {
   settledPhaseOf,
 } from "#kernel/work-phase.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type {

@@ -3,7 +3,7 @@ import type { PendingResponder } from "#harness/hitl/index.js";
 import type { TaskToolCall } from "#execution/tasks/calls.js";
 import type { SessionStateMap, HarnessStepInput } from "#harness/types.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import {
   initialSessionProjection,
   activeTurnIdOf,

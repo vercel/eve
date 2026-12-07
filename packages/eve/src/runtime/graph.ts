@@ -1,80 +1,29 @@
+import { createResolvedRuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
 import type {
-  ChannelRoutePlan,
-  ExtensionMountMetadata,
-  HostBuildMetadata,
-} from "#compiler/host-metadata.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
-import { createResolvedRuntimeTurnAgent, type RuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
-import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import {
-  createRuntimeSandboxRegistry,
-  type RuntimeSandboxRegistry,
-} from "#runtime/sandbox/registry.js";
-import {
-  createRuntimeSubagentRegistry,
-  type RuntimeSubagentRegistry,
-} from "#runtime/subagents/registry.js";
-import { createRuntimeToolRegistry, type RuntimeToolRegistry } from "#runtime/tools/registry.js";
+  AgentGraph,
+  AgentNodeBundle,
+  ResolvedAgentGraphBundle,
+  ResolvedRuntimeAgentNode,
+} from "#runtime/graph-types.js";
+import { createRuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+import { createRuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
+import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
 import type {
   ResolvedAgent,
   ResolvedChannelDefinition,
   ResolvedRuntimeDelegationNode,
 } from "#runtime/types.js";
 import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
-import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 
+export type {
+  AgentGraph,
+  AgentNodeBundle,
+  ResolvedAgentGraphBundle,
+  ResolvedRuntimeAgentNode,
+} from "#runtime/graph-types.js";
 export { ROOT_RUNTIME_AGENT_NODE_ID };
-
-export interface ResolvedRuntimeAgentNode {
-  readonly agent: ResolvedAgent;
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly nodeId: string;
-  readonly sandboxRegistry: RuntimeSandboxRegistry;
-  readonly sourceId?: string;
-  readonly subagentRegistry: RuntimeSubagentRegistry;
-  readonly toolRegistry: RuntimeToolRegistry;
-  readonly turnAgent: RuntimeTurnAgent;
-}
-
-export interface ResolvedAgentGraphBundle {
-  readonly nodesByNodeId: ReadonlyMap<string, ResolvedRuntimeAgentNode>;
-  readonly root: ResolvedRuntimeAgentNode;
-}
-
-export interface AgentGraph extends ResolvedAgentGraphBundle {
-  readonly adapterRegistry: RuntimeAdapterRegistry;
-  readonly appRoot: string;
-  readonly channelRoutes?: ChannelRoutePlan;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly extensionMounts?: readonly ExtensionMountMetadata[];
-  readonly hostMetadata?: HostBuildMetadata;
-  readonly id: string;
-  readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly prepareSandboxes?: () => Promise<void>;
-  readonly sandboxPreparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
-}
-
-export interface AgentNodeBundle {
-  readonly adapterRegistry: RuntimeAdapterRegistry;
-  readonly agentGraph?: AgentGraph;
-  readonly appRoot?: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly extensionMounts?: readonly ExtensionMountMetadata[];
-  readonly graph: ResolvedAgentGraphBundle;
-  readonly hostMetadata?: HostBuildMetadata;
-  readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly node?: ResolvedRuntimeAgentNode;
-  readonly nodeId?: string;
-  readonly prepareSandboxes?: () => Promise<void>;
-  readonly resolvedAgent: ResolvedAgent;
-  readonly sandboxPreparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
-  readonly subagentRegistry: RuntimeSubagentRegistry;
-  readonly toolRegistry: RuntimeToolRegistry;
-  readonly turnAgent: RuntimeTurnAgent;
-}
 
 export function getResolvedRuntimeAgentNode(
   bundle: ResolvedAgentGraphBundle,

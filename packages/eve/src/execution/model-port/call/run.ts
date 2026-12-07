@@ -23,7 +23,7 @@ import {
   stepSystem,
   type HarnessStepDraft,
 } from "#definitions/harness/stack.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { coreAttachments, coreHost, type ModelCredentialsPort } from "#execution/core-host.js";

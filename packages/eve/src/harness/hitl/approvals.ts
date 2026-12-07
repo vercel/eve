@@ -47,7 +47,7 @@ import type {
   ResponseRow,
   SessionView as PublicView,
 } from "#protocol/session-projection/tables.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import type { Answer } from "#shared/input.js";
 import type { Transition } from "#harness/session-machine/commit.js";
 import { isEmptyInput, type ResolvedStepInput } from "./delivery.js";

@@ -1,4 +1,4 @@
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";

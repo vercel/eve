@@ -10,8 +10,7 @@ import {
   type LiveDynamicModelSelection,
 } from "#context/keys.js";
 import { announce, placeAnchored } from "#definitions/messages.js";
-import type { CatalogSkill } from "#execution/catalog/skills.js";
-import type { Route, StepCatalog } from "#execution/catalog/step-catalog.js";
+import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { WrittenEvent } from "#execution/publish-session-events.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";

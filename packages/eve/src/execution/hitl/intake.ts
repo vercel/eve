@@ -1,6 +1,6 @@
 import { sameResponder } from "#approval/requester-only.js";
 import type { ApprovalMemory } from "#approval/evaluation.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
 import { clearTurnSteeredBy } from "#context/turn-authority.js";
 import type { ModelMessage } from "ai";
@@ -42,8 +42,8 @@ import {
 } from "#execution/step-session.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import { coreHost, resolvedCoreHost, type BackgroundDispatch } from "#execution/core-host.js";
 import {
   admitAnswers,

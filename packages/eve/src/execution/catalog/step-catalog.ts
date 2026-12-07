@@ -1,5 +1,4 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import type { JsonObject } from "#shared/json.js";
 import { resolveApprovalPolicy, type ApprovalPolicy } from "#approval/definition.js";
 import {
   resolveAgentApproval,
@@ -11,24 +10,6 @@ import { connectionToolName } from "#connections/ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
 import type { ToolTable } from "#definitions/harness/stack.js";
 
-export interface RouteTarget {
-  readonly name: string;
-  readonly input: unknown;
-  readonly at?: string;
-}
-
-export interface RouteMiss {
-  readonly issue: string;
-  readonly path: string;
-}
-
-export type RouteIssue = StandardSchemaV1.Issue;
-
-export interface Route {
-  readonly inputSchema: JsonObject;
-  target(input: unknown): RouteTarget | RouteMiss;
-  explain?(entry: HarnessToolDefinition, issues: readonly RouteIssue[]): readonly RouteIssue[];
-}
 import type { ContextReader } from "#context/key.js";
 import { ToolStubsKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
@@ -36,17 +17,12 @@ import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js
 import { runEntryCall } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
-import type {
-  CallResolver,
-  HarnessSession,
-  HarnessToolLookup,
-  HarnessToolMap,
-  ToolCallLike,
-} from "#harness/types.js";
+import type { Callable, Route, StepCatalog } from "#shared/step-catalog.js";
+import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { withToolStub } from "#tool-stubs/execute.js";
 import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
@@ -54,37 +30,19 @@ import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
 import { programEntry } from "./program-entry.js";
 import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
 import { programOutputNote } from "./signatures.js";
-import { createSkillLoader, type CatalogSkill } from "./skills.js";
+import { createSkillLoader } from "./skills.js";
+
+export type {
+  Callable,
+  Route,
+  RouteIssue,
+  RouteMiss,
+  RouteTarget,
+  StepCatalog,
+} from "#shared/step-catalog.js";
 
 const ENDS_TURN_TOOL_NOTE =
   "Calling this tool ends your turn once it succeeds, after any other tool calls in the same step finish: do not write a reply, and you will not see those calls' results. If it fails, you will see the error and can continue.";
-
-export interface Callable {
-  readonly agentApproval: ApprovalPolicy | undefined;
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly entries: HarnessToolMap;
-  readonly deferred: HarnessToolMap;
-  readonly connections: readonly ResolvedConnectionDefinition[];
-  readonly skills: ReadonlyMap<string, CatalogSkill>;
-  readonly registry: ConnectionRegistry | undefined;
-  readonly subagent: boolean;
-  get(name: string): HarnessToolDefinition | undefined;
-  describe(definition: HarnessToolDefinition): string;
-}
-
-export interface StepCatalog extends HarnessToolLookup {
-  readonly advertised: HarnessToolMap;
-  readonly callable: Callable;
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly connections: readonly ResolvedConnectionDefinition[];
-  readonly deferred: HarnessToolMap;
-  readonly entries: HarnessToolMap;
-  readonly skills: ReadonlyMap<string, CatalogSkill>;
-  readonly subagent: boolean;
-  describe(definition: HarnessToolDefinition): string;
-  narrow(excluded: ReadonlySet<string>): StepCatalog;
-  readonly resolve: CallResolver;
-}
 
 export interface CatalogInput {
   readonly table: ToolTable;

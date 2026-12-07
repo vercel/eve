@@ -1,4 +1,4 @@
-import type { CallOwner } from "#protocol/session-events/families/call.js";
+import type { CallOwner } from "#protocol/session-events/families/call-types.js";
 import type { InteractionSubject } from "#protocol/session-events/families/interaction.js";
 import {
   type Family,
