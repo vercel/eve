@@ -46,7 +46,7 @@ import type { StepResult } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
-import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
+import { credentialErrorIn, ModelCredentialFailure, RunBoundaryError } from "./errors.js";
 import { type EndsTurnTools, endsTurnTools } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
@@ -61,13 +61,6 @@ export interface ModelResponse {
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
-}
-
-export class RunBoundaryError extends Error {
-  constructor(cause: unknown) {
-    super("Failed to commit model run boundary event.", { cause });
-    this.name = "RunBoundaryError";
-  }
 }
 
 function observesModelRequested(ctx: ContextReader): boolean {
@@ -151,7 +144,8 @@ export async function runModelStep(
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(runtime.config.abortSignal);
-    if (error instanceof RunBoundaryError) return await failBoundaryEvent(runtime, store, error.cause);
+    if (error instanceof RunBoundaryError)
+      return await failBoundaryEvent(runtime, store, error.cause);
     if (error instanceof DefinitionFailedError)
       return await failTurn(runtime, store, error, "REACTION_FAILED");
     const credentialError = credentialErrorIn(error);

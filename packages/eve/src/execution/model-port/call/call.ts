@@ -106,7 +106,7 @@ import {
   NO_INLINE_CALLS,
 } from "#execution/tool-port/call-executor.js";
 import { extractGatewayCostUsd } from "./usage.js";
-import { RunBoundaryError } from "./run.js";
+import { RunBoundaryError } from "./errors.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 
