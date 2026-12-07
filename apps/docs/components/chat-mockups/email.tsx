@@ -160,8 +160,26 @@ const EmailCard = ({
             {email.time}
           </span>
         </span>
-        <span style={{ fontSize: 11.5, color: GMAIL.muted, lineHeight: "15px" }}>
-          to {email.from === "customer" ? conversation.business : "me"} ⌄
+        <span
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11.5,
+            color: GMAIL.muted,
+            lineHeight: "15px",
+          }}
+        >
+          {`to ${email.from === "customer" ? conversation.business : "me"}`}
+          <svg fill="none" height={6} viewBox="0 0 10 6" width={9}>
+            <path
+              d="M1 1l4 4 4-4"
+              stroke={GMAIL.muted}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={1.4}
+            />
+          </svg>
         </span>
       </span>
       <span

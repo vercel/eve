@@ -27,11 +27,28 @@ const timesOf = (lines: ChatLine[]): string[] => {
   });
 };
 
+/** Telegram's read receipt: two overlapping checks. */
+const ReadTicks = ({ color }: { color: string }) => (
+  <svg fill="none" height={8} viewBox="0 0 16 9" width={14}>
+    <path
+      d="M1 4.8l2.6 2.7L9.4 1.2M6.6 6.9l.6.6L13 1.2"
+      stroke={color}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={1.4}
+    />
+  </svg>
+);
+
+/** Time and read receipt, set after the text: on its last line when it fits, else below it. */
 const Meta = ({ sent, time }: { sent: boolean; time: string }) => (
   <span
     style={{
-      float: "right",
-      margin: "6px -4px -4px 8px",
+      display: "flex",
+      alignItems: "center",
+      gap: 3,
+      margin: "0 -4px -3px auto",
+      paddingLeft: 8,
       fontSize: 10.5,
       lineHeight: "12px",
       color: sent ? TG.sentMeta : TG.muted,
@@ -39,7 +56,7 @@ const Meta = ({ sent, time }: { sent: boolean; time: string }) => (
     }}
   >
     {time}
-    {sent ? <span style={{ marginLeft: 3, letterSpacing: -3 }}>✓✓</span> : null}
+    {sent ? <ReadTicks color={TG.sentMeta} /> : null}
   </span>
 );
 
@@ -63,9 +80,13 @@ const Bubble = ({
       [sent ? "borderBottomRightRadius" : "borderBottomLeftRadius"]: tail ? 4 : 16,
       background: sent ? TG.sent : TG.received,
       color: "white",
+      display: "flex",
+      flexWrap: "wrap",
+      alignItems: "flex-end",
+      justifyContent: "flex-end",
     }}
   >
-    {children}
+    <span>{children}</span>
     <Meta sent={sent} time={time} />
   </div>
 );

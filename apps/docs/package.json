@@ -41,6 +41,7 @@
     "pngjs": "^7.0.0",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "satori": "^0.64.3",
     "sonner": "2.0.8",
     "streamdown": "catalog:",
     "tailwind-merge": "3.7.0",
