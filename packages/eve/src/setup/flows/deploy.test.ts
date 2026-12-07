@@ -103,8 +103,12 @@ describe("runDeployFlow", () => {
           detectDeployment,
           inspectApplication: vi.fn(async () => ({
             compiledState: {
-              manifest: {
-                config: { model: { routing: { kind: "external", provider: "codex" } } },
+              graph: {
+                root: {
+                  agent: {
+                    config: { modelRouting: { kind: "external", provider: "codex" } },
+                  },
+                },
               },
             },
           })) as never,

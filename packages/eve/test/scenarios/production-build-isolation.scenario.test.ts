@@ -4,7 +4,6 @@ import { watch } from "node:fs";
 import { lstat, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { pathToFileURL } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -355,7 +354,7 @@ interface PublishedCompilationState {
 async function readPublishedCompilationState(appRoot: string): Promise<PublishedCompilationState> {
   const metadataPath = join(appRoot, ".output", ".eve", "compile", "compile-metadata.json");
   const metadata = JSON.parse(await readFile(metadataPath, "utf8")) as {
-    compile: { moduleMap: { path: string } };
+    compile: { agentEntry: { path: string } };
     discovery: {
       diagnostics: { path: string };
       manifest: { path: string };
@@ -363,7 +362,7 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
     };
   };
   const artifactPaths = [
-    metadata.compile.moduleMap.path,
+    metadata.compile.agentEntry.path,
     metadata.discovery.diagnostics.path,
     metadata.discovery.manifest.path,
   ];
@@ -372,11 +371,9 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
     expect((await lstat(join(appRoot, artifactPath))).isFile()).toBe(true);
   }
 
-  const moduleMapPath = join(appRoot, metadata.compile.moduleMap.path);
-  const moduleMap = (await import(`${pathToFileURL(moduleMapPath).href}?test=${Date.now()}`)) as {
-    moduleMap: { nodes: Record<string, unknown> };
-  };
-  expect(Object.keys(moduleMap.moduleMap.nodes)).not.toHaveLength(0);
+  const agentEntryPath = join(appRoot, metadata.compile.agentEntry.path);
+  const agentEntrySource = await readFile(agentEntryPath, "utf8");
+  expect(agentEntrySource).toContain("createBundledAgentEntry");
 
   const serverSource = await readFile(join(appRoot, ".output", "server", "index.mjs"), "utf8");
   expect(serverSource).not.toContain("__eveInstallCompiledArtifactsStep");

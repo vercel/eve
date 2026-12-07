@@ -32,6 +32,7 @@ import {
 } from "#protocol/routes.js";
 import { localDev, routeAuth } from "#public/channels/auth.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
@@ -261,17 +262,16 @@ export async function startInProcessHttpServer(
         throw new Error("In-process HTTP server requires a compiled agent bundle.");
       }
       const source = compiled.compiledArtifactsSource;
-      const manifest =
-        source.kind === "memory"
-          ? source.manifest
-          : await (
-              await import("#runtime/loaders/manifest.js")
-            ).loadCompiledManifest({
-              compiledArtifactsSource: source,
-            });
+      const hostMetadata =
+        compiled.hostMetadata ??
+        (await (
+          await import("#runtime/loaders/bundled-artifacts.js")
+        ).loadHostMetadata({ compiledArtifactsSource: source }));
+      const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
       const artifactsConfig = resolveArtifactsConfig();
       const routeTable = createHostRouteTable({
-        manifest,
+        channelRoutes: rootNodeMeta.channelRoutes,
+        graph: compiled.graph,
         mode: "development",
         scheduleRegistrations: [],
         vercel: false,

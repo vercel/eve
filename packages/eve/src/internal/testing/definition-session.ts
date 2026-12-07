@@ -6,7 +6,6 @@ import {
   type DynamicContext,
   type DynamicModelContext,
 } from "#dynamic/definition.js";
-import { defineAgent } from "#public/definitions/agent.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { DynamicDefinitionKind } from "#runtime/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
@@ -102,27 +101,13 @@ export function definitionSession(
           logicalPath: "agent.ts",
           sourceId: "agent.ts",
           sourceKind: "module" as const,
-        };
-  const moduleMap =
-    input.dynamicModel === undefined
-      ? undefined
-      : {
-          nodes: {
-            root: {
-              modules: {
-                "agent.ts": {
-                  default: defineAgent({ model: defineDynamic(input.dynamicModel!) }),
-                },
-              },
-            },
-          },
+          definition: defineDynamic(input.dynamicModel),
         };
   ctx.set(
     SessionAgentKey,
     fromCompiledBundle({
       graph: { nodesByNodeId: new Map() },
       modelMetadata: async () => MODEL_METADATA,
-      moduleMap,
       nodeId: "root",
       resolvedAgent: {
         channels: [],

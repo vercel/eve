@@ -231,6 +231,7 @@ export interface AgentExperimentalDefinition {
    * Return the history to keep, or `undefined` to keep it as it is.
    */
   readonly compaction?: CompactionStrategy;
+  readonly harness?: unknown;
   /**
    * Durable Workflow runtime configuration.
    */

@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { localGatewayModel } from "#internal/model-auth/transport.js";
 import type { LanguageModel } from "ai";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import {
-  normalizeAgentDefinition,
-  normalizeAgentPromptCache,
-} from "#internal/authored-definition/core.js";
+import { normalizeAgentPromptCache } from "#internal/authored-definition/core.js";
 import {
   formatLanguageModelGatewayId,
   isRuntimeLanguageModel,
@@ -17,22 +13,17 @@ import type {
   RuntimeModelReference,
 } from "#runtime/agent/bootstrap.js";
 import { resolveBootstrapRuntimeModel } from "#runtime/agent/bootstrap-model.js";
-import {
-  resolveMockAuthoredRuntimeModel,
-  shouldMockAuthoredRuntimeModels,
-} from "#runtime/agent/mock-model-adapter.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import { type DefinedModel, isDefinedModel } from "#models/definition.js";
+import { isMockModel } from "#internal/mock-model-identity.js";
 import { selectionModel } from "#models/options.js";
-import { readAgentToolModels } from "#tools/agent-models.js";
 import {
-  isDynamicModelDefinition,
   type AgentModelOptionsDefinition,
   type PublicAgentDynamicModelDefinition,
   type PublicAgentDynamicModelResult,
   type PublicAgentModelSelectionDefinition,
   type PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import type { EveLanguageModel } from "#shared/agent-definition.js";
@@ -43,7 +34,11 @@ import {
   type ModelMetadata,
 } from "#internal/model-catalog.js";
 
-export { shouldMockAuthoredRuntimeModels };
+const MOCK_AUTHORED_MODELS_ENV = "EVE_MOCK_AUTHORED_MODELS";
+
+export function shouldMockAuthoredRuntimeModels(): boolean {
+  return process.env.NODE_ENV === "test" || process.env[MOCK_AUTHORED_MODELS_ENV] === "1";
+}
 
 export class InvalidRuntimeModelSelectionError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -53,7 +48,27 @@ export class InvalidRuntimeModelSelectionError extends Error {
 }
 
 export interface RuntimeModelResolutionScope {
-  readonly moduleMap?: CompiledModuleMap;
+  readonly graph?: {
+    readonly nodesByNodeId: ReadonlyMap<
+      string,
+      {
+        readonly agent: {
+          readonly config?: {
+            readonly compaction?: { readonly model?: RuntimeModelReference };
+            readonly dynamicModel?: RuntimeDynamicModelReference;
+            readonly model?: RuntimeModelReference;
+          };
+          readonly tools: readonly {
+            readonly agentToolModels?: ReadonlyMap<
+              string,
+              import("#models/options.js").NormalizedModelOption
+            >;
+            readonly sourceId: string;
+          }[];
+        };
+      }
+    >;
+  };
   readonly nodeId: string | undefined;
 }
 
@@ -95,7 +110,9 @@ export async function resolveRuntimeModelReference(
         `Live runtime model "${reference.id}" (${reference.liveModelId}) is no longer registered in this process.`,
       );
     }
-    return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
+    if (isMockModel(live) || !shouldMockAuthoredRuntimeModels()) {
+      return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
+    }
   }
 
   const bootstrapModel = resolveBootstrapRuntimeModel(reference);
@@ -104,10 +121,13 @@ export async function resolveRuntimeModelReference(
     return bootstrapModel;
   }
 
-  const mockModel = resolveMockAuthoredRuntimeModel(reference);
+  if (shouldMockAuthoredRuntimeModels()) {
+    const { resolveMockAuthoredRuntimeModel } = await import("./mock-model-adapter.js");
+    const mockModel = resolveMockAuthoredRuntimeModel(reference);
 
-  if (mockModel !== null) {
-    return mockModel;
+    if (mockModel !== null) {
+      return mockModel;
+    }
   }
 
   if (isSourceBackedRuntimeModelReference(reference)) {
@@ -129,63 +149,48 @@ async function loadSourceBackedRuntimeModelReference(
   },
   scope: RuntimeModelResolutionScope | undefined,
 ): Promise<RuntimeModel> {
-  if (scope?.moduleMap === undefined) {
+  const graph = scope?.graph;
+  if (graph === undefined) {
     throw new Error(
-      `Expected a compiled module-map scope to resolve the authored runtime model "${reference.id}".`,
+      `Expected a resolved agent graph scope to resolve the authored runtime model "${reference.id}".`,
     );
   }
-
-  const definition = await loadResolvedModuleExport({
-    definition: reference.source,
-    kindLabel: `runtime model "${reference.id}"`,
-    moduleMap: scope.moduleMap,
-    nodeId: reference.sourceNodeId ?? scope.nodeId,
-  });
+  const targetNodeId = reference.sourceNodeId ?? scope?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID;
+  const node = graph.nodesByNodeId.get(targetNodeId);
+  if (node === undefined) {
+    throw new Error(
+      `Missing resolved agent node "${targetNodeId}" while resolving runtime model "${reference.id}".`,
+    );
+  }
   if (reference.sourceModelOption !== undefined) {
-    return agentToolOptionModel(definition, reference.sourceModelOption, reference.source);
+    const tool = node.agent.tools.find((t) => t.sourceId === reference.source.sourceId);
+    const option = tool?.agentToolModels?.get(reference.sourceModelOption);
+    if (option === undefined) {
+      throw new Error(
+        `The model option "${reference.sourceModelOption}" this session chose is no longer one of the agent({ models }) options in "${reference.source.logicalPath}".`,
+      );
+    }
+    const model = selectionModel(option.selection);
+    if (typeof model === "string") {
+      throw new Error(
+        `Expected the agent({ models }) option "${reference.sourceModelOption}" in "${reference.source.logicalPath}" to hold a provider model.`,
+      );
+    }
+    return isDefinedModel(model) ? model : toAiSdkLanguageModel(model);
   }
-  const normalizedDefinition = normalizeAgentDefinition(
-    definition,
-    `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to match the public eve shape.`,
-  );
-  const model =
+  const resolvedRef =
     reference.sourceField === "compaction.model"
-      ? normalizedDefinition.compaction?.model
-      : normalizedDefinition.model;
-
-  if (model === undefined) {
-    throw new Error(
-      `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to provide a runtime model at "${reference.sourceField ?? "model"}".`,
-    );
+      ? node.agent.config?.compaction?.model
+      : node.agent.config?.model;
+  if (resolvedRef?.liveModelId !== undefined) {
+    const live = liveRuntimeModels.get(resolvedRef.liveModelId);
+    if (live !== undefined) {
+      return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
+    }
   }
-
-  if (isDynamicModelDefinition(model)) {
-    throw new Error(
-      `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to provide a static runtime model.`,
-    );
-  }
-
-  return isDefinedModel(model) ? model : toAiSdkLanguageModel(model);
-}
-
-function agentToolOptionModel(
-  definition: unknown,
-  key: string,
-  source: NonNullable<RuntimeModelReference["source"]>,
-): RuntimeModel {
-  const option = readAgentToolModels(definition)?.get(key);
-  if (option === undefined) {
-    throw new Error(
-      `The model option "${key}" this session chose is no longer one of the agent({ models }) options in "${source.logicalPath}".`,
-    );
-  }
-  const model = selectionModel(option.selection);
-  if (typeof model === "string") {
-    throw new Error(
-      `Expected the agent({ models }) option "${key}" in "${source.logicalPath}" to hold a provider model.`,
-    );
-  }
-  return isDefinedModel(model) ? model : toAiSdkLanguageModel(model);
+  throw new Error(
+    `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to provide a runtime model at "${reference.sourceField ?? "model"}".`,
+  );
 }
 
 function isSourceBackedRuntimeModelReference(
@@ -203,30 +208,15 @@ export async function loadDynamicRuntimeModelDefinition(input: {
   if (input.dynamicModel.definition !== undefined) {
     return input.dynamicModel.definition;
   }
-  if (input.scope?.moduleMap === undefined) {
-    throw new Error(
-      `Expected a compiled module-map scope to resolve dynamic runtime model "${input.dynamicModel.logicalPath}".`,
-    );
+  const targetNodeId = input.scope?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID;
+  const fromGraph =
+    input.scope?.graph?.nodesByNodeId.get(targetNodeId)?.agent.config?.dynamicModel?.definition;
+  if (fromGraph !== undefined) {
+    return fromGraph;
   }
-  const definition = await loadResolvedModuleExport({
-    definition: input.dynamicModel,
-    kindLabel: "dynamic runtime model",
-    moduleMap: input.scope.moduleMap,
-    nodeId: input.scope.nodeId,
-  });
-  const normalizedDefinition = normalizeAgentDefinition(
-    definition,
-    `Expected the authored agent config export "${input.dynamicModel.exportName ?? "default"}" from "${input.dynamicModel.logicalPath}" to match the public eve shape.`,
+  throw new Error(
+    `Expected dynamic runtime model "${input.dynamicModel.logicalPath}" to carry a resolved definition.`,
   );
-  const authoredModel = normalizedDefinition.model;
-
-  if (!isDynamicModelDefinition(authoredModel)) {
-    throw new Error(
-      `Expected the authored agent config export "${input.dynamicModel.exportName ?? "default"}" from "${input.dynamicModel.logicalPath}" to provide a dynamic model definition.`,
-    );
-  }
-
-  return authoredModel;
 }
 
 export async function resolveRuntimeModelSelection(input: {

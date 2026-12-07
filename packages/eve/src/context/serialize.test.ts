@@ -14,7 +14,7 @@ import {
 } from "#runtime/sessions/runtime-context-keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import * as manifestLoader from "#runtime/loaders/manifest.js";
+import * as manifestLoader from "#runtime/loaders/bundled-artifacts.js";
 
 const BaseKey = new ContextKey<string>("test.deserialize.base");
 const DerivedKey = new ContextKey<string>("test.deserialize.derived", {
@@ -60,10 +60,10 @@ describe("state layout admission", () => {
   });
 
   it("moves legacy extension state to the one mount that still defines it", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
     const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
     const mount = (mountId: string) =>
-      ({ mountId, packageName: "@acme/crm" }) as (typeof manifest.extensionMounts)[number];
+      ({ mountId, packageName: "@acme/crm" }) as (typeof hostMetadata.extensionMounts)[number];
     let mounts = [mount("extensions/crm")];
     const resolve = vi
       .spyOn(runtimeContextKeys, "resolveSessionAgent")
@@ -72,8 +72,8 @@ describe("state layout admission", () => {
         return fromCompiledBundle(bundle);
       });
     const loadManifest = vi
-      .spyOn(manifestLoader, "loadCompiledManifest")
-      .mockImplementation(async () => ({ ...manifest, extensionMounts: mounts }));
+      .spyOn(manifestLoader, "loadHostMetadata")
+      .mockImplementation(async () => ({ ...hostMetadata, extensionMounts: mounts }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const restored = await deserializeContext({
@@ -101,7 +101,7 @@ describe("state layout admission", () => {
   });
 
   it("drops removed legacy application state but refuses unknown framework state", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
     const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
     const name = "test.legacy.app-owned";
     const resolve = vi
@@ -111,8 +111,8 @@ describe("state layout admission", () => {
         return fromCompiledBundle(bundle);
       });
     const loadManifest = vi
-      .spyOn(manifestLoader, "loadCompiledManifest")
-      .mockResolvedValue(manifest);
+      .spyOn(manifestLoader, "loadHostMetadata")
+      .mockResolvedValue(hostMetadata);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const restored = await deserializeContext({

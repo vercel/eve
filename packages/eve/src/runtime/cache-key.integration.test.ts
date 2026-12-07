@@ -10,7 +10,7 @@ import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -91,19 +91,6 @@ describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
       ),
     ).resolves.toEqual("bundled");
   });
-
-  it("keeps authored-source disk keys separate from compiled disk keys", async () => {
-    const appRoot = await createScratchDirectory("eve-cache-key-");
-    const moduleMapLoaderPath = "/tmp/authored-module-map-loader.mjs";
-
-    await expect(
-      resolveRuntimeCompiledArtifactsVersionedCacheKey(
-        createDiskRuntimeCompiledArtifactsSource(appRoot, {
-          moduleMapLoaderPath,
-        }),
-      ),
-    ).resolves.toEqual(`disk:${appRoot}:authored-source:${moduleMapLoaderPath}`);
-  });
 });
 
 async function writeCompileMetadata(input: {
@@ -120,13 +107,9 @@ async function writeCompileMetadata(input: {
     `${JSON.stringify(
       {
         compile: {
-          manifest: {
-            path: ".eve/compile/compiled-agent-manifest.json",
-            sha256: "compiled-manifest-hash",
-          },
-          moduleMap: {
-            path: ".eve/compile/module-map.mjs",
-            sha256: "module-map-hash",
+          agentEntry: {
+            path: ".eve/compile/agent-entry.mjs",
+            sha256: "agent-entry-hash",
           },
         },
         discovery: {

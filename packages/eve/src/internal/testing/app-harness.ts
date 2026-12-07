@@ -1,4 +1,3 @@
-import { buildAgentGraph } from "#agent-graph/build.js";
 import type {
   AgentInstructionsSpec,
   AgentNodeSpec,
@@ -8,8 +7,8 @@ import type {
   AgentToolSpec,
 } from "#agent-graph/spec.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
@@ -74,9 +73,8 @@ export interface RunAsSessionInit {
 export interface TestRuntime {
   readonly agent: SessionAgent;
   readonly graph: AgentGraph;
+  readonly hostMetadata: HostBuildMetadata;
   readonly session: RuntimeSession;
-  readonly manifest: CompiledAgentManifest;
-  readonly moduleMap: CompiledModuleMap;
   readonly tools: readonly ResolvedToolDefinition[];
   run<T>(fn: () => Promise<T> | T): Promise<T>;
   runAsSession<T>(init: RunAsSessionInit | undefined, fn: () => Promise<T> | T): Promise<T>;
@@ -205,16 +203,15 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
   if (graph.compiledArtifactsSource.kind !== "memory") {
     throw new Error("Expected in-memory compiled artifacts from buildAgentGraph().");
   }
-  const { manifest, modelMetadata } = graph.compiledArtifactsSource;
-  const moduleMap = graph.moduleMap!;
+  const { hostMetadata, modelMetadata } = graph.compiledArtifactsSource;
   const agent = fromAgentGraph(graph);
   const session = createRuntimeSession(descriptor.agent?.name ?? DEFAULT_AGENT_NAME);
 
   function install(): void {
     installBundledCompiledArtifacts({
-      manifest,
+      graph,
+      hostMetadata,
       modelMetadata,
-      moduleMap,
       sandboxPreparedArtifacts: createSandboxPreparedArtifactsManifest([
         { artifact: null, nodeId: "__root__", providerName: TEST_SANDBOX_PROVIDER_NAME },
       ]),
@@ -268,8 +265,7 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     agent,
     executeTool,
     graph,
-    manifest,
-    moduleMap,
+    hostMetadata,
     reset,
     run,
     runAsSession,

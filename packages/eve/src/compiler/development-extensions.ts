@@ -2,13 +2,12 @@ import { isAbsolute, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
-import type { CompiledAgentNodeManifest, CompiledExtensionMount } from "#compiler/manifest.js";
-import {
-  memoizeModuleNamespaceFactories,
-  type AgentModuleBacking,
-  type AgentModuleCandidate,
-  type ProgrammaticModuleNamespace,
-} from "#compiler/source-graph.js";
+import type {
+  ExtensionMountMetadata,
+  HostBuildMetadata,
+  HostNodeMetadata,
+} from "#compiler/host-metadata.js";
+import type { AgentModuleCandidate, ProgrammaticModuleNamespace } from "#compiler/source-graph.js";
 import {
   discoverBundledExtension,
   type BundledExtensionDescriptor,
@@ -80,8 +79,8 @@ export function isPrebuiltDevelopmentExtensionSourcePath(
 }
 
 export function isPrebuiltDevelopmentExtensionMount(
-  node: Pick<CompiledAgentNodeManifest, "bindings">,
-  mount: CompiledExtensionMount,
+  node: Pick<HostNodeMetadata, "bindings">,
+  mount: Pick<ExtensionMountMetadata, "mountSourceId" | "namespace">,
 ): boolean {
   const descriptor = getDescriptorsById().get(mount.namespace);
   if (descriptor === undefined || !descriptor.entryPath.endsWith(".js")) return false;
@@ -102,20 +101,12 @@ export async function loadPrebuiltDevelopmentExtensionModule(
   return (await import(pathToFileURL(sourcePath).href)) as ProgrammaticModuleNamespace;
 }
 
-export async function loadDevelopmentExtensionProgrammaticModule(
-  backing: Extract<AgentModuleBacking, { readonly kind: "programmatic" }>,
-): Promise<ProgrammaticModuleNamespace | undefined> {
-  const prefix = "eve:development-extension:";
-  if (!backing.registryId.startsWith(prefix)) return undefined;
-  const namespace = backing.registryId.slice(prefix.length);
-  const descriptor = getDescriptorsById().get(namespace);
-  if (descriptor === undefined) return undefined;
-  if (backing.revision !== DEV_EXTENSION_REVISION) {
-    throw new Error(
-      `Programmatic source "${backing.registryId}" revision mismatch: artifact requires "${backing.revision}", registry provides "${DEV_EXTENSION_REVISION}".`,
-    );
-  }
-  return memoizeModuleNamespaceFactories(await loadDescriptorNamespace(descriptor));
+export function requiresExtensionIsolation(
+  hostMetadata: Pick<HostBuildMetadata, "nodes">,
+): boolean {
+  return Object.values(hostMetadata.nodes).some((node) =>
+    node.extensionMounts.some((mount) => !isPrebuiltDevelopmentExtensionMount(node, mount)),
+  );
 }
 
 export const defaultDevelopmentExtensions = (): DevelopmentExtensionSelection => ({

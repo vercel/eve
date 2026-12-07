@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { defineChannel, WS } from "#public/definitions/channel.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { defineDynamicSchedules } from "#public/schedules/subscription.js";
@@ -80,7 +81,7 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
         ? attachWorkflowProgramOptions(definition, { maxSubagents: 4 })
         : definition;
   }
-  const { manifest } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot: APP_ROOT,
     agent: {
@@ -96,39 +97,60 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
     ...(schedules !== undefined && { schedules }),
     ...(Object.keys(tools).length > 0 && { tools }),
   });
-  return manifest;
+  return { graph, hostMetadata };
 }
 
-function withSubagent(root: CompiledAgentManifest, child: CompiledAgentManifest) {
-  const { kind: _kind, subagents: _subagents, version: _version, ...agent } = child;
-  root.subagents = [
-    {
-      agent,
-      backing: { kind: "resource", sourcePath: `${APP_ROOT}/agent/subagents/researcher` },
-      description: "Researches questions.",
-      entryPath: "subagents/researcher",
-      logicalPath: "subagents/researcher/agent.ts",
-      name: "researcher",
-      nodeId: "root:subagents/researcher",
-      owner: { kind: "application" },
-      parentNodeId: "__root__",
-      rootPath: `${APP_ROOT}/agent/subagents/researcher`,
-      sourceId: "subagents/researcher/agent.ts",
-      sourceKind: "module",
+type CompiledAgentFixture = {
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+};
+
+function withSubagent(
+  root: CompiledAgentFixture,
+  child: CompiledAgentFixture,
+): CompiledAgentFixture {
+  const nodesByNodeId = new Map(root.graph.nodesByNodeId);
+  nodesByNodeId.set("root:subagents/researcher", child.graph.root);
+  const childMeta = child.hostMetadata.nodes.__root__!;
+  return {
+    graph: { nodesByNodeId, root: root.graph.root },
+    hostMetadata: {
+      ...root.hostMetadata,
+      externalDependencies: [
+        ...new Set([
+          ...root.hostMetadata.externalDependencies,
+          ...child.hostMetadata.externalDependencies,
+        ]),
+      ],
+      nodes: { ...root.hostMetadata.nodes, "root:subagents/researcher": childMeta },
+      subagents: [
+        {
+          description: "Researches questions.",
+          entryPath: "subagents/researcher",
+          logicalPath: "subagents/researcher/agent.ts",
+          name: "researcher",
+          nodeId: "root:subagents/researcher",
+          owner: { kind: "application" },
+          parentNodeId: "__root__",
+          rootPath: `${APP_ROOT}/agent/subagents/researcher`,
+          sourceId: "subagents/researcher/agent.ts",
+          sourceKind: "module",
+        },
+      ],
     },
-  ];
-  return root;
+  };
 }
 
 function spec(
-  manifest: CompiledAgentManifest,
+  compiled: CompiledAgentFixture,
   mode: HostMode,
   options: { readonly instrumented?: boolean } = {},
 ) {
   const host: PreparedApplicationHost = {
     appRoot: APP_ROOT,
     compileResult: {
-      manifest,
+      graph: compiled.graph,
+      hostMetadata: compiled.hostMetadata,
       paths: resolveCompilerArtifactPaths(APP_ROOT),
     } as PreparedApplicationHost["compileResult"],
     compiledArtifacts: {
@@ -228,22 +250,28 @@ describe("createHostSpec", () => {
   });
 
   it("fully traces mounted extensions' dependencies in production", async () => {
-    const manifest = await compileAgent({ externalDependencies: ["sharp"] });
-    manifest.extensionMounts = [
-      {
-        externalDependencies: ["zod", "sharp"],
-        mountId: "extensions/layout",
-        mountLogicalPath: "extensions/layout.ts",
-        mountSourceId: "extensions/layout.ts",
-        mountSourcePath: `${APP_ROOT}/node_modules/layout-extension/dist/extension.mjs`,
-        namespace: "layout",
-        packageName: "layout-extension",
-        sourceRoot: `${APP_ROOT}/node_modules/layout-extension/dist/extension`,
-        specifier: "layout-extension",
+    const compiled = await compileAgent({ externalDependencies: ["sharp"] });
+    const withMount: CompiledAgentFixture = {
+      ...compiled,
+      hostMetadata: {
+        ...compiled.hostMetadata,
+        extensionMounts: [
+          {
+            externalDependencies: ["zod", "sharp"],
+            mountId: "extensions/layout",
+            mountLogicalPath: "extensions/layout.ts",
+            mountSourceId: "extensions/layout.ts",
+            mountSourcePath: `${APP_ROOT}/node_modules/layout-extension/dist/extension.mjs`,
+            namespace: "layout",
+            packageName: "layout-extension",
+            sourceRoot: `${APP_ROOT}/node_modules/layout-extension/dist/extension`,
+            specifier: "layout-extension",
+          },
+        ],
       },
-    ];
+    };
 
-    expect(spec(manifest, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
+    expect(spec(withMount, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
   });
 
   it("enables WebSocket support for production hosts that declare a WebSocket route", async () => {

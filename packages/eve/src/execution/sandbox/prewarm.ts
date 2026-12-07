@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 
-import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
 import { copyDirectoryAtomically } from "#execution/sandbox/bindings/local-provider-utils.js";
 import { createLoggingSandboxSession } from "#execution/sandbox/logging-session.js";
 import { createSandboxProviderIdentity } from "#execution/sandbox/provider-identity.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { shellQuote } from "#execution/sandbox/shell-quote.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "#internal/application/runtime-compiled-artifacts-source.js";
+import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
 import type {
   SandboxJson,
   SandboxPrepareContext,
@@ -20,6 +18,7 @@ import type {
   SandboxProviderResourceFile,
 } from "#shared/sandbox-provider.js";
 import {
+  createDiskRuntimeCompiledArtifactsSource,
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
   type RuntimeDiskCompiledArtifactsSource,
@@ -30,9 +29,10 @@ import {
   type ResolvedAgentGraphBundle,
   ROOT_RUNTIME_AGENT_NODE_ID,
 } from "#runtime/graph.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import {
+  loadBundledAgentEntry,
+  resolveRuntimeCompilerArtifactPaths,
+} from "#runtime/loaders/bundled-artifacts.js";
 import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import type { RuntimeRegisteredSandbox } from "#runtime/sandbox/registry.js";
@@ -44,7 +44,7 @@ import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import { resolveSandboxSkillRoot } from "#shared/skill-paths.js";
 import { normalizeSkillPackage, skillPackageRevision } from "#shared/skill-package.js";
-import type { ResolvedSkillDefinition } from "#runtime/types.js";
+import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
 
 export interface SandboxPreparedArtifactStore {
   write(input: {
@@ -169,8 +169,7 @@ export async function prewarmAppSandboxes(input: {
   readonly preparedArtifactStore?: SandboxPreparedArtifactStore;
 }): Promise<void> {
   const compiledArtifactsSource =
-    input.compiledArtifactsSource ??
-    createAuthoredSourceRuntimeCompiledArtifactsSource(input.appRoot);
+    input.compiledArtifactsSource ?? createDiskRuntimeCompiledArtifactsSource(input.appRoot);
   if (compiledArtifactsSource.kind !== "disk" && compiledArtifactsSource.kind !== "memory") {
     throw new Error("prewarmAppSandboxes requires disk- or memory-backed compiled artifacts.");
   }
@@ -229,7 +228,7 @@ async function collectPrewarmTargets(input: {
 async function loadSandboxProviderResources(input: {
   readonly compileDirectoryPath: string;
   readonly skills: readonly ResolvedSkillDefinition[] | undefined;
-  readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
+  readonly workspaceResourceRoot: WorkspaceResourceRoot;
 }): Promise<SandboxTemplateResources> {
   const { contentHash, logicalPath } = input.workspaceResourceRoot;
   if (contentHash !== undefined) {
@@ -388,20 +387,15 @@ async function loadGraphFromArtifacts(input: {
     | RuntimeMemoryCompiledArtifactsSource;
   readonly moduleGraph?: AuthoredModuleGraph;
 }): Promise<ResolvedAgentGraphBundle> {
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({
-      compiledArtifactsSource: input.compiledArtifactsSource,
-    }),
-    loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: input.compiledArtifactsSource,
-      moduleGraph: input.moduleGraph ?? "shared",
-    }),
-  ]);
-
-  return await resolveRuntimeAgentGraph({
-    manifest,
-    moduleMap,
+  if (input.compiledArtifactsSource.kind === "memory") {
+    return input.compiledArtifactsSource.graph;
+  }
+  const { appRoot } = input.compiledArtifactsSource;
+  const entry = await loadBundledAgentEntry({
+    compiledArtifactsSource: input.compiledArtifactsSource,
+    importAgentEntry: (agentEntryPath) => loadAuthoredModuleNamespace(agentEntryPath, { appRoot }),
   });
+  return await entry.buildGraph();
 }
 
 function collectNodeSandboxes(graph: ResolvedAgentGraphBundle): readonly NodeSandbox[] {

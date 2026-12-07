@@ -1,3 +1,4 @@
+import { readAgentToolModels } from "#tools/agent-models.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NonRetryableError } from "#shared/run-errors.js";
@@ -214,17 +215,11 @@ describe("openAgentSessionStep with an agent({ models }) option", () => {
       compiledArtifactsSource: { kind: "bundled" },
       graph: {},
       modelMetadata: async () => ({ fetchedAt: null, models: [] }),
-      moduleMap: {
-        nodes: {
-          __root__: {
-            modules: { "tools-agent": { default: tool }, "tools-reviewer": { default: {} } },
-          },
-        },
-      },
       resolvedAgent: {
         tools: [
           {
             ...toolSource,
+            agentToolModels: readAgentToolModels(tool),
             behavior: { handling: { kind: "workflow-tool" } },
             name: "agent",
           },

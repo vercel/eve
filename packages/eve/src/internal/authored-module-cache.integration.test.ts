@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 
 import { describe, expect, it } from "vitest";
 
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
 import { AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH } from "#internal/authored-module-loader.js";
@@ -32,7 +32,7 @@ describe("authored-module cache", () => {
     const listBundles = async () =>
       new Set((await readdir(cacheDirectory)).filter((name) => name.endsWith(".mjs")));
     const compile = async () => {
-      await compileAgentManifest(
+      await buildAgentGraphFromSource(
         (await discoverAgent({ agentRoot: app.agentRoot, appRoot: app.appRoot })).manifest,
       );
       await pruneAuthoredModuleCache();

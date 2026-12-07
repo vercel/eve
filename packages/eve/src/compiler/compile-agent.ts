@@ -8,16 +8,18 @@ import {
 } from "#compiler/artifacts.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { resolveDiscoveryProject, type ResolvedDiscoveryProject } from "#discover/project.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 
 export interface CompileAgentResult {
   diagnostics: CompilerDiagnostic[];
-  manifest: CompiledAgentManifest;
+  graph: ResolvedAgentGraphBundle;
+  hostMetadata: HostBuildMetadata;
   metadata: CompileMetadata;
   modelMetadata?: ModelMetadata;
   paths: CompilerArtifactPaths;
@@ -34,7 +36,7 @@ export class CompileAgentError extends Error {
   }
 
   static fromDurableArtifacts(result: CompileAgentResult): CompileAgentError {
-    const [summary, ...diagnostics] = formatCompileAgentErrorLines(result.diagnostics);
+    const [summary, ...diagnostics] = formatErrorLines(result.diagnostics);
     return new CompileAgentError(
       result,
       [summary, `Diagnostics artifact: ${result.paths.diagnosticsPath}`, ...diagnostics].join("\n"),
@@ -42,10 +44,7 @@ export class CompileAgentError extends Error {
   }
 
   static fromTransientArtifacts(result: CompileAgentResult): CompileAgentError {
-    return new CompileAgentError(
-      result,
-      formatCompileAgentErrorLines(result.diagnostics).join("\n"),
-    );
+    return new CompileAgentError(result, formatErrorLines(result.diagnostics).join("\n"));
   }
 }
 
@@ -56,28 +55,7 @@ export async function compileAgent(
     startPath?: string;
   } = {},
 ): Promise<CompileAgentResult> {
-  const source = input.source ?? createDiskProjectSource();
-  const project = await resolveDiscoveryProject(input.startPath, { source });
-  const discovered = await discoverAgent({ ...project, source });
-  const artifactsRoot = join(project.appRoot, ".eve");
-  const written = await writeCompilerArtifacts({
-    appRoot: project.appRoot,
-    artifactLocations: { publishedRoot: artifactsRoot, writeRoot: artifactsRoot },
-    developmentExtensions: input.developmentExtensions,
-    diagnostics: discovered.diagnostics,
-    manifest: discovered.manifest,
-  });
-  return finishAgentCompilation(
-    {
-      diagnostics: written.diagnosticsArtifact.diagnostics,
-      manifest: written.compiledManifest,
-      metadata: written.metadata,
-      modelMetadata: written.modelMetadata,
-      paths: written.paths,
-      project,
-    },
-    CompileAgentError.fromDurableArtifacts,
-  );
+  return (await runCompile(input, CompileAgentError.fromDurableArtifacts)).compileResult;
 }
 
 export async function compileAgentInWorkspace(input: {
@@ -89,47 +67,55 @@ export async function compileAgentInWorkspace(input: {
   readonly compileResult: CompileAgentResult;
   readonly moduleGraph: AuthoredModuleGraph;
 }> {
-  const source = createDiskProjectSource();
+  return await runCompile(input, CompileAgentError.fromTransientArtifacts);
+}
+
+async function runCompile(
+  input: {
+    readonly artifactLocations?: CompilerArtifactLocations;
+    readonly developmentExtensions?: DevelopmentExtensionSelection;
+    readonly source?: ProjectSource;
+    readonly startPath?: string;
+    readonly writeToDisk?: boolean;
+  },
+  createError: (result: CompileAgentResult) => CompileAgentError,
+) {
+  const source = input.source ?? createDiskProjectSource();
   const project = await resolveDiscoveryProject(input.startPath, { source });
   const discovered = await discoverAgent({ ...project, source });
+  const defaultRoot = join(project.appRoot, ".eve");
   const written = await writeCompilerArtifacts({
     appRoot: project.appRoot,
-    artifactLocations: input.artifactLocations,
+    artifactLocations: input.artifactLocations ?? {
+      publishedRoot: defaultRoot,
+      writeRoot: defaultRoot,
+    },
     developmentExtensions: input.developmentExtensions,
     diagnostics: discovered.diagnostics,
     manifest: discovered.manifest,
     writeToDisk: input.writeToDisk,
   });
-  return {
-    compileResult: finishAgentCompilation(
-      {
-        diagnostics: written.diagnosticsArtifact.diagnostics,
-        manifest: written.compiledManifest,
-        metadata: written.metadata,
-        modelMetadata: written.modelMetadata,
-        paths: written.paths,
-        project,
-      },
-      CompileAgentError.fromTransientArtifacts,
-    ),
-    moduleGraph: written.moduleGraph,
+  const compileResult: CompileAgentResult = {
+    diagnostics: written.diagnosticsArtifact.diagnostics,
+    graph: written.graph,
+    hostMetadata: written.hostMetadata,
+    metadata: written.metadata,
+    modelMetadata: written.modelMetadata,
+    paths: written.paths,
+    project,
   };
-}
-
-function finishAgentCompilation(
-  result: CompileAgentResult,
-  createError: (result: CompileAgentResult) => CompileAgentError,
-): CompileAgentResult {
-  if (result.diagnostics.some((d) => d.severity === "error")) throw createError(result);
-  for (const w of result.diagnostics) {
+  if (compileResult.diagnostics.some((d) => d.severity === "error")) {
+    throw createError(compileResult);
+  }
+  for (const w of compileResult.diagnostics) {
     if (w.severity === "warning") {
       console.warn(`Warning [${w.code}]: ${w.message}\n  source: ${formatSources(w)}`);
     }
   }
-  return result;
+  return { compileResult, moduleGraph: written.moduleGraph };
 }
 
-function formatCompileAgentErrorLines(diagnostics: readonly CompilerDiagnostic[]): string[] {
+function formatErrorLines(diagnostics: readonly CompilerDiagnostic[]): string[] {
   const summary = summarizeCompilerDiagnostics(diagnostics);
   const lines = [
     `Discovery failed with ${summary.errors} error(s) and ${summary.warnings} warning(s).`,

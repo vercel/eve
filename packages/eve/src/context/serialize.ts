@@ -1,7 +1,7 @@
+import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { resolveKey } from "#context/key.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { mountedStateKeyName } from "#public/definitions/state.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
@@ -90,12 +90,12 @@ async function adoptLegacyStateLayout(
   data: Record<string, unknown>,
   bundle: CompiledBundle,
 ): Promise<Record<string, unknown>> {
-  const manifest = await loadCompiledManifest({
-    compiledArtifactsSource: bundle.compiledArtifactsSource,
-  });
-  const mounts = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-    (node) => node.extensionMounts,
-  );
+  const mounts =
+    bundle.extensionMounts ??
+    bundle.hostMetadata?.extensionMounts ??
+    bundle.agentGraph?.extensionMounts ??
+    (await loadHostMetadata({ compiledArtifactsSource: bundle.compiledArtifactsSource }))
+      .extensionMounts;
   const adopted: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(data)) {
     if (value === undefined) continue;

@@ -6,14 +6,14 @@ import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runt
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 
 async function installEmptyBundledArtifacts(): Promise<void> {
-  const { manifest, moduleMap } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     model: "openai/gpt-5.4",
     name: "test-agent",
   });
 
   installBundledCompiledArtifacts({
-    manifest,
-    moduleMap,
+    graph,
+    hostMetadata,
   });
 }
 
@@ -25,18 +25,15 @@ describe("resolveNitroCompiledArtifactsSource", () => {
   it("prefers disk artifacts in development mode even when bundled artifacts exist", async () => {
     await withScopedRuntimeSession(async () => {
       await installEmptyBundledArtifacts();
-      const moduleMapLoaderPath = "/package/src/internal/authored-module-map-loader.ts";
 
       expect(
         resolveNitroCompiledArtifactsSource({
           appRoot: "/tmp/dev-app",
           kind: "development",
-          moduleMapLoaderPath,
         }),
       ).toMatchObject({
         appRoot: "/tmp/dev-app",
         kind: "disk",
-        moduleMapLoaderPath,
         sandboxAppRoot: "/tmp/dev-app",
       });
     });

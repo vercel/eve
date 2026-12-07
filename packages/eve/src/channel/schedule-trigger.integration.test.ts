@@ -1,19 +1,19 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
+import {
+  buildAgentGraph,
+  buildAgentGraphFromSource,
+  createPrewarmedAgentGraph,
+} from "#compiler/build-agent-graph.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { expectScheduleRun, SCHEDULE_ADAPTER_KIND, ScheduleDispatcher } from "#channel/schedule.js";
+import { SCHEDULE_ADAPTER_KIND, ScheduleDispatcher } from "#channel/schedule.js";
 import type { RunHandle, Runtime } from "#channel/types.js";
-import { compileAgentManifestWithModuleGraph } from "#compiler/normalize-manifest.js";
 import { ContextContainer } from "#context/container.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { discoverAgent } from "#discover/discover-agent.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
 import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
 import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import { createScheduleRegistrations } from "#runtime/schedules/register.js";
 import {
   loadResolvedCompiledScheduleByTaskName,
@@ -22,7 +22,6 @@ import {
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import { createPrewarmedAgentGraph } from "#agent-graph/build.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
 
 interface CapturedRun {
@@ -95,24 +94,25 @@ describe("schedule trigger end-to-end (channel-less schedules)", () => {
       appRoot: project.appRoot,
       source: project.source,
     });
-    const { manifest } = await compileAgentManifestWithModuleGraph(discovered.manifest);
-    const moduleMap = await loadCompiledModuleMapFromAuthoredSource({ manifest });
-    const resolvedGraph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
+    const { graph: resolvedGraph, hostMetadata } = await buildAgentGraphFromSource(
+      discovered.manifest,
+    );
     const modelMetadata = createModelMetadata({
       catalog: { models: [], providerAliases: {} },
       fetchedAt: "2026-01-01T00:00:00.000Z",
     });
     const compiledArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
       appRoot: project.appRoot,
+      graph: resolvedGraph,
+      hostMetadata,
       id: "schedule-trigger-md",
-      manifest,
       metadata: null,
       modelMetadata,
     });
     const graph = createPrewarmedAgentGraph({
       appRoot: project.appRoot,
-      channelRoutes: manifest.channelRoutes,
       compiledArtifactsSource,
+      hostMetadata,
       id: "schedule-trigger-md",
       modelMetadata,
       resolvedGraph,
@@ -220,17 +220,7 @@ describe("schedule trigger end-to-end (channel-less schedules)", () => {
       const schedule = await loadResolvedCompiledScheduleByTaskName(registrations[0]!.taskName, {
         compiledArtifactsSource,
       });
-
-      const exportValue = await loadResolvedModuleExport({
-        definition: {
-          logicalPath: schedule.logicalPath,
-          sourceId: schedule.sourceId,
-        },
-        kindLabel: "schedule",
-        moduleMap: graph.moduleMap!,
-        nodeId: undefined,
-      });
-      const run = expectScheduleRun(exportValue, schedule.logicalPath, undefined);
+      const run = schedule.run!;
 
       const captured: CapturedRun[] = [];
       const dispatcher = new ScheduleDispatcher({

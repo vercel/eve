@@ -1,7 +1,6 @@
 import { join } from "node:path";
 
-import { extensionOverridePaths } from "#compiler/extension-mount-bindings.js";
-import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
+import { extensionOverridePaths, type ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import type { GeneratedCompiledArtifactsFiles } from "#internal/application/compiled-artifacts.js";
 import { findAuthoredPackageRoot } from "#internal/authored-package-boundary.js";
 import { resolveAuthoredTsConfigPath } from "#internal/bundler/authored-plugins.js";
@@ -13,6 +12,8 @@ import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
 export interface HostMode {
   readonly preset: "vercel" | undefined;
@@ -36,7 +37,7 @@ export type HostRuntimePlugin =
 export interface HostSpec {
   readonly agentName: string;
   readonly authored: HostAuthoredSources;
-  readonly extensionMounts: readonly CompiledExtensionMount[];
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
   readonly preset: "vercel" | undefined;
@@ -69,13 +70,14 @@ export function createHostSpec(
   dirs: HostDirectories,
 ): HostSpec {
   const { appRoot, compiledArtifacts } = preparedHost;
-  const { manifest, paths } = preparedHost.compileResult;
+  const { graph, hostMetadata, paths } = preparedHost.compileResult;
   const packageRoot = findAuthoredPackageRoot(appRoot) ?? appRoot;
   const { preset } = mode;
   const instrumented = compiledArtifacts.instrumentationPluginPath !== undefined;
-  const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
+  const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
   const routes = createHostRouteTable({
-    manifest,
+    channelRoutes: rootNodeMeta.channelRoutes,
+    graph,
     mode: "production",
     scheduleRegistrations: preparedHost.scheduleRegistrations,
     vercel: preset === "vercel",
@@ -92,11 +94,11 @@ export function createHostSpec(
   ];
 
   return {
-    agentName: manifest.config.name,
+    agentName: hostMetadata.agentName,
     authored: { packageRoot, tsconfig: resolveAuthoredTsConfigPath(packageRoot) },
-    extensionMounts: nodes.flatMap((node) => node.extensionMounts),
-    extensionOverridePaths: extensionOverridePaths(manifest),
-    externals: createExternalsPolicy({ manifest, preset }),
+    extensionMounts: hostMetadata.extensionMounts,
+    extensionOverridePaths: extensionOverridePaths(hostMetadata),
+    externals: createExternalsPolicy({ hostMetadata, preset }),
     locations: {
       appRoot,
       buildDir: dirs.buildDir,
@@ -104,7 +106,7 @@ export function createHostSpec(
       outputDir: dirs.outputDir,
       skillsRoot: join(
         paths.compileDirectoryPath,
-        manifest.workspaceResourceRoot.logicalPath,
+        graph.root.agent.workspaceResourceRoot.logicalPath,
         "skills",
       ),
       workflowBuildDir: preparedHost.workflowBuildDir,
@@ -112,12 +114,12 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
-      workflowSandbox: hasWorkflowProgram(manifest),
+      workflowSandbox: hasWorkflowProgram(graph),
     },
     runtimePlugins,
-    skills: manifest.skills.map((skill) => skill.name),
+    skills: graph.root.agent.skills.map((skill) => skill.name),
     vercel: createEveVercelOptions({
-      agentName: manifest.config.name,
+      agentName: hostMetadata.agentName,
       enabled: preset === "vercel",
       publicRoutePrefix: mode.publicRoutePrefix,
       routeTable: routes,
@@ -127,7 +129,9 @@ export function createHostSpec(
   };
 }
 
-function hasWorkflowProgram(manifest: CompiledAgentManifest): boolean {
-  const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
-  return nodes.some((node) => node.tools.some((tool) => tool.workflowProgram !== undefined));
+function hasWorkflowProgram(graph: ResolvedAgentGraphBundle): boolean {
+  for (const node of graph.nodesByNodeId.values()) {
+    if (node.agent.tools.some((tool) => tool.workflowProgram !== undefined)) return true;
+  }
+  return false;
 }

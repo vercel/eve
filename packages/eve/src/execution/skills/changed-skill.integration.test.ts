@@ -75,14 +75,18 @@ async function deployment(
     run: (fn) =>
       runtime.run(() => {
         const artifacts = runtime.session.compiledArtifacts!;
-        const bindings = { ...artifacts.manifest.bindings };
-        for (const { name, sourceId } of artifacts.manifest.skills) {
-          const owner = owners[name];
-          if (owner !== undefined) bindings[sourceId] = { ...bindings[sourceId]!, owner };
-        }
+        const graph = artifacts.graph!;
+        const root = graph.root;
+        const updatedSkills = root.agent.skills.map((skill) => {
+          const owner = owners[skill.name];
+          return owner === undefined ? skill : { ...skill, owner };
+        });
+        const updatedRoot = { ...root, agent: { ...root.agent, skills: updatedSkills } };
+        const nodesByNodeId = new Map(graph.nodesByNodeId);
+        nodesByNodeId.set(root.nodeId, updatedRoot);
         setRuntimeSessionCompiledArtifacts(runtime.session, {
           ...artifacts,
-          manifest: { ...artifacts.manifest, bindings },
+          graph: { nodesByNodeId, root: updatedRoot },
         });
         return fn();
       }),

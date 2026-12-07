@@ -24,14 +24,14 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("projects agent info exclusively from the effective compiled graph", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       name: "info-agent",
       tools: [{ name: "weather" }],
     });
 
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: true, oidc: false },
         mode: "development",
@@ -79,7 +79,7 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("reports a memory", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       memory: {
         profile: defineMemory({
@@ -93,7 +93,7 @@ describe("buildAgentInfoResponse", () => {
       },
     });
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -112,9 +112,9 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("derives kernel effects only from active framework-owned canonical slots", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { graph, hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -129,14 +129,14 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("reports an authored webSearch sentinel as a prepared provider effect", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       tools: {
         web_search: webSearch({ provider: "parallel" }),
       },
     });
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -152,11 +152,13 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("only exposes the priority tier from providerOptions", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       name: "info-agent",
     });
-    const model = manifest.config.model;
+    const model = graph.root.agent.config?.model as
+      | { providerOptions?: Record<string, unknown> }
+      | undefined;
     if (model === undefined) throw new Error("Expected a static compiled model.");
     model.providerOptions = {
       gateway: {
@@ -172,7 +174,7 @@ describe("buildAgentInfoResponse", () => {
     };
 
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -190,7 +192,7 @@ describe("buildAgentInfoResponse", () => {
 
     model.providerOptions = { gateway: { serviceTier: "sk-canary-tier" } };
     const customTierResponse = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",

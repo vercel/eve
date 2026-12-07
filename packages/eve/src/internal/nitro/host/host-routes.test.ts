@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { CompiledAgentManifest, CompiledChannelDefinition } from "#compiler/manifest.js";
+import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
 import type { ChannelRouteMethod } from "#public/definitions/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
@@ -13,7 +13,7 @@ import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-rou
 
 type TableInput = Parameters<typeof createHostRouteTable>[0];
 
-function channel(method: ChannelRouteMethod, urlPath: string): CompiledChannelDefinition {
+function channel(method: ChannelRouteMethod, urlPath: string): ChannelRouteDescriptor {
   return {
     kind: "channel",
     logicalPath: "channels/probe.ts",
@@ -25,34 +25,47 @@ function channel(method: ChannelRouteMethod, urlPath: string): CompiledChannelDe
   };
 }
 
-function manifest(
+function makeTarget(
   input: {
     readonly connections?: readonly { connectionName: string; experimental_events?: true }[];
-    readonly effective?: readonly CompiledChannelDefinition[];
+    readonly effective?: readonly ChannelRouteDescriptor[];
     readonly preflight?: readonly string[];
     readonly vercelScheduleCollection?: boolean;
     readonly world?: string;
   } = {},
-): TableInput["manifest"] {
+): Pick<TableInput, "channelRoutes" | "graph"> {
+  const channelRoutes: ChannelRoutePlan = {
+    effective: input.effective ?? [channel("POST", "/messages")],
+    preflight: (input.preflight ?? []).map((urlPath) => ({
+      cors: {},
+      method: "OPTIONS" as const,
+      sourceIds: ["app:probe"],
+      urlPath,
+    })),
+    shadowed: [],
+  };
   return {
-    channelRoutes: {
-      effective: input.effective ?? [channel("POST", "/messages")],
-      preflight: (input.preflight ?? []).map((urlPath) => ({
-        cors: {},
-        method: "OPTIONS" as const,
-        sourceIds: ["app:probe"],
-        urlPath,
-      })),
-      shadowed: [],
-    },
-    config: {
-      name: "probe-agent",
-      ...(input.world !== undefined && { experimental: { workflow: { world: input.world } } }),
-    } as CompiledAgentManifest["config"],
-    connections: (input.connections ?? []) as CompiledAgentManifest["connections"],
-    scheduleCollections: (input.vercelScheduleCollection === true
-      ? [{ providerKind: "vercel" }]
-      : []) as CompiledAgentManifest["scheduleCollections"],
+    channelRoutes,
+    graph: {
+      root: {
+        agent: {
+          config: {
+            name: "probe-agent",
+            ...(input.world !== undefined && {
+              experimental: { workflow: { world: input.world } },
+            }),
+          },
+          connections: (input.connections ?? []).map((c) => ({
+            connectionName: c.connectionName,
+            ...(c.experimental_events === true && { experimental_events: {} }),
+          })),
+          definitions:
+            input.vercelScheduleCollection === true
+              ? [{ definition: { provider: { kind: "vercel" } }, kind: "schedules" }]
+              : [],
+        },
+      },
+    } as never,
   };
 }
 
@@ -67,7 +80,7 @@ const DAILY: ScheduleRegistration = {
 
 function table(input: Partial<TableInput> = {}) {
   return createHostRouteTable({
-    manifest: manifest(),
+    ...makeTarget(),
     mode: "production",
     scheduleRegistrations: [],
     vercel: false,
@@ -81,13 +94,11 @@ function summarize(routes: ReturnType<typeof table>["routes"]) {
 
 describe("createHostRouteTable", () => {
   it("keeps compiler route order, then preflights, host routes, and the workflow route last", () => {
-    const input = {
-      manifest: manifest({
-        connections: [{ connectionName: "issues", experimental_events: true }],
-        effective: [channel("POST", "/b"), channel("GET", "/a")],
-        preflight: ["/a"],
-      }),
-    };
+    const input = makeTarget({
+      connections: [{ connectionName: "issues", experimental_events: true }],
+      effective: [channel("POST", "/b"), channel("GET", "/a")],
+      preflight: ["/a"],
+    });
 
     expect(summarize(table(input).routes)).toEqual([
       "channel POST /b",
@@ -108,8 +119,8 @@ describe("createHostRouteTable", () => {
   });
 
   it("gives GET routes without a HEAD sibling the methods their path allows", () => {
-    const { routes } = table({
-      manifest: manifest({
+    const { routes } = table(
+      makeTarget({
         effective: [
           channel("GET", "/stream"),
           channel("POST", "/stream"),
@@ -120,7 +131,7 @@ describe("createHostRouteTable", () => {
         ],
         preflight: ["/stream"],
       }),
-    });
+    );
 
     expect(
       routes.map((route) => [
@@ -140,8 +151,8 @@ describe("createHostRouteTable", () => {
   });
 
   it("matches a path's methods across parameter names", () => {
-    const { routes } = table({
-      manifest: manifest({
+    const { routes } = table(
+      makeTarget({
         effective: [
           channel("GET", "/items/:id"),
           channel("HEAD", "/items/:itemId"),
@@ -149,7 +160,7 @@ describe("createHostRouteTable", () => {
           channel("POST", "/orders/:orderId"),
         ],
       }),
-    });
+    );
 
     expect(
       routes
@@ -164,24 +175,24 @@ describe("createHostRouteTable", () => {
   it("mounts only opted-in connection receivers and rejects one that collides with a route", () => {
     expect(
       summarize(
-        table({
-          manifest: manifest({
+        table(
+          makeTarget({
             connections: [
               { connectionName: "issues", experimental_events: true },
               { connectionName: "docs" },
             ],
           }),
-        }).routes,
+        ).routes,
       ).filter((route) => route.startsWith("connection-event")),
     ).toEqual(["connection-event POST /eve/v1/hooks/issues"]);
 
     expect(() =>
-      table({
-        manifest: manifest({
+      table(
+        makeTarget({
           connections: [{ connectionName: "issues", experimental_events: true }],
           effective: [channel("POST", "/eve/v1/hooks/issues")],
         }),
-      }),
+      ),
     ).toThrow("Connection event receiver conflicts with an existing route: /eve/v1/hooks/issues");
   });
 
@@ -193,7 +204,7 @@ describe("createHostRouteTable", () => {
     "registers schedules for $mode (vercel: $vercel)",
     ({ consumer, mode, tasks, vercel }) => {
       const result = table({
-        manifest: manifest({ vercelScheduleCollection: true }),
+        ...makeTarget({ vercelScheduleCollection: true }),
         mode,
         scheduleRegistrations: [DAILY],
         vercel,
@@ -251,7 +262,7 @@ describe("createHostRouteTable", () => {
   ] as const)(
     "dispatches workflow queues in process for $mode with world $world (vercel: $vercel): $direct",
     ({ direct, mode, vercel, world }) => {
-      const workflow = table({ manifest: manifest({ world }), mode, vercel }).routes.at(-1);
+      const workflow = table({ ...makeTarget({ world }), mode, vercel }).routes.at(-1);
 
       expect(workflow).toEqual({
         kind: "workflow",

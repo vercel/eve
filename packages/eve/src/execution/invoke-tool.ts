@@ -7,10 +7,10 @@ import {
   compiledToolOwner,
   type CompiledToolBindings,
   isInvocableCompiledTool,
+  type InvocableToolCandidate,
 } from "#channel/tool-eligibility.js";
 import { isAnonymousPrincipal } from "#channel/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { CompiledToolDefinition } from "#compiler/manifest.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
@@ -65,10 +65,7 @@ export interface InvokeToolRuntime {
 }
 
 export interface InvokeToolManifest extends CompiledToolBindings {
-  readonly tools: readonly Pick<
-    CompiledToolDefinition,
-    "behavior" | "hasExecute" | "name" | "sourceId"
-  >[];
+  readonly tools: readonly InvocableToolCandidate[];
 }
 
 function ineligibility(

@@ -85,7 +85,7 @@ describe("compiler model catalog", () => {
       await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8"),
     );
 
-    expect(result.manifest.config).toMatchObject({
+    expect(result.graph.root.agent.config!).toMatchObject({
       compaction: {},
       model: {
         contextWindowTokens: 123_456,
@@ -213,11 +213,11 @@ describe("compiler model catalog", () => {
       await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8"),
     );
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 123_456,
       id: "example/primary-model",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 65_536,
         id: "example/summary-model",
@@ -292,15 +292,15 @@ describe("compiler model catalog", () => {
     );
     const third = await compileAgent({ startPath: appRoot });
 
-    expect(first.manifest.config.model).toMatchObject({
+    expect(first.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 100_000,
       id: "example/cached-model",
     });
-    expect(second.manifest.config.model).toMatchObject({
+    expect(second.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 100_000,
       id: "example/cached-model",
     });
-    expect(third.manifest.config.model).toMatchObject({
+    expect(third.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 200_000,
       id: "example/new-model",
     });
@@ -358,11 +358,11 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 123_456,
       id: "example/primary-model-thinking",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 65_536,
         id: "example/summary-model-thinking",
@@ -438,11 +438,11 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 111_111,
       id: "example/stale-primary-model",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 22_222,
         id: "example/stale-summary-model",
@@ -571,7 +571,7 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 128_000,
       id: "example/unlisted-model",
     });
@@ -620,7 +620,7 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 128_000,
       id: "openai/gpt-4o-mini",
       source: {
@@ -659,11 +659,11 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 128_000,
       id: "example/unlisted-primary-model",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 64_000,
         id: "example/unlisted-summary-model",
@@ -694,7 +694,7 @@ describe("compiler model catalog", () => {
 
     const result = await compileAgent({ startPath: appRoot });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: expect.any(Number),
       id: "eve-mock/model",
     });

@@ -1,7 +1,11 @@
 import { CONNECTION_EVENT_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
 import type { AlsContext } from "#context/container.js";
-import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
+import {
+  activeSessionRuntime,
+  installedInProcessRuntime,
+  installedSubscriptionOwners,
+} from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import {
   principalKey,
@@ -144,8 +148,10 @@ export const connectionSource: SubscriptionSourceRuntime = {
         requestTraceContext: event.requestTraceContext,
       },
       async (reference) => {
-        const runtime = installedInProcessRuntime();
-        if (runtime === undefined && bundle.compiledArtifactsSource.kind === "memory") {
+        if (
+          installedInProcessRuntime() === undefined &&
+          bundle.compiledArtifactsSource.kind === "memory"
+        ) {
           throw new Error(
             `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
           );
@@ -159,8 +165,10 @@ export const connectionSource: SubscriptionSourceRuntime = {
             subscriptionId: delivery.subscriptionId,
           },
           attachSession: createAttachSessionFn(
-            runtime ??
-              createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+            activeSessionRuntime({
+              compiledArtifactsSource: bundle.compiledArtifactsSource,
+              createRuntime: createWorkflowRuntime,
+            }),
             {
               turnPolicy: "queue",
               channelKind: CONNECTION_EVENT_CHANNEL_KIND,

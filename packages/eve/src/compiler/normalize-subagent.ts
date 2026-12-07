@@ -30,15 +30,9 @@ export type NormalizedSubagentConfig =
       readonly url?: string;
     };
 
-import type { RemoteAgentDefinition } from "#public/definitions/remote-agent.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 
-export function isRemoteAgentDefinition(value: unknown): value is RemoteAgentDefinition {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    (value as { readonly kind?: unknown }).kind === "remote"
-  );
-}
+export { isRemoteAgentDefinition };
 
 export function normalizeSubagentConfig(value: unknown, message: string): NormalizedSubagentConfig {
   if (isDynamicSentinel(value)) {

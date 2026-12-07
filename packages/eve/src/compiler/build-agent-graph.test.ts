@@ -1,23 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { compiledOf } from "#compiler/manifest.js";
 import { declared } from "#runtime/types.js";
 
-import {
-  createAgentSourceManifest,
-  createLocalSubagentSourceRef,
-  createModuleSourceRef,
-} from "#discover/manifest.js";
+import { createAgentSourceManifest, createLocalSubagentSourceRef } from "#discover/manifest.js";
 import { scheduleCollectionTools } from "#context/schedule-collection-tools.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
 import {
-  compileAgentManifest,
-  compileAgentSpec,
+  buildAgentGraph,
+  buildAgentGraphFromSource,
   type SpecExtraModule,
-} from "#compiler/normalize-manifest.js";
-import { assertRootOnlyConfig } from "#compiler/normalize-manifest-helpers.js";
+} from "#compiler/build-agent-graph.js";
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
-import { validateCompiledModuleMap } from "#compiler/validate-artifact.js";
 import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineChannel, GET, POST, WS } from "#public/definitions/channel.js";
@@ -36,10 +27,7 @@ import {
   EVE_NAMESPACE_RESERVATION,
   NAMES_OUTSIDE_EVE_NAMESPACE,
 } from "#internal/testing/catalog-fixtures.js";
-import { resolveAgent } from "#runtime/resolve-agent.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { compiledAgentManifestSchema } from "#compiler/manifest-schema.js";
 import { labelCallbacks } from "#internal/testing/tool-labels.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { defineTool, disableTool } from "#tools/definition.js";
@@ -57,31 +45,34 @@ function manifest() {
   });
 }
 
-const moduleMaps = new WeakMap<CompiledAgentManifest, CompiledModuleMap>();
-
 function registry(modules: readonly SpecExtraModule[]) {
   return modules;
-}
-
-function moduleMapOf(compiled: CompiledAgentManifest): CompiledModuleMap {
-  const found = moduleMaps.get(compiled);
-  if (found === undefined) throw new Error("Missing moduleMap for compiled test manifest.");
-  return found;
 }
 
 async function compileWithModules(
   modules: readonly SpecExtraModule[],
   options: { readonly diagnostics?: CompilerDiagnostic[] } = {},
-): Promise<CompiledAgentManifest> {
-  const result = await compileAgentSpec(
+) {
+  const graph = await buildAgentGraph(
     {
       appRoot: "/virtual/source-test",
       root: { model: "openai/gpt-5.4", name: "source-test" },
     },
-    { diagnostics: options.diagnostics, extraModules: modules, revision: "test:application:v1" },
+    { diagnostics: options.diagnostics, extraModules: modules },
   );
-  moduleMaps.set(result.manifest, result.moduleMap);
-  return result.manifest;
+  const hostMetadata = graph.hostMetadata!;
+  return {
+    agent: graph.root.agent,
+    bindings: hostMetadata.nodes.__root__!.bindings,
+    channelRoutes: hostMetadata.nodes.__root__!.channelRoutes,
+    config: { ...graph.root.agent.config!, source: graph.root.agent.config!.source! },
+    connections: graph.root.agent.connections,
+    graph,
+    hostMetadata,
+    schedules: graph.root.agent.schedules ?? [],
+    skills: graph.root.agent.skills,
+    tools: graph.root.agent.tools,
+  };
 }
 
 function scheduleCollection(
@@ -101,25 +92,49 @@ function scheduleCollection(
   return defineDynamicSchedules({ ...shared, ...options } as typeof shared);
 }
 
-describe("compileAgentManifest source graph", () => {
-  it("allows subagents to configure Workflow model calls per step", () => {
-    expect(() =>
-      assertRootOnlyConfig(
-        { experimental: { workflow: { modelCallsPerStep: 4 } } } as never,
-        false,
-        "child",
-      ),
-    ).not.toThrow();
+describe("buildAgentGraph source graph", () => {
+  it("allows subagents to configure Workflow model calls per step", async () => {
+    await expect(
+      buildAgentGraph({
+        appRoot: "/virtual/source-test",
+        root: {
+          model: "openai/gpt-5.4",
+          name: "source-test",
+          subagents: {
+            child: {
+              kind: "local",
+              spec: {
+                description: "Child",
+                experimental: { workflow: { modelCallsPerStep: 4 } },
+                model: "openai/gpt-5.4",
+              },
+            },
+          },
+        },
+      }),
+    ).resolves.toBeDefined();
   });
 
-  it("keeps Workflow world selection root-only", () => {
-    expect(() =>
-      assertRootOnlyConfig(
-        { experimental: { workflow: { world: "@workflow/world-postgres" } } } as never,
-        false,
-        "child",
-      ),
-    ).toThrow('Remove "experimental.workflow.world" from "child".');
+  it("keeps Workflow world selection root-only", async () => {
+    await expect(
+      buildAgentGraph({
+        appRoot: "/virtual/source-test",
+        root: {
+          model: "openai/gpt-5.4",
+          name: "source-test",
+          subagents: {
+            child: {
+              kind: "local",
+              spec: {
+                description: "Child",
+                experimental: { workflow: { world: "@workflow/world-postgres" } },
+                model: "openai/gpt-5.4",
+              },
+            },
+          },
+        },
+      }),
+    ).rejects.toThrow("experimental.workflow.world");
   });
 
   it("selects authored config and ordinary tools through one programmatic source", async () => {
@@ -152,22 +167,10 @@ describe("compileAgentManifest source graph", () => {
       kind: "application",
     });
     expect(weather).toMatchObject({
-      hasExecute: true,
+      execute: expect.any(Function),
       logicalPath: "tools/weather.ts",
       name: "weather",
     });
-    expect(compiled.sourceComposition.entries).toContainEqual(
-      expect.objectContaining({
-        kind: "shadowed",
-        source: expect.objectContaining({
-          logicalPath: "agent.ts",
-          owner: expect.objectContaining({ kind: "framework" }),
-        }),
-      }),
-    );
-
-    const moduleMap = moduleMapOf(compiled);
-    expect(() => validateCompiledModuleMap(compiled, moduleMap)).not.toThrow();
   });
 
   it("rejects an agent.ts plain object that did not come from defineAgent()", async () => {
@@ -269,15 +272,6 @@ describe("compileAgentManifest source graph", () => {
     expect(compiled.tools.find((tool) => tool.name === "bash")?.description).toBe(
       "Application-owned shell replacement.",
     );
-    expect(
-      compiled.sourceComposition.entries
-        .filter(
-          (entry) =>
-            entry.source.layer === "framework-default" &&
-            entry.source.logicalPath.startsWith("tools/"),
-        )
-        .map((entry) => entry.source.logicalPath),
-    ).toEqual(["tools/bash.ts"]);
   });
 
   it("allows disableTool for the root agent tool", async () => {
@@ -291,18 +285,75 @@ describe("compileAgentManifest source graph", () => {
     const compiled = await compileWithModules(sourceRegistry);
 
     expect(compiled.tools.map((tool) => tool.name)).not.toContain("agent");
-    expect(compiled.sourceComposition.entries).toContainEqual(
-      expect.objectContaining({
-        kind: "disabled",
-        source: expect.objectContaining({ logicalPath: "tools/agent.ts" }),
-      }),
+  });
+
+  it("normalizes nested disableTool paths with hyphens so generated subagent tools stay disabled", async () => {
+    const graph = await buildAgentGraph(
+      {
+        appRoot: "/virtual/source-test",
+        root: {
+          model: "openai/gpt-5.4",
+          name: "source-test",
+          subagents: {
+            "admin-review": {
+              kind: "local",
+              spec: { description: "Admin review specialist.", model: "openai/gpt-5.4" },
+            },
+          },
+        },
+      },
+      {
+        extraModules: [
+          {
+            logicalPath: "tools/admin/review.ts",
+            loadNamespace: async () => ({ default: disableTool() }),
+          },
+        ],
+      },
+    );
+
+    expect(graph.root.subagentRegistry.subagentsByName.has("admin-review")).toBe(true);
+    expect(graph.root.agent.tools.map((tool) => tool.name)).not.toContain("admin-review");
+  });
+
+  it("rejects duplicate skill names resolved from separate skill files", async () => {
+    const discovered = manifest();
+    discovered.sources.push(
+      {
+        content: "# First\n",
+        description: "First copy.",
+        files: {},
+        logicalPath: "skills/first/SKILL.md",
+        name: "shared-skill",
+        rootPath: "/virtual/source-test/agent/skills/first",
+        skillFilePath: "/virtual/source-test/agent/skills/first/SKILL.md",
+        skillId: "first",
+        sourceId: "app:skills/first/SKILL.md",
+        sourceKind: "skill-package",
+      },
+      {
+        content: "# Second\n",
+        description: "Second copy.",
+        files: {},
+        logicalPath: "skills/second/SKILL.md",
+        name: "shared-skill",
+        rootPath: "/virtual/source-test/agent/skills/second",
+        skillFilePath: "/virtual/source-test/agent/skills/second/SKILL.md",
+        skillId: "second",
+        sourceId: "app:skills/second/SKILL.md",
+        sourceKind: "skill-package",
+      },
+    );
+
+    await expect(buildAgentGraphFromSource(discovered)).rejects.toThrow(
+      'Duplicate skill name "shared-skill"',
     );
   });
 
   it("does not install ask_question from the framework registry", async () => {
-    const compiled = await compileAgentManifest(manifest());
+    const { graph } = await buildAgentGraphFromSource(manifest());
 
-    expect(compiled.tools.map((tool) => tool.name)).not.toContain("ask_question");
+    expect(graph.root.agent.tools.map((tool) => tool.name)).not.toContain("ask_question");
   });
 
   it("allows an authored tool in the agent slot", async () => {
@@ -373,20 +424,8 @@ describe("compileAgentManifest source graph", () => {
         },
       ]);
       const compiled = await compileWithModules(sourceRegistry);
-      const serialized = compiledAgentManifestSchema.parse(JSON.parse(JSON.stringify(compiled)));
-      const moduleMap = moduleMapOf(compiled);
-      const graph = await resolveRuntimeAgentGraph({ manifest: serialized, moduleMap });
+      const { graph } = compiled;
 
-      expect(serialized.tools.find((tool) => tool.name === "agent")).toMatchObject({
-        hasExecute: true,
-      });
-      expect(serialized.tools.find((tool) => tool.name === "web_search")).toMatchObject({
-        behavior: {
-          availability: [],
-          handling: { kind: "provider-tool", ...selection },
-        },
-        hasExecute: false,
-      });
       expect(graph.root.turnAgent.tools.find((tool) => tool.name === "agent")).toMatchObject({
         behavior: {
           handling: { kind: "dispatch", target: { kind: "self-agent-call", nodeId: "__root__" } },
@@ -463,10 +502,10 @@ describe("compileAgentManifest source graph", () => {
       },
     ]);
     const compiled = await compileWithModules(sourceRegistry);
-    expect(compiled.scheduleCollections).toContainEqual(
-      expect.objectContaining({ name: "billing/requests", tools: "deferred" }),
+    expect(declared(compiled.agent, "schedules")).toContainEqual(
+      expect.objectContaining({ name: "billing/requests", offersTools: true }),
     );
-    expect(compiledOf(compiled, "tool")).toEqual([]);
+    expect(declared(compiled.agent, "tool")).toEqual([]);
     const entries = scheduleCollectionTools(collection, "billing/requests") as Record<
       string,
       import("#tools/definition.js").ToolDefinition
@@ -501,14 +540,12 @@ describe("compileAgentManifest source graph", () => {
       },
     ]);
     const compiled = await compileWithModules(sourceRegistry);
-    expect(compiled.scheduleCollections).toEqual([
-      expect.objectContaining({ logicalPath: "schedules/workflows/native.ts", name: "requests" }),
-    ]);
-
-    const moduleMap = moduleMapOf(compiled);
-    const resolved = await resolveAgent({ manifest: compiled, moduleMap });
-    expect(declared(resolved, "schedules")).toEqual([
-      expect.objectContaining({ name: "requests", offersTools: true }),
+    expect(declared(compiled.agent, "schedules")).toEqual([
+      expect.objectContaining({
+        logicalPath: "schedules/workflows/native.ts",
+        name: "requests",
+        offersTools: true,
+      }),
     ]);
     expect(readScheduleCollectionSource(collection)).toMatchObject({
       collection: "requests",
@@ -527,7 +564,8 @@ describe("compileAgentManifest source graph", () => {
       const compiled = await compileWithModules([
         { logicalPath, loadNamespace: async () => ({ default: collection }) },
       ]);
-      const { application, name } = compiled.scheduleCollections[0]!;
+      const { name } = declared(compiled.agent, "schedules")[0]!;
+      const application = compiled.config.name;
       await createScheduleCollectionClient(collection, {
         abortSignal: new AbortController().signal,
         application,
@@ -631,30 +669,26 @@ describe("compileAgentManifest source graph", () => {
       const compileWith = async (extra: readonly SpecExtraModule[]) => {
         const sourceRegistry = registry([workflows, ...extra]);
         const compiled = await compileWithModules(sourceRegistry);
-        const moduleMap = moduleMapOf(compiled);
         return {
           compiled,
-          resolved: declared(await resolveAgent({ manifest: compiled, moduleMap }), "schedules"),
+          resolved: declared(compiled.agent, "schedules"),
         };
       };
 
       const offered = await compileWith([]);
       expect(
-        offered.compiled.scheduleCollections.map(({ logicalPath, name, namedScope }) => ({
+        offered.resolved.map(({ logicalPath, name }) => ({
           logicalPath,
           name,
-          namedScope,
         })),
       ).toEqual([
         {
           logicalPath: "schedules/workflows.ts",
           name: "workflows/personal",
-          namedScope: { definition: "workflows", name: "personal" },
         },
         {
           logicalPath: "schedules/workflows.ts",
           name: "team-workflows",
-          namedScope: { definition: "workflows", name: "channel" },
         },
       ]);
       expect(offered.resolved).toEqual([
@@ -754,8 +788,7 @@ describe("compileAgentManifest source graph", () => {
         { logicalPath, loadNamespace: async () => ({ default: disableTool() }) },
       ]);
       const compiled = await compileWithModules(sourceRegistry);
-      const moduleMap = moduleMapOf(compiled);
-      return declared(await resolveAgent({ manifest: compiled, moduleMap }), "schedules");
+      return declared(compiled.agent, "schedules");
     };
 
     expect(await compileWithToolFile("tools/schedule__requests.ts")).toEqual([
@@ -863,7 +896,7 @@ describe("compileAgentManifest source graph", () => {
       Object.values(compiled.bindings).map((binding) => [binding.logicalPath, binding.usage]),
     );
 
-    expect(compiledOf(compiled, "connection")).toContainEqual(
+    expect(declared(compiled.agent, "connection")).toContainEqual(
       expect.objectContaining({
         logicalPath: "connections/accounts.ts",
         slug: "accounts",
@@ -884,30 +917,6 @@ describe("compileAgentManifest source graph", () => {
       "tools/executable.ts": { compile: true, runtimeEntry: true },
       "tools/web_search.ts": { compile: true, runtimeEntry: false },
     });
-  });
-
-  it("projects the root node once and finalizes its filesystem bindings after config", async () => {
-    let toolSourceIterations = 0;
-    const discovered = manifest();
-    discovered.sources = new Proxy(discovered.sources, {
-      get(target, property, receiver) {
-        if (property === Symbol.iterator) toolSourceIterations += 1;
-        return Reflect.get(target, property, receiver);
-      },
-    });
-    const compiled = await compileAgentManifest(discovered);
-
-    expect(toolSourceIterations).toBe(2);
-    expect(compiled.config.name).toBe("source-test");
-
-    const { manifest: withExternals } = await compileAgentSpec({
-      root: {
-        build: { externalDependencies: ["sharp"] },
-        model: "openai/gpt-5.4",
-        name: "source-test",
-      },
-    });
-    expect(withExternals.config.build?.externalDependencies).toEqual(["sharp"]);
   });
 
   it("classifies dynamic and source-backed model configs as runtime entries", async () => {
@@ -971,14 +980,8 @@ describe("compileAgentManifest source graph", () => {
       },
     ]);
     const compiled = await compileWithModules(sourceRegistry);
-    const moduleMap = moduleMapOf(compiled);
 
-    const resolved = await resolveAgent({
-      manifest: compiledAgentManifestSchema.parse(compiled),
-      moduleMap,
-    });
-
-    expect(resolved.config?.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
+    expect(compiled.config.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
   });
 
   it("resolves a direct compaction model to its own instance", async () => {
@@ -1007,19 +1010,14 @@ describe("compileAgentManifest source graph", () => {
       },
     ]);
     const compiled = await compileWithModules(sourceRegistry);
-    const moduleMap = moduleMapOf(compiled);
-    const resolved = await resolveAgent({
-      manifest: compiledAgentManifestSchema.parse(compiled),
-      moduleMap,
-    });
-    const scope = { moduleMap, nodeId: undefined };
+    const scope = { graph: compiled.graph, nodeId: undefined };
 
     try {
-      await expect(resolveRuntimeModelReference(resolved.config!.model!, scope)).resolves.toBe(
+      await expect(resolveRuntimeModelReference(compiled.config.model!, scope)).resolves.toBe(
         turnModel,
       );
       await expect(
-        resolveRuntimeModelReference(resolved.config!.compaction!.model!, scope),
+        resolveRuntimeModelReference(compiled.config.compaction!.model!, scope),
       ).resolves.toBe(summaryModel);
     } finally {
       vi.unstubAllEnvs();
@@ -1059,63 +1057,7 @@ describe("compileAgentManifest source graph", () => {
     ]);
 
     const compiled = await compileWithModules(sourceRegistry);
-    const moduleMap = moduleMapOf(compiled);
-    const resolved = await resolveAgent({
-      manifest: compiledAgentManifestSchema.parse(compiled),
-      moduleMap,
-    });
-    expect(resolved.config?.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
-  });
-
-  it("records only that the agent has a compaction strategy", async () => {
-    const compiled = await compileWithModules([
-      {
-        logicalPath: "agent.ts",
-        loadNamespace: async () => ({
-          default: defineAgent({
-            experimental: { compaction: () => undefined },
-            model: "openai/gpt-5.5",
-            modelContextWindowTokens: 200_000,
-          }),
-        }),
-      },
-    ]);
-
-    expect(JSON.stringify(compiled)).toContain('"compaction":true');
-  });
-
-  it("classifies extension mount initialization as runtime-only", async () => {
-    const discovered = manifest();
-    const extensionManifest = createAgentSourceManifest({
-      agentId: "crm-extension",
-      agentRoot: "/virtual/crm-extension/extension",
-      appRoot: "/virtual/crm-extension",
-    });
-    discovered.extensions.push(createModuleSourceRef({ logicalPath: "extensions/crm.ts" }));
-    discovered.resolvedExtensions.push({
-      externalDependencies: [],
-      manifest: extensionManifest,
-      namespace: "crm",
-      packageName: "@acme/crm",
-      packageRoot: "/virtual/crm-extension",
-      sourceRoot: extensionManifest.agentRoot,
-      specifier: "@acme/crm/extension",
-    });
-    const compiled = await compileAgentManifest(discovered);
-    const mount = compiled.extensionMounts[0]!;
-    expect(mount.mountId).toBe("extensions/crm");
-    expect(compiledAgentManifestSchema.safeParse(compiled).success).toBe(true);
-    expect(
-      compiledAgentManifestSchema.safeParse({
-        ...compiled,
-        extensionMounts: [{ ...mount, mountId: "" }],
-      }).success,
-    ).toBe(false);
-
-    expect(compiled.bindings[mount.mountSourceId]?.usage).toEqual({
-      compile: false,
-      runtimeEntry: true,
-    });
+    expect(compiled.config.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
   });
 
   it("reserves the agent subagent name for root self-delegation", async () => {
@@ -1135,7 +1077,7 @@ describe("compileAgentManifest source graph", () => {
       }),
     );
 
-    await expect(compileAgentManifest(discovered)).rejects.toThrow(
+    await expect(buildAgentGraphFromSource(discovered)).rejects.toThrow(
       'Subagent "subagents/agent" uses the reserved name "agent". Rename its path; eve reserves "agent" for the built-in root-copy target.',
     );
   });
@@ -1334,37 +1276,6 @@ describe("compileAgentManifest source graph", () => {
     });
   });
 
-  it("projects a local subagent node once", async () => {
-    let toolSourceIterations = 0;
-    const child = createAgentSourceManifest({
-      agentId: "child",
-      agentRoot: "/virtual/source-test/agent/subagents/child",
-      appRoot: "/virtual/source-test",
-    });
-    child.sources = new Proxy(child.sources, {
-      get(target, property, receiver) {
-        if (property === Symbol.iterator) toolSourceIterations += 1;
-        return Reflect.get(target, property, receiver);
-      },
-    });
-    const discovered = manifest();
-    discovered.subagents.push(
-      createLocalSubagentSourceRef({
-        entryPath: child.agentRoot,
-        logicalPath: "subagents/child",
-        manifest: child,
-        rootPath: child.agentRoot,
-        subagentId: "child",
-      }),
-    );
-
-    await expect(compileAgentManifest(discovered)).rejects.toThrow(
-      'Subagent "subagents/child" must define a non-empty description.',
-    );
-
-    expect(toolSourceIterations).toBe(2);
-  });
-
   it("disables a lower-precedence framework slot without retaining a binding", async () => {
     const sourceRegistry = registry([
       {
@@ -1374,13 +1285,9 @@ describe("compileAgentManifest source graph", () => {
     ]);
 
     const compiled = await compileWithModules(sourceRegistry);
-    const disabled = compiled.sourceComposition.entries.find(
-      (entry) => entry.kind === "disabled" && entry.source.logicalPath === "tools/bash.ts",
-    );
 
     expect(compiled.tools.some((tool) => tool.name === "bash")).toBe(false);
-    expect(disabled).toBeDefined();
-    expect(compiled.bindings[disabled!.source.sourceId]).toBeUndefined();
+    expect(compiled.bindings["tools/bash.ts"]).toBeUndefined();
   });
 
   it("retains concrete route shadows and appends compiler diagnostics", async () => {
@@ -1425,7 +1332,6 @@ describe("compileAgentManifest source graph", () => {
     expect(diagnostics).toContainEqual(
       expect.objectContaining({ code: "compile/channel-route-shadowed", severity: "warning" }),
     );
-    expect(compiled.diagnosticsSummary.warnings).toBe(1);
   });
 
   it("rejects duplicate routes emitted by one selected channel", async () => {
@@ -1636,15 +1542,16 @@ describe("compileAgentManifest source graph", () => {
 
     const compiled = await compileWithModules(sourceRegistry);
 
-    expect(compiledOf(compiled, "hook")).toContainEqual({
-      eventNames: ["session.started", "model.requested"],
-      exportName: "audit",
-      kind: "hook",
-      logicalPath: "hooks/auth/guard.ts",
-      slug: "auth/guard",
-      sourceId: expect.stringContaining("hooks/auth/guard.ts"),
-      sourceKind: "module",
-    });
+    expect(declared(compiled.agent, "hook")).toContainEqual(
+      expect.objectContaining({
+        events: expect.objectContaining({
+          "model.requested": expect.any(Function),
+          "session.started": expect.any(Function),
+        }),
+        logicalPath: "hooks/auth/guard.ts",
+        slug: "auth/guard",
+      }),
+    );
   });
 
   it("compiles a selected memory, which offers its provider's tools", async () => {
@@ -1678,15 +1585,16 @@ describe("compileAgentManifest source graph", () => {
     ]);
 
     const compiled = await compileWithModules(sourceRegistry);
-    const memory = compiledOf(compiled, "memory")[0]!;
+    const memory = declared(compiled.agent, "memory")[0]!;
     expect(definitionFactory).toHaveBeenCalledTimes(1);
 
     expect(memory).toMatchObject({
       description: "Manage the caller profile.",
       logicalPath: "memory/profile.ts",
-      slug: "profile",
+      offersTools: true,
+      slot: "profile",
     });
-    expect(compiledOf(compiled, "tool")).toEqual([]);
+    expect(declared(compiled.agent, "tool")).toEqual([]);
     expect(Object.values(compiled.bindings).map(({ logicalPath }) => logicalPath)).not.toContain(
       "tools/profile.ts",
     );
@@ -1694,15 +1602,6 @@ describe("compileAgentManifest source graph", () => {
       compile: true,
       runtimeEntry: true,
     });
-
-    const moduleMap = moduleMapOf(compiled);
-    expect(() => validateCompiledModuleMap(compiled, moduleMap)).not.toThrow();
-    expect(moduleMap.nodes.__root__?.modules[memory.sourceId]).toBeDefined();
-
-    const resolved = await resolveAgent({ manifest: compiled, moduleMap });
-    expect(declared(resolved, "memory")).toEqual([
-      expect.objectContaining({ offersTools: true, slot: "profile" }),
-    ]);
   });
 
   it("lets an application tool replace a memory's provider tools", async () => {
@@ -1737,7 +1636,7 @@ describe("compileAgentManifest source graph", () => {
         name: "profile",
       }),
     );
-    expect(await resolvedMemories(compiled, sourceRegistry)).toEqual([
+    expect(declared(compiled.agent, "memory")).toEqual([
       expect.not.objectContaining({ offersTools: true }),
     ]);
   });
@@ -1760,7 +1659,7 @@ describe("compileAgentManifest source graph", () => {
     expect(compiled.tools).toContainEqual(
       expect.objectContaining({ logicalPath: "tools/web_search.ts", name: "web_search" }),
     );
-    expect(await resolvedMemories(compiled, sourceRegistry)).toEqual([
+    expect(declared(compiled.agent, "memory")).toEqual([
       expect.objectContaining({ offersTools: true, slot: "web_search" }),
     ]);
   });
@@ -1785,7 +1684,7 @@ describe("compileAgentManifest source graph", () => {
     const compiled = await compileWithModules(sourceRegistry);
 
     expect(compiled.tools).not.toContainEqual(expect.objectContaining({ name: "profile" }));
-    expect(await resolvedMemories(compiled, sourceRegistry)).toEqual([
+    expect(declared(compiled.agent, "memory")).toEqual([
       expect.not.objectContaining({ offersTools: true }),
     ]);
   });
@@ -1804,7 +1703,7 @@ describe("compileAgentManifest source graph", () => {
 
 it("rejects subagent event connections whose receiver cannot resolve their scope", async () => {
   await expect(
-    compileAgentSpec({
+    buildAgentGraph({
       appRoot: "/virtual/source-test",
       root: {
         model: "openai/gpt-5.4",
@@ -1839,11 +1738,3 @@ it("rejects subagent event connections whose receiver cannot resolve their scope
     }),
   ).rejects.toThrow("root-agent connection");
 });
-
-async function resolvedMemories(
-  compiled: Awaited<ReturnType<typeof compileAgentManifest>>,
-  _sourceRegistry?: ReturnType<typeof registry>,
-) {
-  const moduleMap = moduleMapOf(compiled);
-  return declared(await resolveAgent({ manifest: compiled, moduleMap }), "memory");
-}

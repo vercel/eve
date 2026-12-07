@@ -34,7 +34,6 @@ import {
   type CompactionContext,
   type CompactionStrategy,
 } from "#shared/compaction-strategy.js";
-import { defineAgent } from "#public/definitions/agent.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -1137,17 +1136,6 @@ function dynamicModelAgent(input: {
   return fromCompiledBundle({
     graph: { nodesByNodeId: new Map() },
     modelMetadata: async () => ({}),
-    moduleMap: {
-      nodes: {
-        root: {
-          modules: {
-            [sourceId]: {
-              default: defineAgent({ model: input.model } as never),
-            },
-          },
-        },
-      },
-    },
     nodeId: "root",
     resolvedAgent: {
       config:
@@ -1165,7 +1153,12 @@ function dynamicModelAgent(input: {
     toolRegistry: { toolsByName: new Map() },
     turnAgent: {
       compactionModel: input.compactionModel,
-      dynamicModel: { exportName: "default", logicalPath: sourceId, sourceId },
+      dynamicModel: {
+        definition: input.model,
+        exportName: "default",
+        logicalPath: sourceId,
+        sourceId,
+      },
       id: "agent",
     },
   } as never);

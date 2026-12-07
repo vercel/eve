@@ -112,7 +112,6 @@ export function catalogBundle(
       ]),
     } as never,
     modelMetadata: undefined as never,
-    moduleMap: undefined as never,
     nodeId: undefined,
     resolvedAgent: {
       channels: input.channels ?? [],

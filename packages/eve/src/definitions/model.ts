@@ -59,7 +59,7 @@ export async function loadModelDefinition(bundle: CompiledBundle): Promise<Defin
   if (dynamicModel === undefined) return undefined;
   const definition = await loadDynamicRuntimeModelDefinition({
     dynamicModel,
-    scope: { moduleMap: bundle.moduleMap, nodeId: bundle.nodeId },
+    scope: { nodeId: bundle.nodeId },
   });
   return modelDefinition(bundle.modelMetadata, {
     choose: authoredEvaluate(dynamicEvaluate(definition)),

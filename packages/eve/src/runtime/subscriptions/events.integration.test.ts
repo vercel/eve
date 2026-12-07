@@ -8,7 +8,6 @@ import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
@@ -195,7 +194,7 @@ beforeEach(async () => {
       },
     },
   };
-  const { manifest, moduleMap } = await compileFromMemory({
+  const { graph } = await compileFromMemory({
     model: "openai/gpt-5.4",
     connections: {
       issues: defineMcpClientConnection({
@@ -206,7 +205,6 @@ beforeEach(async () => {
       }),
     },
   });
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const root = graph.root;
   connection = root.agent.connections[0]!;
   const bundle: CompiledRuntimeAgentBundle = {
@@ -214,7 +212,6 @@ beforeEach(async () => {
     compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/events" },
     graph,
     modelMetadata: undefined as never,
-    moduleMap,
     resolvedAgent: root.agent,
     subagentRegistry: root.subagentRegistry,
     toolRegistry: root.toolRegistry,
