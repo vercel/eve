@@ -1,7 +1,7 @@
 import type { Tool } from "ai";
 
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { assertRawJsonSchemaValidator, defineJsonSchema, toModelSchema } from "#tools/schema.js";
+import { defineJsonSchema, toModelSchema } from "#tools/schema.js";
 import type { JsonObject } from "#shared/json.js";
 
 const REPLY_TOOL_DESCRIPTION =
@@ -14,7 +14,6 @@ export const FINAL_OUTPUT_MISSING = `Your reply wasn't delivered because text do
 
 export function buildFinalOutputTool(schema: JsonObject): Tool {
   const toolSchema = defineJsonSchema(schema);
-  assertRawJsonSchemaValidator(toolSchema, "Structured reply outputSchema");
   const modelSchema = toModelSchema(toolSchema, "input");
   return {
     description: REPLY_TOOL_DESCRIPTION,

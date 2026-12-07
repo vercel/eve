@@ -5,10 +5,9 @@ import type {
   StandardJSONSchemaV1,
   StandardSchemaV1,
 } from "#compiled/@standard-schema/spec/index.js";
-import { coreHost } from "#execution/core-host.js";
-
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
   getStandardSchemaProperties,
@@ -95,7 +94,7 @@ export function defineJsonSchema<T = unknown>(
     "~standard": {
       version: 1,
       vendor: "eve",
-      validate: createJsonSchemaValidator(
+      validate: createCfworkerJsonSchemaValidator(
         schema,
         check as ((value: unknown) => string | undefined) | undefined,
       ),
@@ -114,25 +113,6 @@ export function isPlainJsonSchema(schema: object): boolean {
 
 export function markPlainJsonSchema(schema: object): void {
   plainJsonSchemas.add(schema);
-}
-
-const RAW_JSON_SCHEMA_VALIDATOR_HELP =
-  "Use a Standard Schema (such as Zod 4), use full `eve`, or register CoreHost.rawJsonSchemaValidator.";
-
-export function assertRawJsonSchemaValidator(
-  schema: ToolSchema | null | undefined,
-  subject: string,
-): void {
-  if (
-    schema !== undefined &&
-    schema !== null &&
-    plainJsonSchemas.has(schema) &&
-    coreHost().rawJsonSchemaValidator === undefined
-  ) {
-    throw new Error(
-      `${subject} uses a raw JSON Schema, which requires a JSON Schema validator at runtime. ${RAW_JSON_SCHEMA_VALIDATOR_HELP}`,
-    );
-  }
 }
 
 export const UNSPECIFIED_INPUT_SCHEMA: ToolSchema = {
@@ -281,23 +261,4 @@ function isLegacyZodSchema(source: ToolSchemaSource): boolean {
     standard.vendor === "zod" &&
     readJsonSchemaEmitter(standard, "input") === undefined
   );
-}
-
-type ValidateFn = (value: unknown) => StandardSchemaV1.Result<unknown>;
-
-function createJsonSchemaValidator(
-  schema: JsonObject,
-  check: ((value: unknown) => string | undefined) | undefined,
-): ValidateFn {
-  let compiled: ValidateFn | undefined;
-  return (value) => {
-    const factory = coreHost().rawJsonSchemaValidator;
-    if (factory === undefined) {
-      throw new Error(
-        `Validating a raw JSON Schema requires CoreHost.rawJsonSchemaValidator. ${RAW_JSON_SCHEMA_VALIDATOR_HELP}`,
-      );
-    }
-    compiled ??= factory(schema, check);
-    return compiled(value);
-  };
 }

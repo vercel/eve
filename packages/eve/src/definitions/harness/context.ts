@@ -11,12 +11,7 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { HarnessContext, HarnessTool, HarnessTools } from "#shared/harness-definition.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
-import {
-  assertRawJsonSchemaValidator,
-  serializeInputSchema,
-  toInputSchema,
-  toOutputSchema,
-} from "#tools/schema.js";
+import { serializeInputSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
 import { orderedSections, section, type Section, type ToolEntry, type ToolTable } from "./stack.js";
 
 const TOOL_BRAND = Symbol.for("eve:tool-brand");
@@ -180,10 +175,6 @@ export function coreToolDefinition(
   const resolvedInputSchema = toInputSchema(def.inputSchema);
   const outputSchema = toOutputSchema(def.outputSchema);
   const execute = def.execute;
-  if (execute !== undefined) {
-    assertRawJsonSchemaValidator(resolvedInputSchema, `Tool "${name}" inputSchema`);
-    assertRawJsonSchemaValidator(outputSchema, `Tool "${name}" outputSchema`);
-  }
   const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
   const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
   const deny = (what: string) => () => {

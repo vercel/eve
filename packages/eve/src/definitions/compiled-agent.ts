@@ -19,6 +19,7 @@ import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
   buildAgentStack,
   loadDynamicModelLayer,
+  resolveEveDynamicModel,
   settingsOf,
   staticModelLayer,
   type AgentLayers,
@@ -180,17 +181,20 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
   const agentHarness = agent.config?.experimental?.harness;
-  const harness = stackOf([
-    ...(agentHarness === undefined
-      ? []
-      : [
-          {
-            harness: agentHarness,
-            label: agent.config?.source?.logicalPath ?? "agent.ts",
-          },
-        ]),
-    { harness: defaultEveHarness, label: "eve" },
-  ]);
+  const harness = stackOf(
+    [
+      ...(agentHarness === undefined
+        ? []
+        : [
+            {
+              harness: agentHarness,
+              label: agent.config?.source?.logicalPath ?? "agent.ts",
+            },
+          ]),
+      { harness: defaultEveHarness, label: "eve" },
+    ],
+    (result) => resolveEveDynamicModel(result, bundle),
+  );
   return {
     connections: declared(agent, "connection").map(connectionLayer),
     harness,

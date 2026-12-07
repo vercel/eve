@@ -1,7 +1,6 @@
 import { Validator, type OutputUnit } from "#compiled/@cfworker/json-schema/index.js";
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 
-import type { RawJsonSchemaValidatorFactory } from "#execution/core-host.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
@@ -42,7 +41,10 @@ interface Failure {
   readonly object?: string;
 }
 
-export const createCfworkerJsonSchemaValidator: RawJsonSchemaValidatorFactory = (schema, check) => {
+export function createCfworkerJsonSchemaValidator(
+  schema: JsonObject,
+  check?: (value: unknown) => string | undefined,
+): (value: unknown) => StandardSchemaV1.Result<unknown> {
   let validator: Validator | null | undefined;
   let warned = false;
   const passThrough = (value: unknown, reason: string) => {
@@ -79,7 +81,7 @@ export const createCfworkerJsonSchemaValidator: RawJsonSchemaValidatorFactory = 
     const message = check?.(filled);
     return message === undefined ? { value: filled } : { issues: [{ message }] };
   };
-};
+}
 
 function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unknown {
   let result = value;

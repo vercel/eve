@@ -1,18 +1,16 @@
 import { readStampedPackageVersion } from "#internal/application/stamped-package-version.js";
 import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
-import type { LanguageModel, ModelMessage, ProviderMetadata, ToolSet, UserContent } from "ai";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { LanguageModel, ModelMessage, ToolSet, UserContent } from "ai";
 
 import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definition.js";
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import type { ModelChoice } from "#definitions/harness/stack.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
+import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { Transition } from "#harness/session-machine/commit.js";
 import type { RuntimeWait } from "#harness/session-machine/view.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
 import type { HarnessSession, HarnessToolLookup, StepResult } from "#harness/types.js";
@@ -22,7 +20,8 @@ import type {
   ScopedAuthorization,
   ScopedAuthorizationRequiredError,
 } from "#shared/authorization-errors.js";
-import type { JsonObject } from "#shared/json.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";
@@ -53,18 +52,6 @@ export interface AttachmentStager {
   stageAttachmentsToSandbox(message: string | UserContent): Promise<string | UserContent>;
   stageHistoryAttachments(messages: readonly HarnessModelMessage[]): Promise<HarnessModelMessage[]>;
   stageToolResultMedia<T extends ModelMessage>(messages: readonly T[]): Promise<T[]>;
-}
-
-export type RawJsonSchemaValidatorFactory = (
-  schema: JsonObject,
-  check: ((value: unknown) => string | undefined) | undefined,
-) => (value: unknown) => StandardSchemaV1.Result<unknown>;
-
-export interface ProviderToolAdapter {
-  readonly backend: string;
-  readonly frameworkToolName: string;
-  readonly upstreamTypes: readonly string[];
-  createTool(): Promise<ToolSet[string]> | ToolSet[string];
 }
 
 export interface WebSearchProviderPort {
@@ -133,58 +120,34 @@ export interface BackgroundTasksPort {
   workingTaskIds(session: HarnessSession): readonly string[];
 }
 
-export interface HitlExtrasPort {
-  applyEndingSignIns(
+export interface AuthorizationPort {
+  settleEndingSignIns(
     ctx: ContextReader,
-    store: Pick<SessionStore, "apply" | "session" | "view">,
-    change: Transition,
-    messages?: readonly ModelMessage[],
+    sessionId: string,
+    view: SessionView,
+    events: readonly SessionEvent[],
   ): Promise<void>;
   buildApprovalResponseAuth(input: {
     readonly responder: ApprovalResponse["principal"];
     readonly scope: string;
   }): ApprovalResponseAuth;
-  handleApprovalResponsePolicyError(error: unknown): Promise<unknown>;
+  handleAuthorizationError(error: unknown): Promise<AuthorizationSignal>;
   stepSignInWaiter(ctx: ContextReader, sessionId: string): SignInWaiter | undefined;
 }
-
-export interface DecideRunnerOutput {
-  readonly answers: Readonly<Record<string, unknown>>;
-  readonly providerMetadata?: ProviderMetadata;
-  readonly usage: {
-    readonly inputTokens: number | undefined;
-    readonly outputTokens: number | undefined;
-    readonly totalTokens: number | undefined;
-  };
-}
-
-export type DecideRunner = (options: unknown, purpose: string) => Promise<DecideRunnerOutput>;
 
 export interface CoreHost {
   readonly telemetry?: TelemetryHost;
   readonly attachments?: AttachmentStager;
-  readonly providerTools?: ReadonlyMap<string, ProviderToolAdapter>;
   readonly webSearchProvider?: WebSearchProviderPort;
   readonly modelCredentials?: ModelCredentialsPort;
-  readonly resolveDynamicModel?: (
-    result: unknown,
-    ctx: ContextReader,
-  ) => Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }>;
   readonly sessionAgentResolver?: SessionAgentResolver;
   readonly backgroundTasks?: BackgroundTasksPort;
-  readonly hitlExtras?: HitlExtrasPort;
-  readonly rawJsonSchemaValidator?: RawJsonSchemaValidatorFactory;
-  readonly decideRunner?: DecideRunner;
+  readonly authorization?: AuthorizationPort;
 }
 
 export type HostPorts = CoreHost;
 
-type DefaultedPort =
-  | "attachments"
-  | "backgroundTasks"
-  | "decideRunner"
-  | "providerTools"
-  | "webSearchProvider";
+type DefaultedPort = "attachments" | "backgroundTasks" | "webSearchProvider";
 
 export type ResolvedCoreHost = { readonly [K in DefaultedPort]-?: NonNullable<CoreHost[K]> } & {
   readonly telemetry: ResolvedTelemetryHost;
@@ -246,9 +209,6 @@ const DEFAULT_CORE_HOST: ResolvedCoreHost = {
       `Background tasks are still running (${workingTasks.join(", ")}).`,
     workingTaskIds: () => [],
   },
-  decideRunner: () =>
-    failClosed("decideRunner", "decide() requires the full eve host or a registered decideRunner."),
-  providerTools: new Map(),
   telemetry: DEFAULT_TELEMETRY,
   webSearchProvider: {
     resolveWebSearchBackend: () => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED),
@@ -273,8 +233,6 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     attachments: host.attachments ?? DEFAULT_CORE_HOST.attachments,
     backgroundTasks: host.backgroundTasks ?? DEFAULT_CORE_HOST.backgroundTasks,
-    decideRunner: host.decideRunner ?? DEFAULT_CORE_HOST.decideRunner,
-    providerTools: host.providerTools ?? DEFAULT_CORE_HOST.providerTools,
     telemetry:
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY
@@ -292,9 +250,6 @@ export function registerCoreHost(patch: Partial<CoreHost>): void {
     ...patch,
     ...(patch.telemetry !== undefined && {
       telemetry: { ...activeHost.telemetry, ...patch.telemetry },
-    }),
-    ...(patch.providerTools !== undefined && {
-      providerTools: new Map([...(activeHost.providerTools ?? []), ...patch.providerTools]),
     }),
   };
   resolvedHost = {

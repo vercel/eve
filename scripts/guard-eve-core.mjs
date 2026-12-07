@@ -8,7 +8,17 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const SRC = path.join(ROOT, "packages/eve/src");
 const ENTRY = path.join(SRC, "embed/core-entry.ts");
 
-const ALLOWED_COMPILED = new Set(["#compiled/@ai-sdk/provider/index.js", "#compiled/zod/index.js"]);
+const BUNDLED_VALIDATOR = "#compiled/@cfworker/json-schema/index.js";
+const VALIDATOR_PATH = path.join(
+  ROOT,
+  "packages/eve/.generated/compiled",
+  BUNDLED_VALIDATOR.slice("#compiled/".length),
+);
+const ALLOWED_COMPILED = new Set([
+  "#compiled/@ai-sdk/provider/index.js",
+  BUNDLED_VALIDATOR,
+  "#compiled/zod/index.js",
+]);
 
 const BANNED_BUILTINS = new Set([
   "node:child_process",
@@ -103,7 +113,6 @@ const BANNED_PREFIXES = [
   "context/turn-authority-host.ts",
   "protocol/session-projection/fold-events.ts",
   "shared/json-bounds.ts",
-  "tools/json-schema-refs.ts",
   "tools/model-output-builders.ts",
   "tools/provided/prepare-json-schema.ts",
   "tools/schema-combinators.ts",
@@ -119,6 +128,7 @@ const { rolldown } = require("rolldown");
 const externalsBySpec = new Map();
 
 function isExternalSpecifier(id) {
+  if (id === BUNDLED_VALIDATOR) return false;
   return (
     id === "ai" ||
     id.startsWith("ai/") ||
@@ -140,6 +150,9 @@ function recordExternal(spec, importer) {
 }
 
 async function buildBundle() {
+  if (!fs.existsSync(VALIDATOR_PATH)) {
+    throw new Error("Run `pnpm build:compiled` before checking the core bundle.");
+  }
   const bundle = await rolldown({
     external: (id, importer) => {
       if (!isExternalSpecifier(id)) return false;
@@ -151,6 +164,7 @@ async function buildBundle() {
       {
         name: "eve-hash-alias",
         resolveId(source) {
+          if (source === BUNDLED_VALIDATOR) return VALIDATOR_PATH;
           if (source.startsWith("#") && !source.startsWith("#compiled/")) {
             const candidate = path.join(SRC, source.slice(1).replace(/\.js$/, ".ts"));
             if (fs.existsSync(candidate)) return candidate;
@@ -267,6 +281,13 @@ const bannedTypeEdges = [];
 for (const chunk of unmin.chunks) {
   for (const modId of chunk.moduleIds) {
     if (modId.startsWith("\0")) continue;
+    if (modId === VALIDATOR_PATH) {
+      checkSpecifier(BUNDLED_VALIDATOR, chunk.fileName);
+      for (const match of fs.readFileSync(modId, "utf8").matchAll(RUNTIME_LOAD_PATTERN)) {
+        checkSpecifier(match[1], BUNDLED_VALIDATOR);
+      }
+      continue;
+    }
     if (!modId.startsWith(SRC_PREFIX)) {
       violations.push(`Core closure bundled module outside packages/eve/src: "${modId}"`);
       continue;
@@ -305,7 +326,7 @@ if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   );
 }
 
-const MAX_MIN_BYTES = 322 * 1024;
+const MAX_MIN_BYTES = 346 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

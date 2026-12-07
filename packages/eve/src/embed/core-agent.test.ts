@@ -3,14 +3,10 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { coreToolDefinition } from "#definitions/harness/context.js";
-import { EMPTY_TOOLS, harnessStepDraft } from "#definitions/harness/stack.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
-import { coreHost, registerCoreHost } from "#execution/core-host.js";
 import { createKernel } from "#execution/kernel-host.js";
 import { eventsOf } from "#harness/publication.js";
-import { buildFinalOutputTool } from "#harness/final-output.js";
-import { enterSessionProjection, foldPublication } from "#harness/session-machine/current.js";
+import { foldPublication } from "#harness/session-machine/current.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#internal/testing/scripted-model.js";
@@ -178,95 +174,5 @@ describe("createCoreAgent", () => {
     const keyOf = (tool: object) => Reflect.get(tool, sourceKey);
     expect(keyOf(first)).toContain("first");
     expect(keyOf(second)).toContain("second");
-  });
-
-  it("fails fast on raw JSON Schema tools and structured output without CoreHost.rawJsonSchemaValidator while allowing Zod, UNSPECIFIED_INPUT_SCHEMA, and schema-only descriptions", async () => {
-    const previousValidator = coreHost().rawJsonSchemaValidator;
-    registerCoreHost({ rawJsonSchemaValidator: undefined });
-    try {
-      expect(() =>
-        createCoreAgent({
-          model: "openai/gpt-5.4",
-          tools: {
-            raw: defineTool({
-              description: "Raw JSON Schema tool.",
-              execute: async () => "ok",
-              inputSchema: {
-                properties: { n: { type: "number" } },
-                required: ["n"],
-                type: "object",
-              },
-            }),
-          },
-        }),
-      ).toThrow(/raw JSON Schema.*Standard Schema.*Zod 4/i);
-
-      expect(() =>
-        buildFinalOutputTool({
-          properties: { answer: { type: "string" } },
-          required: ["answer"],
-          type: "object",
-        }),
-      ).toThrow(/raw JSON Schema.*Standard Schema.*Zod 4/i);
-
-      const schemaOnly = coreToolDefinition("schema_only", {
-        description: "Schema-only tool description.",
-        inputSchema: { properties: { q: { type: "string" } }, type: "object" },
-      } as never);
-      expect(schemaOnly.name).toBe("schema_only");
-
-      const core = createCoreAgent({
-        harness: defineHarness({
-          tools: {
-            harness_raw: defineTool({
-              description: "Harness-bound raw JSON Schema tool.",
-              execute: async () => "ok",
-              inputSchema: { type: "object" },
-            }),
-          },
-        }),
-        model: "openai/gpt-5.4",
-        tools: {
-          unspecified: defineTool({
-            description: "Accepts any input.",
-            execute: async (input) => input,
-            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-          }),
-          zod_tool: defineTool({
-            description: "Zod tool.",
-            execute: async ({ x }) => x + 1,
-            inputSchema: z.object({ x: z.number() }),
-          }),
-        },
-      });
-      expect(core.tools.has("unspecified")).toBe(true);
-      expect(core.tools.has("zod_tool")).toBe(true);
-
-      const ctx = new ContextContainer();
-      ctx.set(SessionIdKey, "core-raw-harness");
-      ctx.setVirtualContext(SessionKey, {
-        auth: { current: null, initiator: null },
-        sessionId: "core-raw-harness",
-      } as never);
-      enterSessionProjection(ctx, undefined);
-      const stack = await core.agent.harness();
-      const draft = harnessStepDraft(stack, {
-        container: ctx,
-        mode: "read",
-        where: {
-          history: [],
-          step: {
-            agentTools: new Map(),
-            endsTurn: false,
-            finalReplyOnly: false,
-            session: { rootSessionId: "core-raw-harness" },
-          },
-        },
-      });
-      await expect(draft.tools()).rejects.toThrow(/raw JSON Schema.*Standard Schema.*Zod 4/i);
-      expect(EMPTY_TOOLS.entries.size).toBe(0);
-    } finally {
-      registerCoreHost({ rawJsonSchemaValidator: previousValidator });
-    }
   });
 });

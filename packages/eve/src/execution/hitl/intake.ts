@@ -5,7 +5,7 @@ import { AuthKey, SessionKey } from "#context/keys.js";
 import { clearTurnSteeredBy } from "#context/turn-authority.js";
 import type { ModelMessage } from "ai";
 import { type Clearance } from "#harness/clearance.js";
-import { committedMessages } from "#harness/session-machine/commit.js";
+import { committedMessages, type Transition } from "#harness/session-machine/commit.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { runIntakeStage, sessionHarness, stepCatalog } from "#definitions/harness/stack.js";
@@ -83,19 +83,23 @@ import {
 async function applyEndingSignIns(
   ctx: StepRuntime["ctx"],
   store: SessionStore,
-  transition: Parameters<SessionStore["apply"]>[0],
-  history?: Parameters<SessionStore["apply"]>[1],
+  transition: Transition,
+  history?: readonly ModelMessage[],
 ): Promise<void> {
-  const host = coreHost().hitlExtras?.applyEndingSignIns;
-  if (host !== undefined) {
-    await host(ctx, store, transition as never, history);
-    return;
+  const authorization = coreHost().authorization;
+  if (authorization !== undefined) {
+    await authorization.settleEndingSignIns(
+      ctx,
+      store.session().sessionId,
+      store.view().projection.view,
+      transition.events,
+    );
   }
   await store.apply(transition, history);
 }
 
 function stepSignInWaiter(ctx: StepRuntime["ctx"], sessionId: string) {
-  return coreHost().hitlExtras?.stepSignInWaiter(ctx, sessionId);
+  return coreHost().authorization?.stepSignInWaiter(ctx, sessionId);
 }
 
 export type HumanInputIntake =

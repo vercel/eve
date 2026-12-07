@@ -1,15 +1,13 @@
-import type { ContextReader } from "#context/key.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {
   loadDynamicRuntimeModelDefinition,
   resolveRuntimeModelSelection,
   shouldMockAuthoredRuntimeModels,
 } from "#runtime/agent/resolve-model.js";
-import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
+import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
   AgentReasoningDefinition,
@@ -36,22 +34,14 @@ import { instructionsLayer, workspaceLayer } from "./instructions.js";
 import { skillsLayer } from "./skills.js";
 import { authoredStaticToolsLayer, staticToolsLayer } from "./tools.js";
 
-const EMPTY_METADATA = async (): Promise<ModelMetadata> => ({
-  fetchedAt: null,
-  kind: "eve-model-metadata",
-  models: [],
-  providerAliases: {},
-  version: 1,
-});
-
 export async function resolveEveDynamicModel(
-  result: unknown,
-  container: ContextReader,
+  result: PublicAgentDynamicModelResult,
+  bundle: CompiledBundle,
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({
     durability: "live",
-    modelMetadata: compiledBundleOf(container)?.modelMetadata ?? EMPTY_METADATA,
-    selection: result as PublicAgentDynamicModelResult,
+    modelMetadata: bundle.modelMetadata,
+    selection: result,
   });
   const choice: ModelChoice =
     selection.model === undefined
@@ -113,7 +103,10 @@ export async function loadDynamicModelLayer(
     async (evaluation) => {
       const result = await choose(evaluation);
       try {
-        const { choice, live } = await resolveEveDynamicModel(result, evaluation.ctx);
+        const { choice, live } = await resolveEveDynamicModel(
+          result as PublicAgentDynamicModelResult,
+          bundle,
+        );
         return {
           ...(live !== undefined && { live }),
           value: parseJsonValue({ reference: choice.reference }),
