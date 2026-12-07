@@ -274,6 +274,49 @@ describe("selectReadMorePages", () => {
       }),
     ).toEqual([]);
   });
+
+  it("skips automatic fallback when the page ends with an authored closing h2 unless curated", () => {
+    const pages = [
+      makePage("/docs/intro", { title: "Intro" }),
+      makePage("/docs/cards", { title: "Cards" }),
+      makePage("/docs/actions", {
+        title: "Actions",
+        toc: [
+          { depth: 2, title: "Overview" },
+          { depth: 2, title: "What to read next" },
+        ],
+      }),
+      makePage("/docs/modals", { title: "Modals" }),
+      makePage("/docs/api", { title: "API" }),
+    ];
+
+    // Authored closing h2 suppresses automatic picks.
+    expect(selectReadMorePages({ page: pages[2], pages, tree: sampleTree })).toEqual([]);
+
+    // Non-final closing-like h2 (e.g. an earlier Reference section) does not suppress.
+    const withEarlierReference = makePage("/docs/actions", {
+      title: "Actions",
+      toc: [
+        { depth: 2, title: "Reference" },
+        { depth: 2, title: "Troubleshooting" },
+      ],
+    });
+    expect(
+      selectReadMorePages({ page: withEarlierReference, pages, tree: sampleTree }).map(
+        (item) => item.url,
+      ),
+    ).toEqual(["/docs/intro", "/docs/api"]);
+
+    // Curated related frontmatter still renders even if a closing h2 is present.
+    const withCurated = makePage("/docs/actions", {
+      related: ["/docs/modals"],
+      title: "Actions",
+      toc: [{ depth: 2, title: "Continue to deployment" }],
+    });
+    expect(
+      selectReadMorePages({ page: withCurated, pages, tree: sampleTree }).map((item) => item.url),
+    ).toEqual(["/docs/modals", "/docs/intro", "/docs/api"]);
+  });
 });
 
 describe("ReadMoreSection", () => {

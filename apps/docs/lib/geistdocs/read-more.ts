@@ -13,12 +13,18 @@ import {
 } from "fumadocs-core/page-tree";
 import { defaultLanguage } from "./languages";
 
+export interface ReadMoreTocItem {
+  depth: number;
+  title: unknown;
+}
+
 export interface ReadMoreCandidatePage {
   data: {
     description?: string;
     prerequisites?: string[];
     related?: string[];
     title?: string;
+    toc?: readonly ReadMoreTocItem[];
   } & GeistdocsPageVisibilityData;
   locale?: string;
   url: string;
@@ -38,9 +44,36 @@ export interface SelectReadMorePagesOptions {
 
 const READ_MORE_COUNT = 4;
 const TRAILING_SLASH_PATTERN = /\/$/;
+const AUTHORED_CLOSING_HEADING_PATTERN =
+  /^(?:what to read next|related(?: guides)?|next steps|continue\b.*|reference)$/i;
 
 const normalizeUrl = (url: string): string =>
   url.length > 1 ? url.replace(TRAILING_SLASH_PATTERN, "") : url;
+
+const tocTitleText = (node: unknown): string => {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(tocTitleText).join("");
+  }
+  if (node && typeof node === "object" && "props" in node) {
+    return tocTitleText((node as { props?: { children?: unknown } }).props?.children);
+  }
+  return "";
+};
+
+const hasAuthoredClosingSection = (toc: readonly ReadMoreTocItem[] | undefined): boolean => {
+  if (!toc || toc.length === 0) {
+    return false;
+  }
+  for (let i = toc.length - 1; i >= 0; i -= 1) {
+    if (toc[i].depth === 2) {
+      return AUTHORED_CLOSING_HEADING_PATTERN.test(tocTitleText(toc[i].title).trim());
+    }
+  }
+  return false;
+};
 
 const collectReadMoreRuns = (root: Root | Folder): string[][] => {
   const runs: string[][] = [];
@@ -205,6 +238,10 @@ export const selectReadMorePages = ({
   };
 
   const curated = [...(page.data.related ?? []), ...(page.data.prerequisites ?? [])];
+  if (curated.length === 0 && hasAuthoredClosingSection(page.data.toc)) {
+    return [];
+  }
+
   for (const rawUrl of curated) {
     const resolved = resolveCuratedUrl({
       knownUrls,
