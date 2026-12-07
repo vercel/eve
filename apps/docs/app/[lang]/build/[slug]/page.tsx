@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ChatMockup } from "@/components/chat-mockups";
 import { JsonLd } from "@/components/geistdocs/json-ld";
 import { buildPages, getBuildPage } from "@/lib/build/data";
 import { templateImages } from "@/lib/build/template-images";
@@ -132,22 +133,19 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         </div>
       </header>
 
-      <figure className="flex flex-col gap-2">
-        <Image
-          alt={page.template.imageAlt}
-          className="h-auto w-full rounded-xl border"
-          placeholder="blur"
-          preload
-          sizes="(min-width: 768px) 720px, 100vw"
-          src={requireImage(page.template.image)}
-        />
-        <figcaption className="text-gray-900 text-sm">
-          The template's demo conversations, shown in iMessage.
-          {page.channel.slug === "imessage"
-            ? null
-            : ` The same agent runs on ${page.channel.label}.`}
-        </figcaption>
-      </figure>
+      <div className="-mx-4 flex snap-x snap-mandatory gap-6 overflow-x-auto px-4 pb-2 sm:mx-0 sm:justify-between sm:gap-0 sm:overflow-visible sm:px-0">
+        {page.hero.map((item) => (
+          <figure
+            className="flex shrink-0 snap-center flex-col items-center gap-3"
+            key={item.caption}
+          >
+            <div style={{ zoom: 0.86 }}>
+              <ChatMockup conversation={item.conversation} platform={page.channel.platform} />
+            </div>
+            <figcaption className="font-medium text-gray-1000 text-sm">{item.caption}</figcaption>
+          </figure>
+        ))}
+      </div>
 
       <section className="flex flex-col gap-4 border-b py-10">
         <p className="text-gray-900">{page.intro}</p>
@@ -163,7 +161,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         </p>
         <ol className="flex flex-col gap-8">
           {page.demo.map((step, index) => (
-            <li className="grid gap-4 sm:grid-cols-[1fr_minmax(0,280px)]" key={step.title}>
+            <li className="grid gap-4 sm:grid-cols-[1fr_minmax(0,300px)]" key={step.title}>
               <div className="flex flex-col gap-2">
                 <h3 className="flex items-baseline gap-3 font-medium text-gray-1000">
                   <span className="font-mono text-gray-800 text-sm">{index + 1}</span>
@@ -171,12 +169,22 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
                 </h3>
                 <p className="text-gray-900 text-sm leading-relaxed">{step.body}</p>
               </div>
-              <Image
-                alt={step.imageAlt}
-                className="h-auto w-full rounded-lg border"
-                sizes="(min-width: 640px) 280px, 100vw"
-                src={requireImage(step.image)}
-              />
+              {"conversation" in step ? (
+                <div className="w-full max-w-[320px] justify-self-center sm:justify-self-end">
+                  <ChatMockup
+                    conversation={step.conversation}
+                    platform={page.channel.platform}
+                    variant="thread"
+                  />
+                </div>
+              ) : (
+                <Image
+                  alt={step.imageAlt}
+                  className="h-auto w-full rounded-lg border"
+                  sizes="(min-width: 640px) 280px, 100vw"
+                  src={requireImage(step.image)}
+                />
+              )}
             </li>
           ))}
         </ol>

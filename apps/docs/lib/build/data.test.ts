@@ -71,7 +71,7 @@ describe("build pages", () => {
 
   it("registers every screenshot a page shows", () => {
     for (const page of buildPages) {
-      for (const key of [page.template.image, ...page.demo.map(({ image }) => image)]) {
+      for (const key of page.demo.flatMap((step) => ("image" in step ? [step.image] : []))) {
         expect(templateImages, key).toHaveProperty([key]);
       }
     }
@@ -97,6 +97,19 @@ describe("build pages", () => {
       "chat-sdk-sendblue",
       "twilio",
     ]);
+  });
+
+  it("draws each page's conversations in its channel's UI", () => {
+    expect(buildPages.map(({ channel }) => channel.platform)).toEqual([
+      "imessage",
+      "email",
+      "web-chat",
+      "telegram",
+    ]);
+    for (const page of buildPages) {
+      expect(page.hero).toHaveLength(3);
+      expect(page.demo.filter((step) => "conversation" in step)).toHaveLength(2);
+    }
   });
 
   it("returns undefined for unknown slugs", () => {
