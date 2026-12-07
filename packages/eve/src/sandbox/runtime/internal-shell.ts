@@ -1,5 +1,3 @@
-import { posix } from "node:path";
-
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type {
   SandboxCommandResult,
@@ -151,8 +149,13 @@ export async function spawnBoundedCommand(
 }
 
 export function isCanonicalSandboxPath(path: string): boolean {
-  if (path.length === 0 || !posix.isAbsolute(path) || path.includes("\0")) return false;
-  return posix.normalize(path) === path;
+  if (path.length === 0 || !path.startsWith("/") || path.includes("\0")) return false;
+  if (path === "/") return true;
+  if (path.endsWith("/")) return false;
+  for (const segment of path.slice(1).split("/")) {
+    if (segment.length === 0 || segment === "." || segment === "..") return false;
+  }
+  return true;
 }
 
 export async function writeCanonicalFiles(
