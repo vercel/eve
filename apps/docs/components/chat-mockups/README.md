@@ -25,7 +25,7 @@ const conversation: ChatConversation = {
 
 - `variant="device"` (default) draws a phone with the app's header and composer. Messages align to the bottom, so long threads show their latest messages.
 - `variant="thread"` draws only the messages on the app's background, for step-by-step crops.
-- `author` on an agent line names the teammate who replied. Email and web chat show it; iMessage and Telegram show every agent line as the business.
+- `author` on an agent line names the teammate who replied. Email shows it as the sender and web chat above the bubble; iMessage and Telegram show every agent line as the business.
 - `logo` draws the business's mark wherever the app shows its avatar: the iMessage contact photo, the Telegram bot avatar, the email sender, and the web chat badge and site header. It receives `{ size, shape }`, where `shape` is `circle` for avatars and `square` for app icons. Without it, mockups show the business's initial. `FieldmadeLogo` in `brands/` is the demo store's mark.
 - `attachment` lines draw a damaged-box photo or a return label; add kinds in `shared.tsx`.
 
