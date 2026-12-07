@@ -119,6 +119,7 @@ import {
   ModelStreamStalledError,
   normalizeModelStreamError,
   rejectsCredential,
+  RunBoundaryError,
 } from "./errors.js";
 import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import {
@@ -243,13 +244,6 @@ class CompactionStageError {
   readonly error: unknown;
   constructor(error: unknown) {
     this.error = error;
-  }
-}
-
-export class RunBoundaryError extends Error {
-  constructor(cause: unknown) {
-    super("Failed to commit model run boundary event.", { cause });
-    this.name = "RunBoundaryError";
   }
 }
 
