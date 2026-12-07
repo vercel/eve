@@ -51,7 +51,7 @@ function context(kind: Kind, recompacting = false, tokens = 100_000) {
   const requests: CompactionCallRequest[] = [];
   const call = vi.fn(async (request: CompactionCallRequest) => {
     requests.push(request);
-    return { messages: [answer("SUMMARY")], text: "SUMMARY" };
+    return { finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" };
   });
   const ctx = withCompactionInternals(
     {
@@ -90,6 +90,18 @@ describe("textCompaction()", () => {
     expect(requests).toHaveLength(1);
     expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
     expect(kept.at(-1)).toEqual(user("Now."));
+  });
+
+  it.each([
+    { finishReason: "length", hint: /used its whole output token budget/ },
+    { finishReason: "stop", hint: /\(finish reason: stop\)\.$/ },
+  ])("names the finish reason when the summary is empty ($finishReason)", async (empty) => {
+    const { call, ctx } = context("automatic");
+    call.mockResolvedValueOnce({ finishReason: empty.finishReason, messages: [], text: " " });
+
+    await expect(
+      compact([user("First."), answer(filler), user("Second."), answer(filler), user("Now.")], ctx),
+    ).rejects.toThrow(empty.hint);
   });
 
   it("adds the author's instructions to eve's checkpoint prompt", async () => {

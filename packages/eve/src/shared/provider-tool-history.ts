@@ -10,7 +10,6 @@ export function normalizeProviderToolHistory(input: {
     return { messages: [...input.messages], outcomeEndsResponse: false };
   }
 
-  const splitAfterProviderResult = input.profile?.gateway !== false;
   const normalized: ModelMessage[] = [];
   let lastOutcomePosition = -1;
   let lastTextPosition = -1;
@@ -33,6 +32,7 @@ export function normalizeProviderToolHistory(input: {
     let assistantContent: typeof message.content = [];
     let toolContent: ToolModelMessage["content"] = [];
     let afterProviderResult = false;
+    let splitAfterProviderResult = input.profile?.gateway !== false;
     const localCallParts: typeof message.content = [];
     const splits = message.content.some(
       (part) => part.type === "tool-result" && toolCallIdsToNormalize.has(part.toolCallId),
@@ -50,15 +50,14 @@ export function normalizeProviderToolHistory(input: {
     };
 
     for (const part of message.content) {
+      const isLocalCall =
+        part.type === "tool-call" &&
+        part.providerExecuted !== true &&
+        !input.providerExecutedOutcomeIds.has(part.toolCallId);
       if (part.type === "tool-result" && toolCallIdsToNormalize.has(part.toolCallId)) {
         flushAssistant();
         toolContent.push(part);
-      } else if (
-        splits &&
-        part.type === "tool-call" &&
-        part.providerExecuted !== true &&
-        !toolCallIdsToNormalize.has(part.toolCallId)
-      ) {
+      } else if (splits && isLocalCall) {
         localCallParts.push(part);
       } else {
         flushTool();
@@ -66,6 +65,7 @@ export function normalizeProviderToolHistory(input: {
           flushAssistant();
         }
         afterProviderResult = part.type === "tool-result";
+        if (isLocalCall) splitAfterProviderResult = false;
         assistantContent.push(
           part.type === "tool-call" && toolCallIdsToNormalize.has(part.toolCallId)
             ? { ...part, providerExecuted: false }

@@ -25,15 +25,12 @@ export function withCallResults(input: {
   readonly invalidInputToolCallIds?: ReadonlySet<string>;
 }): HarnessStepResult {
   const { calls, stepResult } = input;
-  return {
+  const result: { -readonly [K in keyof HarnessStepResult]: HarnessStepResult[K] } = {
     approvalRequests: calls.approvals,
     policyApprovals: calls.policyApprovals,
     promotedTasks: calls.promotedTasks,
     content: stepResult.content,
     finishReason: stepResult.finishReason,
-    ...(input.invalidInputToolCallIds === undefined
-      ? {}
-      : { invalidInputToolCallIds: input.invalidInputToolCallIds }),
     providerMetadata: stepResult.providerMetadata,
     response: {
       ...stepResult.response,
@@ -51,6 +48,10 @@ export function withCallResults(input: {
     ],
     usage: stepResult.usage,
   };
+  if (input.invalidInputToolCallIds !== undefined) {
+    result.invalidInputToolCallIds = input.invalidInputToolCallIds;
+  }
+  return result;
 }
 
 export function hasUnansweredToolCall(messages: readonly ModelMessage[]): boolean {

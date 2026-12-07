@@ -8,16 +8,20 @@ import { otelIntegration } from "eve/instrumentation/otel";
  */
 const datadogApiKey = process.env.DD_API_KEY?.trim();
 
-export default otelIntegration({
-  ...(datadogApiKey
+const baseOptions = {
+  runtimeContext: () => ({
+    "vercel.env": process.env.VERCEL_ENV ?? "",
+  }),
+};
+
+export default otelIntegration(
+  datadogApiKey
     ? {
+        ...baseOptions,
         traceExporter: new OTLPHttpJsonTraceExporter({
           url: "https://vercel.integrations.otlp.datadoghq.com/v1/traces",
           headers: { "DD-API-KEY": datadogApiKey },
         }),
       }
-    : {}),
-  runtimeContext: () => ({
-    "vercel.env": process.env.VERCEL_ENV ?? "",
-  }),
-});
+    : baseOptions,
+);

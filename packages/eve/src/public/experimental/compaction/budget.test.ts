@@ -166,7 +166,11 @@ const history = [
 
 function context(overrides: Partial<CompactionContext> & { window?: number | null } = {}) {
   const { window = 10_000, ...rest } = overrides;
-  const call = vi.fn(async () => ({ messages: [answer("SUMMARY")], text: "SUMMARY" }));
+  const call = vi.fn(async () => ({
+    finishReason: "stop",
+    messages: [answer("SUMMARY")],
+    text: "SUMMARY",
+  }));
   const ctx: CompactionContext = {
     abortSignal: new AbortController().signal,
     call,

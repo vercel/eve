@@ -9,24 +9,14 @@
   "rule21_authoredNameAllowlist": [],
   "rule23_unknownCastByFile": {
     "packages/eve/src/channel/adapter-context.ts": 1,
-    "packages/eve/src/compiler/manifest.ts": 1,
     "packages/eve/src/evals/runner/reporters/braintrust.ts": 1,
-    "packages/eve/src/execution/node-step.test.ts": 4,
-    "packages/eve/src/harness/tool-loop-compaction-accounting.test.ts": 2,
-    "packages/eve/src/harness/tool-loop.test.ts": 16,
-    "packages/eve/src/internal/nitro/routes/runtime-artifacts.test.ts": 1,
     "packages/eve/src/runtime/agent/bootstrap-model-utils.ts": 3,
     "packages/eve/src/runtime/agent/mock-model-adapter.test.ts": 1,
-    "packages/eve/src/runtime/agent/mock-model-adapter.ts": 1,
-    "packages/eve/src/runtime/resolve-sandbox.ts": 1
+    "packages/eve/src/runtime/agent/mock-model-adapter.ts": 1
   },
   "rule25_installRuntimeArtifactsAllowlist": [
-    "packages/eve/src/internal/application/compiled-artifacts.ts",
     "packages/eve/src/internal/testing/app-harness.ts",
     "packages/eve/src/runtime/loaders/bundled-artifacts.ts",
-    "packages/eve/src/runtime/sessions/runtime-session.ts",
-    "packages/eve/src/context/accessors.integration.test.ts",
-    "packages/eve/src/execution/harness-tool-execution.integration.test.ts",
     "packages/eve/src/internal/nitro/routes/runtime-artifacts.test.ts",
     "packages/eve/test/scenarios/runtime-loaders.scenario.test.ts"
   ],

@@ -59,31 +59,32 @@ describe("createEveHandle HTTP transport", () => {
       });
       const upload = new TransformStream<Uint8Array, Uint8Array>();
       const writer = upload.writable.getWriter();
+      const requestHeaders: Record<string, string> = {
+        host: "app.example.com",
+        "transfer-encoding": "chunked",
+        authorization: "Bearer session",
+        cookie: "session=alice",
+        "content-type": "application/json",
+      };
+      if (extraHeaders) {
+        Object.assign(requestHeaders, {
+          connection: "keep-alive, X-Private-Hop, x-second-hop",
+          "keep-alive": "timeout=5",
+          "proxy-authenticate": "Basic",
+          "proxy-authorization": "Basic local-proxy",
+          "proxy-connection": "keep-alive",
+          te: "trailers",
+          trailer: "x-checksum",
+          upgrade: "websocket",
+          "x-private-hop": "local",
+          "x-second-hop": "local",
+        });
+      }
       const responsePromise = forward(
         origin,
         new Request("https://app.example.com/eve/v1/session?mode=stream", {
           method: "POST",
-          headers: {
-            host: "app.example.com",
-            "transfer-encoding": "chunked",
-            ...(extraHeaders
-              ? {
-                  connection: "keep-alive, X-Private-Hop, x-second-hop",
-                  "keep-alive": "timeout=5",
-                  "proxy-authenticate": "Basic",
-                  "proxy-authorization": "Basic local-proxy",
-                  "proxy-connection": "keep-alive",
-                  te: "trailers",
-                  trailer: "x-checksum",
-                  upgrade: "websocket",
-                  "x-private-hop": "local",
-                  "x-second-hop": "local",
-                }
-              : {}),
-            authorization: "Bearer session",
-            cookie: "session=alice",
-            "content-type": "application/json",
-          },
+          headers: requestHeaders,
           body: upload.readable,
           duplex: "half",
         } as RequestInit & { duplex: "half" }),

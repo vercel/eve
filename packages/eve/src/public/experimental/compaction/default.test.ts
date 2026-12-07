@@ -42,7 +42,7 @@ function context(
   const requests: CompactionCallRequest[] = [];
   const call = vi.fn(async (request: CompactionCallRequest) => {
     requests.push(request);
-    return { messages: [answer("SUMMARY")], text: "SUMMARY" };
+    return { finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" };
   });
   const ctx = withCompactionInternals(
     {

@@ -291,15 +291,16 @@ function liveTool(
 }
 
 function declaration(tool: HarnessToolDefinition): JsonObject {
-  return {
+  const result: Record<string, JsonObject[string]> = {
     description: tool.description,
     inputSchema: serializeInputSchema(tool.inputSchema as ToolSchemaSource),
     name: tool.name,
-    ...(tool.outputSchema === undefined
-      ? {}
-      : { outputSchema: serializeOutputSchema(tool.outputSchema as ToolSchemaSource) }),
-    ...(tool.deferred === true && { deferred: true }),
-    ...(tool.endsTurn === true && { endsTurn: true }),
-    ...(tool.availableInSubagents === false && { availableInSubagents: false }),
   };
+  if (tool.outputSchema !== undefined) {
+    result.outputSchema = serializeOutputSchema(tool.outputSchema as ToolSchemaSource);
+  }
+  if (tool.deferred === true) result.deferred = true;
+  if (tool.endsTurn === true) result.endsTurn = true;
+  if (tool.availableInSubagents === false) result.availableInSubagents = false;
+  return result;
 }

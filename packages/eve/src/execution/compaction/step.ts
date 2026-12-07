@@ -304,6 +304,7 @@ async function decideHistory(
     }
     summaryUsage.push(called.usage);
     return {
+      finishReason: called.finishReason,
       messages: validateHarnessModelMessages(called.messages) as StoredHistoryMessage[],
       text: called.text,
     };
