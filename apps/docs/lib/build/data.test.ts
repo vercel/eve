@@ -96,7 +96,7 @@ describe("build pages", () => {
     expect(page?.alternatives.map(({ slug }) => slug)).toEqual([
       "photon",
       "chat-sdk-sendblue",
-      "twilio",
+      "blooio",
     ]);
   });
 

@@ -166,7 +166,7 @@ export interface BuildPage {
   highlights: BuildHighlight[];
   steps: BuildStep[];
   customize: string[];
-  /** Other providers for the same channel, shown as related integrations. */
+  /** Other providers of the same channel (iMessage through Photon instead of Linq), never other channels. */
   alternatives: Integration[];
   /** The same use case on its other channels. */
   siblings: Array<{ slug: string; label: string; title: string }>;
