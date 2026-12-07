@@ -27,6 +27,20 @@ const path = require("node:path");
 const remote = process.env.FAKE_REMOTE;
 const git = (args, options = {}) =>
   execFileSync("git", ["--git-dir", remote, ...args], { encoding: "utf8", ...options }).trim();
+const author = () => ({
+  name: process.env.FAKE_AUTHOR_NAME || process.env.GIT_AUTHOR_NAME || "eve-git test",
+  email: process.env.FAKE_AUTHOR_EMAIL || process.env.GIT_AUTHOR_EMAIL || "eve-git@example.test",
+});
+const commitEnv = () => {
+  const recorded = author();
+  return {
+    ...process.env,
+    GIT_AUTHOR_NAME: recorded.name,
+    GIT_AUTHOR_EMAIL: recorded.email,
+    GIT_COMMITTER_NAME: "GitHub",
+    GIT_COMMITTER_EMAIL: "noreply@github.com",
+  };
+};
 const exists = (ref) => {
   try {
     return git(["rev-parse", "--verify", ref], { stdio: ["ignore", "pipe", "ignore"] });
@@ -40,6 +54,19 @@ globalThis.fetch = async (url, init = {}) => {
   const pathname = new URL(url).pathname;
   const body = init.body ? JSON.parse(init.body) : undefined;
   fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ method, pathname, body }) + "\n");
+
+  if (pathname === "/user" && method === "GET") {
+    const status = Number(process.env.FAKE_USER_STATUS || "200");
+    if (status !== 200) return Response.json({ message: "Resource not accessible by integration" }, { status });
+    const recorded = author();
+    const userEmail = process.env.FAKE_USER_EMAIL === undefined ? recorded.email : process.env.FAKE_USER_EMAIL || null;
+    return Response.json({
+      login: process.env.FAKE_USER_LOGIN || "eve-git-test",
+      id: Number(process.env.FAKE_USER_ID || "42"),
+      name: process.env.FAKE_USER_NAME === undefined ? recorded.name : process.env.FAKE_USER_NAME || null,
+      email: userEmail,
+    });
+  }
 
   if (pathname === "/repos/owner/repo") return Response.json({ default_branch: "main" });
 
@@ -94,21 +121,30 @@ globalThis.fetch = async (url, init = {}) => {
       return Response.json({ message: "Merge conflict" }, { status: 409 });
     }
     const message = body.commit_message || "Merge " + body.head + " into " + body.base;
-    const sha = git(["commit-tree", tree, "-p", baseSha, "-p", headSha, "-m", message]);
+    const sha = git(["commit-tree", tree, "-p", baseSha, "-p", headSha, "-m", message], { env: commitEnv() });
     git(["update-ref", baseRef, sha, baseSha]);
     const verified = process.env.FAKE_VERIFIED !== "false";
-    return Response.json(
-      { sha, commit: { verification: { verified, reason: verified ? "valid" : "unsigned" } } },
-      { status: 201 },
-    );
+    const commit = { verification: { verified, reason: verified ? "valid" : "unsigned" } };
+    if (process.env.FAKE_OMIT_COMMIT_AUTHOR !== "1") commit.author = author();
+    return Response.json({ sha, commit }, { status: 201 });
   }
 
   if (pathname === "/graphql") {
+    if (typeof body.query === "string" && body.query.includes("viewer")) {
+      return Response.json({
+        data: {
+          viewer: {
+            login: process.env.FAKE_VIEWER_LOGIN || process.env.FAKE_USER_LOGIN || "eve-git-test",
+            databaseId: Number(process.env.FAKE_USER_ID || "42"),
+          },
+        },
+      });
+    }
     const { input } = body.variables;
     if (process.env.FAKE_FAIL_RESOLVE && exists(input.expectedHeadOid + "^2")) {
       return Response.json({ errors: [{ message: "Something went wrong" }] });
     }
-    const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "api-index") };
+    const env = { ...commitEnv(), GIT_INDEX_FILE: path.join(path.dirname(remote), "api-index") };
     git(["read-tree", input.expectedHeadOid], { env });
     for (const { path: file } of input.fileChanges.deletions) {
       git(["update-index", "-z", "--index-info"], { env, input: "0 " + "0".repeat(40) + "\t" + file + "\0" });
@@ -120,9 +156,11 @@ globalThis.fetch = async (url, init = {}) => {
       git(["update-index", "--add", "--cacheinfo", mode + "," + blob + "," + file], { env });
     }
     const message = input.message.body ? input.message.headline + "\n\n" + input.message.body : input.message.headline;
-    const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", message]);
+    const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", message], { env });
     git(["update-ref", "refs/heads/" + input.branch.branchName, oid, input.expectedHeadOid]);
-    return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
+    const commit = { oid };
+    if (process.env.FAKE_OMIT_COMMIT_AUTHOR !== "1") commit.author = author();
+    return Response.json({ data: { createCommitOnBranch: { commit } } });
   }
 
   throw new Error("Unexpected request: " + method + " " + url);
