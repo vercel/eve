@@ -165,20 +165,13 @@ export async function updateDemoStore<T>(
 
       const payload = JSON.stringify(snapshot, null, 2);
       try {
-        const putOptions =
-          etag !== null
-            ? {
-                access: "private" as const,
-                addRandomSuffix: false,
-                contentType: "application/json",
-                ifMatch: etag,
-              }
-            : {
-                access: "private" as const,
-                addRandomSuffix: false,
-                allowOverwrite: false,
-                contentType: "application/json",
-              };
+        const putOptions: Parameters<typeof putBlob>[2] = {
+          access: "private",
+          addRandomSuffix: false,
+          allowOverwrite: etag !== null,
+          contentType: "application/json",
+        };
+        if (etag !== null) putOptions.ifMatch = etag;
         await putBlob(BLOB_PATHNAME, payload, putOptions);
         return result;
       } catch (error) {
