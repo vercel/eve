@@ -2,12 +2,15 @@ import { appendMessage, normalizeMessage } from "#harness/messages.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { isSessionLimitContinuationRequestId } from "#harness/hitl/budget-request.js";
 import type { HarnessStepInput } from "#harness/types.js";
+import { readClientContext } from "#internal/client-context.js";
+import { classifyRepeatedStaleAnswers } from "#kernel/admission.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { Answer } from "#shared/input.js";
 
 type StaleResponseConversion =
   | {
+      readonly ignoredDeliveryIds?: readonly string[];
       readonly kind: "unchanged";
       readonly stepInput?: HarnessStepInput;
     }
@@ -34,6 +37,7 @@ export function dropStaleSessionLimitContinuationResponses(input: {
 }
 
 export function convertStaleResponsesToUserMessage(input: {
+  readonly awaitingPerson?: boolean;
   readonly pendingRequestIds: ReadonlySet<string>;
   readonly view: SessionView;
   readonly stepInput?: HarnessStepInput;
@@ -53,6 +57,54 @@ export function convertStaleResponsesToUserMessage(input: {
   const { answers: _answers, ...rest } = input.stepInput;
   const retained = currentResponses.length === 0 ? rest : { ...rest, answers: currentResponses };
   if (staleResponses.length === 0) return { kind: "unchanged", stepInput: retained };
+
+  const disposition = classifyRepeatedStaleAnswers({
+    awaitingPerson: input.awaitingPerson ?? input.pendingRequestIds.size > 0,
+    currentDeliveryIds: currentResponses.map(({ deliveryId }) => deliveryId),
+    deliveries: retained.deliveries?.map((delivery) => ({
+      deliveryId: delivery.deliveryId,
+      hasHistory: (delivery.history?.length ?? 0) > 0,
+      hasParts: delivery.parts.length > 0,
+    })),
+    hasMessage: input.stepInput.message !== undefined,
+    staleAnswers: staleResponses.map(({ deliveryId, interactionId }) => {
+      const row = input.view.interactions[interactionId];
+      return {
+        deliveryId,
+        previouslyAnswered:
+          row?.status === "settled" && (row.outcome === "accepted" || row.outcome === "declined"),
+      };
+    }),
+  });
+  if (disposition.action === "ignore") {
+    const { ignoredDeliveryIds } = disposition;
+    if (ignoredDeliveryIds.length === 0 || retained.deliveries === undefined) {
+      return { kind: "unchanged", stepInput: retained };
+    }
+    const ignored = new Set(ignoredDeliveryIds);
+    const keptDeliveries = retained.deliveries.filter(({ deliveryId }) => !ignored.has(deliveryId));
+    if (
+      currentResponses.length === 0 &&
+      keptDeliveries.length === 0 &&
+      retained.runtimeActionResults === undefined &&
+      retained.delegatedUsage === undefined &&
+      retained.context === undefined &&
+      retained.history === undefined &&
+      retained.outputSchema === undefined &&
+      readClientContext(retained) === undefined
+    ) {
+      return { ignoredDeliveryIds, kind: "unchanged", stepInput: undefined };
+    }
+    const { deliveries: _deliveries, ...withoutDeliveries } = retained;
+    return {
+      ignoredDeliveryIds,
+      kind: "unchanged",
+      stepInput:
+        keptDeliveries.length === 0
+          ? withoutDeliveries
+          : { ...withoutDeliveries, deliveries: keptDeliveries },
+    };
+  }
 
   const { view } = input;
   const modelMessage = appendOptionalUserContent(

@@ -2,7 +2,9 @@ import { defineHook } from "eve/hooks";
 import { call, turn } from "eve/events";
 import { isScheduleAuth } from "eve/schedules";
 import extension from "../extension.js";
+import { classifyCall, errorIdentity } from "../lib/classify.js";
 import {
+  ensurePseudonymKey,
   feedbackScope,
   fingerprint,
   observeBatch,
@@ -23,8 +25,59 @@ function warnTelemetry() {
   );
 }
 
+let warnedClassifier = false;
+function warnClassifier() {
+  if (warnedClassifier) return;
+  warnedClassifier = true;
+  console.warn("Self-improvement telemetry.classify threw; the call keeps default attributes");
+}
+
+type HookContext = {
+  session: {
+    id: string;
+    auth: { current: { authenticator: string; principalId: string } | null | undefined };
+    parent?: { sessionId: string; rootSessionId: string };
+  };
+  occurrence: { idempotencyKey: string };
+};
+
+function principalOf(ctx: HookContext): string {
+  return ctx.session.auth.current
+    ? `${ctx.session.auth.current.authenticator}:${ctx.session.auth.current.principalId}`
+    : `anonymous-session:${ctx.session.id}`;
+}
+
+function delegationOf(ctx: HookContext): Observation["delegated"] {
+  return ctx.session.parent
+    ? { parent: ctx.session.parent.sessionId, root: ctx.session.parent.rootSessionId }
+    : undefined;
+}
+
+async function recordGap(ctx: HookContext, turnId: string, unwritten: number): Promise<void> {
+  try {
+    const gap = pseudonymizeObservation(extension.config, {
+      id: `gap:${ctx.session.id}:${ctx.occurrence.idempotencyKey}:${Date.now()}`,
+      at: Date.now(),
+      session: ctx.session.id,
+      turn: turnId,
+      principal: principalOf(ctx),
+      kind: "gap",
+      target: "telemetry",
+      count: unwritten,
+      revision: process.env.VERCEL_GIT_COMMIT_SHA,
+    });
+    await observeBatch(extension.config, [gap], { signal: flushSignal() });
+  } catch {
+    warnTelemetry();
+  }
+}
+
 let warnedTimeout = false;
-function reportOutcome(result: ObserveBatchResult) {
+async function reportOutcome(
+  result: ObserveBatchResult,
+  ctx: HookContext,
+  turnId: string,
+): Promise<void> {
   if (result.status === "failed") {
     warnTelemetry();
   } else if (result.status === "aborted" && !warnedTimeout) {
@@ -33,6 +86,7 @@ function reportOutcome(result: ObserveBatchResult) {
       `Self-improvement telemetry flush timed out; ${result.unwritten} observation(s) were not written`,
     );
   }
+  if (result.unwritten > 0) await recordGap(ctx, turnId, result.unwritten);
 }
 
 function flushSignal(): AbortSignal {
@@ -46,13 +100,17 @@ function drainPendingObservations(): Observation[] {
   return buffered;
 }
 
-async function flushObservations(extra?: Observation, signal?: AbortSignal): Promise<void> {
+async function flushObservations(
+  ctx: HookContext,
+  turnId: string,
+  extra?: Observation,
+): Promise<void> {
   const batch = drainPendingObservations();
   if (extra !== undefined) batch.push(extra);
   if (batch.length === 0) return;
   try {
-    const result = await observeBatch(extension.config, batch, { signal });
-    reportOutcome(result);
+    const result = await observeBatch(extension.config, batch, { signal: flushSignal() });
+    await reportOutcome(result, ctx, turnId);
   } catch {
     warnTelemetry();
   }
@@ -78,23 +136,34 @@ export default defineHook({
       );
     },
     async "call.settled"(event, ctx) {
-      if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
+      if (isScheduleAuth(ctx.session.auth.current)) return;
       if (isNonProductionDeployment()) return;
       const observed = call(ctx.view, event.data.callId);
       if (!observed || (observed.kind !== "tool" && observed.kind !== "agent") || !observed.turnId)
         return;
+      const turnId = observed.turnId;
+      const delegated = delegationOf(ctx);
+      const error = observed.error && errorIdentity(observed.error);
       let sample: Observation | undefined;
       try {
         const started = observed.startedAt ? Date.parse(observed.startedAt) : undefined;
         const ended = observed.endedAt ? Date.parse(observed.endedAt) : ctx.now.getTime();
+        const classified = classifyCall(extension.config, {
+          name: observed.name,
+          outcome: event.data.outcome,
+          input: observed.input,
+          output: observed.output,
+          ...(error && { error }),
+          delegated: delegated !== undefined,
+        });
+        if (classified.failed) warnClassifier();
+        await ensurePseudonymKey(extension.config);
         sample = pseudonymizeObservation(extension.config, {
           id: `${ctx.session.id}:${ctx.occurrence.idempotencyKey}`,
           at: ended,
           session: ctx.session.id,
-          turn: observed.turnId,
-          principal: ctx.session.auth.current
-            ? `${ctx.session.auth.current.authenticator}:${ctx.session.auth.current.principalId}`
-            : `anonymous-session:${ctx.session.id}`,
+          turn: turnId,
+          principal: principalOf(ctx),
           kind: "tool",
           target: observed.name,
           outcome: event.data.outcome,
@@ -104,11 +173,15 @@ export default defineHook({
               ? fingerprint(extension.config, observed.input)
               : undefined,
           revision: process.env.VERCEL_GIT_COMMIT_SHA,
+          ...(error && { error }),
+          ...(classified.attributes && { attributes: classified.attributes }),
+          ...(classified.degraded && { degraded: true }),
+          ...(delegated && { delegated }),
         });
       } catch {
         warnTelemetry();
       }
-      const writeImmediately = event.data.outcome !== "completed";
+      const writeImmediately = event.data.outcome !== "completed" || sample?.degraded === true;
       let shouldFlush = false;
       feedbackScope.update((state) => {
         const nextPending =
@@ -118,7 +191,7 @@ export default defineHook({
         if (nextPending.length >= MAX_BUFFERED_OBSERVATIONS) shouldFlush = true;
         return {
           ...state,
-          ...(state.current === observed.turnId && {
+          ...(state.current === turnId && {
             currentTargets: [...new Set([...state.currentTargets, observed.name])].slice(0, 100),
           }),
           pendingObservations: nextPending,
@@ -129,45 +202,49 @@ export default defineHook({
           const result = await observeBatch(extension.config, [sample], {
             signal: flushSignal(),
           });
-          reportOutcome(result);
+          await reportOutcome(result, ctx, turnId);
         } catch {
           warnTelemetry();
         }
       } else if (shouldFlush) {
-        await flushObservations(undefined, flushSignal());
+        await flushObservations(ctx, turnId);
       }
     },
-    async "turn.paused"(_event, ctx) {
-      if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
+    async "turn.paused"(event, ctx) {
+      if (isScheduleAuth(ctx.session.auth.current)) return;
       if (isNonProductionDeployment()) return;
-      await flushObservations(undefined, flushSignal());
+      await flushObservations(ctx, event.data.turnId);
     },
     async "turn.settled"(event, ctx) {
-      if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
+      if (isScheduleAuth(ctx.session.auth.current)) return;
       if (isNonProductionDeployment()) return;
+      if (ctx.session.parent) {
+        await flushObservations(ctx, event.data.turnId);
+        return;
+      }
       const observed = turn(ctx.view, event.data.turnId);
       let sample: Observation | undefined;
       try {
         const started = observed?.startedAt ? Date.parse(observed.startedAt) : undefined;
         const ended = observed?.endedAt ? Date.parse(observed.endedAt) : ctx.now.getTime();
+        await ensurePseudonymKey(extension.config);
         sample = pseudonymizeObservation(extension.config, {
           id: `${ctx.session.id}:${ctx.occurrence.idempotencyKey}`,
           at: ended,
           session: ctx.session.id,
           turn: event.data.turnId,
-          principal: ctx.session.auth.current
-            ? `${ctx.session.auth.current.authenticator}:${ctx.session.auth.current.principalId}`
-            : `anonymous-session:${ctx.session.id}`,
+          principal: principalOf(ctx),
           kind: "turn",
           target: "agent",
           outcome: event.data.outcome,
           durationMs: started !== undefined && ended >= started ? ended - started : undefined,
           revision: process.env.VERCEL_GIT_COMMIT_SHA,
+          ...(observed?.error && { error: errorIdentity(observed.error) }),
         });
       } catch {
         warnTelemetry();
       }
-      await flushObservations(sample, flushSignal());
+      await flushObservations(ctx, event.data.turnId, sample);
     },
   },
 });

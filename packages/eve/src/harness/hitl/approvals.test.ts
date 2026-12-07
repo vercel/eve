@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 
 import { approvalOpened } from "#harness/interaction-facts.js";
 import { saveTransition, sessionView, type Transition } from "#harness/session-machine/commit.js";
-import { batchCall, batchMessages } from "#harness/session-machine/programs.js";
+import { batchCall, batchMessages } from "#execution/code-mode/programs.js";
 import type { ApprovalAsk } from "#harness/session-machine/state.js";
 import { matchSignIns, settle } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";

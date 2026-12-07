@@ -1,5 +1,5 @@
 import { sessionView } from "#harness/session-machine/commit.js";
-import { programsOf } from "#harness/session-machine/programs.js";
+import { programsOf } from "#execution/code-mode/programs.js";
 import { runtimeWait, ownOpenRequestIds } from "#harness/session-machine/view.js";
 import type { TaskToolCall } from "#execution/tasks/calls.js";
 import type { HarnessSession } from "#harness/types.js";

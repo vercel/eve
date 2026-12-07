@@ -959,18 +959,19 @@ export function browserbaseLaunchOptions(
       solveCaptchas: true,
       context: contextId ? { id: contextId, persist: true } : undefined,
     },
-    userMetadata: {
-      product: "bell",
-      transport: "stagehand-v4-eve",
-      networkLogging: "false",
-      sessionRecording: "false",
-      ...(personalBrowserEnabled()
-        ? {
-            onepasswordExtension: process.env.BROWSERBASE_1PASSWORD_EXTENSION_ID!.trim(),
-            privateContext: "true",
-          }
-        : {}),
-    },
+    userMetadata: (() => {
+      const metadata: Record<string, string> = {
+        product: "bell",
+        transport: "stagehand-v4-eve",
+        networkLogging: "false",
+        sessionRecording: "false",
+      };
+      if (personalBrowserEnabled()) {
+        metadata.onepasswordExtension = process.env.BROWSERBASE_1PASSWORD_EXTENSION_ID!.trim();
+        metadata.privateContext = "true";
+      }
+      return metadata;
+    })(),
   };
 }
 

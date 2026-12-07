@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
 import { digest } from "./config.js";
@@ -424,6 +424,16 @@ export class BlobStore implements Storage {
       }
     return { values: values.sort((a, b) => a.at - b.at), complete };
   }
+  async secret(): Promise<string> {
+    const path = `${this.prefix}secret.json`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const existing = await this.objects.read(path);
+      if (existing) return parseSecret(existing.text);
+      const created = JSON.stringify({ version: 1, key: randomBytes(32).toString("hex") });
+      if (await this.objects.write(path, created, null)) return parseSecret(created);
+    }
+    throw new Error("Self-improvement Blob contention while creating the pseudonymization key");
+  }
   async purge(options: { recordsOnly?: boolean } = {}): Promise<number> {
     const now = this.now();
     let removed = await this.change((state) => {
@@ -517,4 +527,10 @@ export class BlobStore implements Storage {
 
     return removed;
   }
+}
+function parseSecret(text: string): string {
+  const value = JSON.parse(text) as { version?: unknown; key?: unknown };
+  if (value.version !== 1 || typeof value.key !== "string" || value.key.length < 32)
+    throw new Error("Unsupported or corrupt self-improvement pseudonymization key");
+  return value.key;
 }

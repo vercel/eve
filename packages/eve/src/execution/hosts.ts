@@ -269,6 +269,10 @@ export function sessionLineStore(sessionId: string): SessionLineStore {
   const registered = hosts().streams.get(sessionId);
   if (registered !== undefined) return registered;
   const { durable } = hosts();
-  if (durable === undefined) throw new Error(`No host in this realm holds session "${sessionId}".`);
+  if (durable === undefined) {
+    throw Object.assign(new Error(`No host in this realm holds session "${sessionId}".`), {
+      name: "WorkflowRunNotFoundError",
+    });
+  }
   return durable.lineStore;
 }

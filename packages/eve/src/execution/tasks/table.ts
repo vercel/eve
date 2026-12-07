@@ -1,8 +1,8 @@
 import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { readRunningWork, writeRunningWork } from "#harness/running-work.js";
-import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
+import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";

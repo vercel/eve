@@ -1,6 +1,12 @@
 import { createHmac } from "node:crypto";
 import { defineState } from "eve/context";
-import { hmacSecret, type Config } from "./config.js";
+import {
+  configuredHmacSecret,
+  hmacSecret,
+  namespace,
+  rememberGeneratedSecret,
+  type Config,
+} from "./config.js";
 import { store } from "./store.js";
 import type { Observation } from "./types.js";
 
@@ -18,6 +24,18 @@ export const feedbackScope = defineState<{
   pendingObservations: [],
 }));
 
+const loadingSecrets = new Map<string, Promise<string>>();
+export async function ensurePseudonymKey(c: Config): Promise<void> {
+  if (configuredHmacSecret(c) !== undefined) return;
+  const scope = namespace(c);
+  let loading = loadingSecrets.get(scope);
+  if (!loading) {
+    loading = store(c).secret();
+    loadingSecrets.set(scope, loading);
+    loading.catch(() => loadingSecrets.delete(scope));
+  }
+  rememberGeneratedSecret(c, await loading);
+}
 export function pseudonym(c: Config, value: string): string {
   return createHmac("sha256", hmacSecret(c)).update(value).digest("hex").slice(0, 32);
 }
@@ -32,8 +50,13 @@ export function pseudonymizeObservation(
     principal: string;
   },
 ): Observation {
+  const delegated = value.delegated && {
+    parent: pseudonym(c, value.delegated.parent),
+    root: pseudonym(c, value.delegated.root),
+  };
   return {
     ...value,
+    ...(delegated && { delegated }),
     id: pseudonym(c, value.id),
     session: pseudonym(c, value.session),
     turn: pseudonym(c, value.turn),
@@ -48,6 +71,7 @@ export async function observe(
     principal: string;
   },
 ): Promise<void> {
+  await ensurePseudonymKey(c);
   await store(c).observe(pseudonymizeObservation(c, value));
 }
 export type ObserveBatchResult = {

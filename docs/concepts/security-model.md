@@ -154,7 +154,7 @@ Use `steered()` on a tool or connection that authorizes from `ctx.session.auth.c
 
 When `steered()` triggers an approval—whether as the agent's `approval`, a tool's `approval.request`, or inside a wrapper—only the turn's caller can approve while `steeredBy` is set, even if the tool defines a custom `approval.response` policy. Only an accepted caller approval clears `steeredBy`; one approval covers later calls until someone else's message joins again. When the turn has no signed-in caller (`principalType` is not `"user"`), `steered()` denies the call instead of asking. An approval pauses the turn on the caller, so other people's messages wait until the caller answers. The identity hold alone never pauses a turn.
 
-The git extension's `gh` tool (in app-installation mode), the custom skills extension's writes and personal-scope reads, and the deployed self-modification extension's tools use `steered()` automatically while `steeredBy` is set.
+The git extension's `gh` tool (in app-installation mode) and the custom skills extension's writes and personal-scope reads use `steered()` automatically while `steeredBy` is set; the deployed self-modification subagent is unavailable until the caller speaks or approves another call.
 
 ### Before you set a joining policy
 
