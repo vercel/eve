@@ -42,7 +42,7 @@ export function toJsonUsage(usage: TokenUsage): JsonObject {
   return costUsd === undefined ? tokens : { ...tokens, costUsd };
 }
 
-import { isSessionLimitContinuationRequestId } from "#kernel/relay.js";
+import { isSessionLimitContinuationRequestId } from "#kernel/admission.js";
 
 export { isSessionLimitContinuationRequestId };
 

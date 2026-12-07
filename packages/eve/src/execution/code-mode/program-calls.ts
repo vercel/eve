@@ -1,6 +1,6 @@
 import { programAgentCallWorkflowReference } from "#execution/code-mode/agent-call-reference.js";
 import type { ProgramAgentCallInput } from "#execution/code-mode/agent-call.js";
-import { TASK_ID_INPUT } from "#execution/tasks/task-id-input.js";
+import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -13,10 +13,6 @@ import type { JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 
 export type ProgramCallKind = "inline" | "workflow" | "agent" | "serve" | "program";
-
-export function isProgramTool(definition: HarnessToolDefinition | undefined): boolean {
-  return definition?.workflowProgram?.tools === true;
-}
 
 export function programCallKind(definition: HarnessToolDefinition): ProgramCallKind {
   if (definition.execute !== undefined) return "inline";
@@ -105,19 +101,4 @@ function agentCallInput(
     ...(typeof model === "string" && { model }),
     ...(isObject(outputSchema) && { outputSchema: outputSchema as JsonObject }),
   } satisfies ProgramAgentCallInput;
-}
-
-export function withoutModelOutput<T extends HarnessToolDefinition>(definition: T): T {
-  if (definition.toModelOutput === undefined) return definition;
-  const { toModelOutput: _projection, ...own } = definition;
-  return own as T;
-}
-
-export function withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup {
-  return {
-    get: (name) => {
-      const definition = tools.get(name);
-      return definition === undefined ? undefined : withoutModelOutput(definition);
-    },
-  };
 }

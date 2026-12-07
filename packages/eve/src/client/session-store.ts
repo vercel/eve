@@ -25,7 +25,8 @@ import {
   assertExclusiveTurnInput,
   isAbortError,
 } from "#client/session-store-helpers.js";
-import { activeTurn, idle } from "#protocol/session-projection/selectors.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
+import { idle } from "#protocol/session-projection/ui-selectors.js";
 import { recordedFailure, SessionFailedError } from "#client/recorded-failure-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { toError } from "#shared/errors.js";

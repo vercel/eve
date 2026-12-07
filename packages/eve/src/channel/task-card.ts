@@ -1,8 +1,5 @@
-import {
-  callTurn,
-  openInteractions,
-  showsActivity,
-} from "#protocol/session-projection/selectors.js";
+import { callTurn, openInteractions } from "#protocol/session-projection/selectors.js";
+import { showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { CallRow, SessionView as SessionTables } from "#protocol/session-projection/tables.js";
 import { snapshotOf, type SessionView } from "#protocol/session-projection/session-view.js";
 import { call, type CallObservation } from "#protocol/session-projection/public-view.js";

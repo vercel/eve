@@ -1,7 +1,7 @@
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { failureNotice } from "#public/channels/reply.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { type PromptQueueState, promptQueue } from "#channel/prompt-queue.js";
 import type { MessageContent } from "#shared/message-content.js";

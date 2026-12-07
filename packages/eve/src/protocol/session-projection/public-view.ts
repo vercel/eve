@@ -1,15 +1,31 @@
+import { copyView, emptySessionView as emptyTables, type ReceivedEvent } from "./fold.js";
+import { foldEvents as foldTables } from "./fold-events.js";
 import {
-  copyView,
-  emptySessionView as emptyTables,
-  foldEvents as foldTables,
-  type ReceivedEvent,
-} from "./fold.js";
-import * as selectors from "./selectors.js";
+  activeTurn as selectActiveTurn,
+  callRun as selectCallRun,
+  callTurn as selectCallTurn,
+  openInteractions as selectOpenInteractions,
+  runTurn as selectRunTurn,
+} from "./selectors.js";
+import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import {
+  activity as selectActivity,
+  callLabel as selectCallLabel,
+  callOutputSource as selectCallOutputSource,
+  callState as selectCallState,
+  callTask as selectCallTask,
+  conversation as selectConversation,
+  failure as selectFailure,
+  idle as selectIdle,
   interaction as showInteraction,
-  promptQueueHead,
+  partTurn as selectPartTurn,
+  queue as selectQueue,
+  reply as selectReply,
+  tasks as selectTasks,
+  waiting as selectWaiting,
+  type CallState,
   type Interaction,
-} from "#protocol/session-projection/reader.js";
+} from "./ui-selectors.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
 import type { InteractionSubject } from "#protocol/session-events/families/interaction.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
@@ -33,9 +49,30 @@ import type {
 export type { SessionView } from "./session-view.js";
 export type * from "./observations.js";
 export type { ReceivedEvent } from "./fold.js";
-export type { CallState } from "./selectors.js";
-export { showsActivity } from "./selectors.js";
+export type { CallState } from "./ui-selectors.js";
+export { showsActivity } from "./ui-selectors.js";
 export type { RequestStatus } from "./request-status.js";
+
+const selectors = {
+  activeTurn: selectActiveTurn,
+  activity: selectActivity,
+  callLabel: selectCallLabel,
+  callOutputSource: selectCallOutputSource,
+  callRun: selectCallRun,
+  callState: selectCallState,
+  callTask: selectCallTask,
+  callTurn: selectCallTurn,
+  conversation: selectConversation,
+  failure: selectFailure,
+  idle: selectIdle,
+  openInteractions: selectOpenInteractions,
+  partTurn: selectPartTurn,
+  queue: selectQueue,
+  reply: selectReply,
+  runTurn: selectRunTurn,
+  tasks: selectTasks,
+  waiting: selectWaiting,
+};
 
 function frozen<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -161,7 +198,7 @@ export function calls(view: SessionView, filter: CallFilter = {}): readonly Call
 }
 
 /** Where a call stands, for a display; `undefined` when the view does not hold it. */
-export function callState(view: SessionView, callId: string): selectors.CallState | undefined {
+export function callState(view: SessionView, callId: string): CallState | undefined {
   return selectors.callState(sessionTables(view), callId);
 }
 

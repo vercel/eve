@@ -152,15 +152,4 @@ export function isConnectionAuthorizationRequiredError(
   return err instanceof Error && err.name === "ConnectionAuthorizationRequiredError";
 }
 
-/**
- * Type guard for {@link ConnectionAuthorizationFailedError}.
- *
- * Uses `err.name` rather than `instanceof` because user code and
- * framework internals can end up with different class identities
- * after bundling (dual-instance hazard in Nitro output).
- */
-export function isConnectionAuthorizationFailedError(
-  err: unknown,
-): err is ConnectionAuthorizationFailedError {
-  return err instanceof Error && err.name === "ConnectionAuthorizationFailedError";
-}
+export { isConnectionAuthorizationFailedError } from "#shared/authorization-errors.js";

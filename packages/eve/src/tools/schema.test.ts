@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { asSchema, jsonSchema, TypeValidationError } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import {
   toOutputSchema,
 } from "#tools/schema.js";
 import { serializeModelInputSchema } from "#tools/schema.js";
+import { coreHost, registerCoreHost } from "#execution/core-host.js";
 import { callableJsonSchema } from "#internal/testing/callable-schema.js";
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
@@ -584,5 +586,30 @@ describe("tool schema conversion", () => {
     expect(validate(UNSPECIFIED_INPUT_SCHEMA, { extra: true })).toEqual({
       value: { extra: true },
     });
+  });
+
+  it("fails closed when validating a raw JSON Schema without CoreHost.rawJsonSchemaValidator while keeping UNSPECIFIED_INPUT_SCHEMA and serialization working", () => {
+    const previous = coreHost().rawJsonSchemaValidator;
+    registerCoreHost({ rawJsonSchemaValidator: undefined });
+    try {
+      const schema = defineJsonSchema({
+        properties: { count: { type: "number" } },
+        required: ["count"],
+        type: "object",
+      });
+      expect(serializeInputSchema(schema)).toEqual({
+        properties: { count: { type: "number" } },
+        required: ["count"],
+        type: "object",
+      });
+      expect(() => validate(schema, { count: "not-a-number" })).toThrow(
+        /CoreHost\.rawJsonSchemaValidator/,
+      );
+      expect(validate(UNSPECIFIED_INPUT_SCHEMA, { anything: true })).toEqual({
+        value: { anything: true },
+      });
+    } finally {
+      registerCoreHost({ rawJsonSchemaValidator: previous });
+    }
   });
 });

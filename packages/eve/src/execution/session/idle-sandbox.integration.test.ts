@@ -11,7 +11,7 @@ import { createDurableSessionState, readDurableSession } from "#execution/durabl
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { stopIdleSessionSandboxStep } from "#execution/session/idle-sandbox-step.js";
 import type { HarnessSession } from "#harness/types.js";
-import { applyValueDelta } from "#shared/value-delta.js";
+import { applyValueDelta } from "#execution/session/value-delta.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,

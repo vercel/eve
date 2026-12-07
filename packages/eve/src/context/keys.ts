@@ -12,7 +12,7 @@ import type {
   SessionTurn,
 } from "#channel/types.js";
 import { ContextKey } from "#context/key.js";
-import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
+import type { StubScope } from "#tool-stubs/types.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
@@ -20,6 +20,7 @@ import {
 import {
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
+  STUB_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
@@ -37,6 +38,7 @@ export type {
   SessionAuthContext,
   SessionParent,
   SessionTraceRoot,
+  SessionTraceSeed,
   SessionTurn,
 } from "#channel/types.js";
 export type { SessionPredecessor } from "#protocol/session-events/families/session.js";
@@ -119,7 +121,6 @@ export const SessionPredecessorKey = new ContextKey<SessionPredecessor>("eve.ses
 export const TraceRootKey = new ContextKey<SessionTraceRoot>("eve.traceRoot");
 export const ParentTraceContextKey = new ContextKey<SessionTraceSeed>("eve.parentTraceContext");
 
-export type { SessionTraceSeed } from "#channel/types.js";
 export const SessionTraceSeedKey = new ContextKey<SessionTraceSeed>("eve.sessionTraceSeed");
 export const OtelTraceEnabledKey = new ContextKey<boolean>("eve.otelTraceEnabled");
 

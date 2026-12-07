@@ -2,7 +2,7 @@ import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js"
 import { resolveApprovalPolicy, type ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
-import { resolveAgentApproval } from "#execution/effective-agent-config.js";
+import { resolveAgentApproval } from "#approval/agent.js";
 import { connectionToolName } from "#connections/ownership.js";
 import { dynamicConnectionVersions } from "#definitions/connections.js";
 import type { Route, ToolTable } from "#definitions/definition.js";
@@ -11,7 +11,7 @@ import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { runEntryCall } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { isProgramTool } from "#execution/code-mode/program-calls.js";
+import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import type {
   CallResolver,
@@ -25,7 +25,7 @@ import type { ConnectionRegistry } from "#runtime/connections/registry-types.js"
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
-import { refineJsonSchema } from "#tools/schema.js";
+import { refineJsonSchema } from "#tools/schema-combinators.js";
 
 import { programEntry } from "./catalog-tools.js";
 import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";

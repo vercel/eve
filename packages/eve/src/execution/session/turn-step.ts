@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
@@ -31,7 +32,6 @@ import {
   HandleEventKey,
   ToolChannelKey,
   ToolStubsKey,
-  TurnDeliveryIdsKey,
   SteeredByKey,
 } from "#context/keys.js";
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
@@ -97,6 +97,12 @@ import {
 } from "#execution/session/interrupted-step.js";
 import { stepDisagreement } from "#execution/session/step-decision-check.js";
 import { createLogger } from "#internal/logging.js";
+import {
+  appendTurnDeliveryIds,
+  replaceTurnDeliveryIds,
+  setTurnInitiatorIfUnset,
+  setTurnSteeredBy,
+} from "#context/turn-authority-host.js";
 import { planAdmission, type DeliveryAdmission } from "#execution/session/delivery-facts.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
@@ -310,8 +316,8 @@ async function runSessionStepBody(
   if (prePrincipal.turnAuth !== previousAuth && prePrincipal.turnAuth !== undefined) {
     ctx.set(AuthKey, prePrincipal.turnAuth);
   }
-  if (prePrincipal.setInitiator !== undefined && !ctx.has(InitiatorAuthKey)) {
-    ctx.set(InitiatorAuthKey, prePrincipal.setInitiator);
+  if (prePrincipal.setInitiator !== undefined) {
+    setTurnInitiatorIfUnset(ctx, prePrincipal.setInitiator);
   }
   if (prePrincipal.steeredBy !== undefined) setSteeredBy(ctx, prePrincipal.steeredBy);
 
@@ -486,17 +492,16 @@ async function runSessionStepBody(
     } else {
       if (rawDelivery?.payloads.some((payload) => payload.message !== undefined)) {
         const ids = rawDelivery.deliveryMetadata?.map((entry) => entry.deliveryId) ?? [];
-        ctx.set(
-          TurnDeliveryIdsKey,
-          initialEmissionState.turnId
-            ? [...new Set([...(ctx.get(TurnDeliveryIdsKey) ?? []), ...ids])]
-            : ids,
-        );
+        if (initialEmissionState.turnId) {
+          appendTurnDeliveryIds(ctx, ids);
+        } else {
+          replaceTurnDeliveryIds(ctx, ids);
+        }
       } else if (
         !initialEmissionState.sessionStarted &&
         ctx.get(ChannelDeliveryKey) !== undefined
       ) {
-        ctx.set(TurnDeliveryIdsKey, [ctx.require(ChannelDeliveryKey).deliveryId]);
+        replaceTurnDeliveryIds(ctx, [ctx.require(ChannelDeliveryKey).deliveryId]);
       }
     }
     if (runtimeResults !== undefined) {
@@ -922,8 +927,7 @@ function ignoreTurnCancellation(error: unknown): void {
 }
 
 function setSteeredBy(ctx: ContextContainer, steeredBy: readonly SessionAuthContext[]): void {
-  if (steeredBy.length === 0) ctx.delete(SteeredByKey);
-  else ctx.set(SteeredByKey, steeredBy);
+  setTurnSteeredBy(ctx, steeredBy);
 }
 
 function ownSignInAnswer(

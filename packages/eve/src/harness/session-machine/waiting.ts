@@ -1,7 +1,8 @@
 import type { Commit } from "#harness/types.js";
 import { commitOf } from "./commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { activeTurn, openWork, waiting } from "#protocol/session-projection/selectors.js";
+import { activeTurn, openWork } from "#protocol/session-projection/selectors.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
 export function announceWaiting(before: SessionView, after: SessionView): Commit {

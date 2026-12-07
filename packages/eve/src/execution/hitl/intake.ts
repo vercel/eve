@@ -10,13 +10,10 @@ import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { stepCatalog } from "#definitions/step.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
+import { coreHost, resolvedCoreHost, type BackgroundDispatch } from "#execution/core-host.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
-import {
-  collectProgramWorkflowCalls,
-  isProgramTool,
-  withOwnOutputs,
-} from "#execution/code-mode/program-calls.js";
+import { collectProgramWorkflowCalls } from "#execution/code-mode/program-calls.js";
+import { isProgramTool, withOwnOutputs } from "#execution/tasks/tool-entry-point.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import {
   newProgram,
@@ -50,7 +47,6 @@ import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-can
 import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
-import { applyEndingSignIns, stepCallsBack } from "#execution/hitl/sign-in-callbacks.js";
 import {
   admitAnswers,
   approvalMemory,
@@ -91,6 +87,33 @@ import {
   omitClientContext,
   readClientContext,
 } from "#internal/client-context.js";
+
+async function applyEndingSignIns(
+  ctx: StepRuntime["ctx"],
+  store: SessionStore,
+  transition: Parameters<SessionStore["apply"]>[0],
+  history?: Parameters<SessionStore["apply"]>[1],
+): Promise<void> {
+  const host = coreHost().hitlExtras?.applyEndingSignIns;
+  if (host !== undefined) {
+    await host(ctx, store, transition as never, history);
+    return;
+  }
+  await store.apply(transition, history);
+}
+
+function stepSignInWaiter(ctx: StepRuntime["ctx"], sessionId: string) {
+  return coreHost().hitlExtras?.stepSignInWaiter(ctx, sessionId);
+}
+
+function dispatchCalls(
+  store: SessionStore,
+  input: BackgroundDispatch,
+): readonly RuntimeWorkflowTaskRequest[] {
+  const dispatched = resolvedCoreHost().backgroundTasks.dispatchCalls(store.session(), input);
+  store.setSession(dispatched.session);
+  return dispatched.requests;
+}
 
 export type HumanInputIntake =
   | { readonly kind: "stop"; readonly result: StepResult }
@@ -142,7 +165,7 @@ export async function admitHumanInput(
       store,
       requireSignIn(store.view(), {
         challenges: weighed.challenges,
-        callsBack: stepCallsBack(runtime.ctx, store.session().sessionId),
+        waitOn: stepSignInWaiter(runtime.ctx, store.session().sessionId),
         queued: input,
       }),
     );
@@ -377,21 +400,20 @@ async function runApproved(
       );
       continue;
     }
-    const dispatched = collectWorkflowCalls({
-      clearances: Object.fromEntries(
-        [...workflows.entries()].map(([callId, { clearance }]) => [callId, clearance]),
-      ),
-      session: store.session(),
-      toolCalls: [...workflows.values()].map(({ approval: { call } }) => ({
-        input: call.input,
-        toolCallId: call.callId,
-        toolName: call.toolName,
-      })),
-      tools,
-      turnId: parked.event.turnId,
-    });
-    store.setSession(dispatched.session);
-    tasks.push(...dispatched.workflowRequests);
+    tasks.push(
+      ...dispatchCalls(store, {
+        calls: [...workflows.values()].map(({ approval: { call } }) => ({
+          input: call.input,
+          toolCallId: call.callId,
+          toolName: call.toolName,
+        })),
+        clearances: Object.fromEntries(
+          [...workflows.entries()].map(([callId, { clearance }]) => [callId, clearance]),
+        ),
+        tools,
+        turnId: parked.event.turnId,
+      }),
+    );
   }
   if (denied.length > 0) await store.apply(settle(store.view(), { results: denied }));
   if (tasks.length > 0) await store.apply(dispatch(store.view(), { tasks }));
@@ -469,13 +491,15 @@ async function runApproved(
       const promotedRequests: RuntimeWorkflowTaskRequest[] = [];
       for (const run of fulfilled) {
         if (run.promotedTasks.length === 0) continue;
-        const promoted = collectPromotedTasks({
-          promotedTasks: run.promotedTasks,
-          session: store.session(),
-          turnId: run.turnId,
-        });
-        store.setSession(promoted.session);
-        promotedRequests.push(...promoted.workflowRequests);
+        promotedRequests.push(
+          ...dispatchCalls(store, {
+            calls: [],
+            clearances: {},
+            promoted: run.promotedTasks,
+            tools: run.tools,
+            turnId: run.turnId,
+          }),
+        );
       }
       if (promotedRequests.length > 0) {
         await store.apply(dispatch(store.view(), { tasks: promotedRequests }));
@@ -512,7 +536,7 @@ async function runApproved(
         return approval === undefined ? stopped : { ...stopped, approval };
       }),
       challenges: signIn.challenges,
-      callsBack: stepCallsBack(runtime.ctx, store.session().sessionId),
+      waitOn: stepSignInWaiter(runtime.ctx, store.session().sessionId),
     }),
     store.session().history,
   );
@@ -691,7 +715,7 @@ export async function stopForSignIn(
     requireSignIn(store.view(), {
       calls: signIn.calls,
       challenges: signIn.challenges,
-      callsBack: stepCallsBack(runtime.ctx, store.session().sessionId),
+      waitOn: stepSignInWaiter(runtime.ctx, store.session().sessionId),
       requester: currentRequester(runtime),
     }),
     store.session().history,

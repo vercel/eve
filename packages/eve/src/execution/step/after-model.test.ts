@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
+import { resolveCoreHost } from "#execution/core-host.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
@@ -129,6 +130,7 @@ describe("handleStepResult missing outputSchema retries", () => {
       endsTurn: false,
       finalReplyOnly: false,
       hasDelegatedCaller: false,
+      hostPorts: resolveCoreHost({}),
       instrumentation: undefined,
       isFrameworkTool: () => false,
       runStep: nextStep,

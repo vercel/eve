@@ -1,8 +1,4 @@
-import {
-  stageAttachmentsToSandbox,
-  stageHistoryAttachments,
-  stageToolResultMedia,
-} from "#execution/attachments/staging.js";
+import { coreAttachments } from "#execution/core-host.js";
 import { stepCatalog } from "#definitions/step.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -69,7 +65,7 @@ export async function settleRuntimeWork(
     ),
   ]);
   const results = await runtimeResultCalls(ready, catalog, rawResultCalls);
-  const staged = await stageToolResultMedia([
+  const staged = await coreAttachments().stageToolResultMedia([
     { role: "tool", content: results.map(({ part }) => part) },
   ]);
   const parts = staged.flatMap((message) =>
@@ -137,7 +133,7 @@ export async function prepareTurnInput(
     (clientContext ?? storedClientContext?.messages)?.map((content) =>
       createFrameworkUserMessage("context.instruction", content),
     ) ?? [];
-  const imported = await stageHistoryAttachments(
+  const imported = await coreAttachments().stageHistoryAttachments(
     createImportedHistoryMessages(input?.history ?? [], session.history),
   );
   const messages: HarnessModelMessage[] = [
@@ -150,7 +146,7 @@ export async function prepareTurnInput(
   const content = normalizeMessage(input?.message);
   const staged =
     content !== undefined && !options.consumedMessage
-      ? await stageAttachmentsToSandbox(userContentOf(content))
+      ? await coreAttachments().stageAttachmentsToSandbox(userContentOf(content))
       : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
   if (hasUserMessage && followsToolResults(imported)) {

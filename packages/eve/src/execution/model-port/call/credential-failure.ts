@@ -11,11 +11,8 @@ import {
   type ScopedAuthorizationRequiredError,
 } from "#runtime/connections/scoped-authorization.js";
 import { supportsInteractiveAuthorization } from "#shared/connection-types.js";
-import {
-  credentialFailureCode,
-  type ModelCredentialFailureCode,
-  rejectsCredential,
-} from "./errors.js";
+import { credentialFailureCode } from "./credential.js";
+import { type ModelCredentialFailureCode, rejectsCredential } from "./errors.js";
 
 export async function pauseForModelSignIn(
   runtime: StepRuntime,

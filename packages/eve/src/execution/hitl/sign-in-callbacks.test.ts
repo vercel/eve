@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import type { SessionStore } from "#execution/step-session.js";
-import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
+import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { interactionSettled } from "#harness/interaction-facts.js";
 import { transition } from "#harness/session-machine/commit.js";
 import type { SessionView } from "#harness/session-machine/view.js";

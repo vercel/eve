@@ -16,7 +16,7 @@ import {
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization.js";
+import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization-attempts.js";
 import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,

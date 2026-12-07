@@ -6,10 +6,9 @@ import type {
 } from "#protocol/session-events/families/interaction.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
-import { authHookToken } from "#harness/authorization.js";
+import { authHookToken } from "#harness/authorization-attempts.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
-import { callsBackFor } from "#execution/hitl/sign-in-callbacks.js";
-import { sameRelayedSignIn, waitingSignIn } from "./sign-ins.js";
+import { callsBackFor, sameRelayedSignIn, waitingSignIn } from "./sign-in-callbacks.js";
 
 const PARENT = { origin: "https://v.example", sessionId: "parent" };
 const OWN = callsBackFor(PARENT);

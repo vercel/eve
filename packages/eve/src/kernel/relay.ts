@@ -1,3 +1,4 @@
+import { isSessionLimitContinuationRequestId } from "#kernel/admission.js";
 import type {
   ChildRow,
   InteractionRow,
@@ -93,13 +94,6 @@ export function matchesRelayedMirror(
   const targetTask = taskIdForCall(tables, target.callId);
   const subjectTask = taskIdForCall(tables, subjectCallId);
   return targetTask !== undefined && targetTask === subjectTask;
-}
-
-export function isSessionLimitContinuationRequestId(requestId: string): boolean {
-  return (
-    /:limit:(?:usage|input|output):\d+$/u.test(requestId) ||
-    /:limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(requestId)
-  );
 }
 
 export function isStaleRelayedOrBudgetAnswer(

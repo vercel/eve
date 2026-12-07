@@ -1,14 +1,12 @@
 import { getAdapterKind } from "#channel/adapter.js";
 import type { ContextReader } from "#context/key.js";
 import {
-  AuthKey,
   ChannelInstrumentationKey,
   ContinuationTokenKey,
-  InitiatorAuthKey,
   ParentSessionKey,
   SessionPredecessorKey,
-  SteeredByKey,
 } from "#context/keys.js";
+import { sessionAuthSummary } from "#context/turn-authority.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 import type { SessionFrame } from "#dynamic/definition.js";
 import { currentView } from "#harness/session-machine/current.js";
@@ -38,7 +36,6 @@ export function sessionFrameOf(
 ): SessionFrame {
   const conversation = ctx.get(ConversationContextKey);
   const parent = ctx.get(ParentSessionKey);
-  const steeredBy = ctx.get(SteeredByKey);
   const view = input.view ?? currentView(ctx);
   const at = input.at ?? readDefinitionsState(ctx).at ?? view.session.startedAt;
   return {
@@ -46,11 +43,7 @@ export function sessionFrameOf(
     ...(conversation !== undefined && { conversation }),
     now: new Date(at ?? 0),
     session: {
-      auth: {
-        current: ctx.get(AuthKey) ?? null,
-        initiator: ctx.get(InitiatorAuthKey) ?? null,
-        ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
-      },
+      auth: sessionAuthSummary(ctx),
       id: sessionIdOf(ctx),
       ...(parent !== undefined && { parent }),
       predecessor: ctx.get(SessionPredecessorKey),

@@ -1,7 +1,8 @@
+import "#runtime/register-eve-host.js";
+import { resolvedCoreHost } from "#execution/core-host.js";
 import { recordUsage } from "#harness/usage-sink.js";
 import { extractGatewayCostUsd } from "#execution/model-port/call/usage.js";
 import type { DecisionOptions, DecisionQuestion, DecisionResult } from "#ai/decision-types.js";
-import { decideWithTracing } from "#instrumentation/decide.js";
 
 export type DecisionPurpose = "model-selection" | "tool-approval" | "agent-routing" | "custom";
 
@@ -16,7 +17,10 @@ export async function decideFor<const Questions extends Readonly<Record<string, 
   purpose: DecisionPurpose,
   options: DecisionOptions<Questions>,
 ): Promise<DecisionResult<Questions>> {
-  const result = await decideWithTracing(options, purpose);
+  const result = (await resolvedCoreHost().decideRunner(
+    options,
+    purpose,
+  )) as DecisionResult<Questions> & { readonly providerMetadata?: import("ai").ProviderMetadata };
   await recordUsage(
     {
       costUsd: extractGatewayCostUsd(result.providerMetadata),

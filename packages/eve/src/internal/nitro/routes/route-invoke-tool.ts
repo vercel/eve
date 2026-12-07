@@ -1,6 +1,5 @@
 import type { InvokeToolFn } from "#channel/invoke-tool.js";
-import { withAgentApprovalOnEntries } from "#approval/agent.js";
-import { resolveAgentApproval } from "#execution/effective-agent-config.js";
+import { resolveAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";

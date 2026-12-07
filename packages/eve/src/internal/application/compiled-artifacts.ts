@@ -10,10 +10,10 @@ import {
 } from "#internal/application/import-specifier.js";
 import { modelMetadataSchema } from "#internal/model-catalog.js";
 import {
+  resolveInstalledPackageInfo,
   resolvePackageCompiledFilePath,
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
-import { buildPackageUserAgent } from "#internal/user-agent.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
 import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
 import {
@@ -220,9 +220,10 @@ const workflowWorld = await workflowWorldModule.createWorld({
     const moduleImportSpecifier = resolvePackageCompiledFilePath(
       `src/compiled/${packageName}/index.js`,
     );
+    const { name, version } = resolveInstalledPackageInfo();
     const createWorldSource = `
 const workflowWorld = await workflowWorldModule.createWorld({
-  headers: { "User-Agent": ${JSON.stringify(buildPackageUserAgent())} },
+  headers: { "User-Agent": ${JSON.stringify(`${name}/${version}`)} },
 });`.trimStart();
     return {
       moduleImportSpecifier,

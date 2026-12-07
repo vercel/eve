@@ -1,6 +1,5 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 
 import type { StepResult } from "#harness/types.js";
@@ -37,7 +36,7 @@ import {
 } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
-import { collectPromotedTasks, collectWorkflowCalls } from "#execution/tool-port/coordination.js";
+import { coreAttachments, resolvedCoreHost } from "#execution/core-host.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
@@ -48,11 +47,10 @@ import {
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
-import { isProgramTool } from "#execution/code-mode/program-calls.js";
+import { isWorkflowTool } from "#execution/tasks/model-step.js";
+import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
 import { newProgram, programAsContinuation } from "#execution/code-mode/programs.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
-import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#internal/logging.js";
@@ -115,7 +113,9 @@ export async function handleStepResult(
     profile: input.profile,
     providerExecutedOutcomeIds,
   });
-  const responseMessages = await stageToolResultMedia(normalizedProviderHistory.messages);
+  const responseMessages = await coreAttachments().stageToolResultMedia(
+    normalizedProviderHistory.messages,
+  );
 
   store.setSession({
     ...store.session(),
@@ -159,19 +159,14 @@ export async function handleStepResult(
     authorizationInterrupt
   ) {
     const { sequence, stepIndex, turnId } = store.position();
-    const dispatched = collectWorkflowCalls({
+    const dispatched = resolvedCoreHost().backgroundTasks.dispatchCalls(store.session(), {
+      calls: workflowToolCalls,
       clearances: result.policyApprovals ?? {},
-      session: store.session(),
-      toolCalls: workflowToolCalls,
+      promoted: promotedTasks,
       tools: input.catalog,
       turnId,
     });
-    const promoted = collectPromotedTasks({
-      promotedTasks,
-      session: dispatched.session,
-      turnId,
-    });
-    store.setSession(changeHistory(promoted.session, { extend: promptMessages }));
+    store.setSession(changeHistory(dispatched.session, { extend: promptMessages }));
     const endsTurn =
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, responseMessages, input.endsTurnTools));
@@ -179,7 +174,7 @@ export async function handleStepResult(
       ...(endsTurn && { endsTurn: true as const }),
       event: { sequence, stepIndex, turnId },
       messages: answerCallsThatWontRun(responseMessages, result),
-      tasks: [...dispatched.workflowRequests, ...promoted.workflowRequests],
+      tasks: dispatched.requests,
     };
     if (approvalRequests.length > 0) {
       await askStepApprovals(runtime, store, {
@@ -209,12 +204,12 @@ export async function handleStepResult(
 
   const finalOutput =
     store.session().outputSchema === undefined ? undefined : extractFinalOutput(result);
-  const workingTasks = workingTaskIds(store.session());
+  const workingTasks = runtime.hostPorts.backgroundTasks.workingTaskIds(store.session());
   const calledFinalOutput = finalOutput !== undefined;
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const rejectOutput = calledFinalOutput && workingTasks.length > 0;
   const responseTail: readonly ModelMessage[] = rejectOutput
-    ? rejectFinalOutput(responseMessages, result, workingTasks)
+    ? rejectFinalOutput(runtime, responseMessages, result, workingTasks)
     : responseMessages;
   const hasOutputSchema = store.session().outputSchema !== undefined;
   const turnId = activeTurnId(store.position());
@@ -384,6 +379,7 @@ async function callEndsTurn(
 }
 
 function rejectFinalOutput(
+  runtime: StepRuntime,
   responseMessages: readonly ModelMessage[],
   result: HarnessStepResult,
   workingTasks: readonly string[],
@@ -391,7 +387,10 @@ function rejectFinalOutput(
   const call = (result.toolCalls ?? []).find((toolCall) => toolCall.toolName === REPLY_TOOL_NAME);
   if (call === undefined) return [...responseMessages];
   const rejection: ToolResultPart = {
-    output: { type: "error-text", value: renderFinalOutputWhileWorkingError(workingTasks) },
+    output: {
+      type: "error-text",
+      value: runtime.hostPorts.backgroundTasks.renderFinalOutputWhileWorkingError(workingTasks),
+    },
     toolCallId: call.toolCallId,
     toolName: REPLY_TOOL_NAME,
     type: "tool-result",

@@ -1,11 +1,9 @@
-import { type Span, SpanStatusCode, trace } from "#compiled/@opentelemetry/api/index.js";
 import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
 import { inspect } from "node:util";
 
+import { resolvedCoreHost } from "#execution/core-host.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
-import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
 
 const MAX_INSPECT_STRING_LENGTH = 8 * 1024;
 const MAX_DETAIL_BYTES = 16 * 1024;
@@ -122,21 +120,6 @@ function truncateForDisplay(value: string, maxChars = 160): string {
   return `${value.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-export function recordErrorOnSpan(span: Span, error: unknown): void {
-  if (currentCapture()?.recordOutputs === false) {
-    span.setStatus({ code: SpanStatusCode.ERROR });
-    return;
-  }
-  const message = truncateTelemetryText(
-    error instanceof Error ? error.message : getErrorMessage(error),
-    4096,
-  );
-  const name = error instanceof Error ? truncateTelemetryText(error.name, 128) : "Error";
-
-  span.setStatus({ code: SpanStatusCode.ERROR, message });
-  span.recordException({ message, name, stack: inspectError(error) });
-}
-
 function resolveThreshold(): number {
   const configured = process.env.EVE_LOG_LEVEL?.toLowerCase();
   if (
@@ -179,7 +162,7 @@ function write(level: LogLevel, namespace: string, message: string, fields?: Log
       subscriber(
         fields === undefined
           ? { level, namespace, message }
-          : { level, namespace, message, fields: renderFields(fields) },
+          : { level, namespace, message, fields: renderLogFields(fields) },
       );
       return;
     } catch {}
@@ -190,10 +173,10 @@ function write(level: LogLevel, namespace: string, message: string, fields?: Log
     sink(line);
     return;
   }
-  sink(line, renderFields(fields));
+  sink(line, renderLogFields(fields));
 }
 
-function renderFields(fields: LogFields): JsonObject {
+export function renderLogFields(fields: LogFields): JsonObject {
   const out: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) {
@@ -209,42 +192,7 @@ function renderFields(fields: LogFields): JsonObject {
 }
 
 function recordOnActiveSpan(message: string, fields?: LogFields): void {
-  const span = trace.getActiveSpan();
-  if (span === undefined) {
-    return;
-  }
-
-  const error = fields?.error;
-  if (currentCapture()?.recordOutputs === false) {
-    if (error instanceof Error || isFormattedError(error)) {
-      span.setStatus({ code: SpanStatusCode.ERROR });
-    }
-    return;
-  }
-  if (error instanceof Error) {
-    recordErrorOnSpan(span, error);
-    return;
-  }
-
-  if (isFormattedError(error)) {
-    const message = truncateTelemetryText(error.message, 4096);
-    span.setStatus({ code: SpanStatusCode.ERROR, message });
-    span.recordException({
-      message,
-      name: typeof error.name === "string" ? truncateTelemetryText(error.name, 128) : "Error",
-      stack:
-        typeof error.detail === "string" ? truncateTelemetryText(error.detail, 8192) : undefined,
-    });
-    return;
-  }
-
-  span.addEvent(message, fields ? (renderFields(fields) as Record<string, string>) : undefined);
-}
-
-function isFormattedError(
-  value: unknown,
-): value is { message: string; name?: string; detail?: string } {
-  return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
+  resolvedCoreHost().telemetry.recordErrorOnActiveSpan(message, fields);
 }
 
 export function inspectError(error: unknown): string {
