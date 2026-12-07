@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import satori from "satori";
-import { ChatMockup, type ChatConversation, DEVICE } from "@/components/chat-mockups";
+import { ChatMockup, type ChatPlatform, DEVICE } from "@/components/chat-mockups";
 import { buildPath } from "@/lib/geistdocs/canonical";
 import { brandLogos } from "./brand-logos";
-import type { BuildPage } from "./data";
+import type { BuildMockup, BuildPage } from "./data";
 import { getBuildPage } from "./data";
 
 /** Width of a messages-only mockup, in CSS px. Phones use the device width. */
@@ -39,10 +39,18 @@ export interface RenderedMockup {
 export const mockupSrc = (page: BuildPage, file: string) =>
   `${buildPath(page.slug)}/mockups/${file}`;
 
+/** How the alt text names each app. */
+const platformLabel: Record<ChatPlatform, string> = {
+  imessage: "iMessage",
+  telegram: "Telegram",
+  email: "Email",
+  "web-chat": "Web chat",
+};
+
 /** The conversation as text, for the image's alt. */
-export const mockupAlt = (page: BuildPage, conversation: ChatConversation) =>
+export const mockupAlt = ({ conversation, platform }: BuildMockup) =>
   [
-    `${page.channel.label} conversation with ${conversation.business}.`,
+    `${platformLabel[platform]} conversation with ${conversation.business}.`,
     ...conversation.lines.map((line) => {
       if ("divider" in line) return `${line.divider}.`;
       const who =
@@ -72,7 +80,7 @@ export const renderMockup = async (slug: string, file: string): Promise<Rendered
     <ChatMockup
       conversation={mockup.conversation}
       logo={brandLogos[page.brand]}
-      platform={page.channel.platform}
+      platform={mockup.platform}
       variant={mockup.variant}
     />,
     { width: mockup.variant === "device" ? DEVICE.width : THREAD_WIDTH, fonts: await loadFonts() },
