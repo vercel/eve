@@ -234,9 +234,12 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
           The template comes with a demo CRM and support dashboard, so you can test these
           conversations as soon as you deploy.
         </p>
-        <ol className="flex flex-col gap-8">
+        <ol className="flex flex-col gap-10 sm:gap-12">
           {page.demo.map((step, index) => (
-            <li className="grid gap-4 sm:grid-cols-[1fr_minmax(0,300px)]" key={step.title}>
+            <li
+              className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_300px] sm:items-center sm:gap-10"
+              key={step.title}
+            >
               <div className="flex flex-col gap-2">
                 <h3 className="flex items-baseline gap-3 font-medium text-gray-1000">
                   <span className="font-mono text-gray-800 text-sm">{index + 1}</span>
@@ -246,7 +249,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
               </div>
               {"mockup" in step ? (
                 <MockupImage
-                  className="w-full max-w-[320px] justify-self-center sm:justify-self-end"
+                  className="w-full max-w-[320px] justify-self-center sm:max-w-none"
                   mockup={step.mockup}
                   page={page}
                   rendered={mockups}
@@ -256,7 +259,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
                 <Image
                   alt={step.imageAlt}
                   className="h-auto w-full rounded-lg border"
-                  sizes="(min-width: 640px) 280px, 100vw"
+                  sizes="(min-width: 640px) 300px, 100vw"
                   src={requireImage(step.image)}
                 />
               )}
