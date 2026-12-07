@@ -71,33 +71,9 @@ export function stampDevelopmentProxyPeerHeader(req: {
   }
 }
 
-export function matchesEveRoutePrefix(
-  url: string | undefined,
-  prefixes: Iterable<string>,
-): boolean {
-  if (url === undefined) {
-    return false;
-  }
-  const pathname = normalizeRequestPathname(url);
-  if (pathname === undefined) {
-    return false;
-  }
-  for (const prefix of prefixes) {
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function attachDevelopmentProxyPeerHeader(
-  server: EventEmitter,
-  prefixes: Iterable<string>,
-): () => void {
+export function attachDevelopmentProxyPeerHeader(server: EventEmitter): () => void {
   const onIncoming = (req: IncomingMessage): void => {
-    if (matchesEveRoutePrefix(req.url, prefixes)) {
-      stampDevelopmentProxyPeerHeader(req);
-    }
+    stampDevelopmentProxyPeerHeader(req);
   };
   server.prependListener("request", onIncoming);
   server.prependListener("upgrade", onIncoming);
@@ -181,25 +157,6 @@ export function timingSafeEqualStrings(a: string, b: string): boolean {
   const digestA = createHash("sha256").update(a).digest();
   const digestB = createHash("sha256").update(b).digest();
   return timingSafeEqual(digestA, digestB);
-}
-
-function normalizeRequestPathname(url: string): string | undefined {
-  const withoutOrigin = url.startsWith("/") ? url : URL.parse(url)?.pathname;
-  if (withoutOrigin === undefined) {
-    return undefined;
-  }
-  const normalizedInput = withoutOrigin.startsWith("//")
-    ? `/${withoutOrigin.replace(/^\/+/u, "")}`
-    : withoutOrigin;
-  const parsed = URL.parse(normalizedInput, "http://localhost");
-  if (parsed === null) {
-    return undefined;
-  }
-  try {
-    return decodeURIComponent(parsed.pathname);
-  } catch {
-    return parsed.pathname;
-  }
 }
 
 function signClientAddress(address: string, secret: string): string {

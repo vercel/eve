@@ -125,7 +125,7 @@ describe("eve/nuxt module", () => {
     });
   });
 
-  it("stamps the real socket peer on eve routes in dev and detaches on close", async () => {
+  it("stamps the real socket peer on dev requests and detaches on close", async () => {
     const nuxt = await setupModule({ dev: true });
     const server = new EventEmitter();
     const seen: (string | string[] | undefined)[] = [];
@@ -142,13 +142,13 @@ describe("eve/nuxt module", () => {
       url: "/eve/v1/session",
     });
     server.emit("request", {
-      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "untouched" },
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
       rawHeaders: [],
-      socket: { remoteAddress: "192.0.2.10" },
-      url: "/api/other",
+      socket: { remoteAddress: "192.0.2.11" },
+      url: "/EVE/V1/session",
     });
 
-    expect(seen).toEqual(["192.0.2.10", "untouched"]);
+    expect(seen).toEqual(["192.0.2.10", "192.0.2.11"]);
 
     await nuxt.runHook("close");
     server.emit("request", {

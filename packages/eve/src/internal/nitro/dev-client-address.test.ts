@@ -8,7 +8,6 @@ import {
   DEVELOPMENT_CLIENT_ADDRESS_HEADER,
   DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
   DEVELOPMENT_PROXY_PEER_HEADER,
-  matchesEveRoutePrefix,
   readTrustedDevelopmentClientAddress,
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
@@ -156,20 +155,7 @@ describe("development client address metadata", () => {
     expect(missingPeer.rawHeaders).toEqual([]);
   });
 
-  it("matches only requests under configured eve route prefixes", () => {
-    const prefixes = ["/eve/v1", "/eve/alpha/v1"];
-    expect(matchesEveRoutePrefix("/eve/v1", prefixes)).toBe(true);
-    expect(matchesEveRoutePrefix("/eve/v1/session?x=1", prefixes)).toBe(true);
-    expect(matchesEveRoutePrefix("/eve/alpha/v1/session", prefixes)).toBe(true);
-    expect(matchesEveRoutePrefix("/foo/../eve/v1/session", prefixes)).toBe(true);
-    expect(matchesEveRoutePrefix("/%65ve/v1/session", prefixes)).toBe(true);
-
-    expect(matchesEveRoutePrefix("/eve/v10/session", prefixes)).toBe(false);
-    expect(matchesEveRoutePrefix("/api/health", prefixes)).toBe(false);
-    expect(matchesEveRoutePrefix(undefined, prefixes)).toBe(false);
-  });
-
-  it("attaches and detaches request and upgrade peer stamping for eve routes only", () => {
+  it("attaches and detaches request and upgrade peer stamping", () => {
     const server = new EventEmitter();
     const seen: (string | string[] | undefined)[] = [];
     server.on("request", (req: IncomingMessage) => {
@@ -179,28 +165,22 @@ describe("development client address metadata", () => {
       seen.push(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]);
     });
 
-    const detach = attachDevelopmentProxyPeerHeader(server, ["/eve/v1"]);
+    const detach = attachDevelopmentProxyPeerHeader(server);
 
     server.emit("request", {
       headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
       rawHeaders: ["X-Eve-Dev-Proxy-Peer", "127.0.0.1"],
       socket: { remoteAddress: "192.0.2.10" },
-      url: "/eve/v1/session",
-    });
-    server.emit("request", {
-      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "forged" },
-      rawHeaders: [],
-      socket: { remoteAddress: "192.0.2.10" },
-      url: "/api/other",
+      url: "/EVE/V1/session",
     });
     server.emit("upgrade", {
       headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
       rawHeaders: [],
       socket: { remoteAddress: "192.0.2.11" },
-      url: "/eve/v1/voice",
+      url: "/en/eve/v1/voice",
     });
 
-    expect(seen).toEqual(["192.0.2.10", "forged", "192.0.2.11"]);
+    expect(seen).toEqual(["192.0.2.10", "192.0.2.11"]);
 
     detach();
     server.emit("request", {

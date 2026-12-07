@@ -83,11 +83,15 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
 }
 
-async function startNextRewriteFront(target: string, peer?: string): Promise<string> {
+async function startNextRewriteFront(
+  target: string,
+  peer?: string,
+  rewritePath: (url: string) => string = (url) => url,
+): Promise<string> {
   const { proxyRequest } = (await import("next/dist/server/lib/router-utils/proxy-request.js")) as {
     proxyRequest: (...args: unknown[]) => Promise<unknown>;
   };
-  const destination = (url = "/") => parseUrl(`${target}${url}`, true);
+  const destination = (url = "/") => parseUrl(`${target}${rewritePath(url)}`, true);
   const server = createServer((request, response) => {
     void proxyRequest(request, response, destination(request.url));
   });
@@ -119,9 +123,13 @@ async function startViteProxyFront(target: string, peer?: string): Promise<strin
   return `http://127.0.0.1:${String((vite.httpServer!.address() as AddressInfo).port)}`;
 }
 
-async function createSessionStatus(origin: string, headers: OutgoingHttpHeaders = {}) {
+async function createSessionStatus(
+  origin: string,
+  headers: OutgoingHttpHeaders = {},
+  path = EVE_SESSION_ROUTE_PATH,
+) {
   return await new Promise<number>((resolve, reject) => {
-    const request = httpRequest(`${origin}${EVE_SESSION_ROUTE_PATH}`, { headers, method: "POST" });
+    const request = httpRequest(`${origin}${path}`, { headers, method: "POST" });
     request.on("response", (response) => {
       response.resume();
       resolve(response.statusCode ?? 0);
@@ -187,26 +195,23 @@ describe("eve dev behind a framework dev proxy", () => {
     ).toBe(401);
   });
 
-  it("leaves non-eve routes untouched by the Next.js proxy peer hook", async () => {
+  it("refuses LAN clients on case-insensitive and locale-prefixed Next.js rewrites", async () => {
     const appRoot = await createAppRoot();
-    vi.stubEnv("EVE_BASE_URL", "http://127.0.0.1:1");
+    const target = await startDevServer(appRoot);
+    vi.stubEnv("EVE_BASE_URL", target);
     vi.stubEnv("NODE_ENV", "development");
     await resolveEveDestinationPrefix({ appRoot, productionDestinationPrefix: "/unused" });
 
-    let observedHeader: string | string[] | undefined = "sentinel";
-    const server = createServer((req, res) => {
-      observedHeader = req.headers[DEVELOPMENT_PROXY_PEER_HEADER];
-      res.statusCode = 200;
-      res.end("ok");
-    });
-    const origin = await listen(server);
-    const response = await fetch(`${origin}/api/non-eve`);
-    await response.body?.cancel();
-    expect(response.status).toBe(200);
-    expect(observedHeader).toBeUndefined();
+    const rewriteToSession = (url: string) => url.replace(/^\/(?:en\/)?eve\/v1/iu, "/eve/v1");
+    const lanFront = await startNextRewriteFront(target, LAN_CLIENT, rewriteToSession);
+    expect(await createSessionStatus(lanFront, {}, "/EVE/V1/session")).toBe(401);
+    expect(await createSessionStatus(lanFront, {}, "/en/eve/v1/session")).toBe(401);
+
+    const localFront = await startNextRewriteFront(target, undefined, rewriteToSession);
+    expect(await createSessionStatus(localFront, {}, "/EVE/V1/session")).toBe(202);
   });
 
-  it("stamps WebSocket upgrades on eve routes forwarded by a withEve rewrite", async () => {
+  it("stamps WebSocket upgrades forwarded by a withEve rewrite regardless of path casing", async () => {
     const appRoot = await createAppRoot();
     vi.stubEnv("EVE_BASE_URL", "http://127.0.0.1:1");
     vi.stubEnv("NODE_ENV", "development");
@@ -220,8 +225,10 @@ describe("eve dev behind a framework dev proxy", () => {
         socket.destroy();
       });
     });
-    const front = await startNextRewriteFront(await listen(upstream), LAN_CLIENT);
-    const socket = new WebSocket(`${front.replace("http:", "ws:")}/eve/v1/voice`);
+    const front = await startNextRewriteFront(await listen(upstream), LAN_CLIENT, (url) =>
+      url.toLowerCase(),
+    );
+    const socket = new WebSocket(`${front.replace("http:", "ws:")}/EVE/V1/voice`);
     socket.addEventListener("error", () => {});
     expect(await resolved).toBe(LAN_CLIENT);
   });

@@ -3,10 +3,8 @@ import { Server as HttpsServer } from "node:https";
 
 import {
   isEveDevHttpServer,
-  matchesEveRoutePrefix,
   stampDevelopmentProxyPeerHeader,
 } from "#internal/nitro/dev-client-address.js";
-import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
@@ -60,9 +58,7 @@ export async function ensureEveProductionServer(input: {
   await server;
 }
 
-function installNextDevelopmentProxyPeerHook(eveRoutePrefix: string): void {
-  const prefixes = eveGlobal("eve.next.devProxyRoutePrefixes", () => new Set<string>());
-  prefixes.add(eveRoutePrefix);
+function installNextDevelopmentProxyPeerHook(): void {
   eveGlobal("eve.next.devProxyPeerHook", () => {
     for (const prototype of [HttpServer.prototype, HttpsServer.prototype]) {
       const emit = prototype.emit;
@@ -72,10 +68,7 @@ function installNextDevelopmentProxyPeerHook(eveRoutePrefix: string): void {
         ...args: unknown[]
       ): boolean {
         if ((event === "request" || event === "upgrade") && !isEveDevHttpServer(this)) {
-          const req = args[0] as IncomingMessage;
-          if (matchesEveRoutePrefix(req.url, prefixes)) {
-            stampDevelopmentProxyPeerHeader(req);
-          }
+          stampDevelopmentProxyPeerHeader(args[0] as IncomingMessage);
         }
         return emit.call(this, event, ...args);
       } as typeof prototype.emit;
@@ -87,7 +80,6 @@ function installNextDevelopmentProxyPeerHook(eveRoutePrefix: string): void {
 export async function resolveEveDestinationPrefix(input: {
   readonly appRoot: string;
   readonly devServerTimeoutMs?: number;
-  readonly eveRoutePrefix?: string;
   readonly logLabel?: string;
   readonly productionDestinationPrefix: string;
   readonly workspaceAgentName?: string;
@@ -96,10 +88,9 @@ export async function resolveEveDestinationPrefix(input: {
     return input.productionDestinationPrefix;
   }
 
-  const eveRoutePrefix = input.eveRoutePrefix ?? EVE_ROUTE_PREFIX;
   const configuredEveBaseUrl = readEveBaseUrlEnvironment();
   if (configuredEveBaseUrl !== undefined) {
-    installNextDevelopmentProxyPeerHook(eveRoutePrefix);
+    installNextDevelopmentProxyPeerHook();
     return configuredEveBaseUrl;
   }
 
@@ -126,6 +117,6 @@ export async function resolveEveDestinationPrefix(input: {
   }
 
   const origin = (await server).origin;
-  installNextDevelopmentProxyPeerHook(eveRoutePrefix);
+  installNextDevelopmentProxyPeerHook();
   return origin;
 }
