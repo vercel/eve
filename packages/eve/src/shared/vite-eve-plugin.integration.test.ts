@@ -1,7 +1,7 @@
 import { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppType, ConfigEnv, Plugin, UserConfig } from "vite";
@@ -18,10 +18,6 @@ vi.mock("#shared/framework-eve-server.js", async (importOriginal) => ({
 }));
 
 const resolveSharedEveDevServerMock = vi.mocked(resolveSharedEveDevServer);
-
-vi.mock("#internal/nitro/dev-proxy-provenance.js", () => ({
-  trustDevelopmentProxy: vi.fn(async () => {}),
-}));
 const createTemporaryDirectory = useTemporaryDirectories();
 
 const host = { label: "Test", slug: "test" };
@@ -225,12 +221,9 @@ describe("createEveVitePlugin", () => {
       mkdir(join(root, "agents", "a", "agent"), { recursive: true }),
       mkdir(join(root, "agents", "b", "agent"), { recursive: true }),
     ]);
-    const originFor = async ({ appRoot }: { readonly appRoot: string }) => ({
-      origin: basename(appRoot) === "a" ? "http://127.0.0.1:1111" : "http://127.0.0.1:2222",
-    });
     resolveSharedEveDevServerMock
-      .mockImplementationOnce(originFor)
-      .mockImplementationOnce(originFor);
+      .mockResolvedValueOnce({ origin: "http://127.0.0.1:1111" })
+      .mockResolvedValueOnce({ origin: "http://127.0.0.1:2222" });
 
     const result = await runConfig(createEveVitePlugin({ host, options: {} }), root, previewEnv);
 

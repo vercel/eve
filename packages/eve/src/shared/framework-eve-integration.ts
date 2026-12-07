@@ -1,7 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { trustDevelopmentProxy } from "#internal/nitro/dev-proxy-provenance.js";
 import { findEveProjectContext } from "#internal/project-context.js";
 import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
 import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
@@ -79,18 +78,17 @@ export async function resolveEveAgentDevServer(
   timeoutMs: number | undefined,
 ): Promise<EveProcessHandle> {
   const configuredOrigin = readEveBaseUrlOrigin();
-  const handle =
-    configuredOrigin === undefined
-      ? await resolveSharedEveDevServer({
-          appRoot: agent.appRoot,
-          host,
-          logLabel: agent.name,
-          timeoutMs,
-          workspaceAgentName: agent.name,
-        })
-      : { origin: configuredOrigin };
-  await trustDevelopmentProxy();
-  return handle;
+  if (configuredOrigin !== undefined) {
+    return { origin: configuredOrigin };
+  }
+
+  return resolveSharedEveDevServer({
+    appRoot: agent.appRoot,
+    host,
+    logLabel: agent.name,
+    timeoutMs,
+    workspaceAgentName: agent.name,
+  });
 }
 
 export async function addEveVercelServices(

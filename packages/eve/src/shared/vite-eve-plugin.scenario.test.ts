@@ -11,17 +11,12 @@ import { createEveVitePlugin } from "./vite-eve-plugin.js";
 const state = {
   deny: [] as string[],
   origin: "",
-  previousHome: new Map<string, string | undefined>(),
   root: "",
 };
 const close: (() => Promise<void>)[] = [];
 
 beforeAll(async () => {
   state.root = await realpath(await mkdtemp(join(tmpdir(), "eve-vite-fs-")));
-  for (const name of ["HOME", "USERPROFILE"]) {
-    state.previousHome.set(name, process.env[name]);
-    process.env[name] = join(state.root, "home");
-  }
   const appRoot = join(state.root, "app");
   await mkdir(join(appRoot, ".eve", "logs"), { recursive: true });
   await writeFile(join(appRoot, ".eve", "logs", "dev.log"), "private log");
@@ -44,10 +39,6 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const callback of close) await callback();
   vi.unstubAllEnvs();
-  for (const [name, value] of state.previousHome) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
   await rm(state.root, { force: true, recursive: true });
 });
 

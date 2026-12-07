@@ -496,6 +496,10 @@ export function withEve<TConfig extends object>(
       );
     }
 
+    const basePath =
+      typeof (nextConfig as NextConfig).basePath === "string"
+        ? ((nextConfig as NextConfig).basePath ?? "")
+        : "";
     return {
       ...nextConfig,
       async rewrites() {
@@ -503,9 +507,14 @@ export function withEve<TConfig extends object>(
           resolveExistingRewrites(existingRewrites),
           Promise.all(
             agentsWithDestinations.map(async (agent) => {
+              const eveRoutePrefix = joinEveRoutePath(
+                basePath,
+                joinEveRoutePath(agent.publicRoutePrefix, EVE_ROUTE_PREFIX),
+              );
               const destinationPrefix = await resolveEveDestinationPrefix({
                 appRoot: agent.appRoot,
                 devServerTimeoutMs,
+                eveRoutePrefix,
                 logLabel: agent.name,
                 productionDestinationPrefix: agent.productionDestination.destinationPrefix,
                 workspaceAgentName: agent.workspaceMember === true ? agent.name : undefined,

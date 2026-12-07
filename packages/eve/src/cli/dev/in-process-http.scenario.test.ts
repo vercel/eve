@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import {
   createServer,
   request as httpRequest,
@@ -12,47 +12,25 @@ import { parse as parseUrl } from "node:url";
 
 import { MockLanguageModelV4 } from "ai/test";
 import { createServer as createViteServer } from "vite";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
-import {
-  DEVELOPMENT_CLIENT_ADDRESS_HEADER,
-  DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
-} from "#internal/nitro/dev-client-address.js";
-import {
-  readDevelopmentProxySecret,
-  resolveDevelopmentClientAddress,
-  trustDevelopmentProxy,
-} from "#internal/nitro/dev-proxy-provenance.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
+import {
+  DEVELOPMENT_PROXY_PEER_HEADER,
+  markEveDevHttpServer,
+  resolveDevelopmentClientAddress,
+} from "#internal/nitro/dev-client-address.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
+import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { localDev, placeholderAuth, vercelOidc } from "#public/channels/auth.js";
 import { eveChannel } from "#public/channels/eve.js";
 import { resolveEveDestinationPrefix } from "#public/next/server.js";
-import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { resolveEveAgentDevServer } from "#shared/framework-eve-integration.js";
+import { createEveVitePlugin } from "#shared/vite-eve-plugin.js";
 
 const LAN_CLIENT = "192.0.2.10";
-const USER_HOME_VARIABLES = ["HOME", "USERPROFILE"] as const;
-const userHome = { directory: "", previous: new Map<string, string | undefined>() };
-
-beforeAll(async () => {
-  userHome.directory = await mkdtemp(join(tmpdir(), "eve-dev-proxy-home-"));
-  for (const name of USER_HOME_VARIABLES) {
-    userHome.previous.set(name, process.env[name]);
-    process.env[name] = userHome.directory;
-  }
-});
-
-afterAll(async () => {
-  for (const [name, value] of userHome.previous) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  await rm(userHome.directory, { force: true, recursive: true });
-});
 
 async function createAppRoot(): Promise<string> {
   const appRoot = await mkdtemp(join(tmpdir(), "eve-dev-proxy-"));
@@ -60,9 +38,8 @@ async function createAppRoot(): Promise<string> {
   return appRoot;
 }
 
-async function startDevServer(appRoot: string): Promise<string> {
+async function startDevServer(appRoot: string, peer?: string): Promise<string> {
   vi.stubEnv("EVE_DEV", "1");
-  vi.stubEnv("__VERCEL_DEV_RUNNING", undefined);
   onTestFinished(() => void vi.unstubAllEnvs());
   const agent = await createAgent({
     channels: { eve: eveChannel({ auth: [vercelOidc(), localDev(), placeholderAuth()] }) },
@@ -77,7 +54,12 @@ async function startDevServer(appRoot: string): Promise<string> {
     name: "dev-proxy-agent",
     sandbox: JustBashSandbox.environment(),
   });
-  const server = await startInProcessHttpServer({ agent, appRoot });
+  const httpServer = peer === undefined ? undefined : createServer();
+  if (httpServer !== undefined) {
+    spoofPeer(httpServer, peer);
+    await listen(httpServer);
+  }
+  const server = await startInProcessHttpServer({ agent, appRoot, server: httpServer });
   onTestFinished(async () => await server.close());
   return server.url;
 }
@@ -119,14 +101,16 @@ async function startNextRewriteFront(target: string, peer?: string): Promise<str
 async function startViteProxyFront(target: string, peer?: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "eve-vite-front-"));
   onTestFinished(async () => await rm(root, { force: true, recursive: true }));
+  vi.stubEnv("EVE_BASE_URL", target);
+  onTestFinished(() => void vi.unstubAllEnvs());
   const vite = await createViteServer({
     configFile: false,
     logLevel: "silent",
+    plugins: [createEveVitePlugin({ host: { label: "Vite", slug: "vite" }, options: {} })],
     root,
     server: {
       host: "127.0.0.1",
       port: 0,
-      proxy: { "/eve": { changeOrigin: true, target, xfwd: true } },
     },
   });
   onTestFinished(async () => await vite.close());
@@ -148,41 +132,33 @@ async function createSessionStatus(origin: string, headers: OutgoingHttpHeaders 
 }
 
 describe("eve dev behind a framework dev proxy", () => {
-  it("admits direct loopback callers", async () => {
-    const target = await startDevServer(await createAppRoot());
-    expect(await createSessionStatus(target)).toBe(202);
-  });
+  it("admits direct loopback callers and refuses direct LAN callers even with a forged peer header", async () => {
+    const loopbackTarget = await startDevServer(await createAppRoot());
+    expect(await createSessionStatus(loopbackTarget)).toBe(202);
 
-  it("admits a local browser and refuses a LAN client through a withEve rewrite", async () => {
-    const appRoot = await createAppRoot();
-    const target = await startDevServer(appRoot);
-    await trustDevelopmentProxy();
-    expect(await createSessionStatus(await startNextRewriteFront(target))).toBe(202);
-    expect(await createSessionStatus(await startNextRewriteFront(target, LAN_CLIENT))).toBe(401);
-  });
-
-  it("refuses provenance a LAN client forges, including duplicated headers", async () => {
-    const appRoot = await createAppRoot();
-    const target = await startDevServer(appRoot);
-    await trustDevelopmentProxy();
-    const front = await startNextRewriteFront(target, LAN_CLIENT);
+    const lanTarget = await startDevServer(await createAppRoot(), LAN_CLIENT);
     expect(
-      await createSessionStatus(front, {
-        [DEVELOPMENT_CLIENT_ADDRESS_HEADER]: ["127.0.0.1", "127.0.0.1"],
-        [DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER]: ["forged", "forged"],
-        "x-forwarded-for": "127.0.0.1",
+      await createSessionStatus(lanTarget, {
+        [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1",
       }),
     ).toBe(401);
   });
 
-  it("refuses every caller of a rewrite that does not sign the client address", async () => {
+  it("admits a local browser and refuses a LAN client through the eve Vite plugin", async () => {
     const appRoot = await createAppRoot();
-    for (const name of USER_HOME_VARIABLES) vi.stubEnv(name, appRoot);
     const target = await startDevServer(appRoot);
-    expect(await createSessionStatus(await startNextRewriteFront(target))).toBe(401);
+
+    expect(await createSessionStatus(await startViteProxyFront(target))).toBe(202);
+    const lanFront = await startViteProxyFront(target, LAN_CLIENT);
+    expect(await createSessionStatus(lanFront)).toBe(401);
+    expect(
+      await createSessionStatus(lanFront, {
+        [DEVELOPMENT_PROXY_PEER_HEADER]: ["127.0.0.1", "127.0.0.1"],
+      }),
+    ).toBe(401);
   });
 
-  it("signs callers of a withEve rewrite to an eve dev server set by EVE_BASE_URL", async () => {
+  it("admits a local browser and refuses a LAN client through a withEve rewrite", async () => {
     const appRoot = await createAppRoot();
     const target = await startDevServer(appRoot);
     vi.stubEnv("EVE_BASE_URL", target);
@@ -190,34 +166,57 @@ describe("eve dev behind a framework dev proxy", () => {
     expect(
       await resolveEveDestinationPrefix({ appRoot, productionDestinationPrefix: "/unused" }),
     ).toBe(target);
+
     expect(await createSessionStatus(await startNextRewriteFront(target))).toBe(202);
     expect(await createSessionStatus(await startNextRewriteFront(target, LAN_CLIENT))).toBe(401);
   });
 
-  it("admits a local browser and refuses a LAN client through the eve Vite proxy", async () => {
+  it("overwrites forged peer headers from a LAN client through a withEve rewrite", async () => {
     const appRoot = await createAppRoot();
     const target = await startDevServer(appRoot);
     vi.stubEnv("EVE_BASE_URL", target);
-    const handle = await resolveEveAgentDevServer(
-      { appRoot, publicRoutePrefix: "" },
-      { label: "Vite", slug: "vite" },
-      undefined,
-    );
-    expect(await createSessionStatus(await startViteProxyFront(handle.origin))).toBe(202);
-    expect(await createSessionStatus(await startViteProxyFront(handle.origin, LAN_CLIENT))).toBe(
-      401,
-    );
+    vi.stubEnv("NODE_ENV", "development");
+    await resolveEveDestinationPrefix({ appRoot, productionDestinationPrefix: "/unused" });
+
+    const front = await startNextRewriteFront(target, LAN_CLIENT);
+    expect(
+      await createSessionStatus(front, {
+        [DEVELOPMENT_PROXY_PEER_HEADER]: ["127.0.0.1", "127.0.0.1"],
+        "x-forwarded-for": "127.0.0.1",
+      }),
+    ).toBe(401);
   });
 
-  it("signs WebSocket upgrades forwarded by a withEve rewrite", async () => {
-    const secret = await readDevelopmentProxySecret();
-    await trustDevelopmentProxy();
+  it("leaves non-eve routes untouched by the Next.js proxy peer hook", async () => {
+    const appRoot = await createAppRoot();
+    vi.stubEnv("EVE_BASE_URL", "http://127.0.0.1:1");
+    vi.stubEnv("NODE_ENV", "development");
+    await resolveEveDestinationPrefix({ appRoot, productionDestinationPrefix: "/unused" });
+
+    let observedHeader: string | string[] | undefined = "sentinel";
+    const server = createServer((req, res) => {
+      observedHeader = req.headers[DEVELOPMENT_PROXY_PEER_HEADER];
+      res.statusCode = 200;
+      res.end("ok");
+    });
+    const origin = await listen(server);
+    const response = await fetch(`${origin}/api/non-eve`);
+    await response.body?.cancel();
+    expect(response.status).toBe(200);
+    expect(observedHeader).toBeUndefined();
+  });
+
+  it("stamps WebSocket upgrades on eve routes forwarded by a withEve rewrite", async () => {
+    const appRoot = await createAppRoot();
+    vi.stubEnv("EVE_BASE_URL", "http://127.0.0.1:1");
+    vi.stubEnv("NODE_ENV", "development");
+    await resolveEveDestinationPrefix({ appRoot, productionDestinationPrefix: "/unused" });
+
     const upstream = createServer();
-    const resolved = new Promise<string | null | undefined>((resolve) => {
+    markEveDevHttpServer(upstream);
+    const resolved = new Promise<string | undefined>((resolve) => {
       upstream.on("upgrade", (request, socket: Socket) => {
-        resolve(
-          resolveDevelopmentClientAddress(request.headers, request.socket.remoteAddress, secret),
-        );
+        resolve(resolveDevelopmentClientAddress(request.headers, request.socket.remoteAddress));
         socket.destroy();
       });
     });
@@ -225,18 +224,5 @@ describe("eve dev behind a framework dev proxy", () => {
     const socket = new WebSocket(`${front.replace("http:", "ws:")}/eve/v1/voice`);
     socket.addEventListener("error", () => {});
     expect(await resolved).toBe(LAN_CLIENT);
-  });
-
-  it("keeps one owner-only provenance secret outside the app", async () => {
-    const home = await createAppRoot();
-    for (const name of USER_HOME_VARIABLES) vi.stubEnv(name, home);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    const secrets = await Promise.all([1, 2, 3].map(() => readDevelopmentProxySecret()));
-    expect(new Set(secrets).size).toBe(1);
-    const secretPath = join(home, ".eve", "dev-proxy-secret");
-    expect(await readFile(secretPath, "utf8")).toBe(secrets[0]);
-    if (process.platform !== "win32") {
-      expect((await stat(secretPath)).mode & 0o777).toBe(0o600);
-    }
   });
 });

@@ -22,7 +22,7 @@ Starts a local development server and terminal UI. To connect the UI to an exist
 | `--context-size <tokens>`           | number | none               | Model context window size                                 |
 | `--logs <mode>`                     | enum   | `error`            | Display `none`, `error`, `warn`, `debug`, or `all` logs   |
 
-`localDev()` refuses callers connecting from another machine, including through the dev proxy of an eve framework integration or `vercel dev`. When `--host` binds another interface, such as `0.0.0.0`, those callers need another authenticator in the channel's `auth` list. It also refuses callers of any other proxy that adds forwarding headers such as `X-Forwarded-For`. A same-machine tunnel or reverse proxy that adds none connects locally. eve authenticates every caller it forwards as `local-dev`, so put an authenticator in front of any dev server you expose that way.
+`localDev()` refuses callers connecting from another machine, including through the dev proxy of an eve framework integration. When `--host` binds another interface, such as `0.0.0.0`, those callers need another authenticator in the channel's `auth` list. A same-machine tunnel or reverse proxy, such as ngrok, cloudflared, or a local nginx, connects locally. eve authenticates every caller it forwards as `local-dev`, so put an authenticator in front of any dev server you expose that way.
 
 Bundled development extensions mount without adding files to your project; pass `--no-default-extensions` to disable them. See [Self-Modification](/docs/guides/self-modification).
 

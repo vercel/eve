@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 
 import { addImports, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
+import { attachDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
 import type { VercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
@@ -112,11 +113,21 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
           ? await resolveEveAgents(eveProjectRoot)
           : [{ appRoot: eveProjectRoot, publicRoutePrefix: "" }];
       const children: ChildProcess[] = [];
+      const eveRoutePrefixes = new Set<string>();
+      const baseURL =
+        typeof (nuxt.options as { readonly app?: { readonly baseURL?: unknown } }).app?.baseURL ===
+        "string"
+          ? ((nuxt.options as { readonly app?: { readonly baseURL?: string } }).app?.baseURL ?? "")
+          : "";
       await Promise.all(
         agents.map(async (agent, index) => {
           const publicPrefix = joinEveRoutePath(agent.publicRoutePrefix, EVE_ROUTE_PREFIX);
           let target: string;
           if (nuxt.options.dev) {
+            eveRoutePrefixes.add(publicPrefix);
+            if (baseURL.startsWith("/") && baseURL !== "/") {
+              eveRoutePrefixes.add(joinEveRoutePath(baseURL, publicPrefix));
+            }
             const handle = await resolveEveAgentDevServer(agent, EVE_NUXT_HOST, devServerTimeoutMs);
             if (handle.process !== undefined) {
               children.push(handle.process);
@@ -128,8 +139,17 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
           extendRouteRules(`${publicPrefix}/**`, { proxy: `${target}/**` });
         }),
       );
-      if (children.length > 0) {
+      const detachHandlers: (() => void)[] = [];
+      if (nuxt.options.dev && eveRoutePrefixes.size > 0) {
+        nuxt.hook("listen", (server) => {
+          detachHandlers.push(attachDevelopmentProxyPeerHeader(server, eveRoutePrefixes));
+        });
+      }
+      if (children.length > 0 || (nuxt.options.dev && eveRoutePrefixes.size > 0)) {
         nuxt.hook("close", () => {
+          for (const detach of detachHandlers.splice(0)) {
+            detach();
+          }
           for (const child of children) {
             if (!child.killed) {
               child.kill();

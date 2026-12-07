@@ -1,7 +1,10 @@
 import { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import type { IncomingMessage } from "node:http";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/nitro/dev-client-address.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 const nuxtKit = vi.hoisted(() => ({
@@ -47,8 +50,8 @@ interface FakeNuxt {
       server?: { fs?: { deny?: string[] } };
     };
   };
-  readonly hook: (name: string, handler: () => unknown) => void;
-  readonly runHook: (name: string) => Promise<void>;
+  readonly hook: (name: string, handler: (...args: unknown[]) => unknown) => void;
+  readonly runHook: (name: string, ...args: unknown[]) => Promise<void>;
 }
 
 function createNuxt(input: {
@@ -56,7 +59,7 @@ function createNuxt(input: {
   readonly rootDir?: string;
   readonly nitro?: FakeNuxt["options"]["nitro"];
 }): FakeNuxt {
-  const handlers = new Map<string, (() => unknown)[]>();
+  const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
   return {
     options: {
       dev: input.dev,
@@ -67,9 +70,9 @@ function createNuxt(input: {
     hook(name, handler) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
-    async runHook(name) {
+    async runHook(name, ...args) {
       for (const handler of handlers.get(name) ?? []) {
-        await handler();
+        await handler(...args);
       }
     },
   };
@@ -120,6 +123,41 @@ describe("eve/nuxt module", () => {
     expect(extendRouteRules).toHaveBeenCalledWith(`${EVE_ROUTE_PREFIX}/**`, {
       proxy: `http://127.0.0.1:49152${EVE_ROUTE_PREFIX}/**`,
     });
+  });
+
+  it("stamps the real socket peer on eve routes in dev and detaches on close", async () => {
+    const nuxt = await setupModule({ dev: true });
+    const server = new EventEmitter();
+    const seen: (string | string[] | undefined)[] = [];
+    server.on("request", (req: IncomingMessage) => {
+      seen.push(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]);
+    });
+
+    await nuxt.runHook("listen", server);
+
+    server.emit("request", {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
+      rawHeaders: ["X-Eve-Dev-Proxy-Peer", "127.0.0.1"],
+      socket: { remoteAddress: "192.0.2.10" },
+      url: "/eve/v1/session",
+    });
+    server.emit("request", {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "untouched" },
+      rawHeaders: [],
+      socket: { remoteAddress: "192.0.2.10" },
+      url: "/api/other",
+    });
+
+    expect(seen).toEqual(["192.0.2.10", "untouched"]);
+
+    await nuxt.runHook("close");
+    server.emit("request", {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "after-close" },
+      rawHeaders: [],
+      socket: { remoteAddress: "192.0.2.10" },
+      url: "/eve/v1/session",
+    });
+    expect(seen.at(-1)).toBe("after-close");
   });
 
   it("forwards eveRoot and devServerTimeoutMs and stops spawned servers on Nuxt close", async () => {

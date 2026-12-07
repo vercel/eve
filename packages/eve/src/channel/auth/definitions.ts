@@ -772,11 +772,11 @@ const LOCAL_DEV_AUTH_SYMBOL = Symbol.for("eve.channels.auth.localDev");
  * through DNS rebinding. Frontends on any loopback host and port, or on this
  * machine's own address, still authenticate.
  *
- * On `eve dev`, `localDev()` also refuses callers from another machine, even
- * through the dev proxy of eve's framework integrations or `vercel dev`, and
- * callers of any other proxy that adds forwarding headers. A proxy on this
- * machine that adds none still forwards its callers as `local-dev`, so expose
- * a server that way only behind an authenticator that runs before `localDev()`.
+ * On `eve dev`, `localDev()` also refuses callers whose connection comes from
+ * another machine, including LAN clients of `--host 0.0.0.0` or of an eve
+ * framework integration's dev proxy. Another same-machine tunnel or reverse
+ * proxy still forwards its callers as `local-dev`, so expose a development
+ * server that way only behind an authenticator that runs before `localDev()`.
  */
 export function localDev(): AuthFn<Request> {
   const authenticate: AuthFn<Request> = (request) =>

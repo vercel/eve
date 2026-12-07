@@ -22,11 +22,11 @@ import { createInProcessSubscriptionOwners } from "#execution/in-process/subscri
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
-import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
 import {
-  readDevelopmentProxySecret,
+  markEveDevHttpServer,
   resolveDevelopmentClientAddress,
-} from "#internal/nitro/dev-proxy-provenance.js";
+  stampDevelopmentClientAddress,
+} from "#internal/nitro/dev-client-address.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import {
   dispatchChannelRequest,
@@ -193,6 +193,7 @@ export async function startInProcessHttpServer(
 
   try {
     server = options.server ?? createServer();
+    markEveDevHttpServer(server);
     if (options.server === undefined) {
       await new Promise<void>((resolveListen, rejectListen) => {
         server!.once("error", rejectListen);
@@ -448,11 +449,10 @@ export async function startInProcessHttpServer(
 
     mountedState = await buildRouterState(getAgent());
 
-    const proxySecret = await readDevelopmentProxySecret();
     const stampClientAddress = (req: IncomingMessage): void => {
       stampDevelopmentClientAddress(
         req.headers,
-        resolveDevelopmentClientAddress(req.headers, req.socket.remoteAddress, proxySecret),
+        resolveDevelopmentClientAddress(req.headers, req.socket.remoteAddress),
         process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
       );
     };
