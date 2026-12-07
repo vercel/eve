@@ -240,7 +240,7 @@ export default discordChannel({
     logo: "teams",
     docsHref: "/docs/channels/teams",
     keywords: ["chat", "messaging", "bot", "microsoft"],
-    install: `Add this channel from eve's registry. This writes \`agent/channels/teams.ts\`:
+    install: `Add Teams from eve's registry. The guided setup runs the [Vercel Connect](https://vercel.com/docs/connect) CLI and writes \`agent/channels/teams.ts\`:
 
 \`\`\`bash
 eve add channel/teams
@@ -249,16 +249,14 @@ eve add channel/teams
 
 \`\`\`ts
 // agent/channels/teams.ts
+import { connectTeamsCredentials } from "@vercel/connect/eve";
 import { teamsChannel } from "eve/channels/teams";
 
 export default teamsChannel({
-  credentials: {
-    appId: () => process.env.TEAMS_APP_ID!,
-    appPassword: () => process.env.TEAMS_APP_PASSWORD!,
-  },
+  credentials: connectTeamsCredentials("microsoft-teams/my-agent"),
 });
 \`\`\``,
-    configure: `Register an Azure Bot, configure the messaging endpoint to eve's route (\`/eve/v1/teams\`), and supply the app ID and password via environment variables. See the [Teams channel docs](/docs/channels/teams) for the full provisioning checklist.`,
+    configure: `Vercel Connect creates and installs a managed Microsoft Teams app, including administrator consent, and routes verified activities to the route eve serves (\`/eve/v1/teams\`). To register an Azure Bot yourself instead, see the [Teams channel docs](/docs/channels/teams) for self-managed credentials.`,
   },
   telegram: {
     logo: "telegram",
