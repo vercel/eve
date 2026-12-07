@@ -18,6 +18,9 @@ if (!VALID_REASONING.has(rawReasoning as AgentReasoningDefinition)) {
 }
 
 export default defineAgent({
+  experimental: {
+    eagerToolExecution: true,
+  },
   model,
   reasoning: rawReasoning as AgentReasoningDefinition,
 });
