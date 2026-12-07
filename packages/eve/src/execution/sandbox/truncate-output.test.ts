@@ -88,6 +88,20 @@ describe("truncateHead", () => {
     expect(Buffer.byteLength(result.output, "utf8")).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
   });
 
+  it("preserves output exactly at the UTF-8 byte limit, including the trailing newline", () => {
+    const line = `${"é".repeat(511)}x\n`;
+    const lineCount = MAX_OUTPUT_BYTES / Buffer.byteLength(line, "utf8");
+    const output = line.repeat(lineCount);
+
+    expect(truncateHead(output)).toEqual({
+      output,
+      truncated: false,
+      lineTruncated: false,
+      totalLines: lineCount,
+      outputLines: lineCount,
+    });
+  });
+
   it("caps individual lines at the max line length", () => {
     const longLine = "x".repeat(MAX_LINE_LENGTH + 500);
     const result = truncateHead(`${longLine}\nshort`);
