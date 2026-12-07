@@ -11,6 +11,8 @@ export function normalizeProviderToolHistory(input: {
   }
 
   const splitAfterProviderResult = input.profile?.gateway !== false;
+  const preserveLocalToolAdjacency =
+    input.profile?.gateway === true && input.profile.provider === "anthropic";
   const normalized: ModelMessage[] = [];
   let lastOutcomePosition = -1;
   let lastTextPosition = -1;
@@ -33,6 +35,7 @@ export function normalizeProviderToolHistory(input: {
     let assistantContent: typeof message.content = [];
     let toolContent: ToolModelMessage["content"] = [];
     let afterProviderResult = false;
+    let assistantHasLocalCall = false;
     const localCallParts: typeof message.content = [];
     const splits = message.content.some(
       (part) => part.type === "tool-result" && toolCallIdsToNormalize.has(part.toolCallId),
@@ -42,6 +45,7 @@ export function normalizeProviderToolHistory(input: {
       if (assistantContent.length === 0) return;
       normalized.push({ ...message, content: assistantContent });
       assistantContent = [];
+      assistantHasLocalCall = false;
     };
     const flushTool = (): void => {
       if (toolContent.length === 0) return;
@@ -50,22 +54,27 @@ export function normalizeProviderToolHistory(input: {
     };
 
     for (const part of message.content) {
+      const isLocalCall =
+        part.type === "tool-call" &&
+        part.providerExecuted !== true &&
+        !input.providerExecutedOutcomeIds.has(part.toolCallId);
       if (part.type === "tool-result" && toolCallIdsToNormalize.has(part.toolCallId)) {
         flushAssistant();
         toolContent.push(part);
-      } else if (
-        splits &&
-        part.type === "tool-call" &&
-        part.providerExecuted !== true &&
-        !toolCallIdsToNormalize.has(part.toolCallId)
-      ) {
+      } else if (splits && isLocalCall) {
         localCallParts.push(part);
       } else {
         flushTool();
-        if (splitAfterProviderResult && afterProviderResult && part.type !== "tool-result") {
+        if (
+          splitAfterProviderResult &&
+          afterProviderResult &&
+          part.type !== "tool-result" &&
+          !(preserveLocalToolAdjacency && assistantHasLocalCall)
+        ) {
           flushAssistant();
         }
         afterProviderResult = part.type === "tool-result";
+        assistantHasLocalCall ||= isLocalCall;
         assistantContent.push(
           part.type === "tool-call" && toolCallIdsToNormalize.has(part.toolCallId)
             ? { ...part, providerExecuted: false }

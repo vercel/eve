@@ -430,6 +430,42 @@ describe("normalizeProviderToolHistory", () => {
     expect(awaitsProviderToolResult(normalized.messages)).toBe(false);
   });
 
+  it("keeps a local tool call with its result when Gateway Anthropic searches twice afterward", () => {
+    const secondSearchCall = {
+      ...mixedSearchCall,
+      toolCallId: "srvtoolu_02",
+      input: { query: "follow-up" },
+    };
+    const secondSearchResult = { ...mixedSearchResult, toolCallId: "srvtoolu_02" };
+    const cacheControl = { anthropic: { cacheControl: { type: "ephemeral", ttl: "1h" } } };
+    const messages: ModelMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          mixedLocalCall,
+          mixedSearchCall,
+          mixedSearchResult,
+          mixedReasoning,
+          secondSearchCall,
+          secondSearchResult,
+        ],
+        providerOptions: cacheControl,
+      },
+      { ...mixedLocalResult, providerOptions: cacheControl },
+    ];
+
+    const normalized = normalizeProviderToolHistory({
+      messages,
+      profile: { gateway: true, provider: "anthropic" },
+      providerExecutedOutcomeIds: new Set([
+        mixedSearchCall.toolCallId,
+        secondSearchCall.toolCallId,
+      ]),
+    });
+
+    expect(normalized.messages).toEqual(messages);
+  });
+
   it("still tracks deferred provider calls across split trailing assistant messages", () => {
     const normalized = normalizeProviderToolHistory({
       messages: [
