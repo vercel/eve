@@ -164,6 +164,7 @@ const Lines = ({ lines }: { lines: ChatLine[] }) => {
     if ("attachment" in line) {
       return (
         <Attachment
+          background={sent ? TG.sent : TG.received}
           key={index}
           kind={line.attachment}
           style={{

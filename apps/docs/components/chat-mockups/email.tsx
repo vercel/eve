@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Attachment, DeviceFrame, StatusBar, systemFont } from "./shared";
+import { Attachment, DeviceFrame, PdfIcon, StatusBar, systemFont } from "./shared";
 import type { ChatConversation, ChatLine, ChatMockupProps } from "./types";
 
 /** The Gmail app for iOS in dark mode, seen by the customer. */
@@ -208,11 +208,19 @@ const EmailCard = ({
           color: GMAIL.muted,
         }}
       >
-        <span style={{ width: 36, height: 44, borderRadius: 4, overflow: "hidden", flexShrink: 0 }}>
-          <span style={{ display: "block", transform: "scale(0.24)", transformOrigin: "top left" }}>
-            <Attachment kind={attachment} preview />
+        {attachment === "label" ? (
+          <PdfIcon size={36} />
+        ) : (
+          <span
+            style={{ width: 36, height: 44, borderRadius: 4, overflow: "hidden", flexShrink: 0 }}
+          >
+            <span
+              style={{ display: "block", transform: "scale(0.24)", transformOrigin: "top left" }}
+            >
+              <Attachment kind={attachment} />
+            </span>
           </span>
-        </span>
+        )}
         {attachment === "label" ? "return-label.pdf" : "IMG_2041.jpg"}
       </span>
     ))}

@@ -63,12 +63,12 @@ const Lines = ({ business, lines }: { business: string; lines: ChatLine[] }) =>
     if ("attachment" in line) {
       return (
         <Attachment
+          background={sent ? WEB.sent : WEB.received}
           key={index}
           kind={line.attachment}
           style={{
             alignSelf: sent ? "flex-end" : "flex-start",
             borderRadius: 12,
-            // The label keeps its full size so its file row fits; the photo is a smaller thumbnail.
             ...(line.attachment === "photo" ? { width: 120, height: 150 } : {}),
           }}
         />
