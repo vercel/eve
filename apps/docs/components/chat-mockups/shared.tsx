@@ -69,66 +69,60 @@ export const ThreadFrame = ({
   </div>
 );
 
-/** The status bar: time on the left, signal, Wi-Fi, and battery on the right. */
+/**
+ * The iOS status bar of a 393×852 pt iPhone (14 Pro through 16), drawn in the
+ * 1179×162 px coordinates of a native @3x screenshot so every glyph lands where
+ * it does on the device. Geometry measured pixel by pixel on a real capture:
+ * https://mylarpwallet.com/guides/iphone-status-bar-dimensions
+ *
+ * - Clock: SF Pro semibold 17 pt (52 px, -0.41 pt tracking), ink 131 × 38 px
+ *   from x 150, y 69.
+ * - Signal: four bars 10 px wide with a 16 px pitch, 14 / 21 / 29 / 37 px tall,
+ *   bottom-aligned at y 105, corner radius 3 px.
+ * - Wi-Fi: x 926 to 976, 37 px tall: two filled crescents about 7 px thick over
+ *   a downward wedge, the tip of the fan.
+ * - Battery: a filled 76 × 41 px pill from x 999 (full charge), with a 5 px cap
+ *   at x 1077 at reduced opacity.
+ *
+ * It scales with the frame, so it stays exact at any device width.
+ */
 export const StatusBar = ({ color = "white" }: { color?: string }) => (
-  <div
+  <svg
     aria-hidden
-    style={{
-      position: "absolute",
-      top: 14,
-      left: 28,
-      right: 22,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "space-between",
-      color,
-      fontSize: 13,
-      fontWeight: 600,
-      zIndex: 3,
-    }}
+    fill={color}
+    style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "auto", zIndex: 3 }}
+    viewBox="0 0 1179 162"
   >
-    <span>9:41</span>
-    <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-      <svg fill={color} height={10} viewBox="0 0 15 10" width={15}>
-        <rect height="3" rx="0.6" width="3" x="0" y="7" />
-        <rect height="5" rx="0.6" width="3" x="4" y="5" />
-        <rect height="7.5" rx="0.6" width="3" x="8" y="2.5" />
-        <rect height="10" rx="0.6" width="3" x="12" y="0" />
-      </svg>
-      <svg
-        fill="none"
-        height={10}
-        stroke={color}
-        strokeLinecap="round"
-        strokeWidth={1.6}
-        viewBox="0 0 14 10"
-        width={14}
-      >
-        <path d="M1 3.6a8.5 8.5 0 0 1 12 0M3.3 5.9a5.2 5.2 0 0 1 7.4 0" />
-        <circle cx="7" cy="8.4" fill={color} r="0.9" stroke="none" />
-      </svg>
-      <span
-        style={{
-          width: 22,
-          height: 11,
-          borderRadius: 3.5,
-          border: `1px solid ${color}`,
-          opacity: 0.9,
-          padding: 1.5,
-        }}
-      >
-        <span
-          style={{
-            display: "block",
-            width: "80%",
-            height: "100%",
-            borderRadius: 1.8,
-            background: color,
-          }}
-        />
-      </span>
-    </span>
-  </div>
+    <text
+      fontFamily={systemFont}
+      fontSize={52}
+      fontWeight={600}
+      letterSpacing={-1.2}
+      x={150}
+      y={107}
+    >
+      9:41
+    </text>
+    <rect height="14" rx="3" width="10" x="846" y="91" />
+    <rect height="21" rx="3" width="10" x="862" y="84" />
+    <rect height="29" rx="3" width="10" x="878" y="76" />
+    <rect height="37" rx="3" width="10" x="894" y="68" />
+    <path
+      d="M929.02 79.72A33.5 33.5 0 0 1 972.98 79.72M938.21 90.28A19.5 19.5 0 0 1 963.79 90.28"
+      fill="none"
+      stroke={color}
+      strokeLinecap="round"
+      strokeWidth={7}
+    />
+    <path
+      d="M951 104L945.42 97.59A8.5 8.5 0 0 1 956.58 97.59Z"
+      stroke={color}
+      strokeLinejoin="round"
+      strokeWidth={2}
+    />
+    <rect height="41" rx="13" width="76" x="999" y="66" />
+    <path d="M1077 80h1a4 4 0 0 1 4 4v5a4 4 0 0 1-4 4h-1z" opacity={0.4} />
+  </svg>
 );
 
 /** Customer photo of a damaged box: blurred, so it only needs to read as a photo. */
