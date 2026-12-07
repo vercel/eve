@@ -168,114 +168,61 @@ const DamagedBoxPhoto = () => (
 );
 
 /** A prepaid return label, drawn just well enough to read as one in a thumbnail. */
-/** Deterministic noise in [0, 1), for the label's 2D code and barcode. */
-const noise = (index: number) => {
-  const x = Math.sin(index * 12.9898 + 78.233) * 43758.5453;
-  return x - Math.floor(x);
-};
-
-/**
- * The first page of the return label PDF, slightly blurred like a chat app's
- * small preview: the shapes of a shipping label read, the text does not.
- */
-const ReturnLabel = () => (
-  <div
+/** A PDF document icon: a page with a folded corner and a PDF band. */
+export const PdfIcon = ({ size = 30 }: { size?: number }) => (
+  <span
     style={{
+      position: "relative",
       display: "flex",
-      flexDirection: "column",
-      gap: 5,
-      flexGrow: 1,
-      minHeight: 0,
-      overflow: "hidden",
-      padding: "9px 10px",
-      background: "#ffffff",
-      color: "#111",
-      fontSize: 6,
-      lineHeight: "7px",
-      fontFamily: systemFont,
-      filter: "blur(1.1px)",
+      width: size * 0.8,
+      height: size,
+      flexShrink: 0,
     }}
   >
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-      <div style={{ display: "flex", flexDirection: "column" }}>
-        <span style={{ fontWeight: 700 }}>DEVON BROOKS</span>
-        <span>418 ALDER ST APT 3</span>
-        <span>PORTLAND OR 97205</span>
-      </div>
-      <span style={{ fontWeight: 700, fontSize: 8 }}>2 LBS</span>
-    </div>
-    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", width: 30, height: 30 }}>
-        {Array.from({ length: 100 }, (_, i) => (
-          <div
-            key={i}
-            style={{
-              width: 3,
-              height: 3,
-              background: noise(i + 101) < 0.5 ? "#111" : "transparent",
-            }}
-          />
-        ))}
-      </div>
-      <div style={{ display: "flex", flexDirection: "column" }}>
-        <span style={{ fontSize: 5.5 }}>SHIP TO:</span>
-        <span style={{ fontWeight: 700, fontSize: 7.5, lineHeight: "9px" }}>FIELDMADE RETURNS</span>
-        <span>1200 WAREHOUSE WAY DOCK 4</span>
-        <span style={{ fontWeight: 700, fontSize: 11, lineHeight: "13px" }}>NV 891 9-04</span>
-      </div>
-    </div>
-    <div style={{ height: 3, background: "#111" }} />
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-      <span style={{ fontWeight: 800, fontSize: 13, lineHeight: "14px" }}>GROUND</span>
-      <span style={{ fontWeight: 700, fontSize: 18, lineHeight: "16px" }}>RS</span>
-    </div>
-    <span style={{ fontSize: 5.5 }}>TRACKING #: 1Z 4F8 E21 90 4471 2093</span>
-    <div style={{ display: "flex", height: 26, gap: 1 }}>
-      {Array.from({ length: 52 }, (_, i) => (
-        <div
-          key={i}
-          style={{
-            width: 1 + Math.floor(noise(i) * 3),
-            background: noise(i + 500) < 0.35 ? "transparent" : "#111",
-          }}
-        />
-      ))}
-    </div>
-  </div>
-);
-
-/** The file row under a document preview, as chat apps show a sent PDF. */
-const FileBar = () => (
-  <div
-    style={{
-      display: "flex",
-      alignItems: "center",
-      gap: 7,
-      height: 36,
-      padding: "0 9px",
-      background: "#2c2c2e",
-      color: "white",
-      fontFamily: systemFont,
-    }}
-  >
+    <svg height={size} viewBox="0 0 24 30" width={size * 0.8}>
+      <path d="M3 0h12l9 9v18a3 3 0 0 1-3 3H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3Z" fill="#e5483d" />
+      <path d="M15 0v6a3 3 0 0 0 3 3h6Z" fill="#f29891" />
+    </svg>
     <span
       style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: size * 0.14,
         display: "flex",
-        alignItems: "center",
         justifyContent: "center",
-        width: 20,
-        height: 24,
-        borderRadius: 3,
-        background: "#e5483d",
-        fontSize: 6,
+        color: "white",
+        fontSize: size * 0.24,
         fontWeight: 700,
+        lineHeight: 1,
       }}
     >
       PDF
     </span>
+  </span>
+);
+
+/** The return label as a sent file: icon, name, and size, in a bubble of the app's color. */
+const FileAttachment = ({ background, style }: { background: string; style?: CSSProperties }) => (
+  <div
+    aria-label={attachmentLabel.label}
+    role="img"
+    style={{
+      display: "flex",
+      alignItems: "center",
+      gap: 9,
+      padding: "8px 14px 8px 9px",
+      borderRadius: 16,
+      background,
+      color: "white",
+      fontFamily: systemFont,
+      ...style,
+    }}
+  >
+    <PdfIcon />
     <span style={{ display: "flex", flexDirection: "column" }}>
-      <span style={{ fontSize: 11, lineHeight: "13px", fontWeight: 500 }}>return-label.pdf</span>
-      <span style={{ fontSize: 9.5, lineHeight: "12px", color: "rgba(255,255,255,0.55)" }}>
+      <span style={{ fontSize: 13, lineHeight: "17px", fontWeight: 500 }}>return-label.pdf</span>
+      <span style={{ fontSize: 11, lineHeight: "14px", color: "rgba(255,255,255,0.55)" }}>
         PDF · 48 KB
       </span>
     </span>
@@ -285,32 +232,33 @@ const FileBar = () => (
 export const attachmentLabel = { photo: "Photo of a damaged box", label: "Prepaid return label" };
 
 /**
- * A photo or the return label PDF in a chat bubble. `preview` draws only the
- * image, for email's attachment chip, which names the file itself.
+ * A photo, or the return label as a file. `background` is the app's bubble
+ * color, which the file is drawn on; photos fill their own box.
  */
 export const Attachment = ({
   kind,
-  preview = false,
+  background = "#2c2c2e",
   style,
 }: {
   kind: "photo" | "label";
-  preview?: boolean;
+  background?: string;
   style?: CSSProperties;
-}) => (
-  <div
-    aria-label={attachmentLabel[kind]}
-    role="img"
-    style={{
-      display: "flex",
-      flexDirection: "column",
-      width: 150,
-      height: kind === "label" ? (preview ? 150 : 186) : 186,
-      overflow: "hidden",
-      flexShrink: 0,
-      ...style,
-    }}
-  >
-    {kind === "label" ? <ReturnLabel /> : <DamagedBoxPhoto />}
-    {kind === "label" && !preview ? <FileBar /> : null}
-  </div>
-);
+}) =>
+  kind === "label" ? (
+    <FileAttachment background={background} style={style} />
+  ) : (
+    <div
+      aria-label={attachmentLabel.photo}
+      role="img"
+      style={{
+        display: "flex",
+        width: 150,
+        height: 186,
+        overflow: "hidden",
+        flexShrink: 0,
+        ...style,
+      }}
+    >
+      <DamagedBoxPhoto />
+    </div>
+  );

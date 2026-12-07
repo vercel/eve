@@ -95,6 +95,7 @@ const Lines = ({ lines }: { lines: ChatLine[] }) =>
       return (
         <Attachment
           key={index}
+          background={sent ? IMSG.sent : IMSG.received}
           kind={line.attachment}
           style={{ alignSelf: sent ? "flex-end" : "flex-start", borderRadius: 18 }}
         />
