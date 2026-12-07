@@ -1530,3 +1530,401 @@ describe("createCoreSession observers and durable steps", () => {
     });
   });
 });
+
+describe("createCoreSession unified session surface", () => {
+  it("streams live events with follow: true and terminates on signal abort and on end()", async () => {
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        instructions: "Helpful assistant.",
+        model: createScriptedModel(["Hello Alice.", "Goodbye Alice."]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "live-stream-1",
+      storage,
+    });
+
+    const abortController = new AbortController();
+    const abortedTypes: string[] = [];
+    const liveTypes: string[] = [];
+
+    const abortedFollower = (async () => {
+      for await (const event of session.stream({ follow: true, signal: abortController.signal })) {
+        abortedTypes.push(event.type);
+        if (event.type === "turn.settled") abortController.abort();
+      }
+    })();
+
+    const untilEndFollower = (async () => {
+      for await (const event of session.stream({ follow: true })) {
+        liveTypes.push(event.type);
+      }
+    })();
+
+    const first = await session.send("Hi");
+    expect(first.settledTurn?.output).toBe("Hello Alice.");
+    await abortedFollower;
+    expect(abortedTypes).toContain("session.started");
+    expect(abortedTypes).toContain("turn.settled");
+    expect(abortedTypes).not.toContain("session.ended");
+
+    const second = await session.send("Bye");
+    expect(second.settledTurn?.output).toBe("Goodbye Alice.");
+
+    const ended = await session.end("user-done");
+    expect(ended.exit?.kind).toBe("ended");
+    await untilEndFollower;
+    expect(liveTypes).toContain("session.started");
+    expect(liveTypes.filter((type) => type === "turn.settled")).toHaveLength(2);
+    expect(liveTypes.at(-1)).toBe("session.ended");
+
+    const afterEnd = await session.send("Still there?");
+    expect(afterEnd.exit?.kind).toBe("ended");
+  });
+
+  it("replays persisted events with follow: false across a fresh session handle without closing shared storage", async () => {
+    let storageClosed = false;
+    const base = memory();
+    const sharedStorage: SessionStorage = {
+      ...base,
+      close() {
+        storageClosed = true;
+      },
+    };
+    const makeAgent = () => ({
+      model: createScriptedModel(["Reply 1", "Reply 2"]).model,
+      modelContextWindowTokens: 128_000,
+    });
+
+    const first = createCoreSession({
+      agent: makeAgent(),
+      sessionId: "replay-1",
+      storage: sharedStorage,
+    });
+    await first.send("First message");
+    await first.end();
+    expect(storageClosed).toBe(false);
+
+    const reopened = createCoreSession({
+      agent: makeAgent(),
+      sessionId: "replay-1",
+      storage: sharedStorage,
+    });
+    const replayed: string[] = [];
+    for await (const event of reopened.stream({ follow: false })) {
+      replayed.push(event.type);
+    }
+    expect(replayed).toContain("session.started");
+    expect(replayed).toContain("turn.settled");
+    expect(replayed.at(-1)).toBe("session.ended");
+
+    const tailOnly: string[] = [];
+    for await (const event of reopened.stream({ follow: false, startIndex: -1 })) {
+      tailOnly.push(event.type);
+    }
+    expect(tailOnly).toContain("session.ended");
+  });
+
+  it("streams a durable subagent's committed events through agent(childSessionId)", async () => {
+    const storage = memory();
+    const parentObserved: string[] = [];
+    const researcher = createScriptedModel([
+      { toolCall: { id: "lookup-1", input: { topic: "weather" }, name: "lookup" } },
+      "Sunny 72F.",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-stream-1",
+          input: { prompt: "Check weather", target: "researcher" },
+          name: "agent",
+        },
+      },
+      "It is sunny and 72F.",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          researcher: {
+            description: "Checks facts.",
+            model: researcher.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              lookup: defineTool({
+                description: "Lookup.",
+                execute: async ({ topic }) => ({ topic, value: "72F" }),
+                inputSchema: z.object({ topic: z.string() }),
+              }),
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        for (const fact of factsOf(publication)) parentObserved.push(fact.type);
+      },
+      sessionId: "parent-stream-1",
+      storage,
+    });
+
+    const result = await session.send("What is the weather?");
+    expect(result.settledTurn?.output).toBe("It is sunny and 72F.");
+
+    const childId = "parent-stream-1::sub::sub-stream-1";
+    const childReader = session.agent(childId);
+    expect(childReader.id).toBe(childId);
+
+    const childEvents: string[] = [];
+    for await (const event of childReader.stream({ follow: false })) {
+      childEvents.push(event.type);
+    }
+    expect(childEvents).toContain("session.started");
+    expect(childEvents).toContain("call.requested");
+    expect(childEvents).toContain("call.settled");
+    expect(childEvents).toContain("turn.settled");
+    expect(parentObserved.filter((type) => type === "session.started")).toHaveLength(1);
+  });
+
+  it("reports open approval interactions from pending() and clears them after answer()", async () => {
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          { toolCall: { id: "deploy-1", input: { env: "prod" }, name: "deploy" } },
+          "Deployed to prod.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          deploy: defineTool({
+            approval: () => "user-approval",
+            description: "Deploy environment.",
+            execute: async ({ env }) => ({ deployed: env }),
+            inputSchema: z.object({ env: z.string() }),
+          }),
+        },
+      },
+      storage: memory(),
+    });
+
+    expect(await session.pending()).toEqual([]);
+
+    const parked = await session.send("Deploy prod");
+    expect(parked.status).toBe("parked");
+
+    const open = await session.pending();
+    expect(open).toHaveLength(1);
+    expect(open[0]?.status).toBe("open");
+    expect(open[0]?.request.kind).toBe("approval");
+    expect(open[0]?.interactionId).toBe(parked.openInteractionIds[0]);
+
+    const finished = await session.answer(open[0]!.interactionId, { optionId: "approve" });
+    expect(finished.status).toBe("idle");
+    expect(finished.settledTurn?.output).toBe("Deployed to prod.");
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("compacts history on demand with compact() and resets it cleanly with clear()", async () => {
+    const scripted = createScriptedModel((opts, n) => {
+      const serialized = JSON.stringify(opts.prompt);
+      if (n === 1) return "Noted secret code ALPHA-1.";
+      if (n === 2) return "Also noted BETA-2.";
+      if (n === 3) return "Summary: Alice shared ALPHA-1 and BETA-2.";
+      if (n === 4) {
+        return serialized.includes("Summary: Alice shared ALPHA-1 and BETA-2.")
+          ? "Compacted context present."
+          : "Missing summary.";
+      }
+      return serialized.includes("BETA-2") || serialized.includes("Summary:")
+        ? "Leaked old history."
+        : "Fresh after clear.";
+    });
+
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      },
+      storage: memory(),
+    });
+
+    await session.send("Remember ALPHA-1.");
+    await session.send("Remember BETA-2.");
+    expect(await session.history()).toHaveLength(4);
+
+    const compacted = await session.compact();
+    expect(compacted.status).toBe("idle");
+    const afterCompactHistory = await session.history();
+    expect(JSON.stringify(afterCompactHistory)).toContain(
+      "Summary: Alice shared ALPHA-1 and BETA-2.",
+    );
+
+    const afterCompactTurn = await session.send("What do you have?");
+    expect(afterCompactTurn.settledTurn?.output).toBe("Compacted context present.");
+
+    const cleared = await session.clear();
+    expect(cleared.status).toBe("idle");
+    expect(await session.history()).toEqual([]);
+
+    const afterClearTurn = await session.send("What do you remember?");
+    expect(afterClearTurn.settledTurn?.output).toBe("Fresh after clear.");
+
+    const contextOutcomes: string[] = [];
+    for await (const event of session.stream({ follow: false })) {
+      if (event.type === "context.settled") {
+        contextOutcomes.push(`${event.data.kind}:${event.data.outcome}`);
+      }
+    }
+    expect(contextOutcomes).toEqual(["compaction:completed", "clear:completed"]);
+  });
+
+  it("cancels an in-flight turn and closes live followers when end() is called mid-turn", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string>();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel(() => {
+          entered.resolve();
+          return release.promise;
+        }).model,
+        modelContextWindowTokens: 128_000,
+      },
+      storage: memory(),
+    });
+
+    const types: string[] = [];
+    const following = (async () => {
+      for await (const event of session.stream({ follow: true })) types.push(event.type);
+    })();
+
+    const inFlight = session.send("Start slow task");
+    await entered.promise;
+
+    const ended = await session.end("shutdown");
+    release.resolve("too late");
+    await inFlight;
+    await following;
+
+    expect(ended.exit?.kind).toBe("ended");
+    expect(types.at(-1)).toBe("session.ended");
+    const record = await session.runtime.getRecord(session.sessionId);
+    expect(storedProjection(record?.state).view.session.status).toBe("ended");
+    expect(storedProjection(record?.state).view.session.cause).toEqual({ policy: "shutdown" });
+  });
+
+  it("completes end() when called from onEvent on turn.settled after lease release", async () => {
+    let endPromise: ReturnType<ReturnType<typeof createCoreSession>["end"]> | undefined;
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel(["Done."]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      onEvent: (publication) => {
+        if (endPromise === undefined && JSON.stringify(publication).includes("turn.settled")) {
+          endPromise = session.end("done");
+        }
+      },
+      storage: memory(),
+    });
+
+    const turn = await session.send("Hi");
+    expect(turn.settledTurn?.output).toBe("Done.");
+    expect(endPromise).toBeDefined();
+    const ended = await endPromise!;
+    expect(ended.exit?.kind).toBe("ended");
+  });
+
+  it("does not close the durable line stream when another handle's end() fails to acquire the lease", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string>();
+    const sharedStorage = memory();
+    const agent = {
+      model: createScriptedModel(() => {
+        entered.resolve();
+        return release.promise;
+      }).model,
+      modelContextWindowTokens: 128_000,
+    };
+    const handleA = createCoreSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
+    const handleB = createCoreSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
+
+    const inFlight = handleA.send("Run");
+    await entered.promise;
+
+    const failedEnd = await handleB.end("stop");
+    expect(failedEnd.status).toBe("running");
+    expect(failedEnd.exit).toBeUndefined();
+
+    release.resolve("Finished.");
+    const settled = await inFlight;
+    expect(settled.settledTurn?.output).toBe("Finished.");
+
+    const reader = createCoreSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
+    const replayed: string[] = [];
+    for await (const event of reader.stream({ follow: false })) replayed.push(event.type);
+    expect(replayed).toContain("turn.settled");
+    expect(replayed).not.toContain("session.ended");
+  });
+
+  it("preserves wake alarms when compact() runs on a timer-parked turn", async () => {
+    let clock = 1_000;
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          { toolCall: { id: "sleep-compact-1", input: {}, name: "nap" } },
+          "Woke after compact.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          nap: defineBuiltinDurableTool({
+            description: "Sleep before replying.",
+            inputSchema: z.object({}),
+            run: async (_input, ctx) => {
+              await ctx.sleep(5_000);
+              return { awake: true };
+            },
+          }),
+        },
+      },
+      now: () => clock,
+      sessionId: "compact-parked-1",
+      storage,
+    });
+
+    const parked = await session.send("Nap then reply");
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(6_000);
+
+    const compacted = await session.compact();
+    expect(compacted.status).toBe("parked");
+    expect(compacted.wakeAt).toBe(6_000);
+
+    clock = 6_000;
+    const woken = await session.wake();
+    expect(woken?.settledTurn?.output).toBe("Woke after compact.");
+  });
+
+  it("refuses model-backed compact() after limits.sessionUsage is reached", async () => {
+    const scripted = createScriptedModel([
+      { text: "First reply.", usage: { inputTokens: 80, outputTokens: 40 } },
+      "Should never summarize over budget.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "compact-over-budget-1",
+      storage: memory(),
+    });
+
+    expect((await session.send("Spend the budget")).settledTurn?.output).toBe("First reply.");
+    expect(scripted.callCount()).toBe(1);
+
+    await session.compact();
+    await session.compact();
+    expect(scripted.callCount()).toBe(1);
+  });
+});

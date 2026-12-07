@@ -19,7 +19,7 @@ import { discoverAgent } from "#discover/discover-agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createAgent, toAgentSpec } from "#embed/create-agent.js";
 import { loadAgent } from "#embed/load-agent.js";
-import { createSession } from "#embed/session.js";
+import { createSession } from "#execution/local/dev-session.js";
 import { createLocalRuntime } from "#execution/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";

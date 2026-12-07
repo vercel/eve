@@ -5,7 +5,12 @@ import type { ModelMessage } from "ai";
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import type { HostPorts } from "#execution/core-host.js";
-import { runCoreStep, type CoreSnapshot, type CoreStop } from "#execution/core-step.js";
+import {
+  runCoreStep,
+  type CoreControl,
+  type CoreSnapshot,
+  type CoreStop,
+} from "#execution/core-step.js";
 import { eventsOf } from "#harness/publication.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import type {
@@ -96,12 +101,25 @@ export interface FencedActorRuntime {
     options?: { readonly abortSignal?: AbortSignal },
   ): Promise<ActorDeliverResult | undefined>;
   cancel(sessionId: string): Promise<ActorDeliverResult | undefined>;
+  clear(sessionId: string): Promise<ActorDeliverResult>;
+  compact(
+    sessionId: string,
+    options?: { readonly abortSignal?: AbortSignal },
+  ): Promise<ActorDeliverResult>;
+  end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
 }
 
 interface Waiter {
   fence?: number;
+  readonly resolve: (result: ActorDeliverResult) => void;
+  readonly reject: (error: unknown) => void;
+  readonly signal?: AbortSignal;
+}
+
+interface ControlRequest {
+  readonly control: CoreControl;
   readonly resolve: (result: ActorDeliverResult) => void;
   readonly reject: (error: unknown) => void;
   readonly signal?: AbortSignal;
@@ -114,13 +132,21 @@ interface LocalSession {
   cancelling: boolean;
   slice?: AbortController;
   steering?: AbortController;
+  readonly controls: ControlRequest[];
   readonly waiters: Map<string, Set<Waiter>>;
 }
 
 interface Claim {
   readonly acquired: boolean;
   readonly duplicate?: true;
+  readonly ended?: true;
   readonly record: SessionRecord;
+}
+
+function isSessionEnded(record: SessionRecord | undefined): boolean {
+  return (
+    record?.state !== undefined && storedProjection(record.state).view.session.status === "ended"
+  );
 }
 
 function textPartsOf(message: HarnessStepInput["message"]): UserPart[] {
@@ -144,14 +170,19 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
   const localOf = (sessionId: string): LocalSession => {
     let local = locals.get(sessionId);
     if (local === undefined) {
-      local = { cancelling: false, claims: 0, driving: 0, waiters: new Map() };
+      local = { cancelling: false, claims: 0, controls: [], driving: 0, waiters: new Map() };
       locals.set(sessionId, local);
     }
     return local;
   };
 
   const forget = (sessionId: string, local: LocalSession) => {
-    if (local.claims === 0 && local.driving === 0 && local.waiters.size === 0) {
+    if (
+      local.claims === 0 &&
+      local.driving === 0 &&
+      local.waiters.size === 0 &&
+      local.controls.length === 0
+    ) {
       locals.delete(sessionId);
     }
   };
@@ -182,6 +213,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           `Session "${sessionId}" belongs to actor "${existing.actorName}", not "${config.agent.name}".`,
         );
       }
+      if (existing !== undefined && isSessionEnded(existing)) {
+        return { kind: "done", result: { acquired: false, ended: true, record: existing } };
+      }
       const ts = now();
       const current =
         existing ??
@@ -210,6 +244,27 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         leaseExpiresAt: ts + leaseMs,
         ownerId,
         pendingInputs,
+        updatedAt: ts,
+      };
+      return { kind: "write", record, result: { acquired: true, record } };
+    });
+  }
+
+  function acquireForControl(sessionId: string): Promise<Claim> {
+    return casSessionRecord<Claim>(config.storage, sessionId, (existing) => {
+      if (existing !== undefined && isSessionEnded(existing)) {
+        return { kind: "done", result: { acquired: false, ended: true, record: existing } };
+      }
+      const ts = now();
+      const current = existing ?? createInitialSessionRecord(sessionId, ts);
+      if (isSessionLeaseActive(current, ts)) {
+        return { kind: "done", result: { acquired: false, record: current } };
+      }
+      const record: SessionRecord = {
+        ...current,
+        fence: current.fence + 1,
+        leaseExpiresAt: ts + leaseMs,
+        ownerId,
         updatedAt: ts,
       };
       return { kind: "write", record, result: { acquired: true, record } };
@@ -312,6 +367,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     const stopHeartbeat = startHeartbeat(sessionId, fence, leaseLost);
     let record = claim;
     let taken: HarnessStepInput | undefined;
+    let activeControl: ControlRequest | undefined;
     let written: string[] | undefined;
     let buffered: (readonly [SessionPublication, (readonly ModelMessage[])?])[] = [];
     let committing: Promise<void> = Promise.resolve();
@@ -327,6 +383,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     ): Promise<void> => {
       const flushed = buffered;
       buffered = [];
+      const ended =
+        snapshot.session.state !== undefined &&
+        storedProjection(snapshot.session.state).view.session.status === "ended";
       committing = committing.then(async () => {
         written = [];
         const previous = record;
@@ -344,10 +403,14 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             );
           }
           const ts = now();
-          const pendingInputs =
-            taken === undefined ? latest.pendingInputs : latest.pendingInputs.slice(1);
+          const pendingInputs = ended
+            ? []
+            : taken === undefined
+              ? latest.pendingInputs
+              : latest.pendingInputs.slice(1);
           const id = deliveryIdOf(taken);
-          const leased = runnable || pendingInputs.length > 0;
+          const leased =
+            !ended && (runnable || pendingInputs.length > 0 || local.controls.length > 0);
           const next: SessionRecord = {
             ...(latest.actorName !== undefined && { actorName: latest.actorName }),
             compaction: snapshot.session.compaction,
@@ -357,7 +420,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
                 ? latest.deliveredIds
                 : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT),
             fence,
-            hasRunnableWork: runnable || undefined,
+            hasRunnableWork: !ended && runnable ? true : undefined,
             historyChunkIds,
             leaseExpiresAt: leased ? ts + leaseMs : undefined,
             ownerId: leased ? ownerId : undefined,
@@ -368,9 +431,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             serializedContext: snapshot.serializedContext,
             sessionId,
             state: snapshot.session.state,
-            turnSteps,
+            turnSteps: ended ? undefined : turnSteps,
             updatedAt: ts,
-            wakeAt,
+            wakeAt: ended ? undefined : wakeAt,
           };
           return { kind: "write", record: next, result: next };
         });
@@ -444,15 +507,26 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       let settledTurn: SettledTurn | undefined;
 
       while (true) {
+        activeControl = local.controls.shift();
         const turnId = activeTurnIdOf(storedProjection(session.state));
         const counted = record.turnSteps;
         const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
-        const stop: CoreStop | undefined = local.cancelling
-          ? "cancel"
-          : turnId !== undefined && record.hasRunnableWork === true && steps >= maxStepsPerTurn
-            ? { code: "TURN_STEP_LIMIT", message: `The turn ran ${steps} steps without settling.` }
-            : undefined;
-        taken = stop === undefined ? record.pendingInputs[0] : undefined;
+        if (activeControl !== undefined && activeControl.control !== "compact") {
+          local.cancelling = false;
+        }
+        const stop: CoreStop | undefined =
+          activeControl !== undefined
+            ? undefined
+            : local.cancelling
+              ? "cancel"
+              : turnId !== undefined && record.hasRunnableWork === true && steps >= maxStepsPerTurn
+                ? {
+                    code: "TURN_STEP_LIMIT",
+                    message: `The turn ran ${steps} steps without settling.`,
+                  }
+                : undefined;
+        taken =
+          activeControl === undefined && stop === undefined ? record.pendingInputs[0] : undefined;
         const takenId = deliveryIdOf(taken);
         if (takenId !== undefined) takenIds.add(takenId);
         local.slice = new AbortController();
@@ -461,6 +535,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           local.slice.signal,
           leaseLost.signal,
           claimSignal,
+          activeControl?.signal,
           ...[...local.waiters].flatMap(([id, waiters]) =>
             id === takenId || (turnId !== undefined && turnOf.get(id) === turnId)
               ? [...waiters].map((waiter) => waiter.signal)
@@ -477,6 +552,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             if (sliceOpen) await commit(snapshot, true, undefined, record.turnSteps);
           },
           continuations: config.continuations,
+          control: activeControl?.control,
           hostPorts: config.hostPorts,
           input: taken,
           maxSteps: maxStepsPerSlice,
@@ -514,6 +590,11 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         );
         session = slice.session;
         serializedContext = record.serializedContext;
+        const completedControl = activeControl;
+        activeControl = undefined;
+        if (completedControl !== undefined) {
+          completedControl.resolve(report(record, false, { exit: slice.outcome }));
+        }
         const turn = slice.outcome.kind === "settled" ? slice.outcome.turn : undefined;
         settledTurn = turn ?? settledTurn;
         if (
@@ -525,8 +606,21 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             cancelled: slice.cancelled,
             settledTurn: turn,
           });
+        const ended = after.view.session.status === "ended";
         const released = record.ownerId !== ownerId;
         settle(slice.outcome, released);
+        if (ended) {
+          const endedExit: StepOutcome =
+            slice.outcome.kind === "ended" ? slice.outcome : { kind: "ended", output: undefined };
+          for (const pending of local.controls.splice(0)) {
+            pending.resolve(report(record, false, { exit: endedExit }));
+          }
+          for (const [id, waiters] of local.waiters) {
+            const result = report(record, false, { deliveryId: id, exit: endedExit });
+            for (const waiter of waiters) waiter.resolve(result);
+          }
+          local.waiters.clear();
+        }
         if (released) {
           return report(record, false, {
             cancelled: slice.cancelled,
@@ -539,6 +633,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       local.driving -= 1;
       driving = false;
       if (local.driving === 0) local.slice = local.steering = undefined;
+      if (activeControl !== undefined) {
+        const failed = activeControl;
+        activeControl = undefined;
+        failed.reject(error);
+      }
+      for (const pending of local.controls.splice(0)) pending.reject(error);
       for (const [id, waiters] of local.waiters) {
         for (const waiter of waiters) {
           if (waiter.fence !== fence) continue;
@@ -568,15 +668,69 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       })).catch(() => undefined);
       throw error;
     } finally {
-      if (driving) local.driving -= 1;
-      forget(sessionId, local);
       await stopHeartbeat();
+      if (driving) local.driving -= 1;
+      if (local.driving === 0 && local.controls.length > 0) {
+        local.driving += 1;
+        const finish = (settleControl: (control: ControlRequest) => void) => {
+          local.cancelling = false;
+          for (const pending of local.controls.splice(0)) settleControl(pending);
+          local.driving -= 1;
+          forget(sessionId, local);
+        };
+        void acquireForControl(sessionId).then(
+          (next) => {
+            if (next.acquired) {
+              local.driving -= 1;
+              return driveClaimed(sessionId, next, local).catch(() => undefined);
+            }
+            const res = reportUnacquired(next);
+            finish((pending) => pending.resolve(res));
+          },
+          (err) => finish((pending) => pending.reject(err)),
+        );
+      } else {
+        forget(sessionId, local);
+      }
     }
   }
+
+  const reportUnacquired = (claim: { readonly record: SessionRecord; readonly ended?: true }) =>
+    report(
+      claim.record,
+      false,
+      claim.ended === true ? { exit: { kind: "ended", output: undefined } } : undefined,
+    );
 
   async function readRecord(sessionId: string): Promise<SessionRecord | undefined> {
     const entry = await config.storage.get(sessionStorageKey(sessionId));
     return entry === undefined ? undefined : parseSessionRecord(entry.value);
+  }
+
+  function runControl(
+    sessionId: string,
+    control: CoreControl,
+    options?: { readonly abortSignal?: AbortSignal },
+  ): Promise<ActorDeliverResult> {
+    return claimed(sessionId, async (local) => {
+      const enqueue = (): Promise<ActorDeliverResult> =>
+        new Promise<ActorDeliverResult>((resolve, reject) => {
+          local.controls.push({ control, reject, resolve, signal: options?.abortSignal });
+        });
+      if (local.driving > 0) {
+        const pending = enqueue();
+        if (control !== "compact") {
+          local.cancelling = true;
+          local.slice?.abort();
+        }
+        return await pending;
+      }
+      const claim = await acquireForControl(sessionId);
+      if (!claim.acquired) return reportUnacquired(claim);
+      const pending = enqueue();
+      driveClaimed(sessionId, claim, local).catch(() => undefined);
+      return await pending;
+    });
   }
 
   return {
@@ -593,6 +747,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         local.cancelling = true;
         return await driveClaimed(sessionId, claim, local);
       }),
+
+    clear: (sessionId) => runControl(sessionId, "clear"),
+
+    compact: (sessionId, options) => runControl(sessionId, "compact", options),
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
@@ -623,6 +781,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             leave();
             waiter.reject(error);
           });
+        } else if (claim.ended === true) {
+          leave();
+          return report(claim.record, false, {
+            deliveryId,
+            exit: { kind: "ended", output: undefined },
+          });
         } else if (
           claim.duplicate === true ||
           claim.record.ownerId !== ownerId ||
@@ -646,6 +810,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         });
       }),
 
+    end: (sessionId, reason) => runControl(sessionId, { kind: "end", reason }),
+
     getRecord: readRecord,
 
     async scanDueAlarms(at = now()) {
@@ -655,7 +821,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           const entry = await config.storage.get(key);
           if (entry === undefined) continue;
           const record = parseSessionRecord(entry.value);
-          if (isSessionDue(record, at)) due.push(record.sessionId);
+          if (!isSessionEnded(record) && isSessionDue(record, at)) due.push(record.sessionId);
         } catch (error) {
           log.warn("skipped an unreadable session record while scanning alarms", { error, key });
         }

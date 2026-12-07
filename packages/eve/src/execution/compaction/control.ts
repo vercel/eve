@@ -4,6 +4,7 @@ import { decideHistory, lazyChange } from "#execution/compaction/step.js";
 import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
 import { credentialedModelOf } from "#execution/model-port/call/run.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
+import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "#harness/hitl/index.js";
 import { validateHarnessModelMessages } from "#harness/messages.js";
 import { admitControl, settleDelivery } from "#harness/session-machine/deliveries.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
@@ -25,6 +26,18 @@ export async function compactHistory(
   }
   const messages = validateHarnessModelMessages(store.session().history);
   await store.apply(admitControl(delivery, "compact"), messages);
+  const budget = checkSessionUsageLimit({
+    canAsk: false,
+    limit: config.sessionUsageLimit ?? DEFAULT_SESSION_USAGE_LIMIT,
+    session: store.session(),
+    turnSequence: store.position().sequence,
+    usage: store.view().projection.view.usage.total,
+    window: store.view().projection.usageWindow,
+  });
+  if (budget.kind !== "within") {
+    await store.apply(settleDelivery(deliveryId, "failed", "session-usage-limit"));
+    return { outcome: { kind: "idle" }, session: store.session() };
+  }
   const { projection } = store.view();
   const change = lazyChange(runtime, store, {
     changeId: nextChangeId(projection),

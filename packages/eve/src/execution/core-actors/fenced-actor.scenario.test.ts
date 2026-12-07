@@ -173,4 +173,87 @@ describe("FencedActor with node:sqlite persistence", () => {
       rmSync(dir, { force: true, recursive: true });
     }
   });
+
+  it("replays parent and subagent event streams across SQLite close and reopen", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "eve-fenced-stream-"));
+    const dbPath = join(dir, "streams.sqlite");
+
+    const makeAgent = () => ({
+      instructions: "Coordinator.",
+      model: createScriptedModel((opts) => {
+        const prompt = JSON.stringify(opts.prompt);
+        if (prompt.includes("Second turn")) return "Second reply.";
+        if (prompt.includes("Subagent note.")) return "First reply with subagent note.";
+        return {
+          toolCall: {
+            id: "disk-stream-sub-1",
+            input: { prompt: "Write a note", target: "helper" },
+            name: "agent",
+          },
+        };
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "sqlite-stream-parent",
+      subagents: {
+        helper: {
+          description: "Writes a short note.",
+          model: createScriptedModel(["Subagent note."]).model,
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    });
+
+    try {
+      const session1 = createCoreSession({
+        agent: makeAgent(),
+        sessionId: "sqlite-stream-1",
+        storage: sqlite(dbPath),
+      });
+      const first = await session1.send("First turn");
+      expect(first.settledTurn?.output).toBe("First reply with subagent note.");
+      session1.close();
+
+      const session2 = createCoreSession({
+        agent: makeAgent(),
+        sessionId: "sqlite-stream-1",
+        storage: sqlite(dbPath),
+      });
+      const parentBeforeSecond: string[] = [];
+      for await (const event of session2.stream({ follow: false })) {
+        parentBeforeSecond.push(event.type);
+      }
+      expect(parentBeforeSecond).toContain("session.started");
+      expect(parentBeforeSecond).toContain("turn.settled");
+
+      const childTypes: string[] = [];
+      for await (const event of session2
+        .agent("sqlite-stream-1::sub::disk-stream-sub-1")
+        .stream({ follow: false })) {
+        childTypes.push(event.type);
+      }
+      expect(childTypes).toContain("session.started");
+      expect(childTypes).toContain("turn.settled");
+
+      const second = await session2.send("Second turn");
+      expect(second.settledTurn?.output).toBe("Second reply.");
+      const ended = await session2.end("finished");
+      expect(ended.exit?.kind).toBe("ended");
+      session2.close();
+
+      const session3 = createCoreSession({
+        agent: makeAgent(),
+        sessionId: "sqlite-stream-1",
+        storage: sqlite(dbPath),
+      });
+      const allTypes: string[] = [];
+      for await (const event of session3.stream({ follow: false })) {
+        allTypes.push(event.type);
+      }
+      expect(allTypes.filter((type) => type === "turn.settled")).toHaveLength(2);
+      expect(allTypes.at(-1)).toBe("session.ended");
+      session3.close();
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
 });

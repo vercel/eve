@@ -4,10 +4,12 @@ import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
+import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import { withCoreHost, type HostPorts } from "#execution/core-host.js";
-import { createKernel } from "#execution/kernel-host.js";
+import { clearSession, createKernel } from "#execution/kernel-host.js";
 import { runSlice } from "#execution/model-call-batching.js";
+import { waitOf } from "#execution/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
 import { createUserMessage, normalizeMessage, userContentOf } from "#harness/messages.js";
 import {
@@ -24,9 +26,14 @@ import {
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
-import { admitDeliveries } from "#harness/session-machine/deliveries.js";
+import { admitDeliveries, endSession } from "#harness/session-machine/deliveries.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { cancel, fail, interruptStartedCalls } from "#harness/session-machine/transitions.js";
+import {
+  cancel,
+  controlDeliveryFor,
+  fail,
+  interruptStartedCalls,
+} from "#harness/session-machine/transitions.js";
 import { turnPosition } from "#harness/session-machine/view.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import {
@@ -53,6 +60,8 @@ const log = createLogger("execution.core-step");
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
+export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
+
 export interface CoreSnapshot {
   readonly session: HarnessSession;
   readonly serializedContext: Record<string, unknown>;
@@ -76,6 +85,7 @@ export interface CoreStepInput {
     messages?: readonly import("ai").ModelMessage[],
   ) => Promise<void> | void;
   readonly checkpoint?: (snapshot: CoreSnapshot) => Promise<void>;
+  readonly control?: CoreControl;
   readonly stop?: CoreStop;
   readonly now?: () => number;
   readonly maxSteps?: number;
@@ -164,11 +174,103 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     await contextStorage.run(ctx, async () => {
       enterSessionProjection(ctx, session.state);
+      const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
+        if (!input.continuations?.length) return from;
+        const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
+        if (pending.length === 0) return from;
+        return (
+          await createKernel({
+            ...kernelConfig,
+            control: async (runtime, store) => {
+              for (const { callId, kind } of pending) {
+                await input
+                  .continuations!.find((d) => d.kind === kind)
+                  ?.cancel(runtime, store, callId);
+              }
+              return { outcome: { kind: "idle" }, session: store.session() };
+            },
+          })(from)
+        ).session;
+      };
       const recovery =
-        input.stop === undefined
+        input.stop === undefined && (input.control === undefined || input.control === "compact")
           ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
           : { exhausted: false, session };
       session = recovery.session;
+      if (input.control !== undefined) {
+        if (currentProjection(ctx).view.session.status === "ended") {
+          slice = {
+            outcome: { kind: "ended", output: undefined },
+            session: saveSessionProjection(session, ctx),
+            stepsRun: 0,
+          };
+          return;
+        }
+        if (typeof input.control === "object") {
+          const current = await cancelContinuations(session);
+          const projection = currentProjection(ctx);
+          const view = sessionView(projection, current.state);
+          const { reason } = input.control;
+          const ended =
+            projection.view.session.status === "ended"
+              ? current
+              : await applyTransition(
+                  current,
+                  unchangedBy(
+                    endSession(
+                      projection,
+                      reason !== undefined && reason.length > 0
+                        ? { cause: { policy: reason }, outcome: "completed" }
+                        : { control: controlDeliveryFor(view), outcome: "completed" },
+                    ),
+                    { batches: [], remembered: view.turn.remembered },
+                  ),
+                  publish,
+                );
+          slice = {
+            outcome: { kind: "ended", output: undefined },
+            session: saveSessionProjection(ended, ctx),
+            stepsRun: 0,
+          };
+          return;
+        }
+        let current = input.control === "clear" ? await cancelContinuations(session) : session;
+        if (!turnPosition(currentProjection(ctx)).sessionStarted) {
+          current = await applyTransition(
+            current,
+            unchangedBy(
+              admitDeliveries([], { start: {} }),
+              sessionView(currentProjection(ctx), current.state).turn,
+            ),
+            publish,
+          );
+        }
+        const controlled = await createKernel({
+          ...kernelConfig,
+          control:
+            input.control === "clear"
+              ? clearSession
+              : async (runtime, store) => {
+                  const compacted = await compactHistory(runtime, store);
+                  if (compacted.outcome.kind !== "idle") return compacted;
+                  const wait = waitOf(runtime, store);
+                  return wait.kind === "runnable"
+                    ? { outcome: { kind: "continue" }, session: compacted.session }
+                    : wait.kind === "waiting"
+                      ? {
+                          outcome: { kind: "waiting", wakeAt: wait.wakeAt },
+                          session: compacted.session,
+                        }
+                      : compacted;
+                },
+        })(current);
+        slice = {
+          outcome: controlled.outcome,
+          session: saveSessionProjection(controlled.session, ctx),
+          stepsRun: 0,
+        };
+        return;
+      }
       if (input.input?.deliveries !== undefined && input.input.deliveries.length > 0) {
         const projection = currentProjection(ctx);
         const fresh = input.input.deliveries.filter(
@@ -189,26 +291,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
       }
       const stopWith = async (stop: CoreStop, from: HarnessSession) => {
-        let current = from;
-        if (stop === "cancel" && input.continuations?.length) {
-          const pending =
-            sessionView(currentProjection(ctx), current.state).turn.continuations ?? [];
-          if (pending.length > 0) {
-            current = (
-              await createKernel({
-                ...kernelConfig,
-                control: async (runtime, store) => {
-                  for (const { callId, kind } of pending) {
-                    await input
-                      .continuations!.find((d) => d.kind === kind)
-                      ?.cancel(runtime, store, callId);
-                  }
-                  return { outcome: { kind: "idle" }, session: store.session() };
-                },
-              })(current)
-            ).session;
-          }
-        }
+        const current = stop === "cancel" ? await cancelContinuations(from) : from;
         const view = sessionView(currentProjection(ctx), current.state);
         const stopped = await applyTransition(
           current,
