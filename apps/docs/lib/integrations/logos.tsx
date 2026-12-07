@@ -1251,12 +1251,48 @@ const exaLogo = (props: LogoProps) => (
   </svg>
 );
 
+const dataforseoLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="167 0 28 30" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path
+      clipRule="evenodd"
+      d="M175.423 15.027c0-3.218 2.513-5.827 5.612-5.827 3.1 0 5.612 2.609 5.612 5.827 0 3.219-2.512 5.828-5.612 5.828-3.099 0-5.612-2.61-5.612-5.828zm16.224 9.394l-3.485-3.8a9.42 9.42 0 001.761-5.514c0-5.097-3.979-9.228-8.888-9.228-4.908 0-8.887 4.131-8.887 9.228 0 5.096 3.979 9.228 8.887 9.228a8.58 8.58 0 003.946-.96l3.542 3.862a13.524 13.524 0 01-7.488 2.263c-7.712 0-13.965-6.492-13.965-14.5S173.323.5 181.035.5C188.748.5 195 6.992 195 15c0 3.597-1.264 6.886-3.353 9.42z"
+      fill="#EFCF2F"
+      fillRule="evenodd"
+    />
+    <mask
+      height="30"
+      id="dataforseo-logo-mask"
+      maskUnits="userSpaceOnUse"
+      style={{ maskType: "alpha" }}
+      width="28"
+      x="167"
+      y="0"
+    >
+      <path
+        clipRule="evenodd"
+        d="M175.423 15.031c0-3.209 2.513-5.81 5.612-5.81 3.1 0 5.612 2.601 5.612 5.81 0 3.21-2.512 5.811-5.612 5.811-3.099 0-5.612-2.602-5.612-5.81zm16.224 9.367l-3.485-3.789a9.375 9.375 0 001.761-5.498c0-5.082-3.979-9.202-8.888-9.202-4.908 0-8.887 4.12-8.887 9.202s3.979 9.201 8.887 9.201a8.599 8.599 0 003.946-.956l3.542 3.85a13.55 13.55 0 01-7.488 2.257c-7.712 0-13.965-6.474-13.965-14.46 0-7.984 6.253-14.458 13.965-14.458C188.748.545 195 7.02 195 15.004a14.7 14.7 0 01-3.353 9.394z"
+        fill="#EFCF2F"
+        fillRule="evenodd"
+      />
+    </mask>
+    <g mask="url(#dataforseo-logo-mask)">
+      <path
+        clipRule="evenodd"
+        d="M180.674-.018h.519c7.726 0 14.249 6.753 14.249 14.754v.268h-29.018v-.268c0-8 6.523-14.754 14.25-14.754z"
+        fill="#29319A"
+        fillRule="evenodd"
+      />
+    </g>
+  </svg>
+);
+
 export const logos = {
   eve: eveLogo,
   web: webLogo,
   "assistant-ui": assistantUiLogo,
   stacktree: stacktreeLogo,
   "browser-use": browserUseLogo,
+  dataforseo: dataforseoLogo,
   waydock: waydockLogo,
   github: githubLogo,
   slack: slackLogo,
