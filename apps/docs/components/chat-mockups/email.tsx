@@ -210,7 +210,7 @@ const EmailCard = ({
       >
         <span style={{ width: 36, height: 44, borderRadius: 4, overflow: "hidden", flexShrink: 0 }}>
           <span style={{ display: "block", transform: "scale(0.24)", transformOrigin: "top left" }}>
-            <Attachment kind={attachment} />
+            <Attachment kind={attachment} preview />
           </span>
         </span>
         {attachment === "label" ? "return-label.pdf" : "IMG_2041.jpg"}
