@@ -336,9 +336,8 @@ export class ModelCaller {
     throwIfTurnAborted(this.runtime.config.abortSignal);
     this.input.generation.end();
     return {
-      next: this.runtime.runStep,
+      outcome: { kind: "continue", checkpoint: true },
       session: changeHistory(this.store.session(), { extend: await this.discard("steered") }),
-      steered: true,
     };
   }
 

@@ -198,8 +198,8 @@ export async function recoverInterruptedStep(input: {
 
   if (attempt.sessionEnded !== undefined) {
     return finish({
-      next: {
-        done: true,
+      outcome: {
+        kind: "ended",
         isError: attempt.sessionEnded === "failed",
         output: attempt.settledTurn?.text ?? "",
       },
@@ -221,7 +221,7 @@ export async function recoverInterruptedStep(input: {
     if (delivery !== undefined && status !== "settled") {
       await publish(failInterruptedControl(delivery, kind, { recorded: status !== undefined }));
     }
-    return finish({ next: null, session });
+    return finish({ outcome: { kind: "idle" }, session });
   }
 
   const { settledTurn } = attempt;
@@ -255,9 +255,11 @@ export async function recoverInterruptedStep(input: {
       });
     }
     return finish({
-      next: null,
+      outcome: {
+        kind: "settled",
+        turn: { isError: settledTurn.failed, output: settledTurn.text ?? "" },
+      },
       session,
-      settledTurn: { isError: settledTurn.failed, output: settledTurn.text ?? "" },
     });
   }
 
@@ -353,7 +355,7 @@ export async function recoverInterruptedStep(input: {
   );
   if (deliveries.length > 0) await publish(commitTransitions([receive(view(), { deliveries })]));
   const failing = activeTurnIdOf(currentProjection(ctx));
-  if (failing === undefined) return finish({ next: null, session });
+  if (failing === undefined) return finish({ outcome: { kind: "idle" }, session });
   session = await preserveStoppedTurnMessage(ctx, session, stepInput);
   const failure =
     input.failed === undefined
@@ -375,7 +377,10 @@ export async function recoverInterruptedStep(input: {
     turnId: failing,
   });
   session = await applyTransition(session, fail(view(), failure), publish);
-  return finish({ next: null, session, settledTurn: { isError: true, output: failure.message } });
+  return finish({
+    outcome: { kind: "settled", turn: { isError: true, output: failure.message } },
+    session,
+  });
 }
 
 interface OpenRow {

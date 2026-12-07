@@ -3,9 +3,10 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";
+import { compactHistory } from "#execution/compaction/step.js";
 import { createKernel } from "#execution/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
-import type { KernelConfig, StepFn, StepResult } from "#harness/types.js";
+import type { KernelConfig, StepFn } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
@@ -13,15 +14,17 @@ import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export interface TestKernelConfig extends KernelConfig {
+  readonly compactOnly?: boolean;
   readonly agent: {
     readonly instructions?: string;
     readonly model: RuntimeModelReference;
   } & AgentSettings;
 }
 
-export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn {
+export function createTestKernel({ agent, compactOnly, ...config }: TestKernelConfig): StepFn {
   const effectiveConfig: KernelConfig = {
     continuations: defaultContinuationDrivers(),
+    ...(compactOnly === true && { control: compactHistory }),
     ...config,
   };
   const step = createKernel(effectiveConfig);
@@ -32,7 +35,7 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
       if (!ctx.has(ConnectionRegistryKey)) {
         ctx.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
-      return continued(await step(session, input));
+      return await step(session, input);
     }
     const own = new ContextContainer();
     own.set(SessionAgentKey, testAgent(agent));
@@ -44,10 +47,8 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
         await config.handleEvent?.(publication, messages);
       },
     });
-    return continued(await contextStorage.run(own, () => folding(session, input)));
+    return await contextStorage.run(own, () => folding(session, input));
   };
-  const continued = (result: StepResult): StepResult =>
-    typeof result.next === "function" ? { ...result, next: run } : result;
   return run;
 }
 

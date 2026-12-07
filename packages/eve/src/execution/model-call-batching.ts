@@ -1,7 +1,14 @@
+import { waitFactsOf } from "#execution/step-session.js";
+import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { waitsOnAnything } from "#execution/session/pending-turn-state.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
+import { sessionWait } from "#kernel/wait.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
+import { openSignIns } from "#protocol/session-projection/reader.js";
+
+interface SliceResult extends StepResult {
+  readonly stepsRun: number;
+}
 
 export function canContinueModelCallBatch(input: {
   readonly lastCall: boolean;
@@ -12,41 +19,45 @@ export function canContinueModelCallBatch(input: {
   if (
     input.lastCall ||
     input.steeringSignal?.aborted === true ||
-    input.result.steered === true ||
-    input.result.checkpoint === true ||
-    typeof input.result.next !== "function"
+    input.result.outcome.kind !== "continue" ||
+    input.result.outcome.checkpoint === true
   ) {
     return false;
   }
 
-  return !waitsOnAnything(input.result.session, input.projection);
+  const { state } = input.result.session;
+  const view = sessionView(input.projection, state);
+  if ((view.turn.continuations ?? []).length > 0) return false;
+  const facts = waitFactsOf(view, state);
+  const hasSignIns = facts.hasSignIns || openSignIns(input.projection.view).length > 0;
+  return sessionWait({ ...facts, hasQueuedTurnInput: false, hasSignIns }, 0, []).kind !== "waiting";
 }
 
-export async function runModelCallBatch(input: {
+export async function runSlice(input: {
   readonly steeringSignal?: AbortSignal;
   readonly initialInput: HarnessStepInput | undefined;
   readonly initialSession: HarnessSession;
-  readonly modelCallsPerStep: number;
+  readonly maxSteps: number;
   readonly runStep: (input: {
     readonly firstCall: boolean;
     readonly lastCall: boolean;
     readonly session: HarnessSession;
     readonly stepInput: HarnessStepInput | undefined;
   }) => Promise<StepResult>;
-}): Promise<StepResult> {
+}): Promise<SliceResult> {
   let session = input.initialSession;
   let stepInput = input.initialInput;
-  let completedModelCalls = 0;
+  let stepsRun = 0;
 
   while (true) {
-    const lastCall = completedModelCalls + 1 >= input.modelCallsPerStep;
+    const lastCall = stepsRun + 1 >= input.maxSteps;
     const result = await input.runStep({
-      firstCall: completedModelCalls === 0,
+      firstCall: stepsRun === 0,
       lastCall,
       session,
       stepInput,
     });
-    completedModelCalls++;
+    stepsRun++;
     if (
       !canContinueModelCallBatch({
         lastCall,
@@ -55,7 +66,7 @@ export async function runModelCallBatch(input: {
         projection: storedProjection(result.session.state),
       })
     ) {
-      return result;
+      return { ...result, stepsRun };
     }
     session = result.session;
     stepInput = undefined;

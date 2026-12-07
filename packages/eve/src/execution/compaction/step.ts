@@ -96,7 +96,7 @@ export async function compactHistory(
   const { deliveryId } = delivery;
   if (store.session().history.length === 0) {
     await store.apply(admitControl(delivery, "compact", { applied: true }));
-    return { next: null, session: store.session() };
+    return { outcome: { kind: "idle" }, session: store.session() };
   }
   const messages = validateHarnessModelMessages(store.session().history);
   await store.apply(admitControl(delivery, "compact"), messages);
@@ -140,7 +140,7 @@ export async function compactHistory(
   }
   const reason = outcome === "failed" ? "compaction-failed" : undefined;
   await store.apply(settleDelivery(deliveryId, outcome, reason));
-  return { next: null, session: store.session() };
+  return { outcome: { kind: "idle" }, session: store.session() };
 }
 
 interface HistoryBeforeCallInput {

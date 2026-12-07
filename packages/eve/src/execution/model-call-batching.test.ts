@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runModelCallBatch } from "#execution/model-call-batching.js";
+import { runSlice } from "#execution/model-call-batching.js";
 import type { HarnessSession, StepResult } from "#harness/types.js";
 
 describe("model call batching and steering", () => {
@@ -12,9 +12,7 @@ describe("model call batching and steering", () => {
       compaction: {},
     };
     const completed: StepResult = {
-      next: async () => {
-        throw new Error("The owner must apply steering first");
-      },
+      outcome: { kind: "continue" },
       session: {
         ...session,
         history: [
@@ -36,15 +34,14 @@ describe("model call batching and steering", () => {
       steering.abort();
       return completed;
     });
-    expect(
-      await runModelCallBatch({
-        initialInput: undefined,
-        initialSession: session,
-        modelCallsPerStep: 4,
-        steeringSignal: steering.signal,
-        runStep,
-      }),
-    ).toBe(completed);
+    const slice = await runSlice({
+      initialInput: undefined,
+      initialSession: session,
+      maxSteps: 4,
+      steeringSignal: steering.signal,
+      runStep,
+    });
+    expect(slice).toEqual({ ...completed, stepsRun: 1 });
     expect(runStep).toHaveBeenCalledOnce();
   });
 });

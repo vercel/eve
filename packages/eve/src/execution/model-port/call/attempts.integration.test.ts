@@ -289,7 +289,7 @@ describe("model attempts", () => {
       steeringSignal: steering.signal,
     });
 
-    expect(result.steered).toBe(true);
+    expect(result.outcome).toEqual({ kind: "continue", checkpoint: true });
     expect(doStream).toHaveBeenCalledTimes(1);
     expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
       { runId: "run_0", type: "model.requested" },
@@ -455,7 +455,7 @@ describe("run attributes", () => {
       },
       { message: "Alice asks for the weekly summary." },
     );
-    expect(typeof first.next).toBe("function");
+    expect(first.outcome.kind).toBe("continue");
     setAttributes.mockClear();
 
     await kernel(first.session, {});
