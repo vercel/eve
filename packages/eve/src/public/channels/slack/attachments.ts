@@ -82,7 +82,7 @@ async function resolveStubAttachments(
       try {
         const file = await fetchFileInfo(attachment.id);
         const [resolved] = file === undefined ? [] : parseAttachments([file]);
-        return resolved?.url ? resolved : attachment;
+        return resolved?.url && URL.canParse(resolved.url) ? resolved : attachment;
       } catch (error) {
         log.warn("slack file lookup failed for attachment", { error });
         return attachment;

@@ -672,6 +672,32 @@ describe("collectInboundFileParts", () => {
     );
   });
 
+  it("drops a stub whose lookup returns an unusable url and keeps the other files", async () => {
+    const logs = captureLogRecords();
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      fileId === "FBAD00000"
+        ? slackFile(fileId, { mimetype: "image/png", name: "bad.png", url_private: "not a url" })
+        : slackFile(fileId, { mimetype: "image/png", name: "kept.png" }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: {
+        attachments: [stubAttachment("FBAD00000"), stubAttachment("FOK000000")],
+        threadTs: "1.0",
+        ts: "9.0",
+      },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(parts.map((part) => part.filename)).toEqual(["kept.png"]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "warn", message: "dropped attachment — no url available" }),
+    );
+  });
+
   it("applies the upload policy to a file filled from a stub", async () => {
     const logs = captureLogRecords();
     const policy = mergeUploadPolicy({ allowedMediaTypes: ["image/*"] });
