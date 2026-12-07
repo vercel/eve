@@ -29,8 +29,12 @@ export function canContinueModelCallBatch(input: {
   const view = sessionView(input.projection, state);
   if ((view.turn.continuations ?? []).length > 0) return false;
   const facts = waitFactsOf(view, state);
-  const hasSignIns = facts.hasSignIns || openSignIns(input.projection.view).length > 0;
-  return sessionWait({ ...facts, hasQueuedTurnInput: false, hasSignIns }, 0, []).kind !== "waiting";
+  const hasOtherPersonWait =
+    facts.hasOtherPersonWait || openSignIns(input.projection.view).length > 0;
+  return (
+    sessionWait({ ...facts, hasQueuedTurnInput: false, hasOtherPersonWait }, 0, []).kind !==
+    "waiting"
+  );
 }
 
 export async function runSlice(input: {

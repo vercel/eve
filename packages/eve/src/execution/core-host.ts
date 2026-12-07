@@ -6,14 +6,14 @@ import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definitio
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
 import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { RuntimeWait } from "#harness/session-machine/view.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
-import type { HarnessSession, HarnessToolLookup, StepResult } from "#harness/types.js";
+import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
 import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
 import type {
@@ -67,19 +67,8 @@ export interface CredentialedModelPort {
 
 export interface ModelCredentialsPort {
   credentialedModel(resolved: unknown): Promise<CredentialedModelPort>;
-  failModelCredential(
-    runtime: StepRuntime,
-    store: SessionStore,
-    code: string,
-    cause: unknown,
-    scoped?: ScopedAuthorization,
-  ): Promise<StepResult>;
-  pauseForModelSignIn(
-    runtime: StepRuntime,
-    store: SessionStore,
-    error: ScopedAuthorizationRequiredError,
-    beforePark?: () => Promise<void>,
-  ): Promise<StepResult>;
+  credentialFailureMessage(failure: ModelCredentialFailure, view: SessionView): string;
+  prepareModelSignIn(error: ScopedAuthorizationRequiredError): Promise<AuthorizationSignal>;
 }
 
 export interface SessionAgentResolver {

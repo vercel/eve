@@ -10,8 +10,8 @@ import { registerCoreHost } from "#execution/core-host.js";
 import { settleEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
 import { credentialedModel } from "#execution/model-port/call/credential.js";
 import {
-  failModelCredential,
-  pauseForModelSignIn,
+  credentialFailureMessage,
+  prepareModelSignIn,
 } from "#execution/model-port/call/credential-failure.js";
 import {
   resolveWebSearchBackend,
@@ -67,8 +67,8 @@ export function ensureEveCoreHostRegistered(): void {
     },
     modelCredentials: {
       credentialedModel: (resolved) => credentialedModel(resolved as never),
-      failModelCredential,
-      pauseForModelSignIn,
+      credentialFailureMessage,
+      prepareModelSignIn,
     },
     sessionAgentResolver: {
       adoptLegacyStateLayout,

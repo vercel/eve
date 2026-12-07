@@ -154,7 +154,7 @@ export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): 
   return {
     activeTurnId: activeTurnIdOf(view.projection),
     hasQueuedTurnInput: hasQueuedTurnInput(view),
-    hasSignIns: view.signIns.length > 0,
+    hasOtherPersonWait: view.signIns.length > 0,
     ownOpenRequestIds: ownOpenRequestIds(view),
     taskCallIds: runtimeWait(state)?.callIds ?? [],
     tables: view.projection.view,

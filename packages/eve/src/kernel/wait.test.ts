@@ -7,7 +7,7 @@ import { emptySessionView, foldLines } from "#protocol/session-projection/fold.j
 const facts: WaitFacts = {
   activeTurnId: "turn_0",
   hasQueuedTurnInput: false,
-  hasSignIns: false,
+  hasOtherPersonWait: false,
   ownOpenRequestIds: new Set(),
   taskCallIds: [],
   tables: emptySessionView(),
