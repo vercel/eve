@@ -41,8 +41,10 @@ const db = {
     return structuredClone(active);
   },
   async renew() {},
-  async list() {
-    return [];
+  async list(prefix: string) {
+    return [...records]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([, value]) => structuredClone(value));
   },
   async observations() {
     return structuredClone(observationWindow);
@@ -66,7 +68,9 @@ const db = {
   },
 };
 mock.module("../../extension/extension.js", { exports: { default: { config: c } } });
-mock.module("../../extension/lib/store.js", { exports: { store: () => db } });
+mock.module("../../extension/lib/store.js", {
+  exports: { store: () => db, storageBackend: () => "blob" },
+});
 mock.module("../../extension/lib/monitor.js", {
   exports: {
     monitorRelease: async (_config: unknown, e: Experiment) => {
@@ -476,6 +480,48 @@ test("quiet completed cycles settle readiness and release their lease", async (t
   assert.equal(last.status, "insufficient-evidence");
   assert.ok(Date.parse(last.at) > 0);
   assert.equal(releasedLeases, 1);
+});
+test("cycle:last is written only by the current lease holder or the cycle tool", async () => {
+  reset({ ...experiment(), status: "merged" });
+  const stale = { ...active.lease, fence: 0 };
+  await finish(stale);
+  assert.equal(records.get("cycle:last"), undefined);
+  active.lease.until = Date.now() - 1;
+  await finish(active.lease);
+  assert.equal(records.get("cycle:last"), undefined);
+  active.lease.until = Date.now() + 60_000;
+  await finish(active.lease);
+  assert.equal((records.get("cycle:last") as { status: string }).status, "merged");
+});
+test("every cycle root, including quiet ones, is excluded from later evidence", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const quiet = await prepare({ ...ctx, session: { ...ctx.session, id: "quiet-cycle" } });
+  assert.equal(quiet.action, "done");
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const root = pseudonym(c, "quiet-cycle");
+  assert.ok(records.has(`cycle-root:${root}`));
+  metadata = {
+    ...evidence(),
+    runs: [0, 1].map((i) => ({
+      id: `cycle-run-${i}`,
+      sessionId: "quiet-cycle",
+      status: "failed",
+      scheduled: false,
+      createdAt: 1,
+    })),
+  };
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [0, 1, 2].map((i) =>
+      observation(i, { at: now - 1000 + i, target: "bash", outcome: "failed", session: root }),
+    ),
+  };
+  const next = await prepare({ ...ctx, callId: "next" });
+  assert.equal(next.action, "done");
+  assert.equal(next.report!.usage?.runs, 0);
 });
 test("recovery-blocked cycles release their acquired lease", async () => {
   reset({ ...experiment(), id: "revert-fixture", status: "rejected" });

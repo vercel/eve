@@ -37,9 +37,24 @@ mock.module("../../extension/extension.js", {
     },
   },
 });
+let purgeScope = "observe-fixture";
+const purges: string[] = [];
+const purgeRecords = new Map<string, unknown>();
 mock.module("../../extension/lib/store.js", {
   exports: {
+    storageBackend: () => "postgres",
     store: () => ({
+      scope: purgeScope,
+      async get(key: string) {
+        return purgeRecords.get(`${purgeScope}:${key}`) ?? null;
+      },
+      async put(key: string, value: unknown) {
+        purgeRecords.set(`${purgeScope}:${key}`, value);
+      },
+      async purge() {
+        purges.push(purgeScope);
+        return 0;
+      },
       async observe(sample: Observation) {
         observeAttempts++;
         if (observeGate) await observeGate(sample);
@@ -754,4 +769,35 @@ test("observations that cannot be written leave a gap record with their count", 
   assert.equal(gaps.length, 1);
   assert.equal(gaps[0]!.count, 1);
   assert.equal(gaps[0]!.target, "telemetry");
+});
+
+test("observation writes purge expired records at most once per interval across instances", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const sample: Observation = {
+    at: Date.now(),
+    id: "purge-sample",
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  };
+  purges.length = 0;
+  purgeScope = "purge-a";
+  await observeBatch(c, [sample]);
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a"]);
+  assert.equal(typeof purgeRecords.get("purge-a:purge:last"), "number");
+
+  purgeScope = "purge-b";
+  purgeRecords.set("purge-b:purge:last", Date.now());
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a"]);
+
+  purgeScope = "purge-c";
+  purgeRecords.set("purge-c:purge:last", Date.now() - 2 * 3_600_000);
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a", "purge-c"]);
+  purgeScope = "observe-fixture";
 });

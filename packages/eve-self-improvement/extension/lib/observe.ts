@@ -7,8 +7,27 @@ import {
   rememberGeneratedSecret,
   type Config,
 } from "./config.js";
-import { store } from "./store.js";
+import { store, storageBackend, type Storage } from "./store.js";
 import type { Observation } from "./types.js";
+
+const PURGE_INTERVAL_MS = 3_600_000;
+const purgedAt = new Map<string, number>();
+export async function purgeExpired(c: Config, backend: Storage = store(c)): Promise<void> {
+  const now = Date.now();
+  if ((purgedAt.get(backend.scope) ?? 0) > now - PURGE_INTERVAL_MS) return;
+  purgedAt.set(backend.scope, now);
+  try {
+    const last = await backend.get<number>("purge:last");
+    if (typeof last === "number" && last > now - PURGE_INTERVAL_MS) {
+      purgedAt.set(backend.scope, last);
+      return;
+    }
+    await backend.put("purge:last", now);
+    await backend.purge({ recordsOnly: storageBackend(c) === "blob" });
+  } catch {
+    purgedAt.delete(backend.scope);
+  }
+}
 
 export const feedbackScope = defineState<{
   current: string | null;
@@ -72,7 +91,9 @@ export async function observe(
   },
 ): Promise<void> {
   await ensurePseudonymKey(c);
-  await store(c).observe(pseudonymizeObservation(c, value));
+  const backend = store(c);
+  await backend.observe(pseudonymizeObservation(c, value));
+  await purgeExpired(c, backend);
 }
 export type ObserveBatchResult = {
   readonly status: "ok" | "aborted" | "failed";
@@ -134,5 +155,6 @@ export async function observeBatch(
     if (rejected > 0) failed = true;
     if (rejected === chunk.length) break;
   }
+  if (written > 0 && !options.signal?.aborted) await purgeExpired(c, backend);
   return { status: failed ? "failed" : "ok", unwritten: samples.length - written };
 }

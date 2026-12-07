@@ -182,6 +182,12 @@ export async function prepare(
   if (!active) return { action: "done", report: reportFor(null, "already-running", [], [], runId) };
   let stage = "purge";
   try {
+    const cycleRoot = pseudonym(c, ctx.session.id);
+    await db.put(
+      `cycle-root:${cycleRoot}`,
+      { root: cycleRoot, createdAt: Date.now() },
+      c.privacy.retentionDays,
+    );
     await db.purge();
     stage = "bindings";
     await bindings(c);
@@ -306,8 +312,16 @@ export async function prepare(
       }
     }
     const history = await db.list<Experiment>("experiment:", 100);
-    const cycleSessions = new Set(
-      history.flatMap((e) => [e.rootSession, ...(e.previousRootSessions ?? [])]),
+    const excludedRoots = new Set([
+      ...history.flatMap((e) =>
+        [e.rootSession, ...(e.previousRootSessions ?? [])].map((session) => pseudonym(c, session)),
+      ),
+      ...(await db.list<{ root: string }>("cycle-root:", 1000)).map((entry) => entry.root),
+    ]);
+    evidence.runs = evidence.runs.filter(
+      (run) =>
+        !excludedRoots.has(pseudonym(c, run.id)) &&
+        !(run.sessionId && excludedRoots.has(pseudonym(c, run.sessionId))),
     );
     let traces: TraceInsights | undefined;
     let tracesCheck: Check | undefined;
@@ -316,12 +330,7 @@ export async function prepare(
       try {
         traces = await readTraces(
           c,
-          evidence.runs.filter(
-            (run) =>
-              !run.scheduled &&
-              !cycleSessions.has(run.id) &&
-              !(run.sessionId && cycleSessions.has(run.sessionId)),
-          ),
+          evidence.runs.filter((run) => !run.scheduled),
           evidence.window,
         );
         const coverage = traces.coverage;
@@ -363,7 +372,6 @@ export async function prepare(
       }
     }
     stage = "rank-and-save";
-    const excludedRoots = new Set([...cycleSessions].map((session) => pseudonym(c, session)));
     const gaps = telemetryGaps(evidence.observations);
     if (gaps > 0)
       evidence.reasons.push(
@@ -986,7 +994,14 @@ export async function finish(lease: Lease | undefined, supplied?: Report): Promi
   if (report.status === "already-running") return report;
   const storageKey = analysisStorageKey(report);
   await db.put(storageKey, report);
-  if (!["interrupted", "setup-blocked", "analyzing"].includes(report.status))
+  const current =
+    supplied !== undefined ||
+    (active !== null &&
+      lease !== undefined &&
+      active.lease.owner === lease.owner &&
+      active.lease.fence === lease.fence &&
+      active.lease.until > Date.now());
+  if (current && !["interrupted", "setup-blocked", "analyzing"].includes(report.status))
     await db.put("cycle:last", { status: report.status, at: new Date().toISOString() });
   if (lease) await db.release(lease);
   if (c.report) {

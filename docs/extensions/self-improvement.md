@@ -125,12 +125,15 @@ Deploy with [eve CLI](/docs/guides/deployment/vercel). As an authorized caller,
 ask the agent to call `self-improvement__doctor` with `checkout: true`, then ask
 for a first run, such as "run self-improvement for the last 24 hours". Inspect
 `self-improvement__status` for findings, PRs, exact heads, checks, and next actions.
-Setup checks such as `first completed cycle` stay pending until a cycle runs.
+`last completed cycle` stays pending until a cycle runs, then reports how
+long ago the last one completed.
 
 There is no built-in schedule. After an ad-hoc run, the agent asks whether you
 want recurring runs and, in a chat channel such as Slack, where results should
 go. Choose a cadence that fits your traffic; the schedule is yours, created with
-the host agent's scheduling tools, and runs with your authorization.
+the host agent's scheduling tools, and runs with your authorization. Under the
+default `owner` policy, the schedule must run privately; channel delivery comes
+from the `report` callback.
 
 ## Enable automatic shipping
 
@@ -139,8 +142,11 @@ checks, authenticated smoke test, changed-behavior proof, runtime inspection,
 publisher verification, report callback, and trusted `release.deploy` service.
 The release service runs eve CLI outside candidate/build sandboxes. The
 controller verifies the deployed identity and preserves the known-good release
-for rollback. Monitoring runs immediately and on every later cycle, so keep a
-recurring schedule while shipping is enabled.
+for rollback.
+
+> ⚠️ **Release monitoring and rollback run only when a cycle runs.** Keep a
+> recurring schedule while shipping is enabled. In ship mode, `doctor` fails
+> `last completed cycle` when no cycle completed in the last 48 hours.
 
 See the [package README](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement)
 for callback contracts, retention settings, optional Postgres compatibility,

@@ -10,6 +10,8 @@ import { store, storageBackend } from "./store.js";
 import { verifyRelease } from "./verify.js";
 import type { Check, Experiment } from "./types.js";
 
+const STALE_CYCLE_HOURS = 48;
+
 class StageError extends Error {
   constructor(
     readonly stage: string,
@@ -153,12 +155,21 @@ export async function checkReadiness(
   const db = store(c);
   try {
     const cycle = await db.get<{ status: string; at: string }>("cycle:last");
+    const hours = cycle ? Math.floor((Date.now() - Date.parse(cycle.at)) / 3_600_000) : undefined;
+    const ship = c.policy.mode === "ship";
+    const stale = hours === undefined || !(hours < STALE_CYCLE_HOURS);
     checks.push({
-      name: "first completed cycle",
-      status: cycle ? "passed" : "pending",
-      reason: cycle
-        ? `A cycle completed and its decision was persisted at ${cycle.at}: ${cycle.status}`
-        : "No cycle has completed yet. There is no built-in schedule: ask the agent for a first self-improvement run, then schedule recurring runs if you want them",
+      name: "last completed cycle",
+      status: hours === undefined ? "pending" : ship && stale ? "failed" : "passed",
+      reason: `${
+        cycle && hours !== undefined
+          ? `The last cycle completed ${hours} hour(s) ago at ${cycle.at}: ${cycle.status}.`
+          : `No cycle has completed in the last ${c.privacy.ledgerDays} days. There is no built-in schedule: ask the agent for a self-improvement run, then schedule recurring runs if you want them.`
+      }${
+        ship && stale
+          ? ` Ship mode monitors and rolls back releases only while cycles run; keep a recurring schedule at least every ${STALE_CYCLE_HOURS} hours.`
+          : ""
+      }`,
     });
     const experiments = await db.list<Experiment>("experiment:", 100);
     checks.push({

@@ -19,6 +19,7 @@ mock.module("eve/context", {
 mock.module("../../extension/extension.js", { exports: { default: { config: config() } } });
 mock.module("../../extension/lib/store.js", {
   exports: {
+    storageBackend: () => "blob",
     store: () => ({
       async active() {
         return structuredClone(active);
