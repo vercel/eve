@@ -2344,14 +2344,14 @@ eve add extension/code
   "self-improvement": {
     logo: "eve",
     docsHref: "/docs/extensions/self-improvement",
-    keywords: ["Agent Runs", "GitHub", "nightly", "telemetry", "evaluations"],
+    keywords: ["Agent Runs", "GitHub", "on-demand", "telemetry", "evaluations"],
     install: `Add Self-Improvement to an eve 1.1 or later project deployed on Vercel:
 
 \`\`\`bash
 eve add extension/self-improvement
 \`\`\``,
     quickStart: `Replace the example project, repository, owner, and models in \`agent/extensions/self-improvement.ts\`. Follow the [setup guide](/docs/extensions/self-improvement) to configure the telemetry policy, private Vercel Blob storage, and credentials before deploying.`,
-    configure: `The schedule uses UTC. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup and \`self-improvement__status\` to inspect the outcome of the first scheduled run.`,
+    configure: `The extension has no built-in schedule. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup, ask the agent for a first run, and use \`self-improvement__status\` to inspect its outcome. Ask the agent to schedule recurring runs if you want them.`,
   },
   "agent-browser": {
     logo: "agent-browser",

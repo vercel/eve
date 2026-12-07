@@ -102,33 +102,13 @@ test("durable storage readiness probe purges control records without scanning ob
   assert.deepEqual(lastPurgeOptions, { recordsOnly: true });
 });
 
-test("schedule configuration validates and reports optional IANA timezone", async () => {
-  const { configSchema } = await import("../../extension/lib/config.js");
-  const valid = configSchema.parse({
-    instance: "fixture",
-    project: c.project,
-    repository: c.repository,
-    owner: c.owner,
-    models: c.models,
-    cron: "0 * * * *",
-    timezone: "America/Los_Angeles",
-  });
-  const check = (await checkReadiness(valid)).find(
-    (entry) => entry.name === "schedule configuration",
-  )!;
-  assert.equal(check.status, "passed");
-  assert.match(check.reason, /0 \* \* \* \* America\/Los_Angeles/);
-
-  assert.throws(
-    () =>
-      configSchema.parse({
-        instance: "fixture",
-        project: c.project,
-        repository: c.repository,
-        owner: c.owner,
-        models: c.models,
-        timezone: "Mars/Olympus_Mons",
-      }),
-    /valid IANA timezone/,
+test("first completed cycle stays pending until a cycle runs and no schedule is reported", async () => {
+  const checks = await checkReadiness(c);
+  const first = checks.find((entry) => entry.name === "first completed cycle")!;
+  assert.equal(first.status, "pending");
+  assert.match(first.reason, /no built-in schedule/);
+  assert.equal(
+    checks.some((entry) => entry.name === "schedule configuration"),
+    false,
   );
 });
