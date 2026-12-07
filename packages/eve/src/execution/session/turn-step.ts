@@ -1,3 +1,11 @@
+import {
+  ownCallbacks,
+  ResumeSignInKey,
+  settleSignIns,
+  type SignInAnswer,
+  signInsAnswered,
+  signInsEnded,
+} from "#execution/hitl/sign-in-callbacks.js";
 import "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
@@ -41,7 +49,10 @@ import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
 import * as agentTraceState from "#tracing/eve/agent-trace-context-store.js";
-import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
+import {
+  matchAuthorizationCallbacks,
+  type MatchedAuthorizationCallback,
+} from "#execution/authorization-callback-match.js";
 import {
   isTurnCancellation,
   throwIfTurnAborted,
@@ -61,10 +72,17 @@ import {
   dropClosedRecords,
   sessionView,
 } from "#harness/session-machine/commit.js";
-import { matchSignIns, receive } from "#harness/session-machine/transitions.js";
+import { matchSignIns } from "#harness/session-machine/host-transitions.js";
+import { receive } from "#harness/session-machine/transitions.js";
 import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { coalesceTurnInputs, validateHarnessModelMessages } from "#harness/messages.js";
-import type { HarnessSession, HarnessStepInput, StepInput, StepResult } from "#harness/types.js";
+import type {
+  HarnessSession,
+  HarnessStepInput,
+  SignInCompletions,
+  StepInput,
+  StepResult,
+} from "#harness/types.js";
 import { attributeAnswers } from "#execution/session/answer-caller.js";
 import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel/principal.js";
 import { answerFromText } from "#channel/resolve-text.js";
@@ -112,19 +130,12 @@ import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
 import { forgetSessionLive } from "#definitions/state.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { CallbackBaseUrlKey, PendingAuthorizationResultKey } from "#harness/authorization.js";
-import {
-  ownCallbacks,
-  readHitlState,
-  ResumeSignInKey,
-  settleSignIns,
-  signInsAnswered,
-  signInsEnded,
-  type SignInAnswer,
-} from "#harness/hitl/index.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import {
   createDurableSessionValues,
   readDurableSession,
 } from "#execution/durable-session-store.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { createKernel } from "#execution/kernel-host.js";
 import {
   buildRuntimeIdentity,
@@ -702,7 +713,7 @@ async function runSessionStepBody(
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
       stepInput: HarnessStepInput | undefined,
-      signInCompletions: readonly AuthorizationChallenge[] | undefined,
+      signInCompletions: SignInCompletions | undefined,
       lastCall: boolean,
       deferCallerSteeredClear: boolean,
     ): Promise<StepResult> => {
@@ -711,6 +722,7 @@ async function runSessionStepBody(
         capabilities,
         clearOnly: input.input?.control === "clear",
         compactOnly: input.input?.control === "compact",
+        continuations: defaultContinuationDrivers(),
         controlDelivery: input.input?.controlDelivery,
         deferCallerSteeredClear,
         handleEvent,
@@ -827,7 +839,7 @@ async function runSessionStepBody(
               await installDefinitions(ctx);
               const completions =
                 firstCall && completedAuths !== undefined
-                  ? completedAuths.map(({ challenge }) => challenge)
+                  ? signInCompletionsOf(completedAuths)
                   : undefined;
               const harnessResult = await runHarnessStep(
                 schemaSession,
@@ -903,6 +915,17 @@ async function runSessionStepBody(
   } finally {
     await publisher.release();
   }
+}
+
+function signInCompletionsOf(matches: readonly MatchedAuthorizationCallback[]): SignInCompletions {
+  return {
+    challenges: matches.map(({ challenge }) => challenge),
+    declined: new Set(
+      matches.flatMap(({ result }) =>
+        result.callback.params.error === SIGN_IN_DECLINED ? [result.attemptId] : [],
+      ),
+    ),
+  };
 }
 
 function dropClosedSignInResults(ctx: ContextContainer): void {

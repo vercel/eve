@@ -32,7 +32,7 @@ import type { AppliedRunMessage } from "#execution/tools/workflow/apply-run-mess
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
 import { activeTurnId, storedProjection, turnPosition } from "#harness/session-machine/view.js";
-import { coalesceDeliveries, selectDeliveryPayloads } from "#harness/messages.js";
+import { coalesceDeliveries, selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import { answersDeliveryId } from "#shared/answers-delivery-id.js";

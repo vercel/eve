@@ -12,7 +12,7 @@ import {
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { applyHumanDecisions } from "#execution/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
-import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
+import type { ApprovedCall, Batch } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
@@ -21,8 +21,12 @@ import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-const catalog = { tools: new Map<string, HarnessToolDefinition>() };
-const loadTools = async () => catalog.tools;
+const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
+
+vi.mock("#definitions/step.js", async (original) => ({
+  ...(await original<typeof import("#definitions/step.js")>()),
+  stepCatalog: async () => catalog.tools,
+}));
 
 function tool(name: string, execute: () => Promise<unknown>): HarnessToolDefinition {
   return {
@@ -69,12 +73,11 @@ function call(callId: string, attemptId?: string): ApprovedCall {
   };
 }
 
-function parked(stepIndex: number): SuspendedStep {
+function parked(stepIndex: number): Batch {
   return {
-    event: { sequence: 1, stepIndex, turnId: "turn-1" },
-    messages: [],
-    requests: [],
-    tasks: [],
+    assistant: [],
+    key: { sequence: 1, stepIndex, turnId: "turn-1" },
+    work: {},
   };
 }
 
@@ -92,7 +95,7 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
     relayedRequestIds: new Set(),
     responders: {},
     signIns: [],
-    turn: { remembered: {}, suspended: [] },
+    turn: { batches: [], remembered: {} },
   });
   const publish: SessionStore["publish"] = async (publication) => {
     const events = eventsOf(publication);
@@ -144,18 +147,13 @@ it("settles each asking step's sign-in while its call still holds", async () => 
   ]);
 
   const applied = contextStorage.run(runtime.ctx, () =>
-    applyHumanDecisions(
-      runtime,
-      store,
-      {
-        approved: [
-          { approval: call("call-a", "attempt-a"), step: parked(0) },
-          { approval: call("call-b", "attempt-b"), step: parked(1) },
-        ],
-        settledApprovals: false,
-      },
-      loadTools,
-    ),
+    applyHumanDecisions(runtime, store, {
+      approved: [
+        { approval: call("call-a", "attempt-a"), batch: parked(0) },
+        { approval: call("call-b", "attempt-b"), batch: parked(1) },
+      ],
+      settledApprovals: false,
+    }),
   );
   await vi.waitFor(() => expect(Object.keys(seenWhileHeld)).toHaveLength(2));
   release();
@@ -200,18 +198,13 @@ it("keeps the reporter for a step still running after another step's calls fail"
   ]);
 
   const applied = contextStorage.run(runtime.ctx, () =>
-    applyHumanDecisions(
-      runtime,
-      store,
-      {
-        approved: [
-          { approval: call("call-a"), step: parked(0) },
-          { approval: call("call-b", "attempt-b"), step: parked(1) },
-        ],
-        settledApprovals: false,
-      },
-      loadTools,
-    ),
+    applyHumanDecisions(runtime, store, {
+      approved: [
+        { approval: call("call-a"), batch: parked(0) },
+        { approval: call("call-b", "attempt-b"), batch: parked(1) },
+      ],
+      settledApprovals: false,
+    }),
   );
   const outcome = applied.then(
     () => undefined,
@@ -263,20 +256,25 @@ it("gives approval response policies an editable copy of frozen tool input", asy
     responders: { "resp-1": { expiresAt: 10_000, responder } },
     signIns: [],
     turn: {
-      remembered: {},
-      suspended: [
+      batches: [
         Object.freeze({
           ...parked(0),
-          requests: [
-            Object.freeze({
-              call: Object.freeze({ callId: "call-1", input: frozenInput, toolName: "sorter" }),
-              interactionId: "ask-1",
-              request: { kind: "approval" as const, prompt: "Approve?" },
+          work: Object.freeze({
+            "call-1": Object.freeze({
+              call: Object.freeze({ input: frozenInput, toolName: "sorter" }),
+              phase: Object.freeze({
+                approval: Object.freeze({
+                  interactionId: "ask-1",
+                  request: { kind: "approval" as const, prompt: "Approve?" },
+                  responseAuth: true as const,
+                }),
+                kind: "awaiting_approval" as const,
+              }),
             }),
-          ],
-          responseAuthRequiredRequestIds: ["ask-1"],
+          }),
         }),
       ],
+      remembered: {},
     },
   };
   const ctx = new ContextContainer();

@@ -2,8 +2,9 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { foldSession, type SessionProjection } from "#protocol/session-projection.js";
 import { copyView, foldLine } from "#protocol/session-projection/fold.js";
+import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 
-export const SESSION_PROJECTION_STATE_KEY = "eve.harness.sessionProjection";
+export const SESSION_PROJECTION_STATE_KEY = SESSION_STATE_KEYS.sessionProjection;
 
 export function advanceProjection(
   projection: SessionProjection,

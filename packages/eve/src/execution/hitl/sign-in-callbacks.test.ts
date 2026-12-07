@@ -70,7 +70,7 @@ function parentStep() {
     relayedRequestIds: new Set(),
     responders: {},
     signIns: [],
-    turn: { remembered: {}, suspended: [] },
+    turn: { batches: [], remembered: {} },
   };
   return {
     ctx,
@@ -92,7 +92,7 @@ describe("applyEndingSignIns", () => {
       const { ctx, store } = parentStep();
       const change = transition({
         events: [interactionSettled("shown", outcome, { reason })],
-        turn: { remembered: {}, suspended: [] },
+        turn: { batches: [], remembered: {} },
       });
       await applyEndingSignIns(ctx, store, change);
       expect(resumed, outcome).toEqual([
@@ -112,7 +112,7 @@ describe("applyEndingSignIns", () => {
         store,
         transition({
           events: [interactionSettled("shown", outcome)],
-          turn: { remembered: {}, suspended: [] },
+          turn: { batches: [], remembered: {} },
         }),
       );
       expect(resumed, outcome).toEqual([]);

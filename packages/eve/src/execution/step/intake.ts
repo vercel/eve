@@ -18,8 +18,7 @@ import {
 } from "#harness/messages.js";
 import { finishRun, settle } from "#harness/session-machine/transitions.js";
 import { recordLateSpend as recordLateSpendFact } from "#harness/session-machine/runs.js";
-import { activeTurnId, parkedCallsAnswered, runtimeWait } from "#harness/session-machine/view.js";
-import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
+import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#internal/client-context.js";
@@ -57,8 +56,8 @@ export async function settleRuntimeWork(
   const catalog = await stepCatalog(stepSourceOf(runtime, store));
   const view = store.view();
   const rawResultCalls = new Set([
-    ...view.turn.suspended.flatMap((parked) =>
-      parked.program === undefined ? [] : [...stepCallIds(parked)],
+    ...view.turn.batches.flatMap((batch) =>
+      batch.owner === undefined ? [] : Object.keys(batch.work),
     ),
     ...ready.flatMap((result) =>
       view.projection.view.calls[result.callId]?.taskId !== undefined ? [result.callId] : [],
@@ -73,20 +72,28 @@ export async function settleRuntimeWork(
   );
   const usage = input?.delegatedUsage ?? {};
   await recordLateSpend(store, usage, new Set(results.map(({ part }) => part.toolCallId)));
-  const suspended = store.view().turn.suspended;
+  const batches = store.view().turn.batches;
   await store.apply(
-    settle(store.view(), {
-      results: results.map((result, index) => ({
-        ...result,
-        part: parts[index]!,
-        usage: usage[result.part.toolCallId],
-      })),
-    }),
+    settle(
+      store.view(),
+      {
+        results: results.map((result, index) => ({
+          ...result,
+          part: parts[index]!,
+          usage: usage[result.part.toolCallId],
+        })),
+      },
+      runtime.config.continuations,
+    ),
   );
   const settledIds = new Set(results.map(({ part }) => part.toolCallId));
   const endsTurn =
-    suspended.length > 0 &&
-    parkedCallsAnswered(suspended, settledIds) &&
+    batches.length > 0 &&
+    batches.every((batch) =>
+      Object.entries(batch.work).every(
+        ([callId, work]) => work.phase.kind === "settled" || settledIds.has(callId),
+      ),
+    ) &&
     (await callsEndTurn(
       results.map(({ part, result }) => ({
         failed: result.isError === true,

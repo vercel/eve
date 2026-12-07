@@ -28,10 +28,10 @@ export type SkillLoadResultPart = ToolResultPart & {
   readonly skillLoad?: SkillLoadProvenance;
 };
 
-const successfulLoads = new WeakMap<ToolExecuteOptions, SkillLoadProvenance>();
+const SKILL_LOAD_PROVENANCE = Symbol.for("eve.skill-load-provenance");
 
 export function skillLoadProvenance(options: ToolExecuteOptions): SkillLoadProvenance | undefined {
-  return successfulLoads.get(options);
+  return (options as Record<symbol, SkillLoadProvenance | undefined>)[SKILL_LOAD_PROVENANCE];
 }
 
 const SKILL_LOAD_LABEL = {
@@ -53,7 +53,10 @@ export function createSkillLoader(
       const skill = skills.get(input.name);
       if (skill === undefined) throw new Error(`No skill named "${input.name}".`);
       if (skill.source === undefined && skill.provenance !== undefined) {
-        successfulLoads.set(options, skill.provenance);
+        Object.defineProperty(options, SKILL_LOAD_PROVENANCE, {
+          configurable: true,
+          value: skill.provenance,
+        });
       }
       return skill.markdown;
     },

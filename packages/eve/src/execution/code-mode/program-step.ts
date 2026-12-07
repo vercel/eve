@@ -51,6 +51,7 @@ import { requestCall, settleCall, startCall } from "#harness/session-machine/cal
 import {
   batchCall,
   batchMessages,
+  interruptedProgramCall,
   programAsContinuation,
   programCallId,
   programResultOf,
@@ -62,7 +63,6 @@ import type { ApprovalAsk } from "#harness/session-machine/view.js";
 import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
 import {
   endContinuation,
-  interruptedProgramCall,
   saveContinuations,
   settle,
   suspendStep,
@@ -545,7 +545,7 @@ async function finishProgram(
     toolName: program.toolName,
     type: "tool-result",
   };
-  await store.apply(settle(store.view(), { results: [{ part }] }));
+  await store.apply(settle(store.view(), { results: [{ part }] }, runtime.config.continuations));
   return { checkpoint: true, next: runtime.runStep, session: store.session() };
 }
 
