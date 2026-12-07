@@ -158,6 +158,10 @@ export function isCanonicalSandboxPath(path: string): boolean {
   return true;
 }
 
+export function hasCanonicalFileWriter(sandbox: object): boolean {
+  return sessionFastPaths.get(sandbox)?.writeCanonicalFiles !== undefined;
+}
+
 export async function writeCanonicalFiles(
   sandbox: { readonly writeFiles: (options: SandboxWriteFilesOptions) => PromiseLike<void> },
   options: CanonicalWriteFilesOptions,

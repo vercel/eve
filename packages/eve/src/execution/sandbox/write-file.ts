@@ -1,5 +1,6 @@
 import { normalizeModelPath } from "#execution/tools/file-state.js";
 import {
+  hasCanonicalFileWriter,
   isCanonicalSandboxPath,
   runInternalCommand,
   writeCanonicalTextFile,
@@ -27,6 +28,13 @@ export async function executeWriteFileOnSandbox(
   const resolvedPath = await resolveAbsoluteFilePath(sandbox, filePath);
   const normalizedPath = normalizeModelPath(resolvedPath);
   const quoted = shellQuote(resolvedPath);
+
+  if (!hasCanonicalFileWriter(sandbox)) {
+    const existed =
+      (await runInternalCommand(sandbox, { command: `test -e ${quoted}` })).exitCode === 0;
+    await sandbox.writeTextFile({ content, path: resolvedPath });
+    return { existed, path: normalizedPath };
+  }
 
   const probe = await runInternalCommand(sandbox, {
     command: `if test -e ${quoted}; then printf '1\\0'; else printf '0\\0'; fi; realpath -m -z -- ${quoted} 2>/dev/null || true`,
