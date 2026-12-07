@@ -565,6 +565,37 @@ describe("teamsChannel", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.fails("warns when it drops a HITL response because onMessage is set without onAnswers", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const channel = teamsChannel({
+        credentials: { webhookVerifier: () => true },
+        onMessage: () => ({ auth: null }),
+      });
+      const { send } = await firePost(channel, {
+        ...baseActivity({ conversationType: "channel" }),
+        name: "adaptiveCard/action",
+        type: "invoke",
+        value: {
+          action: {
+            data: {
+              eve_input: {
+                replyToActivityId: "THREAD_ROOT",
+                requestId: "REQ",
+                optionId: "approve",
+              },
+            },
+          },
+        },
+      });
+
+      expect(send).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("onAnswers"));
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it("normalizes suffixed channel conversation ids", async () => {
     const channel = teamsChannel({
       credentials: { webhookVerifier: () => true },
