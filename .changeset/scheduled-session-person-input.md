@@ -2,4 +2,6 @@
 "eve": patch
 ---
 
-A session started by a schedule can now wait for approval or input after a person sends it a message through a channel. Such a turn failed with "This session cannot request human input".
+A session started by a schedule can now wait for approval or input after a person sends it a message through a channel.
+
+Such a turn failed with "This session cannot request human input".

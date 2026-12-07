@@ -42,6 +42,16 @@ describe("coalesceDeliveries", () => {
     subagentName: "research",
   };
 
+  it("keeps the capabilities of the latest delivery that states them", () => {
+    expect(
+      coalesceDeliveries([
+        { capabilities: { requestInput: false }, kind: "deliver", payloads: [{ message: "a" }] },
+        { capabilities: { requestInput: true }, kind: "deliver", payloads: [{ message: "b" }] },
+        { kind: "deliver", payloads: [{ message: "c" }] },
+      ]).capabilities,
+    ).toEqual({ requestInput: true });
+  });
+
   it("preserves the only caller in a delivery batch", () => {
     expect(
       coalesceDeliveries([
