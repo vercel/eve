@@ -19,11 +19,12 @@ export function resolveMaxOutputTokens(
   defaultTarget = DEFAULT_MAX_OUTPUT_TOKENS,
 ): number | undefined {
   if (override === null) return undefined;
-  const target = override === undefined ? defaultTarget : Math.min(override, defaultTarget);
-  if (contextWindowTokens === undefined || contextWindowTokens <= 0) return target;
+  const requested = override === undefined || Number.isNaN(override) ? defaultTarget : override;
+  const target = Math.max(1, Math.min(requested, defaultTarget));
+  if (contextWindowTokens === undefined || !(contextWindowTokens > 0)) return target;
   const windowCap = Math.max(MIN_MAX_OUTPUT_TOKENS, Math.floor(contextWindowTokens / 4));
   const available = contextWindowTokens - estimatedInputTokens;
-  if (available <= 0) {
+  if (!(available > 0)) {
     return Math.max(1, Math.min(target, MIN_MAX_OUTPUT_TOKENS, contextWindowTokens));
   }
   const preferred = available - OUTPUT_WINDOW_HEADROOM_TOKENS;

@@ -65,9 +65,11 @@ function serializeInput(input: unknown): string {
 export function scriptedStreamResult(
   turn: Exclude<ScriptedTurn, { readonly error: Error }>,
   callIndex = 1,
+  chunkDelayInMs: number | null = 0,
 ): { readonly stream: ReadableStream<LanguageModelV3StreamPart> } {
+  const delays = { chunkDelayInMs, initialDelayInMs: chunkDelayInMs };
   if (typeof turn === "string") {
-    return scriptedStreamResult({ text: turn }, callIndex);
+    return scriptedStreamResult({ text: turn }, callIndex, chunkDelayInMs);
   }
   if ("text" in turn) {
     const id = `t-${callIndex}`;
@@ -82,7 +84,7 @@ export function scriptedStreamResult(
         usage: makeUsage(turn.usage),
       },
     ];
-    return { stream: simulateReadableStream({ chunks }) };
+    return { stream: simulateReadableStream({ chunks, ...delays }) };
   }
   const calls = "toolCall" in turn ? [turn.toolCall] : turn.toolCalls;
   const unified = turn.finishReason ?? "tool-calls";
@@ -99,7 +101,7 @@ export function scriptedStreamResult(
       usage: makeUsage(turn.usage),
     },
   ];
-  return { stream: simulateReadableStream({ chunks }) };
+  return { stream: simulateReadableStream({ chunks, ...delays }) };
 }
 
 export function createScriptedModel(
@@ -109,7 +111,11 @@ export function createScriptedModel(
         options: LanguageModelV3CallOptions,
         callIndex: number,
       ) => ScriptedTurn | Promise<ScriptedTurn>),
-  options?: { readonly modelId?: string; readonly provider?: string },
+  options?: {
+    readonly chunkDelayInMs?: number | null;
+    readonly modelId?: string;
+    readonly provider?: string;
+  },
 ): ScriptedModelHandle {
   const calls: LanguageModelV3CallOptions[] = [];
   const model = new MockLanguageModelV3({
@@ -131,7 +137,7 @@ export function createScriptedModel(
       if (typeof resolved === "object" && "error" in resolved) {
         throw resolved.error;
       }
-      return scriptedStreamResult(resolved, callIndex);
+      return scriptedStreamResult(resolved, callIndex, options?.chunkDelayInMs);
     },
   });
 

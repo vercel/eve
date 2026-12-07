@@ -7,6 +7,7 @@ import type { SessionProjection } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { JsonObject } from "#shared/json.js";
+import { isUsageReading } from "#shared/token-usage-math.js";
 
 export function defined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
@@ -17,12 +18,13 @@ export function fact<T extends Fact["type"]>(type: T, data: FactOf<T>["data"]): 
 }
 
 export function usageOf(counts: Partial<Usage>): Usage {
+  const tokens = (count: number | undefined) => (isUsageReading(count) ? count : 0);
   return defined({
-    cacheReadTokens: counts.cacheReadTokens ?? 0,
-    cacheWriteTokens: counts.cacheWriteTokens ?? 0,
-    costUsd: counts.costUsd,
-    inputTokens: counts.inputTokens ?? 0,
-    outputTokens: counts.outputTokens ?? 0,
+    cacheReadTokens: tokens(counts.cacheReadTokens),
+    cacheWriteTokens: tokens(counts.cacheWriteTokens),
+    costUsd: isUsageReading(counts.costUsd) ? counts.costUsd : undefined,
+    inputTokens: tokens(counts.inputTokens),
+    outputTokens: tokens(counts.outputTokens),
   });
 }
 
