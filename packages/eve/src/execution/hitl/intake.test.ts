@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
+import { coreHost, registerCoreHost } from "#execution/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -20,6 +21,12 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import { coreToolDefinition } from "#definitions/harness/context.js";
+import {
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  createBuiltinDurableDriver,
+} from "#execution/core-actors/durable-tools.js";
+import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
 
 const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
 
@@ -294,4 +301,150 @@ it("gives approval response policies an editable copy of frozen tool input", asy
   expect(sorted).toEqual(["a", "b"]);
   expect(frozenInput).toEqual({ items: ["b", "a"] });
   expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
+});
+
+it("starts the continuation of an approved durable tool instead of reporting it unavailable", async () => {
+  const durable = createDurableSleepTool();
+  const durableDef = coreToolDefinition("durable-sleep", durable.tool);
+  catalog.tools = new Map([["durable-sleep", durableDef]]);
+  const batch: Batch = {
+    assistant: [],
+    key: { sequence: 1, stepIndex: 0, turnId: "turn-1" },
+    work: {
+      "call-1": {
+        call: { input: { ms: 1_000 }, toolName: "durable-sleep", version: durableDef.version },
+        phase: { interactionId: "approval-call-1", kind: "ready" },
+      },
+    },
+  };
+  let turn: SessionView["turn"] = { batches: [batch], remembered: {} };
+  const published: SessionEvent[] = [];
+  const view = (): SessionView => ({
+    projection: initialSessionProjection(),
+    relayedRequestIds: new Set(),
+    responders: {},
+    signIns: [],
+    turn,
+  });
+  const runtime = {
+    config: {
+      abortSignal: undefined,
+      continuations: [createBuiltinDurableDriver({ "durable-sleep": durable.body })],
+    } as Partial<KernelConfig> as KernelConfig,
+    ctx: new ContextContainer(),
+    instrumentation: undefined,
+    isFrameworkTool: () => false,
+    setFrameworkTools: () => {},
+  } as Partial<StepRuntime> as StepRuntime;
+  const session = { history: [] } as Partial<HarnessSession> as HarnessSession;
+  const store = {
+    apply: async (transition: { readonly turn?: SessionView["turn"] }) => {
+      turn = transition.turn ?? turn;
+    },
+    publish: async (publication) => {
+      published.push(...eventsOf(publication));
+    },
+    session: () => session,
+    setSession: () => {},
+    view,
+  } as Partial<SessionStore> as SessionStore;
+
+  await contextStorage.run(runtime.ctx, () =>
+    applyHumanDecisions(runtime, store, {
+      approved: [
+        {
+          approval: {
+            call: {
+              callId: "call-1",
+              input: { ms: 1_000 },
+              toolName: "durable-sleep",
+              version: durableDef.version,
+            },
+            interactionId: "approval-call-1",
+          },
+          batch,
+        },
+      ],
+      settledApprovals: false,
+    }),
+  );
+
+  expect(published.filter((event) => event.type === "call.settled")).toEqual([]);
+  expect(turn.batches[0]?.work["call-1"]?.phase).toMatchObject({
+    driver: { kind: BUILTIN_DURABLE_CONTINUATION_KIND, state: { toolName: "durable-sleep" } },
+    kind: "running_driver",
+  });
+});
+
+it("lets a response policy approve on the responder's identity when no full eve host is registered", async () => {
+  const responder = {
+    attributes: {},
+    authenticator: "test",
+    principalId: "bob",
+    principalType: "user" as const,
+  };
+  const definition = {
+    approval: {
+      request: () => "user-approval",
+      response: ({ response }) =>
+        response.principal.principalId === "bob"
+          ? { status: "allowed" }
+          : { reason: "Only Bob approves.", status: "rejected" },
+    },
+    description: "deploy",
+    execute: async () => "done",
+    inputSchema: jsonSchema({ type: "object" }),
+    name: "deploy",
+  } as HarnessToolDefinition;
+  const tables = emptySessionView();
+  (tables.responses as Record<string, unknown>)["resp-1"] = {
+    interactionId: "ask-1",
+    introducedAt: 1,
+    responseId: "resp-1",
+    status: "submitted",
+    value: { optionId: "approve" },
+  };
+  const view: SessionView = {
+    projection: { ...initialSessionProjection(), view: tables },
+    relayedRequestIds: new Set(),
+    responders: { "resp-1": { expiresAt: 10_000, responder } },
+    signIns: [],
+    turn: {
+      batches: [
+        {
+          ...parked(0),
+          work: {
+            "call-1": {
+              call: { input: {}, toolName: "deploy" },
+              phase: {
+                approval: {
+                  interactionId: "ask-1",
+                  request: { kind: "approval", prompt: "Deploy?" },
+                  responseAuth: true,
+                },
+                kind: "awaiting_approval",
+              },
+            },
+          },
+        },
+      ],
+      remembered: {},
+    },
+  };
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: responder, initiator: responder },
+    sessionId: "session-1",
+    turn: { id: "turn-0", sequence: 0 },
+  });
+  const registered = coreHost().hitlExtras;
+  registerCoreHost({ hitlExtras: undefined });
+  try {
+    const weighed = await contextStorage.run(ctx, () =>
+      weighResponders(view, { now: 100, tools: async () => new Map([["deploy", definition]]) }),
+    );
+    expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
+  } finally {
+    registerCoreHost({ hitlExtras: registered });
+  }
 });

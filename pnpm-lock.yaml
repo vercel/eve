@@ -2347,6 +2347,22 @@ importers:
         specifier: npm:typescript@6.0.3
         version: typescript@6.0.3
 
+  packages/eve-core:
+    dependencies:
+      ai:
+        specifier: 'catalog:'
+        version: 7.0.177(zod@4.6.7)
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   packages/eve-custom-skills:
     dependencies:
       eve:

@@ -169,6 +169,9 @@ export function sectionsOf(
   });
 }
 
+const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
+const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
+
 export function coreToolDefinition(
   name: string,
   def: ToolDefinition<any, any>,
@@ -181,6 +184,8 @@ export function coreToolDefinition(
     assertRawJsonSchemaValidator(resolvedInputSchema, `Tool "${name}" inputSchema`);
     assertRawJsonSchemaValidator(outputSchema, `Tool "${name}" outputSchema`);
   }
+  const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
+  const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
   const deny = (what: string) => () => {
     throw new Error(`Tool "${name}" requested ${what} without a host.`);
   };
@@ -210,6 +215,8 @@ export function coreToolDefinition(
     ...(def.toModelOutput !== undefined && {
       toModelOutput: def.toModelOutput as HarnessToolDefinition["toModelOutput"],
     }),
+    ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
+    ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
 }
