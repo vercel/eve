@@ -1,9 +1,12 @@
 import { ArrowRightIcon, ArrowUpRightIcon } from "lucide-react";
 import type { Metadata } from "next";
+import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { JsonLd } from "@/components/geistdocs/json-ld";
 import { buildPages, getBuildPage } from "@/lib/build/data";
+import { templateImages } from "@/lib/build/template-images";
+import { loadHighlightExcerpts } from "@/lib/build/template-source";
 import { buildPath, canonicalAlternates, integrationPath } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
 import { getRootLang } from "@/lib/geistdocs/root-params";
@@ -46,6 +49,18 @@ export const generateMetadata = async ({
   };
 };
 
+const requireImage = (key: string) => {
+  const image = templateImages[key];
+  if (!image) {
+    throw new Error(`Template image "${key}" is not registered in lib/build/template-images.ts.`);
+  }
+  return image;
+};
+
+const SectionHeading = ({ children }: { children: React.ReactNode }) => (
+  <h2 className="text-gray-1000 text-heading-24">{children}</h2>
+);
+
 const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
   const { slug } = await params;
   const page = getBuildPage(slug);
@@ -55,6 +70,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
   }
 
   const lang = await getRootLang();
+  const excerpts = await loadHighlightExcerpts(page.template.path, page.highlights);
   const { integration } = page.channel;
   const ChannelLogo = logos[integration.logo];
   const pathname = buildPath(page.slug);
@@ -75,13 +91,13 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         })}
       />
 
-      <header className="flex flex-col gap-5 border-b pb-10">
+      <header className="flex flex-col gap-5 pb-10">
         <span className="flex size-14 items-center justify-center rounded-xl border bg-background">
           <ChannelLogo aria-hidden className="size-7" height={28} width={28} />
         </span>
         <div className="flex flex-col gap-3">
           <span className="w-fit rounded-full border px-2.5 py-0.5 text-gray-900 text-xs">
-            {page.useCase.name}
+            {page.useCase.name} template
           </span>
           <h1 className="text-balance text-gray-1000 text-heading-32 sm:text-heading-40">
             {page.title}
@@ -91,11 +107,20 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
           <Link
             className="inline-flex items-center gap-1 font-medium text-gray-1000 hover:underline hover:underline-offset-4"
-            href="#step-1"
+            href="#get-started"
           >
-            Start building
+            Get the template
             <ArrowRightIcon aria-hidden className="size-3.5" />
           </Link>
+          <a
+            className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
+            href={page.template.sourceUrl}
+            rel="noreferrer"
+            target="_blank"
+          >
+            View source
+            <ArrowUpRightIcon aria-hidden className="size-3.5" />
+          </a>
           <Link
             className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
             href={integration.docsHref}
@@ -107,41 +132,94 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         </div>
       </header>
 
+      <figure className="flex flex-col gap-2">
+        <Image
+          alt={page.template.imageAlt}
+          className="h-auto w-full rounded-xl border"
+          placeholder="blur"
+          preload
+          sizes="(min-width: 768px) 720px, 100vw"
+          src={requireImage(page.template.image)}
+        />
+        <figcaption className="text-gray-900 text-sm">
+          The template's demo conversations, shown in iMessage.
+          {page.channel.slug === "imessage"
+            ? null
+            : ` The same agent runs on ${page.channel.label}.`}
+        </figcaption>
+      </figure>
+
       <section className="flex flex-col gap-4 border-b py-10">
         <p className="text-gray-900">{page.intro}</p>
         <h2 className="text-gray-1000 text-heading-20">Why {page.channel.label}</h2>
         <p className="text-gray-900">{page.channel.why}</p>
-        <ul className="mt-2 grid gap-3 sm:grid-cols-2">
-          {page.capabilities.map((capability) => (
-            <li key={capability.title}>
-              <Link
-                className="flex h-full flex-col gap-2 rounded-lg border bg-background-100 p-4 transition-colors hover:border-gray-400 hover:bg-gray-100"
-                href={capability.href}
-                prefetch={true}
-              >
-                <span className="font-medium text-gray-1000 text-sm">{capability.title}</span>
-                <span className="text-gray-900 text-sm leading-relaxed">{capability.body}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
       </section>
 
-      <ol className="flex flex-col">
-        {page.steps.map((step, index) => (
-          <li
-            className="flex scroll-mt-20 flex-col gap-2 border-b py-10"
-            id={`step-${index + 1}`}
-            key={step.title}
-          >
-            <h2 className="flex items-baseline gap-3 text-gray-1000 text-heading-20">
-              <span className="font-mono text-gray-800 text-sm">{index + 1}</span>
-              {step.title}
-            </h2>
-            <Markdown>{step.markdown}</Markdown>
-          </li>
+      <section className="flex flex-col gap-6 border-b py-10" id="try-it">
+        <SectionHeading>Try it</SectionHeading>
+        <p className="text-gray-900">
+          The template comes with a demo store and a dashboard, so you can run these conversations
+          as soon as {page.channel.label} is connected.
+        </p>
+        <ol className="flex flex-col gap-8">
+          {page.demo.map((step, index) => (
+            <li className="grid gap-4 sm:grid-cols-[1fr_minmax(0,280px)]" key={step.title}>
+              <div className="flex flex-col gap-2">
+                <h3 className="flex items-baseline gap-3 font-medium text-gray-1000">
+                  <span className="font-mono text-gray-800 text-sm">{index + 1}</span>
+                  {step.title}
+                </h3>
+                <p className="text-gray-900 text-sm leading-relaxed">{step.body}</p>
+              </div>
+              <Image
+                alt={step.imageAlt}
+                className="h-auto w-full rounded-lg border"
+                sizes="(min-width: 640px) 280px, 100vw"
+                src={requireImage(step.image)}
+              />
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="flex flex-col gap-6 border-b py-10" id="how-it-works">
+        <SectionHeading>How it works</SectionHeading>
+        {page.highlights.map((highlight, index) => (
+          <div className="flex flex-col gap-2" key={highlight.title}>
+            <h3 className="font-medium text-gray-1000">{highlight.title}</h3>
+            <Markdown>{`${highlight.body} [Learn more](${highlight.href})`}</Markdown>
+            <Markdown>{`\`\`\`ts\n// ${highlight.file}\n${excerpts[index]}\n\`\`\``}</Markdown>
+          </div>
         ))}
-      </ol>
+      </section>
+
+      <section className="flex scroll-mt-20 flex-col border-b pt-10" id="get-started">
+        <SectionHeading>Get started</SectionHeading>
+        <ol className="flex flex-col">
+          {page.steps.map((step, index) => (
+            <li
+              className="flex flex-col gap-2 border-b py-8 last:border-b-0"
+              id={`step-${index + 1}`}
+              key={step.title}
+            >
+              <h3 className="flex items-baseline gap-3 text-gray-1000 text-heading-20">
+                <span className="font-mono text-gray-800 text-sm">{index + 1}</span>
+                {step.title}
+              </h3>
+              <Markdown>{step.markdown}</Markdown>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="flex flex-col gap-2 border-b py-10" id="make-it-yours">
+        <SectionHeading>Make it yours</SectionHeading>
+        <p className="text-gray-900">
+          The demo store and helpdesk sit behind small adapters, so the agent itself stays the same
+          when you connect your own systems.
+        </p>
+        <Markdown>{page.customize.map((item) => `- ${item}`).join("\n")}</Markdown>
+      </section>
 
       {page.alternatives.length > 0 ? (
         <section className="flex flex-col gap-4 border-b py-10">
@@ -149,7 +227,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
             Other ways to reach customers on {page.channel.label}
           </h2>
           <p className="text-gray-900">
-            The agent stays the same. Swap the channel file for another provider:
+            The agent stays the same. Add another provider's channel instead:
           </p>
           <ul className="grid gap-3 sm:grid-cols-2">
             {page.alternatives.map((alternative) => {

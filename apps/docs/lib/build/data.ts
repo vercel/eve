@@ -4,12 +4,12 @@ import useCasesJson from "./use-cases.json";
 
 /**
  * Programmatic "Build X with eve" landing pages. `use-cases.json` declares each
- * use case once, with the channels it can run on; every use case × channel pair
- * becomes one page at `/build/<use-case>-<channel>`. Channel setup is read from
- * the integration gallery, so a page never drifts from the channel's own docs.
+ * use case once, with the template it showcases and the channels it can run on;
+ * every use case × channel pair becomes one page at `/build/<use-case>-<channel>`.
+ * Channel setup is read from the integration gallery and code highlights are
+ * read from the template's source, so a page never drifts from either.
  *
- * Copy may use `{channel}` (the channel label) and `{channelInstructions}`
- * (the channel's extra instruction lines).
+ * Copy may use `{channel}` for the channel label.
  */
 
 const integrationSetupSection = z.enum(["install", "quickStart", "configure"]);
@@ -34,14 +34,32 @@ const useCasesSchema = z.strictObject({
         title: z.string().includes("{channel}"),
         description: z.string().min(1),
         intro: z.string().min(1),
-        capabilities: z.array(
+        template: z.strictObject({
+          name: z.string().min(1),
+          path: z.string().regex(/^apps\/templates\/[a-z0-9-]+$/),
+          image: z.string().min(1),
+          imageAlt: z.string().min(1),
+        }),
+        demo: z.array(
+          z.strictObject({
+            title: z.string().min(1),
+            body: z.string().min(1),
+            image: z.string().min(1),
+            imageAlt: z.string().min(1),
+          }),
+        ),
+        highlights: z.array(
           z.strictObject({
             title: z.string().min(1),
             body: z.string().min(1),
             href: z.string().startsWith("/"),
+            file: z.string().min(1),
+            start: z.string().min(1),
+            end: z.string().min(1),
           }),
         ),
         steps: z.array(stepSchema).min(1),
+        customize: z.array(z.string().min(1)),
         channels: z
           .array(
             z.strictObject({
@@ -49,7 +67,6 @@ const useCasesSchema = z.strictObject({
               label: z.string().min(1),
               integration: z.string().min(1),
               why: z.string().min(1),
-              instructions: z.string(),
               alternatives: z.array(z.string().min(1)),
             }),
           )
@@ -59,15 +76,26 @@ const useCasesSchema = z.strictObject({
     .min(1),
 });
 
+type UseCaseData = z.infer<typeof useCasesSchema>["useCases"][number];
+
+export type BuildDemoStep = UseCaseData["demo"][number];
+
+/** A code excerpt from the template, located by its first and last lines. */
+export type BuildHighlight = UseCaseData["highlights"][number];
+
 export interface BuildStep {
   title: string;
   markdown: string;
 }
 
-export interface BuildCapability {
-  title: string;
-  body: string;
-  href: string;
+export interface BuildTemplate {
+  name: string;
+  /** Repository-relative template directory, such as `apps/templates/x`. */
+  path: string;
+  image: string;
+  imageAlt: string;
+  sourceUrl: string;
+  degitSource: string;
 }
 
 export interface BuildPage {
@@ -78,13 +106,18 @@ export interface BuildPage {
   intro: string;
   useCase: { slug: string; name: string };
   channel: { slug: string; label: string; why: string; integration: Integration };
-  capabilities: BuildCapability[];
+  template: BuildTemplate;
+  demo: BuildDemoStep[];
+  highlights: BuildHighlight[];
   steps: BuildStep[];
+  customize: string[];
   /** Other providers for the same channel, shown as related integrations. */
   alternatives: Integration[];
   /** The same use case on its other channels. */
   siblings: Array<{ slug: string; label: string; title: string }>;
 }
+
+const repository = "vercel/eve";
 
 const requireChannelIntegration = (slug: string, page: string): Integration => {
   const integration = getIntegration(slug);
@@ -108,6 +141,36 @@ const integrationSection = (
   return markdown;
 };
 
+/**
+ * Returns the lines of `source` from the first line containing `start` through
+ * the next line whose trimmed text equals `end`, without their shared indentation.
+ */
+export const extractExcerpt = (source: string, start: string, end: string): string => {
+  const lines = source.split("\n");
+  const first = lines.findIndex((line) => line.includes(start));
+  if (first === -1) {
+    throw new Error(`Template excerpt start not found: ${start}`);
+  }
+  const last = lines.findIndex((line, index) => index >= first && line.trim() === end.trim());
+  if (last === -1) {
+    throw new Error(`Template excerpt end not found after "${start}": ${end}`);
+  }
+  const excerpt = lines.slice(first, last + 1);
+  const indent = Math.min(
+    ...excerpt.filter((line) => line.trim()).map((line) => line.length - line.trimStart().length),
+  );
+  return excerpt.map((line) => line.slice(indent)).join("\n");
+};
+
+const templateOf = ({ name, path, image, imageAlt }: UseCaseData["template"]): BuildTemplate => ({
+  name,
+  path,
+  image,
+  imageAlt,
+  sourceUrl: `https://github.com/${repository}/tree/main/${path}`,
+  degitSource: `${repository}/${path}`,
+});
+
 export const buildPages: BuildPage[] = useCasesSchema
   .parse(useCasesJson)
   .useCases.flatMap((useCase) => {
@@ -117,10 +180,7 @@ export const buildPages: BuildPage[] = useCasesSchema
     return useCase.channels.map((channel): BuildPage => {
       const slug = pageSlug(channel.slug);
       const integration = requireChannelIntegration(channel.integration, slug);
-      const fill = (text: string) =>
-        text
-          .replaceAll("{channelInstructions}", channel.instructions)
-          .replaceAll("{channel}", channel.label);
+      const fill = (text: string) => text.replaceAll("{channel}", channel.label);
 
       return {
         slug,
@@ -129,7 +189,9 @@ export const buildPages: BuildPage[] = useCasesSchema
         intro: fill(useCase.intro),
         useCase: { slug: useCase.slug, name: useCase.name },
         channel: { slug: channel.slug, label: channel.label, why: channel.why, integration },
-        capabilities: useCase.capabilities,
+        template: templateOf(useCase.template),
+        demo: useCase.demo,
+        highlights: useCase.highlights,
         steps: useCase.steps.map((step) => ({
           title: fill(step.title),
           markdown:
@@ -139,6 +201,7 @@ export const buildPages: BuildPage[] = useCasesSchema
                   .map((section) => integrationSection(integration, section, slug))
                   .join("\n\n"),
         })),
+        customize: useCase.customize,
         alternatives: channel.alternatives.map((alternative) =>
           requireChannelIntegration(alternative, slug),
         ),

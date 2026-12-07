@@ -1,6 +1,11 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getIntegration } from "@/lib/integrations/data";
-import { buildPages, getBuildPage } from "./data";
+import { buildPages, extractExcerpt, getBuildPage } from "./data";
+import { templateImages } from "./template-images";
+
+const repositoryRoot = path.join(import.meta.dirname, "../../../..");
 
 describe("build pages", () => {
   it("generates one support agent page per channel", () => {
@@ -18,7 +23,7 @@ describe("build pages", () => {
   it("fills every channel placeholder", () => {
     for (const page of buildPages) {
       const text = [page.title, page.description, page.intro, ...page.steps.map((s) => s.markdown)];
-      expect(text.join("\n")).not.toMatch(/\{channel(?:Instructions)?\}/);
+      expect(text.join("\n")).not.toContain("{channel}");
     }
   });
 
@@ -27,24 +32,56 @@ describe("build pages", () => {
     const telegram = getIntegration("telegram");
 
     expect(page?.channel.integration).toBe(telegram);
-    expect(page?.steps.map(({ title }) => title)).toContain("Add the Telegram channel");
-    expect(page?.steps).toContainEqual({
-      title: "Configure Telegram",
-      markdown: telegram?.configure,
-    });
     expect(page?.steps).toContainEqual({
       title: "Add the Telegram channel",
       markdown: `${telegram?.install}\n\n${telegram?.quickStart}`,
     });
+    expect(page?.steps).toContainEqual({
+      title: "Configure Telegram",
+      markdown: telegram?.configure,
+    });
   });
 
-  it("tailors the shared instructions to each channel", () => {
-    const playbook = (slug: string) =>
-      getBuildPage(slug)?.steps.find(({ title }) => title === "Write the support playbook")
-        ?.markdown;
+  it("points at a template that exists in the repository", () => {
+    for (const page of buildPages) {
+      const readme = readFileSync(
+        path.join(repositoryRoot, page.template.path, "README.md"),
+        "utf8",
+      );
+      expect(readme.length).toBeGreaterThan(0);
+      expect(page.template.sourceUrl).toBe(
+        `https://github.com/vercel/eve/tree/main/${page.template.path}`,
+      );
+    }
+  });
 
-    expect(playbook("support-agent-imessage")).toContain("Replies arrive as text messages.");
-    expect(playbook("support-agent-email")).toContain("Replies are emails.");
+  it("finds every highlight excerpt in the template source", () => {
+    for (const page of buildPages) {
+      for (const highlight of page.highlights) {
+        const source = readFileSync(
+          path.join(repositoryRoot, page.template.path, highlight.file),
+          "utf8",
+        );
+        const excerpt = extractExcerpt(source, highlight.start, highlight.end);
+        expect(excerpt.split("\n").length).toBeLessThanOrEqual(30);
+        expect(excerpt).not.toMatch(/^\s/);
+      }
+    }
+  });
+
+  it("registers every screenshot a page shows", () => {
+    for (const page of buildPages) {
+      for (const key of [page.template.image, ...page.demo.map(({ image }) => image)]) {
+        expect(templateImages, key).toHaveProperty([key]);
+      }
+    }
+  });
+
+  it("gives every step a unique title, which the page uses as its key", () => {
+    for (const page of buildPages) {
+      const titles = page.steps.map(({ title }) => title);
+      expect(new Set(titles).size).toBe(titles.length);
+    }
   });
 
   it("links each page to its siblings and alternative providers", () => {
@@ -62,14 +99,22 @@ describe("build pages", () => {
     ]);
   });
 
-  it("gives every step a unique title, which the page uses as its key", () => {
-    for (const page of buildPages) {
-      const titles = page.steps.map(({ title }) => title);
-      expect(new Set(titles).size).toBe(titles.length);
-    }
-  });
-
   it("returns undefined for unknown slugs", () => {
     expect(getBuildPage("support-agent-fax")).toBeUndefined();
+  });
+});
+
+describe("extractExcerpt", () => {
+  const source = ["const a = 1;", "  export const b = {", "    c: 1,", "  };", "const d = 2;"].join(
+    "\n",
+  );
+
+  it("returns the dedented lines between the anchors", () => {
+    expect(extractExcerpt(source, "export const b", "};")).toBe("export const b = {\n  c: 1,\n};");
+  });
+
+  it("fails loudly when an anchor is missing", () => {
+    expect(() => extractExcerpt(source, "export const z", "};")).toThrow(/start not found/);
+    expect(() => extractExcerpt(source, "export const b", "});")).toThrow(/end not found/);
   });
 });
