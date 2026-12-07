@@ -7,10 +7,10 @@ import type { Definition } from "#definitions/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID, type AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
@@ -48,7 +48,11 @@ export type SessionAgentReference = BundleReference | HeldReference;
 
 export interface AgentSandbox {
   readonly registry: RuntimeSandboxRegistry;
-  readonly template: { readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource };
+  readonly template: {
+    readonly appRoot?: string;
+    readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+    readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
+  };
 }
 
 export interface SessionAgent {
@@ -64,7 +68,7 @@ export interface SessionAgent {
   roster(dynamicSelections: DynamicSubagentSelections): AgentRoster;
   sandbox(): Promise<AgentSandbox | undefined>;
   connections(): readonly ResolvedConnectionDefinition[] | undefined;
-  readonly compiled?: CompiledRuntimeAgentBundle;
+  readonly compiled?: AgentNodeBundle;
 }
 
 export function runtimeNodeId(agent: Pick<SessionAgent, "nodeId">): string {

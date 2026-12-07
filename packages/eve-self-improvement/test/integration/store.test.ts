@@ -260,6 +260,14 @@ test("coordinator and analyst require the actual scheduled root and immediate pa
     },
   };
   await authorizeAnalyst(config(), analyst, db);
+  const visitor = { authenticator: "slack", principalType: "user", principalId: "visitor" };
+  await assert.rejects(
+    authorizeAnalyst(
+      config(),
+      { session: { ...analyst.session, auth: { current: app, steeredBy: [visitor] } } } as any,
+      db,
+    ),
+  );
   await assert.rejects(authorizeAnalyst(config(), ctx, db));
   await db.release(active.lease);
   await assert.rejects(authorizeAnalyst(config(), analyst, db));

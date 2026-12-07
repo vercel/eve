@@ -470,3 +470,15 @@ test("Blob observations retries transient GET failures and degrades cleanly on p
   assert.equal(degraded.complete, false);
   assert.deepEqual(degraded.values, [observation(1, { at: epoch })]);
 });
+test("the Blob ledger creates one pseudonymization key on first use and keeps it", async () => {
+  const { objects, db } = fixture();
+  const [first, second] = await Promise.all([db.secret(), db.secret()]);
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(second, first);
+  assert.equal(await db.secret(), first);
+  assert.equal([...objects.values.keys()].filter((path) => path.endsWith("secret.json")).length, 1);
+  await db.purge();
+  assert.equal(await db.secret(), first);
+  objects.values.set(`${db.prefix}secret.json`, { text: '{"version":2}', etag: "corrupt" });
+  await assert.rejects(db.secret(), /corrupt self-improvement pseudonymization key/);
+});

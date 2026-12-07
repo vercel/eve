@@ -2,7 +2,7 @@
 
 The Workflow world is the backend that stores and runs sessions, so they survive restarts and redeploys. Omit
 `experimental.workflow.world` to use Vercel Workflow on Vercel and the SDK's
-local world in local development or `eve start`. Self-hosted deployments can
+local world in `eve start`; local `eve dev` runs sessions in memory. Self-hosted deployments can
 select a world package in the root `agent.ts`:
 
 ```ts title="agent/agent.ts"

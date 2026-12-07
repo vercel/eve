@@ -65,6 +65,8 @@ export const AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH = join(
 );
 
 export interface ExtensionMountEntry {
+  readonly config?: Record<string, unknown>;
+  readonly declarationPath?: string;
   readonly mountSourcePath: string;
   readonly packageName: string;
   readonly sourceRoot: string;
@@ -168,13 +170,35 @@ export async function bundleAuthoredModuleCode(
             {
               name: "eve-compile-mount-entry",
               resolveId(id: string) {
-                return id === "\0eve-compile-mount-entry" ? id : undefined;
+                if (
+                  id === "\0eve-compile-mount-entry" ||
+                  id.startsWith("\0eve-compile-mount-init-")
+                ) {
+                  return id;
+                }
+                return undefined;
               },
               load(id: string) {
+                if (id.startsWith("\0eve-compile-mount-init-")) {
+                  const idx = Number(id.slice("\0eve-compile-mount-init-".length));
+                  const entry = mountChain[idx];
+                  if (entry === undefined || entry.declarationPath === undefined) return undefined;
+                  const declId = JSON.stringify(
+                    tagExtensionMountId(entry.declarationPath, entry.mountId),
+                  );
+                  if (entry.config === undefined) return `import ${declId};`;
+                  return (
+                    `import _ext from ${declId}; ` +
+                    `const _bind = _ext?.[Symbol.for("eve.extension-bind-validated")]; ` +
+                    `if (typeof _bind === "function") _bind(${JSON.stringify(entry.config)}); ` +
+                    `else if (typeof _ext === "function") _ext(${JSON.stringify(entry.config)});`
+                  );
+                }
                 if (id !== "\0eve-compile-mount-entry") return undefined;
-                const mountImports = mountChain.map(
-                  (entry) =>
-                    `import ${JSON.stringify(tagExtensionMountId(entry.mountSourcePath, entry.mountId))};`,
+                const mountImports = mountChain.map((entry, idx) =>
+                  entry.declarationPath !== undefined
+                    ? `import ${JSON.stringify(`\0eve-compile-mount-init-${idx}`)};`
+                    : `import ${JSON.stringify(tagExtensionMountId(entry.mountSourcePath, entry.mountId))};`,
                 );
                 const contribution = tagExtensionMountId(modulePath, mountId!);
                 return `${mountImports.join(" ")} export * from ${JSON.stringify(contribution)}; import entry from ${JSON.stringify(contribution)}; export default entry;`;
@@ -294,9 +318,7 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
 }): Promise<AuthoredModuleMapBundle> {
   const packageRoot = resolveAuthoredPackageRoot(input.manifest.agentRoot);
   const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
-    usesDevelopmentExtensionModules(input.manifest)
-      ? "src/internal/development-programmatic-source-loader.ts"
-      : "src/internal/programmatic-source-loader.ts",
+    "src/internal/programmatic-source-loader.ts",
   );
   const externalDependencies = normalizeExternalDependencies([
     ...(input.manifest.config.build?.externalDependencies ?? []),
@@ -366,16 +388,6 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
   } catch (error) {
     throw createAuthoredModuleBundleError(input.moduleMapPath, error);
   }
-}
-
-function usesDevelopmentExtensionModules(manifest: CompiledAgentManifest): boolean {
-  return [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some((node) =>
-    Object.values(node.bindings).some(
-      (binding) =>
-        binding.backing.kind === "programmatic" &&
-        binding.backing.registryId.startsWith("eve:development-extension:"),
-    ),
-  );
 }
 
 function createExternalRuntimeImportPlugin(importSpecifier: string): Plugin {

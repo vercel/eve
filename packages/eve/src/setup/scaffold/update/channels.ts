@@ -236,7 +236,7 @@ async function patchWebPackageJson(
 
   const evePackage = resolveEvePackageContract(options.evePackage);
   const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
-  const dependencies = {
+  const dependencies: Record<string, string> = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.dependencies,
     ai: resolveVersionToken("aiPackageVersion", options.aiPackageVersion),
     eve: formatEveDependencySpecifier(evePackage.version),
@@ -245,16 +245,14 @@ async function patchWebPackageJson(
     "react-dom": resolveVersionToken("reactDomPackageVersion", options.reactDomPackageVersion),
     streamdown: resolveVersionToken("streamdownPackageVersion", options.streamdownPackageVersion),
     zod: resolveVersionToken("zodPackageVersion", options.zodPackageVersion),
-    ...(authentication === "sign-in-with-vercel"
-      ? {
-          "@opentelemetry/api": "1.9.0",
-          "better-auth": resolveVersionToken(
-            "betterAuthPackageVersion",
-            options.betterAuthPackageVersion,
-          ),
-        }
-      : {}),
-  } satisfies Record<string, string>;
+  };
+  if (authentication === "sign-in-with-vercel") {
+    dependencies["@opentelemetry/api"] = "1.9.0";
+    dependencies["better-auth"] = resolveVersionToken(
+      "betterAuthPackageVersion",
+      options.betterAuthPackageVersion,
+    );
+  }
   const devDependencies = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.devDependencies,
     "@types/node": nodeEngine,
@@ -571,10 +569,10 @@ async function ensureSlackChannel(
     template = SLACK_ENV_TEMPLATE;
     const envExamplePath = join(options.environmentRoot ?? options.projectRoot, ".env.example");
     const envExampleExisted = await pathExists(envExamplePath);
-    envExampleRollback = {
-      path: envExamplePath,
-      ...(envExampleExisted ? { content: await readFile(envExamplePath, "utf8") } : {}),
-    };
+    envExampleRollback = { path: envExamplePath };
+    if (envExampleExisted) {
+      envExampleRollback.content = await readFile(envExamplePath, "utf8");
+    }
     const envExample = await appendEnv(envExamplePath, SLACK_ENV_EXAMPLE_VALUES);
     if (envExample.written.length > 0) filesWritten.push(envExamplePath);
     else filesSkipped.push(envExamplePath);

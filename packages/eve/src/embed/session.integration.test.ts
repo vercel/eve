@@ -2,15 +2,11 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
-import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#embed/session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { SessionHandle } from "#shared/session.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -36,62 +32,48 @@ describe("in-process SessionHandle", () => {
       }),
     );
 
-    const test = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+    const agent = await createAgent({
+      model,
+      modelContextWindowTokens: 200_000,
+      name: "session-handle-agent",
+      sandbox: JustBashSandbox.environment(),
+      tools: {
+        deploy: defineTool({
+          approval: always(),
+          description: "Deploy.",
+          execute: async () => ({ ok: true }),
+          inputSchema: {},
         }),
-        name: "session-handle-agent",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              approval: always(),
-              description: "Deploy.",
-              execute: async () => ({ ok: true }),
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/deploy.ts",
-        },
-      ],
     });
+    const embedded = await createSession(agent);
+    const handle: SessionHandle = embedded;
+    try {
+      expect(handle.id).toBeTruthy();
 
-    await test.run(async () => {
-      const bundle = await getCompiledRuntimeAgentBundle({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      });
-      const agent = fromCompiledBundle(bundle);
-      const embedded = await createSession(agent);
-      const handle: SessionHandle = embedded;
-      try {
-        expect(handle.id).toBeTruthy();
+      const asked = await (await handle.send("Deploy now.")).result();
+      expect(asked.interactions).toHaveLength(1);
+      const pending = await embedded.pending();
+      expect(pending).toHaveLength(1);
 
-        const asked = await (await handle.send("Deploy now.")).result();
-        expect(asked.interactions).toHaveLength(1);
-        const pending = await embedded.pending();
-        expect(pending).toHaveLength(1);
+      const answered = await (
+        await handle.respond([{ interactionId: pending[0]!.interactionId, optionId: "approve" }])
+      ).result();
+      expect(answered.reply).toBe("Deployed.");
 
-        const answered = await (
-          await handle.respond([{ interactionId: pending[0]!.interactionId, optionId: "approve" }])
-        ).result();
-        expect(answered.reply).toBe("Deployed.");
+      await (await handle.clear()).result();
+      const fresh = await (await handle.send("Again.")).result();
+      expect(fresh.reply).toBe("Fresh turn.");
 
-        await (await handle.clear()).result();
-        const fresh = await (await handle.send("Again.")).result();
-        expect(fresh.reply).toBe("Fresh turn.");
-
-        const events: string[] = [];
-        for await (const event of handle.stream({ follow: false })) {
-          events.push(event.type);
-        }
-        expect(events).toContain("session.started");
-        expect(events).toContain("turn.settled");
-        await (await handle.end()).result();
-      } finally {
-        await embedded.end().catch(() => {});
+      const events: string[] = [];
+      for await (const event of handle.stream({ follow: false })) {
+        events.push(event.type);
       }
-    });
+      expect(events).toContain("session.started");
+      expect(events).toContain("turn.settled");
+      await (await handle.end()).result();
+    } finally {
+      await embedded.end().catch(() => {});
+    }
   });
 });

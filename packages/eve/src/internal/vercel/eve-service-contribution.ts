@@ -127,16 +127,20 @@ function createIsolatedService(input: {
   const appRoot = quoteVercelShellArgument(
     toVercelRelativePath(rootDirectory, input.agent.appRoot),
   );
-  return {
+  const isolated: {
+    buildCommand: string;
+    devCommand?: string;
+    root: string;
+    rootDirectory: string;
+  } = {
     buildCommand: `cd ${appRoot} && export ${EVE_INTERNAL_BUILD_OUTPUT_DIRECTORY_ENV}=${quoteVercelShellArgument(toVercelRelativePath(input.agent.appRoot, outputDirectory))} && export ${EVE_INTERNAL_HOST_BUILD_OUTPUT_DIRECTORY_ENV}=${quoteVercelShellArgument(toVercelRelativePath(input.agent.appRoot, input.hostOutputDirectory))}${prefixExport}${workspaceMemberExport} && ${input.agent.buildCommand}`,
-    ...(input.agent.devCommand === undefined
-      ? {}
-      : {
-          devCommand: `cd ${appRoot}${prefixExport}${workspaceMemberExport} && ${input.agent.devCommand}`,
-        }),
     root: toVercelRelativePath(input.projectRoot, rootDirectory),
     rootDirectory,
   };
+  if (input.agent.devCommand !== undefined) {
+    isolated.devCommand = `cd ${appRoot}${prefixExport}${workspaceMemberExport} && ${input.agent.devCommand}`;
+  }
+  return isolated;
 }
 
 export function compileEveVercelService(input: {
@@ -160,24 +164,23 @@ export function compileEveVercelService(input: {
     serviceName,
   });
 
+  const baseService = {
+    buildCommand: isolated.buildCommand,
+    devCommand: isolated.devCommand,
+    framework: "eve" as const,
+    outputDirectory: ".vercel/output" as const,
+    root: isolated.root,
+    routes: [...(homeRoute === undefined ? [] : [homeRoute]), createEveRequestPathRoute(routeSrc)],
+  };
+  const service =
+    input.agent.publicRoutePrefix.length > 0
+      ? { ...baseService, routePrefix: input.agent.publicRoutePrefix }
+      : baseService;
   return {
     homeRouteSrc,
     rootDirectory: isolated.rootDirectory,
     routeSrc,
-    service: {
-      buildCommand: isolated.buildCommand,
-      devCommand: isolated.devCommand,
-      framework: "eve",
-      outputDirectory: ".vercel/output",
-      root: isolated.root,
-      routes: [
-        ...(homeRoute === undefined ? [] : [homeRoute]),
-        createEveRequestPathRoute(routeSrc),
-      ],
-      ...(input.agent.publicRoutePrefix.length > 0
-        ? { routePrefix: input.agent.publicRoutePrefix }
-        : {}),
-    },
+    service,
     serviceName,
   };
 }

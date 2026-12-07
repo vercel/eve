@@ -1379,6 +1379,41 @@
       ]
     },
     {
+      "name": "connection/exa",
+      "type": "registry:item",
+      "title": "Exa",
+      "description": "Search the web and fetch page content through Exa's hosted MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "exa",
+              "exa",
+              "exa",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/exa.ts",
+          "type": "registry:file",
+          "target": "agent/connections/exa.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/firecrawl",
       "type": "registry:item",
       "title": "Firecrawl",
@@ -1424,6 +1459,41 @@
           "path": "registry/connections/hugging-face.ts",
           "type": "registry:file",
           "target": "agent/connections/hugging-face.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/inkbox",
+      "type": "registry:item",
+      "title": "Inkbox",
+      "description": "Connect an eve agent to Inkbox email, phone, SMS, iMessage, and WhatsApp.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "inkbox",
+              "inkbox",
+              "inkbox",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/inkbox.ts",
+          "type": "registry:file",
+          "target": "agent/connections/inkbox.ts"
         }
       ]
     },
@@ -3659,6 +3729,35 @@
       }
     },
     {
+      "name": "channel/chat-sdk-inkbox",
+      "type": "registry:item",
+      "title": "Inkbox",
+      "description": "Receive and reply to email, SMS/MMS, iMessage, Slack, and post-call follow-ups through Inkbox.",
+      "dependencies": [
+        "chat",
+        "@inkbox/chat-sdk-adapter",
+        "@chat-adapter/state-memory"
+      ],
+      "envVars": {
+        "INKBOX_API_KEY": "",
+        "INKBOX_AGENT_HANDLE": "",
+        "INKBOX_SIGNING_SECRET": ""
+      },
+      "files": [
+        {
+          "path": "registry/channels/chat-sdk-inkbox.ts",
+          "type": "registry:file",
+          "target": "agent/channels/inkbox.ts"
+        }
+      ],
+      "meta": {
+        "eve": {
+          "docs": "/integrations/chat-sdk-inkbox#configure",
+          "implementation": "chat-sdk"
+        }
+      }
+    },
+    {
       "name": "instrumentation/braintrust",
       "type": "registry:item",
       "title": "Braintrust",
@@ -3783,18 +3882,28 @@
       "name": "instrumentation/raindrop",
       "type": "registry:item",
       "title": "Raindrop",
-      "description": "Send agent traces to Raindrop to detect and debug AI product issues.",
+      "description": "Send agent turns and traces to Raindrop to detect and debug AI product issues.",
       "dependencies": [
-        "@vercel/otel"
+        "@raindrop-ai/eve@^0.2.0"
       ],
       "envVars": {
         "RAINDROP_WRITE_KEY": ""
+      },
+      "meta": {
+        "eve": {
+          "requires": ">=1.0.0"
+        }
       },
       "files": [
         {
           "path": "registry/instrumentation/raindrop.ts",
           "type": "registry:file",
           "target": "agent/instrumentation/raindrop.ts"
+        },
+        {
+          "path": "registry/instrumentation/raindrop-lifecycle.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/raindrop-lifecycle.ts"
         }
       ]
     },

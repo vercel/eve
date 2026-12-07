@@ -400,8 +400,8 @@ async function searchRegistryCatalog(
       offset: 0,
       total: results.reduce((total, entry) => total + entry.pagination.total, 0),
     },
-    ...(uniqueErrors.size > 0 ? { errors: [...uniqueErrors.values()] } : {}),
   };
+  if (uniqueErrors.size > 0) result.errors = [...uniqueErrors.values()];
   return { config, result, resultsBySource, sources, metadataByAddress };
 }
 

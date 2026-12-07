@@ -7,7 +7,7 @@ import {
   SessionIdKey,
   SessionInboxKey,
 } from "#context/keys.js";
-import { relayedInteractionEvents } from "#harness/interaction-relay.js";
+import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import { currentView } from "#harness/session-machine/current.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";

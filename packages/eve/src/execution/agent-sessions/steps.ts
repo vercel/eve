@@ -6,9 +6,9 @@ import {
 } from "#execution/agent-sessions/sessions-over.js";
 import { remoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import type {
-  AgentSessionMessage,
   AgentSessionOpenInput,
   AgentSessionReceipt,
+  AgentSessionSendInput,
   OpenedAgentSession,
   StartedAgentSession,
 } from "#execution/agent-sessions/start.js";
@@ -69,7 +69,7 @@ export async function openAgentSessionStep(
 }
 
 export async function sendAgentSessionMessageStep(
-  input: AgentSessionMessage & OpenedAgentSession,
+  input: AgentSessionSendInput,
 ): Promise<AgentSessionReceipt> {
   "use step";
 

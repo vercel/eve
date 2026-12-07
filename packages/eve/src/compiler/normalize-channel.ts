@@ -1,50 +1,39 @@
-import { stripLogicalPathExtension } from "#discover/filesystem.js";
-import type { ModuleSourceRef } from "#shared/source-ref.js";
-import { normalizeChannelDefinition } from "#internal/authored-definition/channel.js";
 import { getChannelBuildMetadata } from "#channel/compiled-channel.js";
-import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
-import { type ChannelRouteMethod, isDisabledRouteSentinel } from "#public/definitions/channel.js";
 import type { CompiledChannelDefinition } from "#compiler/manifest.js";
-import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { workflowCallbackErrorMessage } from "#shared/workflow-tool-context.js";
 import {
   loadModuleBackedDefinition,
   type ModuleBackedDefinitionLoadOptions,
 } from "#compiler/normalize-helpers.js";
+import { stripLogicalPathExtension } from "#discover/filesystem.js";
+import { normalizeChannelDefinition } from "#internal/authored-definition/channel.js";
+import { type ChannelRouteMethod, isDisabledRouteSentinel } from "#public/definitions/channel.js";
+import type { ModuleSourceRef } from "#shared/source-ref.js";
+import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
+import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { workflowCallbackErrorMessage } from "#shared/workflow-tool-context.js";
 
-export async function compileChannelDefinition(
-  _agentRoot: string,
-  source: ModuleSourceRef,
-  options: ModuleBackedDefinitionLoadOptions,
-): Promise<
+export type CompiledChannelEntry =
   | { readonly kind: "disabled"; readonly name: string }
   | {
+      readonly channelDefinition: ReturnType<typeof normalizeChannelDefinition>;
       readonly definitions: readonly CompiledChannelDefinition[];
       readonly kind: "channel";
       readonly name: string;
       readonly offersSubscriptions: boolean;
-    }
-> {
-  const rawValue = await loadModuleBackedDefinition({
-    binding: options.binding,
-    kind: "channel",
-    loadNamespace: options.loadNamespace,
-    source,
-  });
+    };
 
+export function compileChannelValue(
+  source: ModuleSourceRef,
+  rawValue: unknown,
+): CompiledChannelEntry {
   const channelName = stripLogicalPathExtension(source.logicalPath).replace(/^channels\//, "");
-
-  if (isDisabledRouteSentinel(rawValue)) {
-    return { kind: "disabled", name: channelName };
-  }
+  if (isDisabledRouteSentinel(rawValue)) return { kind: "disabled", name: channelName };
 
   const definition = normalizeChannelDefinition(
     rawValue,
     `Expected the channel export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`,
   );
-
   const buildMetadata = getChannelBuildMetadata(definition, channelName);
-
   for (const route of definition.routes) {
     if (readWorkflowFunctionId(route.handler) !== undefined) {
       throw new Error(
@@ -52,20 +41,29 @@ export async function compileChannelDefinition(
       );
     }
   }
+  const adapter = definition.adapter as { kind?: unknown } | undefined;
+  const adapterKind =
+    adapter !== null &&
+    typeof adapter === "object" &&
+    typeof adapter.kind === "string" &&
+    adapter.kind.length > 0
+      ? adapter.kind
+      : undefined;
 
   return {
+    channelDefinition: definition,
     definitions: definition.routes.map((route) => ({
+      adapterKind,
+      cors: definition.cors,
+      exportName: source.exportName,
       kind: "channel" as const,
-      name: channelName,
       logicalPath: source.logicalPath,
+      manifest: buildMetadata?.manifest,
       method: route.method.toUpperCase() as ChannelRouteMethod,
-      urlPath: route.path,
+      name: channelName,
       sourceId: source.sourceId,
       sourceKind: "module" as const,
-      exportName: source.exportName,
-      adapterKind: extractAdapterKind(definition.adapter),
-      cors: definition.cors,
-      manifest: buildMetadata?.manifest,
+      urlPath: route.path,
       vercelConnect: extractVercelConnectMetadata(buildMetadata?.externalCredentials),
     })),
     kind: "channel",
@@ -74,10 +72,18 @@ export async function compileChannelDefinition(
   };
 }
 
-function extractAdapterKind(adapter: unknown): string | undefined {
-  if (adapter === null || typeof adapter !== "object") {
-    return undefined;
-  }
-  const kind = (adapter as { kind?: unknown }).kind;
-  return typeof kind === "string" && kind.length > 0 ? kind : undefined;
+export async function compileChannelDefinition(
+  _agentRoot: string,
+  source: ModuleSourceRef,
+  options: ModuleBackedDefinitionLoadOptions,
+): Promise<CompiledChannelEntry> {
+  return compileChannelValue(
+    source,
+    await loadModuleBackedDefinition({
+      binding: options.binding,
+      kind: "channel",
+      loadNamespace: options.loadNamespace,
+      source,
+    }),
+  );
 }

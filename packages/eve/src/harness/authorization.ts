@@ -3,7 +3,7 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 
-import { loadContext } from "#context/container.js";
+import { contextStorage, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey, type SessionAuthContext } from "#context/keys.js";
 import { createBrowserCallbackUrl } from "#execution/workflow-callback-url.js";
@@ -65,6 +65,19 @@ export function getAuthorizationResult(name?: string): AuthorizationResult | und
 
 export function getAuthorizationResults(): readonly NamedAuthorizationResult[] {
   return loadContext().get(PendingAuthorizationResultKey) ?? [];
+}
+
+export function hasPendingAuthorizationResult(name: string, instanceId?: string): boolean {
+  const store = contextStorage.getStore();
+  const pending = store?.get(PendingAuthorizationResultKey);
+  if (pending === undefined || pending.length === 0) return false;
+  return pending.some(
+    (entry) =>
+      entry.name === name &&
+      (instanceId === undefined ||
+        entry.instanceId === undefined ||
+        entry.instanceId === instanceId),
+  );
 }
 
 export function consumeAuthorizationResult(

@@ -237,13 +237,10 @@ async function request(
     },
   } satisfies RouteHandlerArgs;
   if (create !== undefined) attachRouteSessionCreator(args, create);
-  return (await route.handler(
-    new Request("https://agent.test" + path, {
-      method,
-      ...(method === "GET"
-        ? {}
-        : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
-    }),
-    args,
-  )) as Response;
+  const init: RequestInit = { method };
+  if (method !== "GET") {
+    init.body = JSON.stringify(body);
+    init.headers = { "content-type": "application/json" };
+  }
+  return (await route.handler(new Request("https://agent.test" + path, init), args)) as Response;
 }

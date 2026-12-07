@@ -1,91 +1,62 @@
-import { bindingMountId } from "#compiler/extension-mount-bindings.js";
+import { posix, win32 } from "node:path";
+
 import { z } from "#compiled/zod/index.js";
-import type {
-  CompiledAgentManifest,
-  CompiledAgentNodeManifest,
-  CompiledAgentResources,
-} from "#compiler/manifest.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import { bindingMountId } from "#compiler/extension-mount-bindings.js";
 import {
-  type AgentSourceRegistry,
-  type CompiledModuleBinding,
-  type ProgrammaticModuleNamespace,
-} from "#compiler/source-graph.js";
-import { createCompiledBindingNamespaceLoader } from "#compiler/load-binding-namespace.js";
+  ROOT_COMPILED_AGENT_NODE_ID,
+  type CompiledAgentManifest,
+  type CompiledAgentNodeManifest,
+  type CompiledAgentResources,
+} from "#compiler/manifest.js";
+import type { CompiledModuleBinding } from "#compiler/source-graph.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 
 export { resolveExtensionBindingMountId } from "#compiler/load-binding-namespace.js";
 
 export type CompiledModuleMap = z.infer<typeof compiledModuleMapSchema>;
 
-const compiledModuleNodeScopeSchema = z
-  .object({ modules: z.record(z.string(), z.object({}).passthrough()) })
-  .strict();
-
 export const compiledModuleMapSchema = z
-  .object({ nodes: z.record(z.string(), compiledModuleNodeScopeSchema) })
+  .object({
+    nodes: z.record(
+      z.string(),
+      z.object({ modules: z.record(z.string(), z.object({}).passthrough()) }).strict(),
+    ),
+  })
   .strict();
-
-interface CreateCompiledModuleMapSourceInput {
-  importSpecifierStyle?: "absolute" | "relative";
-  manifest: CompiledAgentManifest;
-  moduleMapPath: string;
-  programmaticLoaderImportSpecifier?: string;
-}
 
 interface BoundModule {
   readonly binding: CompiledModuleBinding;
   readonly sourceId: string;
 }
 
-interface BoundNodeScope {
-  readonly mounts: CompiledAgentResources["extensionMounts"];
-  readonly modules: readonly BoundModule[];
-  readonly nodeId: string;
-}
-
-interface RenderedModule {
-  readonly bindingName: string;
-  readonly initializer?: string;
-  readonly importSpecifier?: string;
-  readonly sourceId: string;
-}
-
-interface RenderedNodeScope {
-  readonly modules: readonly RenderedModule[];
-  readonly nodeId: string;
-}
-
-export function createCompiledModuleMapSource(input: CreateCompiledModuleMapSourceInput): string {
-  const moduleMapDirectory = dirnameFilesystemPath(input.moduleMapPath);
-  const importSpecifierStyle = input.importSpecifierStyle ?? "relative";
+export function createCompiledModuleMapSource(input: {
+  importSpecifierStyle?: "absolute" | "relative";
+  manifest: CompiledAgentManifest;
+  moduleMapPath: string;
+  programmaticLoaderImportSpecifier?: string;
+}): string {
+  const fromDirectory = dirnamePath(input.moduleMapPath);
+  const style = input.importSpecifierStyle ?? "relative";
   let index = 0;
   let usesProgrammaticLoader = false;
-  const scopes: RenderedNodeScope[] = collectBoundNodeScopes(input.manifest).map((scope) => {
-    const mounts = new Map(scope.mounts.map((mount) => [mount.mountSourceId, mount]));
-    const mountSourceIds = new Map(
-      scope.mounts.map((mount) => [mount.mountId, mount.mountSourceId]),
-    );
+  const scopes = collectBoundNodeScopes(input.manifest).map((scope) => {
+    const mounts = new Map(scope.mounts.map((m) => [m.mountSourceId, m]));
+    const mountSourceIds = new Map(scope.mounts.map((m) => [m.mountId, m.mountSourceId]));
     const bindingNames = new Map(
-      scope.modules.map((module) => [module.sourceId, `module_${index++}`] as const),
+      scope.modules.map((m) => [m.sourceId, `module_${index++}`] as const),
     );
-    const ordered = orderBoundModules(scope.modules, (binding) =>
-      mountSourceIds.get(bindingMountId(binding) ?? ""),
+    const ordered = orderBoundModules(scope.modules, (b) =>
+      mountSourceIds.get(bindingMountId(b) ?? ""),
     );
     return {
       modules: ordered.map(({ binding, sourceId }) => {
         const bindingName = bindingNames.get(sourceId)!;
         if (binding.backing.kind === "filesystem") {
+          const mountId = bindingMountId(binding);
           const specifier =
-            createImportSpecifier({
-              fromDirectory: moduleMapDirectory,
-              importSpecifierStyle,
-              targetPath: binding.backing.sourcePath,
-            }) +
-            (bindingMountId(binding) === undefined
-              ? ""
-              : `?eve-mount=${encodeURIComponent(bindingMountId(binding)!)}`);
-          const contribution = bindingMountId(binding) !== undefined && !mounts.has(sourceId);
+            createImportSpecifier(fromDirectory, style, binding.backing.sourcePath) +
+            (mountId === undefined ? "" : `?eve-mount=${encodeURIComponent(mountId)}`);
+          const contribution = mountId !== undefined && !mounts.has(sourceId);
           return {
             bindingName,
             importSpecifier: contribution ? undefined : specifier,
@@ -112,18 +83,36 @@ export function createCompiledModuleMapSource(input: CreateCompiledModuleMapSour
       nodeId: scope.nodeId,
     };
   });
-  const modules = scopes.flatMap((scope) => scope.modules);
-  const imports = modules.flatMap((module) =>
-    module.importSpecifier === undefined
+  const modules = scopes.flatMap((s) => s.modules);
+  const imports = modules.flatMap((m) =>
+    m.importSpecifier === undefined
       ? []
-      : [
-          `import * as imported_${module.bindingName} from ${JSON.stringify(module.importSpecifier)};`,
-        ],
+      : [`import * as imported_${m.bindingName} from ${JSON.stringify(m.importSpecifier)};`],
   );
-  const initializers = modules.flatMap((module) =>
-    module.initializer === undefined
-      ? []
-      : [`const ${module.bindingName} = ${module.initializer};`],
+  const initializers = modules.map((m) => `const ${m.bindingName} = ${m.initializer};`);
+  const renderedMap = renderFrozenObject(
+    [
+      {
+        key: "nodes",
+        value: renderFrozenObject(
+          scopes.map((scope) => ({
+            key: scope.nodeId,
+            value: renderFrozenObject(
+              [
+                {
+                  key: "modules",
+                  value: renderFrozenObject(
+                    scope.modules.map((m) => ({ key: m.sourceId, value: m.bindingName })),
+                  ),
+                },
+              ],
+              3,
+            ),
+          })),
+        ),
+      },
+    ],
+    0,
   );
 
   return [
@@ -137,45 +126,18 @@ export function createCompiledModuleMapSource(input: CreateCompiledModuleMapSour
     ...(usesProgrammaticLoader || modules.length > 0 ? [""] : []),
     ...initializers,
     ...(initializers.length > 0 ? [""] : []),
-    `export const moduleMap = ${renderModuleMap(scopes)};`,
+    `export const moduleMap = ${renderedMap};`,
     "",
     "export default moduleMap;",
     "",
   ].join("\n");
 }
 
-export async function createProgrammaticCompiledModuleMap(
-  manifest: CompiledAgentManifest,
-  registries: readonly AgentSourceRegistry[],
-): Promise<CompiledModuleMap> {
-  const nodes: CompiledModuleMap["nodes"] = {};
-  for (const scope of collectBoundNodeScopes(manifest)) {
-    const modules: Record<string, ProgrammaticModuleNamespace> = {};
-    const bindings = Object.fromEntries(
-      scope.modules.map(({ binding, sourceId }) => [sourceId, binding]),
-    );
-    const mountSourceIds = new Map(
-      scope.mounts.map((mount) => [mount.mountId, mount.mountSourceId]),
-    );
-    const loadNamespace = createCompiledBindingNamespaceLoader({
-      appRoot: manifest.appRoot,
-      bindings,
-      registries,
-      mountSourceId: (binding) => mountSourceIds.get(bindingMountId(binding) ?? ""),
-    });
-    for (const { sourceId } of scope.modules) {
-      modules[sourceId] = await loadNamespace(sourceId);
-    }
-    nodes[scope.nodeId] = { modules };
-  }
-  return { nodes };
-}
-
 export function collectRuntimeModuleBindingsForManifest(
   manifest: CompiledAgentNodeManifest | CompiledAgentResources,
 ): readonly BoundModule[] {
   const modules = new Map<string, CompiledModuleBinding>(
-    Object.entries(manifest.bindings).filter(([, binding]) => binding.usage.runtimeEntry),
+    Object.entries(manifest.bindings).filter(([, b]) => b.usage.runtimeEntry),
   );
   for (const remote of manifest.remoteAgents) {
     if (!remote.binding.usage.runtimeEntry) continue;
@@ -186,7 +148,7 @@ export function collectRuntimeModuleBindingsForManifest(
   }
   return orderBoundModules(
     [...modules]
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([a], [b]) => a.localeCompare(b))
       .map(([sourceId, binding]) => ({ binding, sourceId })),
   );
 }
@@ -195,30 +157,30 @@ function orderBoundModules(
   modules: readonly BoundModule[],
   mountSourceId?: (binding: CompiledModuleBinding) => string | undefined,
 ): readonly BoundModule[] {
-  const bySourceId = new Map(modules.map((module) => [module.sourceId, module]));
+  const bySourceId = new Map(modules.map((m) => [m.sourceId, m]));
   const ordered: BoundModule[] = [];
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const visit = (module: BoundModule): void => {
-    if (visited.has(module.sourceId)) return;
-    if (visiting.has(module.sourceId)) {
-      throw new Error(`Compiled module dependency cycle includes "${module.sourceId}".`);
+  const visit = (m: BoundModule): void => {
+    if (visited.has(m.sourceId)) return;
+    if (visiting.has(m.sourceId)) {
+      throw new Error(`Compiled module dependency cycle includes "${m.sourceId}".`);
     }
-    visiting.add(module.sourceId);
-    const mount = mountSourceId?.(module.binding);
-    if (mount !== undefined && mount !== module.sourceId) {
-      const dependency = bySourceId.get(mount);
-      if (dependency !== undefined) visit(dependency);
+    visiting.add(m.sourceId);
+    const mount = mountSourceId?.(m.binding);
+    if (mount !== undefined && mount !== m.sourceId) {
+      const dep = bySourceId.get(mount);
+      if (dep !== undefined) visit(dep);
     }
-    visiting.delete(module.sourceId);
-    visited.add(module.sourceId);
-    ordered.push(module);
+    visiting.delete(m.sourceId);
+    visited.add(m.sourceId);
+    ordered.push(m);
   };
-  for (const module of modules) visit(module);
+  for (const m of modules) visit(m);
   return ordered;
 }
 
-function collectBoundNodeScopes(manifest: CompiledAgentManifest): readonly BoundNodeScope[] {
+function collectBoundNodeScopes(manifest: CompiledAgentManifest) {
   return [
     {
       modules: collectRuntimeModuleBindingsForManifest(manifest),
@@ -226,140 +188,53 @@ function collectBoundNodeScopes(manifest: CompiledAgentManifest): readonly Bound
       nodeId: ROOT_COMPILED_AGENT_NODE_ID,
     },
     ...[...manifest.subagents]
-      .sort((left, right) => left.nodeId.localeCompare(right.nodeId))
-      .map((subagent) => ({
-        modules: collectRuntimeModuleBindingsForManifest(subagent.agent),
-        mounts: subagent.agent.extensionMounts,
-        nodeId: subagent.nodeId,
+      .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+      .map((s) => ({
+        modules: collectRuntimeModuleBindingsForManifest(s.agent),
+        mounts: s.agent.extensionMounts,
+        nodeId: s.nodeId,
       })),
   ];
 }
 
-function renderModuleMap(scopes: readonly RenderedNodeScope[]): string {
-  return renderFrozenObject(
-    [
-      {
-        key: "nodes",
-        value: renderFrozenObject(
-          scopes.map((scope) => ({
-            key: scope.nodeId,
-            value: renderFrozenObject(
-              [
-                {
-                  key: "modules",
-                  value: renderFrozenObject(
-                    scope.modules.map((module) => ({
-                      key: module.sourceId,
-                      value: module.bindingName,
-                    })),
-                  ),
-                },
-              ],
-              3,
-            ),
-          })),
-        ),
-      },
-    ],
-    0,
-  );
-}
-
 function renderFrozenObject(
   entries: ReadonlyArray<{ readonly key: string; readonly value: string }>,
-  depth: number = 1,
+  depth = 1,
 ): string {
   if (entries.length === 0) return "Object.freeze({})";
-  const indentation = "  ".repeat(depth);
-  const nestedIndentation = "  ".repeat(depth + 1);
+  const indent = "  ".repeat(depth);
+  const inner = "  ".repeat(depth + 1);
   return [
     "Object.freeze({",
     entries
-      .map(
-        (entry) =>
-          `${nestedIndentation}${JSON.stringify(entry.key)}: ${entry.value.replaceAll("\n", `\n${nestedIndentation}`)}`,
-      )
+      .map((e) => `${inner}${JSON.stringify(e.key)}: ${e.value.replaceAll("\n", `\n${inner}`)}`)
       .join(",\n"),
-    `${indentation}})`,
+    `${indent}})`,
   ].join("\n");
 }
 
-function createImportSpecifier(input: {
-  readonly fromDirectory: string;
-  readonly importSpecifierStyle: "absolute" | "relative";
-  readonly targetPath: string;
-}): string {
-  if (input.importSpecifierStyle === "absolute") {
-    return normalizeEsmImportSpecifier(normalizeFilesystemPath(input.targetPath));
+const isWinDrive = (p: string): boolean => /^[A-Za-z]:/.test(p);
+
+function dirnamePath(filePath: string): string {
+  if (isWinDrive(filePath) || filePath.includes("\\")) {
+    return win32.dirname(filePath).replaceAll("\\", "/");
   }
-  const relativeSpecifier = relativeFilesystemPath(input.fromDirectory, input.targetPath);
-  if (splitFilesystemPath(relativeSpecifier).root.length > 0) {
-    return normalizeEsmImportSpecifier(relativeSpecifier);
-  }
-  return relativeSpecifier.startsWith(".") ? relativeSpecifier : `./${relativeSpecifier}`;
+  return posix.dirname(filePath);
 }
 
-function dirnameFilesystemPath(path: string): string {
-  const parsed = splitFilesystemPath(path);
-  if (parsed.segments.length === 0) return parsed.root.length === 0 ? "." : parsed.root;
-  return createFilesystemPath(parsed.root, parsed.segments.slice(0, -1));
-}
-
-function relativeFilesystemPath(fromDirectory: string, targetPath: string): string {
-  const from = splitFilesystemPath(fromDirectory);
-  const target = splitFilesystemPath(targetPath);
-  if (from.root !== target.root) return normalizeFilesystemPath(targetPath);
-  let sharedIndex = 0;
-  while (
-    sharedIndex < from.segments.length &&
-    sharedIndex < target.segments.length &&
-    from.segments[sharedIndex] === target.segments[sharedIndex]
-  ) {
-    sharedIndex += 1;
-  }
-  return (
-    [
-      ...Array.from({ length: from.segments.length - sharedIndex }, () => ".."),
-      ...target.segments.slice(sharedIndex),
-    ].join("/") || "."
-  );
-}
-
-function normalizeFilesystemPath(path: string): string {
-  const parsed = splitFilesystemPath(path);
-  return createFilesystemPath(parsed.root, parsed.segments);
-}
-
-function splitFilesystemPath(path: string): { readonly root: string; readonly segments: string[] } {
-  const normalized = path.replaceAll("\\", "/");
-  let root = "";
-  let remainder = normalized;
-  const windowsDrive = normalized.match(/^[A-Za-z]:/);
-  if (windowsDrive !== null) {
-    root = windowsDrive[0];
-    remainder = normalized.slice(root.length);
-    if (remainder.startsWith("/")) {
-      root += "/";
-      remainder = remainder.slice(1);
-    }
-  } else if (normalized.startsWith("/")) {
-    root = "/";
-    remainder = normalized.slice(1);
-  }
-  const segments: string[] = [];
-  for (const segment of remainder.split("/")) {
-    if (segment.length === 0 || segment === ".") continue;
-    if (segment === "..") {
-      if (segments.length > 0 && segments.at(-1) !== "..") segments.pop();
-      else if (root.length === 0) segments.push(segment);
-    } else segments.push(segment);
-  }
-  return { root, segments };
-}
-
-function createFilesystemPath(root: string, segments: readonly string[]): string {
-  if (root === "/") return segments.length === 0 ? "/" : `/${segments.join("/")}`;
-  if (root.endsWith("/")) return segments.length === 0 ? root : `${root}${segments.join("/")}`;
-  if (root.length > 0) return segments.length === 0 ? root : `${root}/${segments.join("/")}`;
-  return segments.length === 0 ? "." : segments.join("/");
+function createImportSpecifier(
+  fromDirectory: string,
+  style: "absolute" | "relative",
+  targetPath: string,
+): string {
+  const isWin = isWinDrive(fromDirectory) || isWinDrive(targetPath) || targetPath.includes("\\");
+  const normalizedTarget = (
+    isWin ? win32.normalize(targetPath) : posix.normalize(targetPath)
+  ).replaceAll("\\", "/");
+  if (style === "absolute") return normalizeEsmImportSpecifier(normalizedTarget);
+  const rel = (
+    isWin ? win32.relative(fromDirectory, targetPath) : posix.relative(fromDirectory, targetPath)
+  ).replaceAll("\\", "/");
+  if (isWinDrive(rel) || rel.startsWith("/")) return normalizeEsmImportSpecifier(rel);
+  return rel.startsWith(".") ? rel : `./${rel}`;
 }

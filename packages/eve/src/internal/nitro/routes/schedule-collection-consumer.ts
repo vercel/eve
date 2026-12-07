@@ -100,7 +100,8 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
           runtime:
             inProcess?.runtime ??
             createWorkflowRuntime({
-              compiledArtifactsSource: bundle.compiledArtifactsSource,
+              compiledArtifactsSource:
+                bundle.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
             }),
           collection,
           definition,

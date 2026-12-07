@@ -130,37 +130,38 @@ export function defineMcpTool<
   return {
     name: input.definition.name,
     register(server, auth) {
-      server.registerTool(
-        input.definition.name,
-        {
-          ...(input.definition.annotations === undefined
-            ? {}
-            : { annotations: input.definition.annotations }),
-          ...(input.definition.description === undefined
-            ? {}
-            : { description: input.definition.description }),
-          inputSchema: advertiseOnly(input.definition.inputSchema),
-          ...(input.definition.outputSchema === undefined
-            ? {}
-            : { outputSchema: input.definition.outputSchema }),
-        },
-        async (value, context) => {
-          const checked = await input.definition.inputSchema["~standard"].validate(value);
-          if (checked.issues !== undefined) {
-            return toolError({
-              code: "invalid_input",
-              message: formatInputError(input.definition.name, checked.issues),
-              retryable: false,
-            });
-          }
-          return await callTool(input.call, checked.value as InferSchemaOutput<TInputSchema>, {
-            auth,
-            clientCapabilities: declaredClientCapabilities(context.mcpReq.envelope),
-            meta: context.mcpReq._meta,
-            signal: context.mcpReq.signal,
+      const config: {
+        -readonly [K in keyof Parameters<typeof server.registerTool>[1]]: Parameters<
+          typeof server.registerTool
+        >[1][K];
+      } = {
+        inputSchema: advertiseOnly(input.definition.inputSchema),
+      };
+      if (input.definition.annotations !== undefined) {
+        config.annotations = input.definition.annotations;
+      }
+      if (input.definition.description !== undefined) {
+        config.description = input.definition.description;
+      }
+      if (input.definition.outputSchema !== undefined) {
+        config.outputSchema = input.definition.outputSchema;
+      }
+      server.registerTool(input.definition.name, config, async (value, context) => {
+        const checked = await input.definition.inputSchema["~standard"].validate(value);
+        if (checked.issues !== undefined) {
+          return toolError({
+            code: "invalid_input",
+            message: formatInputError(input.definition.name, checked.issues),
+            retryable: false,
           });
-        },
-      );
+        }
+        return await callTool(input.call, checked.value as InferSchemaOutput<TInputSchema>, {
+          auth,
+          clientCapabilities: declaredClientCapabilities(context.mcpReq.envelope),
+          meta: context.mcpReq._meta,
+          signal: context.mcpReq.signal,
+        });
+      });
     },
   };
 }

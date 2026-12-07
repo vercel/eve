@@ -9,7 +9,6 @@ import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definitio
 import type { CompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import {
   type AgentModuleBinding,
-  type AgentSourceRegistry,
   type AgentSourceOwner,
   type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
@@ -19,7 +18,6 @@ const SANDBOX_SELECTOR_MARKER = Symbol.for("eve.sandbox-selector");
 
 export interface ManifestCompileContext {
   readonly modelCatalog: CompiledRuntimeModelCatalogLoader;
-  readonly registries: readonly AgentSourceRegistry[];
 }
 
 export interface ModuleBackedDefinitionLoadOptions {
