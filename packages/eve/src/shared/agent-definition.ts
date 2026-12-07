@@ -232,6 +232,24 @@ export interface AgentExperimentalDefinition {
    */
   readonly compaction?: CompactionStrategy;
   /**
+   * Starts auto-approved inline tool calls eagerly as each `tool-call` part
+   * arrives in the model stream instead of waiting for stream completion.
+   *
+   * Tools that require approval, are denied, declare `endsTurn`, or run as
+   * workflow tools continue waiting for stream completion. Inline tools that
+   * may promote to background tasks (such as `bash`) also run eagerly; if one
+   * promotes, it hands off after stream completion or is cancelled if the
+   * stream fails or ends early. Because execution begins before the finish
+   * reason is known, auto-approved inline tool calls emitted before a response
+   * ends early (`length`, `content-filter`, or a mid-stream failure) may
+   * already have executed. When an attempt fails mid-stream after an eager call
+   * has started, eve settles in-flight calls and commits their call and result
+   * into history so retries do not repeat completed side effects.
+   *
+   * @default false
+   */
+  readonly eagerToolExecution?: boolean;
+  /**
    * Durable Workflow runtime configuration.
    */
   readonly workflow?: AgentWorkflowDefinition;

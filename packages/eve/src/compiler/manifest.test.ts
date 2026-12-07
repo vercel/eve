@@ -19,7 +19,10 @@ describe("compiled agent manifest v50", () => {
   it("round-trips a real compiled graph through the serialized schema", async () => {
     const { manifest } = await compileFromMemory({
       agent: {
-        experimental: { workflow: { modelCallsPerStep: 4, retention: 0 } },
+        experimental: {
+          eagerToolExecution: true,
+          workflow: { modelCallsPerStep: 4, retention: 0 },
+        },
         limits: {
           sessionTimeoutMs: 86_400_000,
           sessionUsage: ({ window }) => window.costUsd !== undefined && window.costUsd >= 1.5,
@@ -32,6 +35,7 @@ describe("compiled agent manifest v50", () => {
 
     const parsed = compiledAgentManifestSchema.parse(JSON.parse(JSON.stringify(manifest)));
     expect(parsed.version).toBe(COMPILED_AGENT_MANIFEST_VERSION);
+    expect(parsed.config.experimental?.eagerToolExecution).toBe(true);
     expect(parsed.config.experimental?.workflow?.modelCallsPerStep).toBe(4);
     expect(parsed.config.experimental?.workflow?.retention).toBe(0);
     expect(parsed.config.limits?.sessionTimeoutMs).toBe(86_400_000);

@@ -694,6 +694,7 @@ async function runSessionStepBody(
         compactOnly: input.input?.control === "compact",
         controlDelivery: input.input?.controlDelivery,
         deferCallerSteeredClear,
+        eagerToolExecution: agent.settings.eagerToolExecution === true,
         handleEvent,
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,

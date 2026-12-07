@@ -363,6 +363,7 @@ async function withSession(
     readonly message: string;
     readonly tools: readonly ToolSpec[];
     readonly model: LanguageModel;
+    readonly eagerToolExecution?: boolean;
     readonly modelCallsPerStep?: number;
     readonly hooks?: Readonly<Record<string, HookDefinition>>;
     readonly parent?: SessionParent;
@@ -373,13 +374,22 @@ async function withSession(
 ) {
   const ran: string[] = [];
   const heard = await hearInstrumentation(name);
+  const experimental =
+    options.eagerToolExecution !== undefined || options.modelCallsPerStep !== undefined
+      ? {
+          ...(options.eagerToolExecution !== undefined && {
+            eagerToolExecution: options.eagerToolExecution,
+          }),
+          ...(options.modelCallsPerStep !== undefined && {
+            workflow: { modelCallsPerStep: options.modelCallsPerStep },
+          }),
+        }
+      : undefined;
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
         model: defineDynamic(() => ({ model: options.model, modelContextWindowTokens: 200_000 })),
-        ...(options.modelCallsPerStep !== undefined && {
-          experimental: { workflow: { modelCallsPerStep: options.modelCallsPerStep } },
-        }),
+        ...(experimental !== undefined && { experimental }),
         ...(options.sessionUsage !== undefined && {
           limits: { sessionUsage: options.sessionUsage },
         }),
@@ -1503,6 +1513,39 @@ describe("models that fail", () => {
       .messages.flatMap((message) => message.parts)
       .filter((part): part is EveToolPart => part.type === "tool");
     expect(calls.map((part) => part.callId)).toEqual(["call_second"]);
+  });
+
+  it("carries completed eager calls from a dropped response into the retry when experimental.eagerToolExecution is enabled", async () => {
+    let attempts = 0;
+    const { events, ran } = await withSession(
+      "edge-dropped-response-eager",
+      {
+        eagerToolExecution: true,
+        message: "Look up the weather.",
+        model: scriptedModel(({ results }) => {
+          if (results.length > 0) return "It's sunny.";
+          attempts += 1;
+          return attempts === 1
+            ? failingAfterCalls([{ toolName: "weather", toolCallId: "call_first" }])
+            : [{ toolName: "weather", toolCallId: "call_second" }];
+        }),
+        tools: [{ name: "weather" }],
+      },
+      async (session) => {
+        await session.next("turn");
+      },
+    );
+
+    expect(attempts).toBe(1);
+    expect(ran).toEqual(["weather"]);
+    expect(settlements(events)).toEqual(["call_first:completed"]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+    expect(
+      conversationOf(events)
+        .messages.flatMap((message) => message.parts)
+        .filter((part) => part.type === "text")
+        .map((part) => part.text),
+    ).toContain("It's sunny.");
   });
 
   it("drops a refused turn's input from history, and keeps the input of a turn that failed otherwise", async () => {

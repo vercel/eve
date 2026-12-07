@@ -255,6 +255,9 @@ function createResolvedAgentConfig(
     ...(c.experimental !== undefined && {
       experimental: {
         ...(compact !== undefined && { compaction: compact }),
+        ...(c.experimental.eagerToolExecution !== undefined && {
+          eagerToolExecution: c.experimental.eagerToolExecution,
+        }),
         workflow:
           c.experimental.workflow === undefined
             ? undefined
