@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Attachment, DeviceFrame, PdfIcon, StatusBar, systemFont } from "./shared";
+import { DeviceFrame, StatusBar, systemFont } from "./shared";
 import type { ChatConversation, ChatLine, ChatMockupProps } from "./types";
 
 /** The Gmail app for iOS in dark mode, seen by the customer. */
@@ -14,7 +14,68 @@ const GMAIL = {
   action: "#a8d4fb",
   actionText: "#0b2e4f",
   rule: "rgba(255,255,255,0.12)",
+  attachment: "#303030",
+  attachmentText: "#e3e3e3",
+  attachmentType: "#c3c6c4",
+  fileBadge: "#de5347",
 };
+
+const ATTACHMENTS = {
+  label: { name: "return-label.pdf", type: "PDF" },
+  photo: { name: "IMG_2041.jpg", type: "Image" },
+} as const;
+
+/** Gmail's file-type badge: a small red square with PDF or a picture glyph. */
+const FileBadge = ({ kind }: { kind: "photo" | "label" }) => (
+  <span
+    style={{
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: 13,
+      height: 13,
+      borderRadius: 2,
+      background: GMAIL.fileBadge,
+      color: "white",
+      fontSize: 5,
+      fontWeight: 800,
+      letterSpacing: -0.2,
+    }}
+  >
+    {kind === "label" ? (
+      "PDF"
+    ) : (
+      <svg height={8} viewBox="0 0 10 8" width={10}>
+        <path d="M0 8 3.2 3.5 5.4 6.2 7 4.4 10 8Z" fill="white" />
+        <circle cx="7.6" cy="1.6" fill="white" r="1.2" />
+      </svg>
+    )}
+  </span>
+);
+
+/** An attachment as Gmail for iOS shows it: a gray card with the file name and its type. */
+const AttachmentCard = ({ kind }: { kind: "photo" | "label" }) => (
+  <span
+    style={{
+      display: "flex",
+      flexDirection: "column",
+      justifyContent: "space-between",
+      width: 108,
+      height: 72,
+      padding: "9px 10px 10px",
+      borderRadius: 8,
+      background: GMAIL.attachment,
+    }}
+  >
+    <span style={{ fontSize: 12, lineHeight: "16px", color: GMAIL.attachmentText }}>
+      {ATTACHMENTS[kind].name}
+    </span>
+    <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <FileBadge kind={kind} />
+      <span style={{ fontSize: 11.5, color: GMAIL.attachmentType }}>{ATTACHMENTS[kind].type}</span>
+    </span>
+  </span>
+);
 
 interface Email {
   from: "customer" | "agent";
@@ -194,36 +255,13 @@ const EmailCard = ({
         {paragraph}
       </p>
     ))}
-    {email.attachments.map((attachment) => (
-      <span
-        key={attachment}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: 6,
-          borderRadius: 8,
-          border: `1px solid ${GMAIL.rule}`,
-          fontSize: 12,
-          color: GMAIL.muted,
-        }}
-      >
-        {attachment === "label" ? (
-          <PdfIcon size={36} />
-        ) : (
-          <span
-            style={{ width: 36, height: 44, borderRadius: 4, overflow: "hidden", flexShrink: 0 }}
-          >
-            <span
-              style={{ display: "block", transform: "scale(0.24)", transformOrigin: "top left" }}
-            >
-              <Attachment kind={attachment} />
-            </span>
-          </span>
-        )}
-        {attachment === "label" ? "return-label.pdf" : "IMG_2041.jpg"}
-      </span>
-    ))}
+    {email.attachments.length > 0 ? (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        {email.attachments.map((attachment) => (
+          <AttachmentCard key={attachment} kind={attachment} />
+        ))}
+      </div>
+    ) : null}
   </div>
 );
 
