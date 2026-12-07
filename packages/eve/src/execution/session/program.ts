@@ -237,6 +237,7 @@ async function runSessionLoop(
   const handoff = host.moves ?? RETAINED;
   const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
   const execution = new SessionExecution({
+    capabilities: boot.capabilities,
     cursor,
     host,
     inbox,

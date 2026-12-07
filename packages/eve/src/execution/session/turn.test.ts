@@ -2204,17 +2204,10 @@ function createExecution(input: {
   readonly serializedContext?: Record<string, unknown>;
   readonly sessionState: DurableSessionState;
 }): SessionExecution {
-  const cursor =
-    input.cursor ??
-    createCursor({
-      ...input,
-      serializedContext: {
-        ...input.serializedContext,
-        ...(input.capabilities !== undefined && { "eve.capabilities": input.capabilities }),
-      },
-    });
+  const cursor = input.cursor ?? createCursor(input);
   return new SessionExecution({
     host: input.host ?? WORKFLOW_TURN_HOST,
+    capabilities: input.capabilities,
     cursor,
     inbox: input.inbox,
     queue: input.queue ?? new SessionInputQueue([]),

@@ -13,7 +13,6 @@ import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineDynamic } from "#public/definitions/model.js";
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
-import type { SessionCapabilities } from "#channel/types.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -121,11 +120,7 @@ interface ChainRun {
     payload: Record<string, unknown>,
     until?: "response.settled",
   ) => Promise<Stage>;
-  readonly send: (
-    auth: User,
-    message: string,
-    capabilities?: SessionCapabilities,
-  ) => Promise<Stage>;
+  readonly send: (auth: User, message: string) => Promise<Stage>;
   readonly stages: Stage[];
 }
 
@@ -133,7 +128,6 @@ async function withChainRun(
   name: string,
   body: (run: ChainRun) => Promise<void>,
   options: {
-    readonly capabilities?: SessionCapabilities;
     readonly firstApproval?: Approval;
     readonly message?: string;
     readonly stubs?: readonly ToolStub[];
@@ -191,7 +185,7 @@ async function withChainRun(
         },
         serializedContext: {
           ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
-          "eve.capabilities": options.capabilities ?? { requestInput: true },
+          "eve.capabilities": { requestInput: true },
           ...(options.stubs === undefined
             ? {}
             : { [STUB_CONTEXT_KEY]: { token: `${name}-stubs`, rules: options.stubs } }),
@@ -251,10 +245,9 @@ async function withChainRun(
           }
           return await next("delivered");
         },
-        async send(auth, message, capabilities) {
+        async send(auth, message) {
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
-            ...(capabilities !== undefined && { capabilities }),
             kind: "send",
             delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
             payload: { message },
@@ -304,38 +297,6 @@ function outputsOf(stages: readonly Stage[], callId: string) {
 }
 
 describe("approval caller", () => {
-  it("asks a person who continues an unattended session for approval", async () => {
-    const model = markMockModel(
-      new MockLanguageModelV4({
-        doStream: async ({ prompt }) => {
-          const last = JSON.stringify(prompt.findLast((message) => message.role === "user"));
-          const ran = prompt.some((message) => message.role === "tool");
-          return last.includes("deploy_change") && !ran
-            ? toolCallStreamResult({
-                input: "{}",
-                toolCallId: "call-deploy_change",
-                toolName: "deploy_change",
-              })
-            : textStreamResult("All done.");
-        },
-        modelId: "scripted-model",
-        provider: "eve-test",
-      }),
-    );
-
-    const { approvedBy, seen } = await withChainRun(
-      "approval-caller-unattended-continued",
-      async (run) => {
-        await run.send(BOB, "Use deploy_change.", { requestInput: true });
-        await run.approve(BOB);
-      },
-      { capabilities: { requestInput: false }, message: "Summarize the day.", model },
-    );
-
-    expect(seen).toEqual([{ tool: "deploy_change", caller: "bob" }]);
-    expect(approvedBy).toEqual([{ tool: "deploy_change", responder: "bob" }]);
-  });
-
   it.each([false, true])(
     "runs a call another person approves as its requester (unmatched stub: %s)",
     async (withStub) => {

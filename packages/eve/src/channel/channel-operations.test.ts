@@ -62,7 +62,6 @@ describe("createChannelOperations", () => {
     expect(runtime.dispatchContinuation).toHaveBeenCalledWith({
       command: {
         auth: null,
-        capabilities: { requestInput: true },
         delivery: {
           channelKind: "channel:slack",
           channelName: "slack",
@@ -114,7 +113,6 @@ describe("createChannelOperations", () => {
     expect(runtime.dispatchContinuation).toHaveBeenNthCalledWith(1, {
       command: {
         auth: null,
-        capabilities: { requestInput: true },
         kind: "send",
         delivery: {
           channelKind: "channel:slack",
@@ -133,7 +131,6 @@ describe("createChannelOperations", () => {
     expect(runtime.dispatchContinuation).toHaveBeenNthCalledWith(2, {
       command: {
         auth: null,
-        capabilities: { requestInput: true },
         kind: "send",
         delivery: {
           channelKind: "channel:slack",

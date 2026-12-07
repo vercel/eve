@@ -61,7 +61,6 @@ describe("createChannelAddress", () => {
     expect(runtime.dispatchContinuation).toHaveBeenCalledWith({
       command: {
         auth: null,
-        capabilities: { requestInput: true },
         delivery: {
           channelKind: "channel:slack",
           channelName: "slack",
