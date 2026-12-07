@@ -54,7 +54,15 @@ const emailsOf = ({ business, customer, lines }: ChatConversation): Email[] => {
   return emails;
 };
 
-const EmailCard = ({ email, conversation }: { email: Email; conversation: ChatConversation }) => (
+const EmailCard = ({
+  email,
+  conversation,
+  logo,
+}: {
+  email: Email;
+  conversation: ChatConversation;
+  logo: ChatMockupProps["logo"];
+}) => (
   <div
     style={{
       display: "flex",
@@ -67,24 +75,32 @@ const EmailCard = ({ email, conversation }: { email: Email; conversation: ChatCo
     }}
   >
     <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: 28,
-          height: 28,
-          borderRadius: 14,
-          flexShrink: 0,
-          background:
-            email.from === "customer" ? "#5e5ce6" : "linear-gradient(to bottom, #a6abb8, #858994)",
-          color: "white",
-          fontSize: 12,
-          fontWeight: 600,
-        }}
-      >
-        {email.sender[0]}
-      </span>
+      {logo && email.from === "agent" ? (
+        <span style={{ display: "flex", flexShrink: 0 }}>
+          {logo({ size: 28, shape: "circle" })}
+        </span>
+      ) : (
+        <span
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 28,
+            height: 28,
+            borderRadius: 14,
+            flexShrink: 0,
+            background:
+              email.from === "customer"
+                ? "#5e5ce6"
+                : "linear-gradient(to bottom, #a6abb8, #858994)",
+            color: "white",
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {email.sender[0]}
+        </span>
+      )}
       <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <span style={{ fontSize: 13, fontWeight: 600, lineHeight: "17px" }}>{email.sender}</span>
         <span style={{ fontSize: 11.5, color: MAIL.muted, lineHeight: "15px" }}>
@@ -125,13 +141,19 @@ const EmailCard = ({ email, conversation }: { email: Email; conversation: ChatCo
   </div>
 );
 
-const Thread = ({ conversation }: { conversation: ChatConversation }) =>
+const Thread = ({
+  conversation,
+  logo,
+}: {
+  conversation: ChatConversation;
+  logo: ChatMockupProps["logo"];
+}) =>
   emailsOf(conversation).map((email, index) => (
-    <EmailCard conversation={conversation} email={email} key={index} />
+    <EmailCard conversation={conversation} email={email} key={index} logo={logo} />
   ));
 
 /** An email thread with the business, as the customer sees it in a mail app. */
-export const EmailMockup = ({ conversation, variant = "device" }: ChatMockupProps) => {
+export const EmailMockup = ({ conversation, logo, variant = "device" }: ChatMockupProps) => {
   if (variant === "thread") {
     return (
       <div
@@ -145,7 +167,7 @@ export const EmailMockup = ({ conversation, variant = "device" }: ChatMockupProp
           fontFamily: systemFont,
         }}
       >
-        <Thread conversation={conversation} />
+        <Thread conversation={conversation} logo={logo} />
       </div>
     );
   }
@@ -225,7 +247,7 @@ export const EmailMockup = ({ conversation, variant = "device" }: ChatMockupProp
           overflow: "hidden",
         }}
       >
-        <Thread conversation={conversation} />
+        <Thread conversation={conversation} logo={logo} />
       </div>
     </DeviceFrame>
   );

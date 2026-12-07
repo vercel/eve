@@ -10,6 +10,7 @@
         "name": "eve support agent template",
         "path": "apps/templates/eve-support-agent-template"
       },
+      "brand": "fieldmade",
       "conversations": {
         "updates": {
           "business": "Fieldmade",

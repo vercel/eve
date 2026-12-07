@@ -4,7 +4,14 @@ import { TelegramMockup } from "./telegram";
 import type { ChatMockupProps, ChatPlatform } from "./types";
 import { WebChatMockup } from "./web-chat";
 
-export type { ChatConversation, ChatLine, ChatMockupProps, ChatPlatform } from "./types";
+export type {
+  BusinessLogoProps,
+  ChatConversation,
+  ChatLine,
+  ChatMockupProps,
+  ChatPlatform,
+} from "./types";
+export { FIELDMADE, FieldmadeLogo } from "./brands/fieldmade";
 export { DEVICE } from "./shared";
 export { EmailMockup, IMessageMockup, TelegramMockup, WebChatMockup };
 

@@ -24,8 +24,16 @@ export interface ChatConversation {
 
 export type ChatPlatform = "imessage" | "telegram" | "email" | "web-chat";
 
+export interface BusinessLogoProps {
+  size: number;
+  /** Contact photos and avatars are circles; app icons and widget badges are rounded squares. */
+  shape?: "circle" | "square";
+}
+
 export interface ChatMockupProps {
   conversation: ChatConversation;
+  /** The business's logo, drawn wherever the app shows its avatar. Defaults to its initial. */
+  logo?: (props: BusinessLogoProps) => React.ReactNode;
   /** `device` draws a phone with the app's header and composer; `thread` draws only the messages. */
   variant?: "device" | "thread";
 }

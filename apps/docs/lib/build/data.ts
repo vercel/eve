@@ -61,6 +61,7 @@ const useCasesSchema = z.strictObject({
           name: z.string().min(1),
           path: z.string().regex(/^apps\/templates\/[a-z0-9-]+$/),
         }),
+        brand: slugSchema,
         conversations: z.record(z.string(), conversationSchema),
         hero: z
           .array(z.strictObject({ conversation: z.string().min(1), caption: z.string().min(1) }))
@@ -146,6 +147,8 @@ export interface BuildPage {
     integration: Integration;
   };
   template: BuildTemplate;
+  /** Key of the demo business's logo in `lib/build/brand-logos.ts`. */
+  brand: string;
   hero: Array<{ caption: string; conversation: ChatConversation }>;
   demo: BuildDemoStep[];
   highlights: BuildHighlight[];
@@ -240,6 +243,7 @@ export const buildPages: BuildPage[] = useCasesSchema
           integration,
         },
         template: templateOf(useCase.template),
+        brand: useCase.brand,
         hero: useCase.hero.map((item) => ({
           caption: item.caption,
           conversation: conversation(item.conversation),

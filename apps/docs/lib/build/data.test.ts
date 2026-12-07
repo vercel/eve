@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getIntegration } from "@/lib/integrations/data";
 import { buildPages, extractExcerpt, getBuildPage } from "./data";
+import { brandLogos } from "./brand-logos";
 import { templateImages } from "./template-images";
 
 const repositoryRoot = path.join(import.meta.dirname, "../../../..");
@@ -97,6 +98,12 @@ describe("build pages", () => {
       "chat-sdk-sendblue",
       "twilio",
     ]);
+  });
+
+  it("registers every brand logo a page shows", () => {
+    for (const page of buildPages) {
+      expect(brandLogos, page.brand).toHaveProperty([page.brand]);
+    }
   });
 
   it("draws each page's conversations in its channel's UI", () => {

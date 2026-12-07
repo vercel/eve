@@ -82,7 +82,7 @@ const Lines = ({ business, lines }: { business: string; lines: ChatLine[] }) =>
     );
   });
 
-const SitePage = () => (
+const SitePage = ({ business, logo }: { business: string; logo: ChatMockupProps["logo"] }) => (
   <div aria-hidden style={{ display: "flex", flexDirection: "column", gap: 10, padding: "0 16px" }}>
     <div
       style={{
@@ -108,17 +108,30 @@ const SitePage = () => (
         <rect height="10" rx="2" width="14" x="5" y="11" />
         <path d="M8 11V7a4 4 0 0 1 8 0v4" />
       </svg>
-      fieldmade.com/orders
+      {business.toLowerCase().replace(/[^a-z0-9]/g, "")}.com/orders
     </div>
-    <div
-      style={{ height: 14, width: "46%", borderRadius: 4, background: WEB.skeleton, marginTop: 8 }}
-    />
+    {logo ? (
+      <div style={{ display: "flex", alignItems: "center", gap: 7, marginTop: 6, color: WEB.text }}>
+        {logo({ size: 20, shape: "square" })}
+        <span style={{ fontSize: 14, fontWeight: 700, letterSpacing: -0.2 }}>{business}</span>
+      </div>
+    ) : (
+      <div
+        style={{
+          height: 14,
+          width: "46%",
+          borderRadius: 4,
+          background: WEB.skeleton,
+          marginTop: 8,
+        }}
+      />
+    )}
     <div style={{ height: 70, borderRadius: 10, background: WEB.skeleton }} />
   </div>
 );
 
 /** A web chat widget on the business's own site, as the customer sees it. */
-export const WebChatMockup = ({ conversation, variant = "device" }: ChatMockupProps) => {
+export const WebChatMockup = ({ conversation, logo, variant = "device" }: ChatMockupProps) => {
   if (variant === "thread") {
     return (
       <ThreadFrame background={WEB.panel}>
@@ -130,7 +143,7 @@ export const WebChatMockup = ({ conversation, variant = "device" }: ChatMockupPr
     <DeviceFrame background={WEB.page}>
       <StatusBar />
       <div style={{ paddingTop: 46 }}>
-        <SitePage />
+        <SitePage business={conversation.business} logo={logo} />
       </div>
       <div
         style={{
@@ -157,22 +170,26 @@ export const WebChatMockup = ({ conversation, variant = "device" }: ChatMockupPr
             borderBottom: `1px solid ${WEB.border}`,
           }}
         >
-          <span
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 28,
-              height: 28,
-              borderRadius: 8,
-              background: WEB.text,
-              color: "#0a0a0a",
-              fontSize: 13,
-              fontWeight: 700,
-            }}
-          >
-            {conversation.business[0]}
-          </span>
+          {logo ? (
+            logo({ size: 28, shape: "square" })
+          ) : (
+            <span
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 28,
+                height: 28,
+                borderRadius: 8,
+                background: WEB.text,
+                color: "#0a0a0a",
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+            >
+              {conversation.business[0]}
+            </span>
+          )}
           <span style={{ flex: 1, display: "flex", flexDirection: "column" }}>
             <span style={{ fontSize: 13, fontWeight: 600 }}>{conversation.business} Support</span>
             <span

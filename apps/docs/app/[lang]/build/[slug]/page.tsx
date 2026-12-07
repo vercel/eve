@@ -5,6 +5,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChatMockup } from "@/components/chat-mockups";
 import { JsonLd } from "@/components/geistdocs/json-ld";
+import { brandLogos } from "@/lib/build/brand-logos";
 import { buildPages, getBuildPage } from "@/lib/build/data";
 import { templateImages } from "@/lib/build/template-images";
 import { loadHighlightExcerpts } from "@/lib/build/template-source";
@@ -75,6 +76,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
   const { integration } = page.channel;
   const ChannelLogo = logos[integration.logo];
   const pathname = buildPath(page.slug);
+  const logo = brandLogos[page.brand];
 
   return (
     <main className="mx-auto w-full max-w-[768px] px-4 pt-16 pb-32 sm:px-6">
@@ -140,7 +142,11 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
             key={item.caption}
           >
             <div style={{ zoom: 0.86 }}>
-              <ChatMockup conversation={item.conversation} platform={page.channel.platform} />
+              <ChatMockup
+                conversation={item.conversation}
+                logo={logo}
+                platform={page.channel.platform}
+              />
             </div>
             <figcaption className="font-medium text-gray-1000 text-sm">{item.caption}</figcaption>
           </figure>
@@ -173,6 +179,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
                 <div className="w-full max-w-[320px] justify-self-center sm:justify-self-end">
                   <ChatMockup
                     conversation={step.conversation}
+                    logo={logo}
                     platform={page.channel.platform}
                     variant="thread"
                   />

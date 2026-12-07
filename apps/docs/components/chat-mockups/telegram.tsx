@@ -110,7 +110,7 @@ const Lines = ({ lines }: { lines: ChatLine[] }) => {
   });
 };
 
-const Header = ({ name }: { name: string }) => (
+const Header = ({ name, logo }: { name: string; logo: ChatMockupProps["logo"] }) => (
   <div
     style={{
       position: "absolute",
@@ -151,21 +151,25 @@ const Header = ({ name }: { name: string }) => (
       <span style={{ fontSize: 11.5, color: TG.muted, lineHeight: "15px" }}>bot</span>
     </span>
     <span style={{ display: "flex", justifyContent: "flex-end", width: 60 }}>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: 32,
-          height: 32,
-          borderRadius: 16,
-          background: "linear-gradient(to bottom, #72d5fd, #2a9ef1)",
-          fontSize: 14,
-          fontWeight: 600,
-        }}
-      >
-        {name[0]}
-      </span>
+      {logo ? (
+        logo({ size: 32, shape: "circle" })
+      ) : (
+        <span
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 32,
+            height: 32,
+            borderRadius: 16,
+            background: "linear-gradient(to bottom, #72d5fd, #2a9ef1)",
+            fontSize: 14,
+            fontWeight: 600,
+          }}
+        >
+          {name[0]}
+        </span>
+      )}
     </span>
   </div>
 );
@@ -227,7 +231,7 @@ const Composer = () => (
 );
 
 /** A Telegram chat with the business's bot, as the customer sees it. */
-export const TelegramMockup = ({ conversation, variant = "device" }: ChatMockupProps) => {
+export const TelegramMockup = ({ conversation, logo, variant = "device" }: ChatMockupProps) => {
   if (variant === "thread") {
     return (
       <ThreadFrame background={TG.screen}>
@@ -252,7 +256,7 @@ export const TelegramMockup = ({ conversation, variant = "device" }: ChatMockupP
         >
           <Lines lines={conversation.lines} />
         </div>
-        <Header name={conversation.business} />
+        <Header logo={logo} name={conversation.business} />
         <StatusBar />
         <Composer />
       </div>
