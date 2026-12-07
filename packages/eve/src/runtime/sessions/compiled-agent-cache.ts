@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
+import { materializeCompiledArtifactsSource } from "#runtime/compiled-artifacts-override.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import {
@@ -17,6 +18,7 @@ import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { loadModelMetadata } from "#runtime/loaders/model-metadata.js";
 import { loadCompiledModuleMap } from "#runtime/loaders/module-map.js";
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 
 export interface CompiledRuntimeAgentBundle extends AgentNodeBundle {
@@ -43,7 +45,11 @@ async function loadFullBundle(
         ).loadCompiledModuleMapFromAuthoredSource({ compiledArtifactsSource: source })
       : loadCompiledModuleMap({ compiledArtifactsSource: source }),
   ]);
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
+  const graph = await resolveRuntimeAgentGraph({
+    hostScheduleCollections: await loadHostScheduleCollections(source),
+    manifest,
+    moduleMap,
+  });
   let modelMetadata: Promise<ModelMetadata> | undefined;
   return {
     adapterRegistry: createRuntimeAdapterRegistry({ channels: collectResolvedChannels(graph) }),
@@ -64,9 +70,25 @@ async function loadFullBundle(
   };
 }
 
+async function loadHostScheduleCollections(
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
+): Promise<ReadonlyMap<string, ResolvedScheduleCollection> | undefined> {
+  if (compiledArtifactsSource.kind !== "disk") return undefined;
+  const hostSource = compiledArtifactsSource.scheduleCollectionsSource;
+  if (hostSource === undefined) return undefined;
+  if (hostSource.kind === "disk" && hostSource.scheduleCollectionsSource !== undefined) {
+    throw new Error("A scheduleCollectionsSource cannot itself name a scheduleCollectionsSource.");
+  }
+
+  const host = await getOrLoadFullBundle(hostSource);
+  return new Map(declared(host.resolvedAgent, "schedules").map((entry) => [entry.name, entry]));
+}
+
 async function getOrLoadFullBundle(
-  source: RuntimeCompiledArtifactsSource,
+  requested: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
+  const source = await materializeCompiledArtifactsSource(requested);
+
   if (isCacheDisabled) return loadFullBundle(source);
 
   const session = getActiveRuntimeSession();

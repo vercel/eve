@@ -21,6 +21,7 @@ import { resolveDynamicDefinition } from "#runtime/resolve-definition.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import type {
   ResolvedRuntimeDelegationNode,
+  ResolvedScheduleCollection,
   ResolvedRuntimeRemoteAgentNode,
   ResolvedRuntimeSubagentNode,
 } from "#runtime/types.js";
@@ -43,6 +44,7 @@ class ResolveRuntimeAgentGraphError extends Error {
 }
 
 export async function resolveRuntimeAgentGraph(input: {
+  hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   inlineLiveModels?: boolean;
   manifest: CompiledAgentManifest;
   moduleMap: CompiledModuleMap;
@@ -60,6 +62,7 @@ export async function resolveRuntimeAgentGraph(input: {
   }
   const root = await resolveRuntimeAgentNode({
     childNodeIdsByParentNodeId,
+    hostScheduleCollections: input.hostScheduleCollections,
     inlineLiveModels: input.inlineLiveModels,
     manifest: input.manifest,
     moduleMap: input.moduleMap,
@@ -80,6 +83,7 @@ export async function resolveRuntimeAgentGraph(input: {
 
 interface ResolveNodeContext {
   readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
+  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   readonly inlineLiveModels?: boolean;
   readonly moduleMap: CompiledModuleMap;
   readonly nodesByNodeId: Map<string, ResolvedAgentGraphBundle["root"]>;
@@ -102,6 +106,7 @@ async function resolveRuntimeAgentNode(
     );
   }
   const agent = await resolveAgent({
+    hostScheduleCollections: input.hostScheduleCollections,
     inlineLiveModels: input.inlineLiveModels,
     manifest: input.manifest,
     moduleMap: input.moduleMap,
