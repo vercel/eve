@@ -44,6 +44,7 @@ import type {
 } from "#protocol/session-events/families/delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
+import { matchesRelayedMirror, resolveRelaySubjectCallId } from "#kernel/relay.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type {
   Cause,
@@ -67,7 +68,8 @@ import type {
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { Answer } from "#shared/input.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { transition, type Transition } from "./commit.js";
+import type { Commit } from "#harness/types.js";
+import { commitOf, transition, type Transition } from "./commit.js";
 import type { HistoryChange } from "./history.js";
 import {
   SIGN_IN_DECLINED,
@@ -78,14 +80,16 @@ import {
 import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
-import type {
-  ApprovalAsk,
-  ApprovedCall,
-  ProgramCallResult,
-  SuspendedStep,
-  TurnState,
-} from "./state.js";
-import { isProgramCall, programsOf, resumePrograms, withoutPrograms } from "./programs.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
+import type { ApprovalAsk, ApprovedCall, SuspendedStep, TurnState } from "./state.js";
+import {
+  isProgramCall,
+  programsOf,
+  resumePrograms,
+  withProgram,
+  withoutPrograms,
+  type ProgramCallResult,
+} from "#execution/code-mode/programs.js";
 import { activeTurnId, answeredCallIds, turnPosition, type SessionView } from "./view.js";
 import {
   isComplete,
@@ -195,9 +199,19 @@ function withoutQueuedClientContext(turn: TurnState): TurnState {
 }
 
 export function complete(view: SessionView): Transition {
+  const { missingFinalOutputRetries: _retries, ...turn } = withoutQueuedClientContext(view.turn);
   return transition({
     events: turnSettled(view.projection, { outcome: "completed" }),
-    turn: withoutQueuedClientContext(view.turn),
+    turn,
+  });
+}
+
+export function recordMissingFinalOutputRetry(view: SessionView, turnId: string): Transition {
+  const prev = view.turn.missingFinalOutputRetries;
+  const count = prev?.turnId === turnId ? prev.count + 1 : 1;
+  return transition({
+    events: [],
+    turn: { ...view.turn, missingFinalOutputRetries: { count, turnId } },
   });
 }
 
@@ -315,6 +329,43 @@ export function discardAttempt(
             usage: input.usage,
           };
   return unchanged(view, [...work, ...runSettledFacts(run)]);
+}
+
+export function saveContinuations(
+  view: SessionView,
+  continuations: readonly ToolContinuation[],
+): Transition {
+  const ids = new Set(continuations.map((continuation) => continuation.callId));
+  const others = (view.turn.continuations ?? []).filter(({ callId }) => !ids.has(callId));
+  return transition({
+    events: [],
+    turn: {
+      ...view.turn,
+      continuations: [...others, ...continuations],
+      suspended: view.turn.suspended.map((step) => stripApprovedCalls(step, ids)),
+    },
+  });
+}
+
+export function endContinuation(view: SessionView, callId: string): Transition {
+  const continuations = (view.turn.continuations ?? []).filter((c) => c.callId !== callId);
+  const { continuations: _continuations, ...rest } = view.turn;
+  return transition({
+    events: [],
+    turn: {
+      ...rest,
+      ...(continuations.length > 0 && { continuations }),
+      suspended: view.turn.suspended.filter((step) => step.program?.callId !== callId),
+    },
+  });
+}
+
+function stripApprovedCalls(step: SuspendedStep, ids: ReadonlySet<string>): SuspendedStep {
+  if (step.approved === undefined || step.approved.length === 0) return step;
+  const approved = step.approved.filter((entry) => !ids.has(entry.call.callId));
+  if (approved.length === step.approved.length) return step;
+  const { approved: _approved, ...rest } = step;
+  return approved.length === 0 ? rest : { ...rest, approved };
 }
 
 export function suspendStep(
@@ -500,19 +551,15 @@ export function relay(
         };
   const events: SessionEvent[] = [];
   const upsert: Record<string, Relay> = {};
-  const served = tables.calls[payload.callId];
-  const running = (taskId: string | undefined) =>
-    taskId !== undefined && tables.tasks[taskId]?.status === "running";
-  const serving =
-    (served !== undefined && (served.status !== "settled" || running(served.taskId))) ||
-    Object.values(tables.tasks).some(
-      (task) => task.status === "running" && task.startedBy.callId === payload.callId,
-    );
+  const subjectCallId = resolveRelaySubjectCallId(tables, {
+    callId: payload.callId,
+    childSessionId: payload.childSessionId,
+  });
   for (const event of payload.events) {
     const interactionId = event.data.interactionId;
     const mirror = tables.interactions[interactionId];
     const answersRoute = input.relays?.get(interactionId) ?? route;
-    if (event.type === "interaction.opened" && !serving) continue;
+    if (event.type === "interaction.opened" && subjectCallId === undefined) continue;
     if (
       event.type !== "interaction.opened" &&
       relayedMirror(tables, payload, interactionId) === undefined
@@ -520,14 +567,14 @@ export function relay(
       continue;
     switch (event.type) {
       case "interaction.opened": {
-        if (mirror !== undefined) break;
+        if (mirror !== undefined || subjectCallId === undefined) break;
         events.push({
           data: waitingSignIn(
             tables,
             {
               ...event.data,
               origin: event.data.origin ?? { interactionId, sessionId: payload.childSessionId },
-              subject: { callId: payload.callId },
+              subject: { callId: subjectCallId },
             },
             input.callsBack,
           ),
@@ -572,9 +619,11 @@ export function relayedMirror(
   interactionId: string,
 ): InteractionRow | undefined {
   const mirror = tables.interactions[interactionId];
-  return mirror?.origin !== undefined &&
-    "callId" in mirror.subject &&
-    mirror.subject.callId === payload.callId
+  if (mirror === undefined) return undefined;
+  return matchesRelayedMirror(tables, mirror, {
+    callId: payload.callId,
+    childSessionId: payload.childSessionId,
+  })
     ? mirror
     : undefined;
 }
@@ -638,6 +687,7 @@ export function routeAnswer(
       readonly source?: DeliverySource;
       readonly consumed?: { readonly turnId: string; readonly parts: readonly UserPart[] };
       readonly continues?: true;
+      readonly refused?: { readonly reason: string };
     }[];
     readonly forwarded: readonly ResponseSubmittedData[];
     readonly decided: readonly {
@@ -708,7 +758,15 @@ export function routeAnswer(
       !admitted.has(delivery.deliveryId)
     )
       continue;
-    events.push(deliveryApplied(delivery.deliveryId));
+    events.push(
+      delivery.refused === undefined
+        ? deliveryApplied(delivery.deliveryId)
+        : fact("delivery.settled", {
+            deliveryId: delivery.deliveryId,
+            outcome: "refused",
+            reason: delivery.refused.reason,
+          }),
+    );
   }
   return input.relays === undefined
     ? unchanged(view, events)
@@ -813,6 +871,15 @@ export function callSignInsSettled(
   return (call.signIns ?? []).flatMap((challenge) =>
     signInCallbackFacts(tables, challenge, settled),
   );
+}
+
+export function callSignInsSettledCommit(
+  view: Pick<SessionView, "projection">,
+  call: ApprovedCall,
+  failure?: { readonly reason?: string; readonly retryable?: boolean },
+): Commit | undefined {
+  const events = callSignInsSettled(view, call, failure);
+  return events.length === 0 ? undefined : commitOf(events);
 }
 
 export function completeSignIn(
@@ -1042,7 +1109,7 @@ export function stopInterruptedSteps(
     events: [],
     history,
     stopped,
-    turn: recovered.length === 0 ? turn : { ...turn, programs: recovered },
+    turn: recovered.reduce(withProgram, turn),
   });
 }
 

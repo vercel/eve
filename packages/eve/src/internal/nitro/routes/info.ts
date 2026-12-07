@@ -27,14 +27,19 @@ export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
     data.manifest.config.dynamicModel === undefined
       ? data.manifest.config.model.routing
       : undefined;
-  return buildAgentInfoResponse(data, {
+  const baseOptions = {
     mode: input.kind,
     gatewayCredentials:
       routing === undefined
         ? { apiKey: false, oidc: false }
         : await resolveGatewayCredentialPresence(routing),
-    ...(isChatGptModelRouting(routing) ? { chatgptAuth: await resolveChatGptAuthState() } : {}),
-  });
+  };
+  return buildAgentInfoResponse(
+    data,
+    isChatGptModelRouting(routing)
+      ? { ...baseOptions, chatgptAuth: await resolveChatGptAuthState() }
+      : baseOptions,
+  );
 }
 
 async function resolveChatGptAuthState(): Promise<ChatGptAuthState> {

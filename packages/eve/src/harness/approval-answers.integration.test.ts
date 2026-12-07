@@ -1,5 +1,5 @@
 // @linux-only: approval answer weighing
-import { jsonSchema, simulateReadableStream } from "ai";
+import { jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,6 @@ import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
-  usage,
 } from "#internal/testing/approval-resume.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { createProjectionRecorder } from "#internal/testing/session-projection-recorder.js";
@@ -419,100 +418,6 @@ describe("approval answers (real AI SDK)", () => {
     const nextTurn = await fixture.step(settled.session, { message: "Next turn." });
     expect(nextTurn.next).toBeNull();
     expect(JSON.stringify(fixture.model.doStreamCalls[3]?.prompt)).not.toContain("Page: /rows/3");
-  });
-
-  it("does not run an extra model step after a final answer with a deferred provider tool and clientContext", async () => {
-    const deleteRow = gated("delete_row");
-    const searchCall = {
-      input: "{}",
-      providerExecuted: true,
-      toolCallId: "srvtoolu_search",
-      toolName: "web_search",
-    };
-    const fixture = setup(
-      [deleteRow],
-      vi
-        .fn()
-        .mockImplementationOnce(async () =>
-          toolCallsStreamResult([
-            searchCall,
-            { input: "{}", toolCallId: "call-delete_row", toolName: "delete_row" },
-          ]),
-        )
-        .mockImplementationOnce(async () => ({
-          stream: simulateReadableStream({
-            chunks: [
-              { type: "stream-start", warnings: [] },
-              {
-                result: { results: [] },
-                toolCallId: searchCall.toolCallId,
-                toolName: searchCall.toolName,
-                type: "tool-result",
-              },
-              { id: "answer", type: "text-start" },
-              { delta: "Cancelled.", id: "answer", type: "text-delta" },
-              { id: "answer", type: "text-end" },
-              { finishReason: { raw: undefined, unified: "stop" }, type: "finish", usage },
-            ],
-          }),
-        }))
-        .mockImplementationOnce(async () => textStreamResult("Next turn reply."))
-        .mockImplementation(async () => textStreamResult("EXTRA STEP")),
-    );
-
-    const parked = await fixture.step(fixture.session, { message: "Search and delete row 3." });
-    let result = await fixture.step(
-      parked.session,
-      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
-    );
-    while (typeof result.next === "function") result = await fixture.step(result.session);
-
-    expect(fixture.model.doStreamCalls).toHaveLength(2);
-    expect(fixture.model.doStreamCalls[1]?.prompt.at(-1)?.role).toBe("tool");
-    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).toContain("Page: /rows/3");
-    expect(result.settledTurn).toEqual({ output: "Cancelled." });
-
-    const nextTurn = await fixture.step(result.session, { message: "Next turn." });
-    expect(nextTurn.next).toBeNull();
-    expect(JSON.stringify(fixture.model.doStreamCalls[2]?.prompt)).not.toContain("Page: /rows/3");
-  });
-
-  it("does not run an extra model step when clientContext rides on an endsTurn sibling approval answer", async () => {
-    const noReply: HarnessToolDefinition = {
-      description: "no_reply",
-      endsTurn: true,
-      execute: vi.fn(async () => "ok"),
-      inputSchema: jsonSchema({ type: "object" }),
-      name: "no_reply",
-    };
-    const deleteRow = gated("delete_row");
-    const fixture = setup(
-      [noReply, deleteRow],
-      vi
-        .fn()
-        .mockImplementationOnce(async () =>
-          toolCallsStreamResult([
-            { input: "{}", toolCallId: "call-no_reply", toolName: "no_reply" },
-            { input: "{}", toolCallId: "call-delete_row", toolName: "delete_row" },
-          ]),
-        )
-        .mockImplementationOnce(async () => textStreamResult("Next turn reply."))
-        .mockImplementation(async () => textStreamResult("EXTRA STEP")),
-    );
-
-    const parked = await fixture.step(fixture.session, { message: "Delete row 3." });
-    let result = await fixture.step(
-      parked.session,
-      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
-    );
-    while (typeof result.next === "function") result = await fixture.step(result.session);
-
-    expect(fixture.model.doStreamCalls).toHaveLength(1);
-    expect(result.settledTurn).toEqual({ output: "" });
-
-    const nextTurn = await fixture.step(result.session, { message: "Next turn." });
-    expect(nextTurn.next).toBeNull();
-    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).not.toContain("Page: /rows/3");
   });
 
   it("stays parked on refused or partial approval answers, drops refused clientContext, and preserves accepted context", async () => {

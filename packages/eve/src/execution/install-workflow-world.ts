@@ -1,6 +1,7 @@
 import type { World } from "#compiled/@workflow/world/index.js";
 import { getWorld, setWorld } from "#internal/workflow/runtime.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { reconnectAbortStreams } from "#execution/reconnect-abort-streams.js";
 import { guardStrandedSessionReplay } from "#execution/session-inbox/stranded-replay-guard.js";
 import { detachLoopbackQueueTraceContext } from "#internal/workflow/local-world-trace-context.js";
 import {
@@ -10,7 +11,9 @@ import {
 
 export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): Promise<void> {
   validateWorkflowWorld(input);
-  const world = detachLoopbackQueueTraceContext(guardStrandedSessionReplay(input.world));
+  const world = detachLoopbackQueueTraceContext(
+    reconnectAbortStreams(guardStrandedSessionReplay(input.world)),
+  );
   setWorld(world);
   await getWorld();
   installedWorld = world;

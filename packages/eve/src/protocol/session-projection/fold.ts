@@ -598,17 +598,20 @@ function withholdLarge(view: MutableView, row: SessionView["calls"][string]): vo
   const outputSize = size(row.output);
   if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) return;
   const { input, output, ...rest } = row;
-  view.calls[row.callId] = {
-    ...rest,
-    ...(inputSize <= MAX_KEPT_VALUE_LENGTH
-      ? { input }
-      : { inputRef: { size: inputSize, mediaType: "application/json" } }),
-    ...(outputSize <= MAX_KEPT_VALUE_LENGTH
-      ? output === undefined
-        ? {}
-        : { output }
-      : { outputRef: { size: outputSize, mediaType: "application/json" } }),
-  };
+  const next: {
+    -readonly [K in keyof SessionView["calls"][string]]: SessionView["calls"][string][K];
+  } = { ...rest };
+  if (inputSize <= MAX_KEPT_VALUE_LENGTH) {
+    next.input = input;
+  } else {
+    next.inputRef = { size: inputSize, mediaType: "application/json" };
+  }
+  if (outputSize <= MAX_KEPT_VALUE_LENGTH) {
+    if (output !== undefined) next.output = output;
+  } else {
+    next.outputRef = { size: outputSize, mediaType: "application/json" };
+  }
+  view.calls[row.callId] = next;
 }
 
 function addUsage(a: Usage | undefined, b: Usage): Usage {

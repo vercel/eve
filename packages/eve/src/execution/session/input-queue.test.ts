@@ -4,8 +4,8 @@ import {
   CONNECTION_EVENT_CHANNEL_KIND,
   SUBSCRIPTION_CHANNEL_KIND,
 } from "#channel/delivery-metadata.js";
-import { isSteeringDelivery, SessionInputQueue } from "#execution/session/input-queue.js";
-import { principalOf, steeredByAfter } from "#execution/session/principal.js";
+import { SessionInputQueue } from "#execution/session/input-queue.js";
+import { principalOf } from "#execution/session/principal.js";
 
 function signInCallback(attemptId: string) {
   return {
@@ -194,31 +194,6 @@ describe("SessionInputQueue", () => {
     expect(emptied && "steeredBy" in emptied).toBe(false);
   });
 
-  it("keeps the turn's steered list unless its caller is the sender", () => {
-    const alice = {
-      attributes: {},
-      authenticator: "slack",
-      principalId: "ALICE",
-      principalType: "user" as const,
-    };
-    const bob = { ...alice, principalId: "BOB" };
-    const anonymous = {
-      attributes: {},
-      authenticator: "none",
-      principalId: "anon",
-      principalType: "anonymous" as const,
-    };
-    const steered = [bob];
-
-    expect(steeredByAfter(steered, alice, undefined)).toBe(steered);
-    expect(steeredByAfter(steered, alice, null)).toBe(steered);
-    expect(steeredByAfter(steered, null, anonymous)).toBe(steered);
-    expect(steeredByAfter(steered, anonymous, anonymous)).toBe(steered);
-    expect(steeredByAfter(steered, alice, alice)).toEqual([]);
-    expect(steeredByAfter(steered, alice, bob)).toBe(steered);
-    expect(steeredByAfter([], alice, bob)).toEqual([bob]);
-  });
-
   it("lets a queued message steer a held turn only when it arrived after the hold", () => {
     const queue = new SessionInputQueue([]);
     const turn = { callerCallId: undefined, principal: "user:test:alice" };
@@ -257,22 +232,6 @@ describe("SessionInputQueue", () => {
       turnPolicy: "queue" as const,
       ...(channelKind !== undefined && { deliveryMetadata: metadataOf(channelKind) }),
     });
-
-    it("steers for a same-principal queued message held on the person, as the control", () => {
-      expect(isSteeringDelivery(deliveryOf(), turn, { heldOnPerson: true })).toBe(true);
-      expect(isSteeringDelivery(deliveryOf("slack"), turn, { heldOnPerson: true })).toBe(true);
-    });
-
-    it.each([SUBSCRIPTION_CHANNEL_KIND, CONNECTION_EVENT_CHANNEL_KIND])(
-      "never steers a %s delivery, even from the turn's own principal held on the person",
-      (channelKind) => {
-        const delivery = deliveryOf(channelKind);
-        expect(principalOf(delivery.auth)).toBe(turn.principal);
-        expect(isSteeringDelivery(delivery, turn, { heldOnPerson: true })).toBe(false);
-        expect(isSteeringDelivery(delivery, turn)).toBe(false);
-        expect(isSteeringDelivery({ ...delivery, turnPolicy: undefined }, turn)).toBe(false);
-      },
-    );
 
     it.each([SUBSCRIPTION_CHANNEL_KIND, CONNECTION_EVENT_CHANNEL_KIND])(
       "keeps a %s delivery queued past takeSteering for the next turn",

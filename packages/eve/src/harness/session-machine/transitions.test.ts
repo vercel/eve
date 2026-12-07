@@ -10,7 +10,7 @@ import { checkResponders } from "#harness/hitl/responders.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { dropClosedRecords, saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { readHitlState } from "#harness/hitl/requests.js";
-import { relayedInteractionEvents } from "#harness/interaction-relay.js";
+import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import { forwardedShareId, type Relay } from "#harness/hitl/relays.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
@@ -33,7 +33,7 @@ import {
 } from "#harness/session-machine/transitions.js";
 import { sessionEndedFacts } from "#harness/facts.js";
 import { authHookToken } from "#harness/authorization.js";
-import { callsBackFor, signInsEnded } from "#harness/hitl/sign-in-callbacks.js";
+import { callsBackFor, signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
 import {
   forwardAgentSessionRequest,
   type AgentSessionRequest,

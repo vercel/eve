@@ -4,11 +4,9 @@ import {
   isPromotesToTask,
 } from "#tools/provided/framework-tool.js";
 
-import type { Runtime, SessionCapabilities } from "#channel/types.js";
+import type { Runtime } from "#channel/types.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { ExecutionInstrumentation } from "#instrumentation/runtime.js";
-import { createKernel } from "#harness/kernel.js";
-import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
+import type { HarnessToolMap } from "#harness/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
 import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
@@ -32,8 +30,7 @@ import {
 import {
   resolveWebSearchActivityLabel,
   WEB_SEARCH_TOOL_NAME,
-} from "#harness/provider-tool-schemas.js";
-import type { KernelConfig } from "#harness/types.js";
+} from "#execution/model-port/provider-tool-schemas.js";
 
 const log = createLogger("execution.node-step");
 
@@ -41,60 +38,6 @@ export type CreateRuntime = (config: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly nodeId?: string;
 }) => Runtime;
-
-interface CreateExecutionNodeStepInput {
-  readonly steeringSignal?: AbortSignal;
-  readonly abortSignal?: AbortSignal;
-  readonly capabilities?: SessionCapabilities;
-  readonly clearOnly?: boolean;
-  readonly compactOnly?: boolean;
-  readonly controlDelivery?: KernelConfig["controlDelivery"];
-  readonly createRuntime: CreateRuntime;
-  readonly eagerToolExecution?: boolean;
-  readonly handleEvent?: HandleEventFn;
-  readonly signInCompletions?: KernelConfig["signInCompletions"];
-  readonly typedAnswers?: KernelConfig["typedAnswers"];
-  readonly instrumentation: ExecutionInstrumentation | undefined;
-  readonly setAttributes?: KernelConfig["setAttributes"];
-  readonly modelResolutionScope: RuntimeModelResolutionScope;
-  readonly agent: RuntimeAgentIdentity;
-  readonly node: ResolvedRuntimeAgentNode;
-  readonly sessionUsageLimit?: KernelConfig["sessionUsageLimit"];
-}
-
-export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): StepFn {
-  const resolveModel = createRuntimeModelResolver(input.modelResolutionScope);
-  const tools = createNodeHarnessTools({ node: input.node });
-  const instrumentation = input.instrumentation;
-  const sessionInstrumentation = instrumentation?.prepareExecution();
-  const step = createKernel({
-    steeringSignal: input.steeringSignal,
-    abortSignal: input.abortSignal,
-    capabilities: input.capabilities,
-    clearOnly: input.clearOnly,
-    compactOnly: input.compactOnly,
-    controlDelivery: input.controlDelivery,
-    eagerToolExecution: input.eagerToolExecution,
-    handleEvent: input.handleEvent,
-    instrumentation: sessionInstrumentation,
-    signInCompletions: input.signInCompletions,
-    typedAnswers: input.typedAnswers,
-    resolveModel,
-    runtimeIdentity: buildRuntimeIdentity(input.agent),
-    sessionUsageLimit: input.sessionUsageLimit,
-    tools,
-    setAttributes: input.setAttributes,
-  });
-  if (instrumentation === undefined) return step;
-  return async (session, stepInput) => {
-    try {
-      return await step(session, stepInput);
-    } finally {
-      await instrumentation.flush();
-    }
-  };
-}
-
 export interface RuntimeAgentIdentity {
   readonly id: string;
   readonly name?: string;
@@ -127,7 +70,7 @@ export function buildRuntimeIdentity(agent: RuntimeAgentIdentity): RuntimeIdenti
   return identity;
 }
 
-function createRuntimeModelResolver(
+export function createRuntimeModelResolver(
   scope: RuntimeModelResolutionScope,
 ): (modelReference: Parameters<typeof resolveRuntimeModelReference>[0]) => Promise<RuntimeModel> {
   return (modelReference) => resolveRuntimeModelReference(modelReference, scope);

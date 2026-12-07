@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { advance } from "#harness/session-machine/current.js";
+import { advanceProjection as advance } from "#kernel/projection.js";
 import { usageSince } from "#shared/token-usage-math.js";
 import {
   markUsageReported,

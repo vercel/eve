@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 
-import { getInputTokenCount } from "#harness/compaction/engine.js";
+import { getInputTokenCount } from "#execution/compaction/engine.js";
 import type { CompactionState } from "#harness/types.js";
 
 export function shouldCompact(
