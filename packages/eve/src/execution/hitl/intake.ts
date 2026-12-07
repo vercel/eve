@@ -677,6 +677,26 @@ export async function stopForSignIn(
   return parkSession(runtime, store);
 }
 
+export async function effectiveSessionUsage(
+  runtime: StepRuntime,
+  store: SessionStore,
+): Promise<ReturnType<typeof store.view>["projection"]["view"]["usage"]["total"]> {
+  const base = store.view().projection.view.usage.total;
+  const extra = await runtime.config.externalUsage?.(store.session().sessionId);
+  if (extra === undefined) return base;
+  const costUsd =
+    base.costUsd !== undefined || extra.costUsd !== undefined
+      ? (base.costUsd ?? 0) + (extra.costUsd ?? 0)
+      : undefined;
+  return {
+    cacheReadTokens: base.cacheReadTokens + extra.cacheReadTokens,
+    cacheWriteTokens: base.cacheWriteTokens + extra.cacheWriteTokens,
+    ...(costUsd !== undefined && { costUsd }),
+    inputTokens: base.inputTokens + extra.inputTokens,
+    outputTokens: base.outputTokens + extra.outputTokens,
+  };
+}
+
 export async function enforceBudget(
   runtime: StepRuntime,
   store: SessionStore,
@@ -687,7 +707,7 @@ export async function enforceBudget(
     limit: runtime.config.sessionUsageLimit ?? DEFAULT_SESSION_USAGE_LIMIT,
     session: store.session(),
     turnSequence: store.position().sequence,
-    usage: store.view().projection.view.usage.total,
+    usage: await effectiveSessionUsage(runtime, store),
     window: store.view().projection.usageWindow,
   });
   if (limit.kind === "within") return undefined;

@@ -52,6 +52,7 @@ export interface FencedActorConfig {
   readonly resolveModel: KernelConfig["resolveModel"];
   readonly tools: HarnessToolMap;
   readonly continuations?: readonly ContinuationDriver[];
+  readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;
   readonly capabilities?: SessionCapabilities;
   readonly leaseMs?: number;
@@ -215,8 +216,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     });
 
   function acquireOrEnqueue(sessionId: string, input: HarnessStepInput): Promise<Claim>;
-  function acquireOrEnqueue(sessionId: string): Promise<Claim | undefined>;
-  function acquireOrEnqueue(sessionId: string, input?: HarnessStepInput) {
+  function acquireOrEnqueue(
+    sessionId: string,
+    input?: undefined,
+    requestCancel?: true,
+  ): Promise<Claim | undefined>;
+  function acquireOrEnqueue(sessionId: string, input?: HarnessStepInput, requestCancel?: true) {
     return casSessionRecord<Claim | undefined>(config.storage, sessionId, (existing) => {
       if (existing === undefined && input === undefined) return { kind: "done", result: undefined };
       assertOwnedActor(sessionId, existing);
@@ -235,10 +240,17 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       const pendingInputs =
         input === undefined || queued ? current.pendingInputs : [...current.pendingInputs, input];
       if (active) {
-        if (input === undefined)
+        if (input === undefined && requestCancel !== true)
           return { kind: "done", result: { acquired: false, record: current } };
-        const queued: SessionRecord = { ...current, pendingInputs, updatedAt: ts };
-        return { kind: "write", record: queued, result: { acquired: false, record: queued } };
+        if (input === undefined && current.cancelRequested === true)
+          return { kind: "done", result: { acquired: false, record: current } };
+        const updated: SessionRecord = {
+          ...current,
+          ...(requestCancel === true && { cancelRequested: true }),
+          pendingInputs,
+          updatedAt: ts,
+        };
+        return { kind: "write", record: updated, result: { acquired: false, record: updated } };
       }
       const record: SessionRecord = {
         ...current,
@@ -293,19 +305,24 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     sessionId: string,
     fence: number,
     lost: AbortController,
+    local: LocalSession,
   ): () => Promise<void> {
     let renewing: Promise<unknown> = Promise.resolve();
     const timer = setInterval(
       () => {
         renewing = renewing
           .then(async () => {
-            const owned = await casSessionRecord(config.storage, sessionId, (latest) => {
-              if (!ownedBy(latest, fence)) return { kind: "done", result: false };
-              if (latest.leaseExpiresAt === undefined) return { kind: "done", result: true };
-              const record = { ...latest, leaseExpiresAt: now() + leaseMs };
-              return { kind: "write", record, result: true };
+            const latest = await casSessionRecord(config.storage, sessionId, (current) => {
+              if (!ownedBy(current, fence)) return { kind: "done", result: undefined };
+              if (current.leaseExpiresAt === undefined) return { kind: "done", result: current };
+              const record = { ...current, leaseExpiresAt: now() + leaseMs };
+              return { kind: "write", record, result: record };
             });
-            if (!owned) lost.abort();
+            if (latest === undefined) lost.abort();
+            else if (latest.cancelRequested === true) {
+              local.cancelling = true;
+              local.slice?.abort();
+            }
           })
           .catch((error: unknown) => {
             log.warn("a lease heartbeat failed", { error, fence, sessionId });
@@ -367,7 +384,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     local.fence = fence;
     let driving = true;
     const leaseLost = new AbortController();
-    const stopHeartbeat = startHeartbeat(sessionId, fence, leaseLost);
+    const stopHeartbeat = startHeartbeat(sessionId, fence, leaseLost, local);
     let record = claim;
     let taken: HarnessStepInput | undefined;
     let activeControl: ControlRequest | undefined;
@@ -383,12 +400,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       runnable: boolean,
       wakeAt: number | undefined,
       turnSteps: SessionRecord["turnSteps"],
+      cancelled?: true,
     ): Promise<void> => {
       const flushed = buffered;
       buffered = [];
-      const ended =
-        snapshot.session.state !== undefined &&
-        storedProjection(snapshot.session.state).view.session.status === "ended";
+      const projection =
+        snapshot.session.state === undefined ? undefined : storedProjection(snapshot.session.state);
+      const ended = projection?.view.session.status === "ended";
       committing = committing.then(async () => {
         written = [];
         const previous = record;
@@ -412,10 +430,22 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
               ? latest.pendingInputs
               : latest.pendingInputs.slice(1);
           const id = deliveryIdOf(taken);
+          const cancelRequested =
+            !ended &&
+            cancelled !== true &&
+            latest.cancelRequested === true &&
+            (runnable || (projection !== undefined && activeTurnIdOf(projection) !== undefined))
+              ? true
+              : undefined;
           const leased =
-            !ended && (runnable || pendingInputs.length > 0 || local.controls.length > 0);
+            !ended &&
+            (runnable ||
+              cancelRequested === true ||
+              pendingInputs.length > 0 ||
+              local.controls.length > 0);
           const next: SessionRecord = {
             ...(latest.actorName !== undefined && { actorName: latest.actorName }),
+            ...(cancelRequested === true && { cancelRequested: true }),
             compaction: snapshot.session.compaction,
             continuationToken: snapshot.session.continuationToken,
             deliveredIds:
@@ -520,7 +550,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         const stop: CoreStop | undefined =
           activeControl !== undefined
             ? undefined
-            : local.cancelling
+            : local.cancelling || record.cancelRequested === true
               ? "cancel"
               : turnId !== undefined && record.hasRunnableWork === true && steps >= maxStepsPerTurn
                 ? {
@@ -556,6 +586,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           },
           continuations: config.continuations,
           control: activeControl?.control,
+          externalUsage: config.externalUsage,
           hostPorts: config.hostPorts,
           input: taken,
           maxSteps: maxStepsPerSlice,
@@ -590,6 +621,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           afterTurnId === undefined
             ? undefined
             : { steps: (afterTurnId === turnId ? steps : 0) + slice.stepsRun, turnId: afterTurnId },
+          slice.cancelled,
         );
         session = slice.session;
         serializedContext = record.serializedContext;
@@ -744,7 +776,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           local.slice?.abort();
           return undefined;
         }
-        const claim = await acquireOrEnqueue(sessionId);
+        const claim = await acquireOrEnqueue(sessionId, undefined, true);
         if (claim === undefined) return undefined;
         if (!claim.acquired) return report(claim.record, false);
         local.cancelling = true;

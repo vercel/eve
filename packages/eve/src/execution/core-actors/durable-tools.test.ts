@@ -259,3 +259,57 @@ it("refuses to run a withdrawn durable tool body when a harness replaces it with
   expect(result.status).toBe("idle");
   expect(executed).toEqual(["replacement"]);
 });
+
+it("asks through ctx.ask(), parks until answer(), and memoizes the answer across replays", async () => {
+  let asks = 0;
+  let deploys = 0;
+  const model = createScriptedModel((opts) =>
+    JSON.stringify(opts.prompt).includes("deployedTo")
+      ? "Deployed to staging."
+      : { toolCall: { id: "deploy-1", input: { service: "api" }, name: "deploy" } },
+  );
+  const session = createCoreSession({
+    agent: {
+      model: model.model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        deploy: defineBuiltinDurableTool({
+          description: "Deploy after asking where.",
+          inputSchema: z.object({ service: z.string() }),
+          run: async ({ service }: { readonly service: string }, ctx) => {
+            asks += 1;
+            const where = await ctx.ask({
+              options: [
+                { id: "staging", label: "Staging" },
+                { id: "prod", label: "Production" },
+              ],
+              prompt: `Where should ${service} go?`,
+            });
+            await ctx.step("deploy", () => (deploys += 1));
+            return { deployedTo: where.optionId ?? "none" };
+          },
+        }),
+      },
+    },
+    sessionId: "ask-root-1",
+  });
+
+  const parked = await session.send("Deploy the api");
+  expect(parked.status).toBe("parked");
+  const [question] = await session.pending();
+  expect(question).toMatchObject({
+    interactionId: "deploy-1:ask:0",
+    request: { kind: "question", prompt: "Where should api go?" },
+  });
+  expect(asks).toBe(1);
+  expect((await session.wake())?.status).toBe("parked");
+  expect(await session.pending()).toHaveLength(1);
+
+  const done = await session.answer(question!.interactionId, { optionId: "staging" });
+  expect(done.status).toBe("idle");
+  expect(done.settledTurn?.output).toBe("Deployed to staging.");
+  expect(await session.pending()).toEqual([]);
+  expect(asks).toBe(2);
+  expect(deploys).toBe(1);
+  expect(JSON.stringify(model.calls[1]?.prompt)).toContain('{"deployedTo":"staging"}');
+});

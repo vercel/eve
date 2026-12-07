@@ -795,7 +795,11 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(result?.queuedOnly).toBe(false);
     expect(result?.cancelled).toBeUndefined();
     expect(result?.status).toBe("running");
-    expect(await storage.get("session:sess-remote")).toEqual(before);
+    const after = await storage.get("session:sess-remote");
+    expect(JSON.parse(after!.value)).toMatchObject({
+      ...JSON.parse(before!.value),
+      cancelRequested: true,
+    });
   });
 
   it("deletes the history chunks a commit wrote before a later chunk write failed", async () => {

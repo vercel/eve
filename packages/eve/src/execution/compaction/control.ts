@@ -1,6 +1,7 @@
 import { compactionConfig } from "#execution/compaction/config.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
+import { effectiveSessionUsage } from "#execution/hitl/intake.js";
 import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
 import { credentialedModelOf } from "#execution/model-port/call/run.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
@@ -31,7 +32,7 @@ export async function compactHistory(
     limit: config.sessionUsageLimit ?? DEFAULT_SESSION_USAGE_LIMIT,
     session: store.session(),
     turnSequence: store.position().sequence,
-    usage: store.view().projection.view.usage.total,
+    usage: await effectiveSessionUsage(runtime, store),
     window: store.view().projection.usageWindow,
   });
   if (budget.kind !== "within") {
