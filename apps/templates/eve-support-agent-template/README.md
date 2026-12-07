@@ -4,6 +4,8 @@ A customer support agent built with [eve](https://eve.dev). It runs out of the b
 
 ![Fieldmade support threads in iMessage: a proactive delivery update, a policy-gated return with a prepaid label, and a human specialist taking over a damaged-item ticket](.github/imessage.png)
 
+[Watch the demo video](.github/demo.mp4)
+
 ## Getting started
 
 ### 1. Install, add a channel, and deploy

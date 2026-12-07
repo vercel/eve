@@ -242,8 +242,8 @@ export const DEMO_ORDERS: readonly Order[] = [
     status: "in_transit",
     items: [
       {
-        sku: "BAG-WKND-TAN",
-        name: "Trail Canvas Weekender",
+        sku: "BAG-DUFL-TAN",
+        name: "Canvas Duffel Bag",
         quantity: 1,
         priceCents: 18500,
       },
