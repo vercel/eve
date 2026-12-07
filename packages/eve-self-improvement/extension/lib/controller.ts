@@ -1,3 +1,4 @@
+import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 import extension from "../extension.js";
@@ -56,17 +57,29 @@ const date = () => new Date().toISOString().slice(0, 10);
 function parseJson(text: string): unknown {
   return JSON.parse(text.replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, ""));
 }
+export function isSubDailyCron(cron: string): boolean {
+  const [minute = "", hour = ""] = cron.trim().split(/\s+/);
+  return !/^\d+$/.test(minute) || !/^\d+$/.test(hour);
+}
 const cycleDenied =
-  "Self-improvement requires a caller the host authorizes, asking in their own turn; message claims do not authorize it";
+  "Self-improvement requires its configured app schedule or a caller the host authorizes, asking in their own turn; message claims do not authorize it";
 /** Default and largest evidence windows a requested cycle may analyze, in hours. */
 export const DEFAULT_WINDOW_HOURS = 24;
 export const MAX_WINDOW_HOURS = 168;
 export async function authorizeCycle(
   ctx: Pick<ToolContext, "session" | "toolName" | "conversation">,
-): Promise<string> {
+): Promise<{
+  prefix: string;
+  trigger: "schedule" | "request";
+}> {
   const prefix = ctx.toolName.slice(0, -"cycle".length);
   if (!ctx.toolName.endsWith("__cycle") || ctx.session.parent) throw new Error(cycleDenied);
-  if (await permitted(extension.config, ctx, "cycle")) return prefix;
+  if (
+    isScheduleAuth(ctx.session.auth.current) &&
+    ctx.session.schedule?.definition === `${prefix}daily`
+  )
+    return { prefix, trigger: "schedule" };
+  if (await permitted(extension.config, ctx, "cycle")) return { prefix, trigger: "request" };
   throw new Error(cycleDenied);
 }
 export function windowSeconds(c: Config, hours: number = DEFAULT_WINDOW_HOURS): number {
@@ -146,17 +159,23 @@ export async function prepare(
   ctx: Pick<ToolContext, "session" | "toolName" | "callId" | "conversation">,
   options: { hours?: number } = {},
 ): Promise<Action> {
-  const prefix = await authorizeCycle(ctx),
+  const { prefix, trigger } = await authorizeCycle(ctx),
     c = extension.config,
     db = store(c),
-    span = windowSeconds(c, options.hours),
-    runId = `${ctx.session.id}-${digest([ctx.callId, span]).slice(0, 12)}`,
-    analysisId = `analysis:run:${runId}`;
+    span = trigger === "request" ? windowSeconds(c, options.hours) : 86400,
+    runId =
+      trigger === "request"
+        ? `${ctx.session.id}-${digest([ctx.callId, span]).slice(0, 12)}`
+        : isSubDailyCron(c.cron)
+          ? ctx.session.id
+          : undefined,
+    analysisId = runId ? `analysis:run:${runId}` : `analysis:${date()}`;
   await ensurePseudonymKey(c);
   hmacSecret(c);
-  const requester = ctx.session.auth.current
-    ? requesterKey(c, ctx.session.auth.current)
-    : undefined;
+  const requester =
+    trigger === "request" && ctx.session.auth.current
+      ? requesterKey(c, ctx.session.auth.current)
+      : undefined;
   const active = await db.acquire(`${ctx.session.id}:${ctx.callId}`);
   if (!active) return { action: "done", report: reportFor(null, "already-running", [], [], runId) };
   let stage = "purge";
@@ -223,6 +242,13 @@ export async function prepare(
       active.experiment.writerSession = undefined;
       if (active.experiment.status === "coding" && active.experiment.publishIntent)
         await reconcilePublication(c, active as Active & { experiment: Experiment });
+      if (trigger === "schedule")
+        await db.put("occurrence:last", {
+          session: ctx.session.id,
+          definition: ctx.session.schedule!.definition,
+          analysisId,
+          settled: false,
+        });
       await save(c, active);
       const action =
         active.experiment.status === "analyzing"
@@ -298,6 +324,13 @@ export async function prepare(
         selected = finding;
         break;
       }
+    if (trigger === "schedule")
+      await db.put("occurrence:last", {
+        session: ctx.session.id,
+        definition: ctx.session.schedule!.definition,
+        analysisId,
+        settled: false,
+      });
     if (!selected) {
       const status =
         !evidence.complete || (!evidence.observationsComplete && !findings.length)
@@ -870,7 +903,11 @@ function reviewPayload(
     );
   return payload;
 }
-export async function finish(lease: Lease | undefined, supplied?: Report): Promise<Report> {
+export async function finish(
+  lease: Lease | undefined,
+  supplied?: Report,
+  rootSession?: string,
+): Promise<Report> {
   const c = extension.config,
     db = store(c);
   const active = lease ? await db.active() : null;
@@ -884,8 +921,23 @@ export async function finish(lease: Lease | undefined, supplied?: Report): Promi
   if (report.status === "already-running") return report;
   const storageKey = analysisStorageKey(report);
   await db.put(storageKey, report);
-  if (!["interrupted", "setup-blocked", "analyzing"].includes(report.status))
-    await db.put("cycle:last", { status: report.status, at: new Date().toISOString() });
+  const occurrence = await db.get<{ session: string; analysisId: string }>("occurrence:last");
+  const session =
+    rootSession ??
+    (active?.lease.owner === lease?.owner &&
+    active?.lease.fence === lease?.fence &&
+    active &&
+    active.lease.until > Date.now()
+      ? active.experiment?.rootSession
+      : undefined);
+  if (session && occurrence?.session === session && occurrence.analysisId === storageKey)
+    await db.put("occurrence:last", {
+      ...occurrence,
+      settled: !["interrupted", "setup-blocked", "analyzing"].includes(report.status),
+      outcome: report.status === "interrupted" ? "failed" : "completed",
+      status: report.status,
+      at: new Date().toISOString(),
+    });
   if (lease) await db.release(lease);
   if (c.report) {
     try {

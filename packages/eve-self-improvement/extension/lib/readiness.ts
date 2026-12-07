@@ -94,13 +94,18 @@ export async function checkReadiness(
   });
   const db = store(c);
   try {
-    const cycle = await db.get<{ status: string; at: string }>("cycle:last");
+    const occurrence = await db.get<{
+      settled: boolean;
+      outcome: string;
+      status: string;
+      at: string;
+    }>("occurrence:last");
     checks.push({
-      name: "first completed cycle",
-      status: cycle ? "passed" : "pending",
-      reason: cycle
-        ? `A cycle completed and its decision was persisted at ${cycle.at}: ${cycle.status}`
-        : "No cycle has completed yet. There is no built-in schedule: ask the agent for a first self-improvement run, then schedule recurring runs if you want them",
+      name: "actual scheduled tool and stored result",
+      status: occurrence?.settled && occurrence.outcome === "completed" ? "passed" : "pending",
+      reason: occurrence?.settled
+        ? `Scheduled cycle settled and its decision was persisted at ${occurrence.at}: ${occurrence.status}`
+        : "Pending the next real scheduled session, cycle call/result and matching stored decision; cron HTTP 200 is insufficient",
     });
     const experiments = await db.list<Experiment>("experiment:", 100);
     checks.push({
@@ -147,5 +152,10 @@ export async function checkReadiness(
       reason:
         "Run doctor with production:true after configuring authenticated smoke, runtime and publisher checks",
     });
+  checks.push({
+    name: "schedule configuration",
+    status: "passed",
+    reason: `${c.cron} ${c.timezone ?? "UTC"}. This is scheduled monitoring. Personal schedules are not modified.`,
+  });
   return checks;
 }

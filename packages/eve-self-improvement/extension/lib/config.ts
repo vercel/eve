@@ -65,6 +65,22 @@ export const configSchema = z
       .optional(),
     authorize: callback<NonNullable<SelfImprovementOptions["authorize"]>>().optional(),
     models: z.object({ analyst: model, maintainer: model }),
+    cron: z
+      .string()
+      .regex(/^\S+( \S+){4}$/)
+      .default("0 10 * * *"),
+    timezone: z
+      .string()
+      .min(1)
+      .refine((value) => {
+        try {
+          new Intl.DateTimeFormat("en-US", { timeZone: value });
+          return true;
+        } catch {
+          return false;
+        }
+      }, "Expected a valid IANA timezone")
+      .optional(),
     credentials: z
       .object({
         github:
