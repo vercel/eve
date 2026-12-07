@@ -14,7 +14,7 @@ import { cancel, controlled } from "#harness/session-machine/transitions.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { applyTransition, saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { runtimeWait, storedProjection } from "#harness/session-machine/view.js";
-import { removeBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { removeBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 

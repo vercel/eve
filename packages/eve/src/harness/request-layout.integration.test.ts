@@ -42,13 +42,18 @@ function recordingModel(respond: Respond, provider = "eve-test") {
   const model = markMockModel(
     new MockLanguageModelV4({
       doStream: async (options) => {
-        calls.push({
+        const entry: {
+          prompt: LanguageModelV4CallOptions["prompt"];
+          providerOptions?: unknown;
+          tools: readonly string[];
+        } = {
           prompt: options.prompt,
-          ...(options.providerOptions === undefined
-            ? {}
-            : { providerOptions: options.providerOptions }),
           tools: (options.tools ?? []).map((tool) => tool.name),
-        });
+        };
+        if (options.providerOptions !== undefined) {
+          entry.providerOptions = options.providerOptions;
+        }
+        calls.push(entry);
         return respond(options, calls.length);
       },
       modelId: "layout",

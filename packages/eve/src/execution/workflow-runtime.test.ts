@@ -403,6 +403,59 @@ describe("createWorkflowRuntime command dispatch", () => {
       sessionInboxHookToken(sessionCommandHookToken("session-1")),
     );
     expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("eve:token"));
+    expect(cancelRunMock).not.toHaveBeenCalled();
+  });
+
+  it("cancels the inbox owner when an accepted reset does not release the inbox", async () => {
+    vi.useFakeTimers();
+    try {
+      const owner = { runId: "owner-run", metadata: { sessionId: "session-1" } };
+      resumeHookMock.mockResolvedValue(owner);
+      getHookByTokenMock.mockResolvedValue(owner);
+      cancelRunMock.mockImplementation(async () => {
+        getHookByTokenMock.mockImplementation(async (token: string) => {
+          throw new HookNotFoundError(token);
+        });
+      });
+
+      const reset = buildRuntime().dispatchContinuation({
+        command: { kind: "reset", deliveryId: "reset-delivery" },
+        continuationToken: "eve:token",
+      });
+      await Promise.all([
+        expect(reset).resolves.toEqual({ previousSessionId: "session-1", status: "reset" }),
+        vi.advanceTimersByTimeAsync(30_000),
+      ]);
+      expect(cancelRunMock).toHaveBeenCalledExactlyOnceWith(world, "owner-run", {
+        cancelReason: "Session reset timed out waiting for command inbox release",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not cancel a workflow after its stable inbox moves to a successor", async () => {
+    vi.useFakeTimers();
+    try {
+      const owner = { runId: "owner-run", metadata: { sessionId: "session-1" } };
+      resumeHookMock.mockResolvedValue(owner);
+      const stableInbox = sessionInboxHookToken(sessionCommandHookToken("session-1"));
+      getHookByTokenMock.mockImplementation(async (token: string) =>
+        token === stableInbox ? { ...owner, runId: "successor-run" } : owner,
+      );
+
+      const reset = buildRuntime().dispatchContinuation({
+        command: { kind: "reset", deliveryId: "reset-delivery" },
+        continuationToken: "eve:token",
+      });
+      await Promise.all([
+        expect(reset).rejects.toThrow("Timed out waiting for session"),
+        vi.advanceTimersByTimeAsync(30_000),
+      ]);
+      expect(cancelRunMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

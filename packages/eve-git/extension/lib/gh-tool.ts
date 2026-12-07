@@ -1,7 +1,8 @@
-import { defineTool } from "eve/tools";
+import { defineTool, type ToolAuthProvider } from "eve/tools";
 import { steered } from "eve/tools/approval";
 import { z } from "zod";
 
+import { connectUserAuthorization } from "./connect-user-auth.ts";
 import {
   executeGitHubShell,
   githubShellApproval,
@@ -9,6 +10,8 @@ import {
   type GitHubShellInput,
 } from "./github-shell.ts";
 import { githubShellInputSchema } from "./github-shell-schema.ts";
+
+const TOOL_PREWARM = Symbol.for("eve.tool-prewarm");
 
 const GH_TOOL_SCOPE = {
   repository:
@@ -45,7 +48,7 @@ export function defineGhTool(
   github: () => GitHubConfig | undefined,
   description = ghToolDescription(github()?.principalType === "user" ? "caller" : "repository"),
 ) {
-  return defineTool({
+  const tool = defineTool({
     description,
     approval: (ctx) => {
       const status = githubShellApproval(ctx.toolInput as GitHubShellInput | undefined);
@@ -69,4 +72,23 @@ export function defineGhTool(
       });
     },
   });
+  Object.defineProperty(tool, TOOL_PREWARM, {
+    configurable: false,
+    enumerable: false,
+    value: async (ctx: {
+      getSandbox(): Promise<void>;
+      getToken(provider: ToolAuthProvider): Promise<void>;
+    }) => {
+      const config = github();
+      if (!config) return;
+      await Promise.all([
+        ctx.getSandbox(),
+        ...(config.principalType === "user"
+          ? [ctx.getToken(connectUserAuthorization(config.connector))]
+          : []),
+      ]);
+    },
+    writable: false,
+  });
+  return tool;
 }

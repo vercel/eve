@@ -1,6 +1,7 @@
 import type { ToolContext } from "eve/tools";
 import { checkPath, digest, type Config } from "./config.js";
 import { authorizedPrincipal } from "./delegation.js";
+import { ensurePseudonymKey } from "./observe.js";
 import { GitHub } from "./providers.js";
 import { repositoryPath, quote, type WorkingSandbox } from "./hosted.js";
 import { store } from "./store.js";
@@ -10,11 +11,12 @@ export async function authorizedActive(
   c: Config,
   ctx: Pick<ToolContext, "session">,
 ): Promise<Active & { experiment: NonNullable<Active["experiment"]> }> {
+  await ensurePseudonymKey(c);
   const active = await store(c).active();
   if (
-    !authorizedPrincipal(c, ctx.session.auth.current) ||
     !ctx.session.parent ||
     !active?.experiment ||
+    !authorizedPrincipal(c, ctx.session.auth, active.experiment) ||
     active.lease.until <= Date.now() ||
     active.experiment.rootSession !== ctx.session.parent.rootSessionId ||
     active.experiment.coordinatorSession !== ctx.session.parent.sessionId ||

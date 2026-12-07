@@ -36,7 +36,6 @@ export interface DevelopmentServer<H extends DevelopmentServerHandle = Developme
 }
 
 export interface DevelopmentServerOptions {
-  readonly resume?: boolean;
   readonly developmentExtensions?: DevelopmentExtensionSelection;
   readonly existing?: "attach-if-unconfigured" | "reject";
   readonly host?: string;

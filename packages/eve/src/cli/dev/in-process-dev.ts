@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -18,14 +19,18 @@ import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js"
 import type { InProcessRuntime } from "#execution/in-process/runtime.js";
 import type { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
+import { findEveProjectRoot } from "#internal/eve-project-root.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import { readEnvironmentPort } from "#internal/nitro/host/start-production-server.js";
 import type {
   DevelopmentServer,
   DevelopmentServerHandle,
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import { readDevelopmentEnvironmentValues } from "#shared/development-env-files.js";
+import { isErrnoCode } from "#shared/guards.js";
 import type { SessionHandle } from "#shared/session.js";
 
 const LOCAL_DEV_IDENTITY: SessionAuthContext = {
@@ -35,7 +40,31 @@ const LOCAL_DEV_IDENTITY: SessionAuthContext = {
   principalType: "local-dev",
 };
 
+const DEFAULT_DEVELOPMENT_SERVER_PORT = 2000;
+const MAX_DEVELOPMENT_SERVER_PORT_ATTEMPTS = 10;
+
 const log = createLogger("cli.dev.in-process");
+
+async function listenOnDevelopmentPort(port: number | undefined, host: string): Promise<Server> {
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535)) {
+    throw new Error(
+      `Invalid development server port "${String(port)}". Expected an integer between 0 and 65535.`,
+    );
+  }
+  const startPort = port ?? DEFAULT_DEVELOPMENT_SERVER_PORT;
+  const attempts = port === undefined ? MAX_DEVELOPMENT_SERVER_PORT_ATTEMPTS : 1;
+  for (let offset = 0; ; offset += 1) {
+    const server = createServer();
+    try {
+      const listening = once(server, "listening");
+      server.listen(startPort + offset, host);
+      await listening;
+      return server;
+    } catch (error) {
+      if (!isErrnoCode(error, "EADDRINUSE") || offset + 1 >= attempts) throw error;
+    }
+  }
+}
 
 export interface InProcessDevHandle {
   readonly watched: WatchedAgent;
@@ -289,6 +318,18 @@ export function createInProcessDevelopmentServer(
 
   return {
     async start(): Promise<DevelopmentServerHandle> {
+      const resolvedAppRoot = resolve(appRoot);
+      const environmentPort =
+        options.port === undefined
+          ? readEnvironmentPort(
+              process.env.PORT !== undefined
+                ? process.env.PORT
+                : readDevelopmentEnvironmentValues(
+                    (await findEveProjectRoot(resolvedAppRoot)) ?? resolvedAppRoot,
+                  ).get("PORT"),
+            )
+          : undefined;
+      assertOpen();
       const existing = await serverState.read();
       assertOpen();
       if (existing !== undefined) {
@@ -309,6 +350,7 @@ export function createInProcessDevelopmentServer(
           if (
             options.existing === "attach-if-unconfigured" &&
             options.port === undefined &&
+            environmentPort === undefined &&
             options.host === undefined
           ) {
             return { appRoot, kind: "existing", url: existing.url };
@@ -321,16 +363,11 @@ export function createInProcessDevelopmentServer(
       }
 
       const bindHost = options.host ?? "127.0.0.1";
-      const requestedPort = options.port ?? 0;
       try {
-        const preboundServer = createServer();
-        await new Promise<void>((resolveListen, rejectListen) => {
-          preboundServer.once("error", rejectListen);
-          preboundServer.listen(requestedPort, bindHost, () => {
-            preboundServer.off("error", rejectListen);
-            resolveListen();
-          });
-        });
+        const preboundServer = await listenOnDevelopmentPort(
+          options.port ?? environmentPort,
+          bindHost,
+        );
         activePreboundServer = preboundServer;
         assertOpen();
 

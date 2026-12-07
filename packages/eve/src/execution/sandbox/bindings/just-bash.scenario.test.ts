@@ -710,6 +710,56 @@ describe("just-bash custom commands", () => {
   });
 });
 
+describe("just-bash interpreters", () => {
+  it("leaves python3 and js-exec unavailable by default", async () => {
+    const appRoot = await createTemporaryCacheDirectory("interpreters-default");
+    const handle = await createPrewarmedLocalHandle({
+      appRoot,
+      sandboxName: "session-interpreters-default",
+    });
+
+    await expect(
+      handle.sandbox.run({ command: "python3 -c 'print(1 + 1)'" }),
+    ).resolves.toMatchObject({ exitCode: 127 });
+    await expect(
+      handle.sandbox.run({ command: "js-exec -c 'console.log(1 + 1)'" }),
+    ).resolves.toMatchObject({ exitCode: 127 });
+    await handle.connection.stop();
+  });
+
+  it("enables python3 and js-exec in preparation and live sessions", async () => {
+    const appRoot = await createTemporaryCacheDirectory("interpreters-enabled");
+    const provider = createJustBashProvider({
+      javascript: true,
+      async prepare(session) {
+        const python = await session.run({
+          command: "python3 -c 'print(1 + 1)' > python.txt",
+        });
+        const javascript = await session.run({
+          command: "js-exec -c 'console.log(2 + 2)' > javascript.txt",
+        });
+        expect([python.exitCode, javascript.exitCode]).toEqual([0, 0]);
+      },
+      python: true,
+    });
+    await provider.prepare({ appRoot });
+    const handle = await provider.openSession({
+      appRoot,
+      sandboxName: "session-interpreters-enabled",
+    });
+
+    await expect(handle.sandbox.readTextFile({ path: "python.txt" })).resolves.toBe("2\n");
+    await expect(handle.sandbox.readTextFile({ path: "javascript.txt" })).resolves.toBe("4\n");
+    await expect(
+      handle.sandbox.run({ command: "python3 -c 'print(3 + 3)'" }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: "6\n" });
+    await expect(
+      handle.sandbox.run({ command: "js-exec -c 'console.log(4 + 4)'" }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: "8\n" });
+    await handle.connection.stop();
+  });
+});
+
 describe("just-bash provider", () => {
   it("creates a fresh session when no template key is requested", async () => {
     const appRoot = await createTemporaryCacheDirectory("fresh-session");

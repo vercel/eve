@@ -1,5 +1,5 @@
 import { recordUsage } from "#harness/usage-sink.js";
-import { extractGatewayCostUsd } from "#harness/model-call/usage.js";
+import { extractGatewayCostUsd } from "#execution/model-port/call/usage.js";
 import type { DecisionOptions, DecisionQuestion, DecisionResult } from "#ai/decision-types.js";
 import { decideWithTracing } from "#instrumentation/decide.js";
 
