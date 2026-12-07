@@ -4,8 +4,8 @@
       "slug": "support-agent",
       "name": "Support agent",
       "title": "Build a support agent for {channel} with eve",
-      "description": "Answer customer questions over {channel} with a durable eve agent that verifies orders, follows your store policy, sends shipping updates, and hands off to your team.",
-      "intro": "The eve support agent template is a working customer support agent for Fieldmade, a demo store. It verifies customers by order number and email, cancels and returns orders only when your policy allows, messages customers when their shipment moves, and escalates to a human who can take over the conversation from a dashboard. The template ships without a channel, so {channel} is one command away.",
+      "description": "Answer customer questions over {channel} with a customizable eve agent that can modify orders, send shipping updates, and hand off to your team.",
+      "intro": "The eve support agent template is an out-of-the-box customer support agent for an ecommerce store. It links customers by order number and email, cancels and returns orders based on your store’s policies, lets customers know when their order is updated, and escalates to human support when necessary.",
       "template": {
         "name": "eve support agent template",
         "path": "apps/templates/eve-support-agent-template"
@@ -153,18 +153,18 @@
       ],
       "demo": [
         {
-          "title": "Ask about an order",
-          "body": "Send “What's the status of my order? My order ID is FM-1042 for maya@example.com.” Then mark FM-1042 as Delivered in the dashboard, and the agent messages you in the same thread.",
+          "title": "Start a chat",
+          "body": "Message the agent asking about the status of an order, mentioning an order ID and email from the Orders table. For example:\n\n> What's the status of my order? My order ID is FM-1042 for maya@example.com.\n\nOnce the agent responds, try changing the order's shipping status to **Delivered** in the dashboard.",
           "conversation": "status-check"
         },
         {
-          "title": "Ask for something the policy doesn't allow",
-          "body": "Ask to cancel the delivered order. The cancel tool isn't available for shipped orders, so the agent explains why and offers a return instead.",
+          "title": "Test automated tools",
+          "body": "Ask the agent to cancel your order, or start a return. The agent will refuse requests that go against policy.",
           "conversation": "cancel"
         },
         {
-          "title": "Escalate to a person",
-          "body": "Say the order arrived damaged. The agent opens a ticket, and a specialist can reply from the dashboard, take over the conversation, and hand it back when the ticket is resolved.",
+          "title": "Escalate and take over as a human specialist",
+          "body": "Mention that your order arrived damaged, and that you'd like a replacement. You should see the order appear in the escalation queue — try opening the transcript and sending a reply, which will take over chat from the bot. Mark the ticket resolved to hand back control.",
           "image": "step-takeover-light",
           "imageAlt": "An escalated ticket in the dashboard with the customer, agent, and specialist messages and Take over support switched on"
         }

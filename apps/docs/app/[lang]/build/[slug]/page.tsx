@@ -95,6 +95,30 @@ const MockupImage = ({
   );
 };
 
+/** Inline `**bold**` in a demo step, the only markup the README's steps use. */
+const withBold = (text: string) =>
+  text
+    .split(/\*\*(.+?)\*\*/)
+    .map((part, index) => (index % 2 ? <strong key={index}>{part}</strong> : part));
+
+/**
+ * A demo step's body: paragraphs, `> ` quotes for example messages, and bold.
+ * Rendered by hand rather than as Markdown so example emails stay plain text.
+ */
+const DemoBody = ({ children }: { children: string }) => (
+  <div className="flex flex-col gap-3 text-gray-900 text-sm leading-relaxed">
+    {children.split("\n\n").map((block) =>
+      block.startsWith("> ") ? (
+        <blockquote className="border-l-2 pl-3 text-gray-1000" key={block}>
+          {withBold(block.slice(2))}
+        </blockquote>
+      ) : (
+        <p key={block}>{withBold(block)}</p>
+      ),
+    )}
+  </div>
+);
+
 const requireImage = (key: string) => {
   const image = templateImages[key];
   if (!image) {
@@ -207,8 +231,8 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
       <section className="flex flex-col gap-6 border-b py-10" id="try-it">
         <SectionHeading>Try it</SectionHeading>
         <p className="text-gray-900">
-          The template comes with a demo store and a dashboard, so you can run these conversations
-          as soon as {page.channel.label} is connected.
+          The template comes with a demo CRM and support dashboard, so you can test these
+          conversations as soon as you deploy.
         </p>
         <ol className="flex flex-col gap-8">
           {page.demo.map((step, index) => (
@@ -218,7 +242,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
                   <span className="font-mono text-gray-800 text-sm">{index + 1}</span>
                   {step.title}
                 </h3>
-                <p className="text-gray-900 text-sm leading-relaxed">{step.body}</p>
+                <DemoBody>{step.body}</DemoBody>
               </div>
               {"mockup" in step ? (
                 <MockupImage
