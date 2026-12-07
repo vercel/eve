@@ -171,20 +171,20 @@
       ],
       "highlights": [
         {
-          "title": "Agent has access to dynamic tools based on order status",
-          "body": "eve allows you to define tools which are contextually available, such as exposing the `cancel_order` tool only if an order hasn’t shipped yet.",
-          "href": "/docs/guides/dynamic-capabilities",
-          "file": "agent/tools/cancel_order.ts",
-          "start": "export default defineDynamic",
-          "end": "if (!check.eligible) return null;"
-        },
-        {
           "title": "Bind conversation to an order",
           "body": "eve’s customizable session state allows you to bind the conversation to a specific customer and order.",
           "href": "/docs/concepts/state",
           "file": "agent/lib/session.ts",
           "start": "export const supportSession = defineState",
           "end": "}));"
+        },
+        {
+          "title": "Agent has access to dynamic tools based on order status",
+          "body": "eve allows you to define tools which are contextually available, such as exposing the `cancel_order` tool only if an order hasn’t shipped yet.",
+          "href": "/docs/guides/dynamic-capabilities",
+          "file": "agent/tools/cancel_order.ts",
+          "start": "export default defineDynamic",
+          "end": "if (!check.eligible) return null;"
         },
         {
           "title": "Subscribe to order updates",
