@@ -1,17 +1,13 @@
 import { randomUUID } from "node:crypto";
 
 import type { SessionCapabilities } from "#shared/session-types.js";
-import { createCoreAgent, type CoreAgentInput } from "#embed/core-agent.js";
+import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import type { HostPorts } from "#execution/core-host.js";
-import {
-  createBuiltinDurableDriver,
-  extractBuiltinDurableBodies,
-} from "#execution/core-actors/durable-tools.js";
-import {
-  createFencedActorRuntime,
-  type ActorDeliverResult,
-  type FencedActorRuntime,
+import { createCoreActorRuntime } from "#execution/core-actors/core-subagents.js";
+import type {
+  ActorDeliverResult,
+  FencedActorRuntime,
 } from "#execution/core-actors/fenced-actor.js";
 import { loadHistoryChunks } from "#execution/core-actors/session-record.js";
 import {
@@ -68,27 +64,18 @@ export function sqlite(filename: string): SessionStorage {
 export function createCoreSession(options: CoreSessionOptions): CoreSessionHandle {
   const storage = options.storage ?? createMemoryStorage();
   const sessionId = options.sessionId ?? `session_${randomUUID()}`;
-  const core = createCoreAgent(options.agent);
-  const continuations: ContinuationDriver[] = [...(options.continuations ?? [])];
-  const durableBodies = extractBuiltinDurableBodies(options.agent.tools);
-  if (Object.keys(durableBodies).length > 0) {
-    continuations.push(createBuiltinDurableDriver(durableBodies, { now: options.now }));
-  }
-
-  const runtime = createFencedActorRuntime({
-    agent: core.agent,
+  const runtime = createCoreActorRuntime(options.agent, {
     capabilities: options.capabilities ?? { requestInput: true },
-    continuations,
+    continuations: options.continuations,
     hostPorts: options.hostPorts,
     leaseMs: options.leaseMs,
     now: options.now,
     onEvent:
       options.onEvent === undefined
         ? undefined
-        : (_sid, publication, messages) => options.onEvent!(publication, messages),
-    resolveModel: core.resolveModel,
+        : (sid, publication, messages) =>
+            sid === sessionId ? options.onEvent!(publication, messages) : undefined,
     storage,
-    tools: core.tools,
   });
 
   return {

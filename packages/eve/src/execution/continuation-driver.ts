@@ -1,9 +1,18 @@
+import type { ToolResultPart } from "ai";
+
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import {
+  endContinuation,
+  saveContinuations,
+  settle,
+  type ContinuationTransitionHooks,
+} from "#harness/session-machine/transitions.js";
 import { batchContinuations } from "#harness/session-machine/view.js";
-import type { ContinuationTransitionHooks } from "#harness/session-machine/transitions.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import type { ContinuationSummary, ToolContinuation } from "#kernel/continuation.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 
 export interface ContinuationStartInput {
   readonly callId: string;
@@ -62,4 +71,63 @@ export function inspectContinuations(
     seenCallIds.add(entry.callId);
     return true;
   });
+}
+
+export function findContinuation(
+  store: SessionStore,
+  callId: string,
+  kind: string,
+): ToolContinuation | undefined {
+  return (store.view().turn.continuations ?? []).find(
+    (entry) => entry.callId === callId && entry.kind === kind,
+  );
+}
+
+export function continuationsOfKind(store: SessionStore, kind: string): ContinuationSummary[] {
+  return (store.view().turn.continuations ?? []).flatMap(({ state: _state, ...summary }) =>
+    summary.kind === kind ? [summary] : [],
+  );
+}
+
+export async function replaceContinuation(
+  store: SessionStore,
+  updated: ToolContinuation,
+): Promise<void> {
+  await store.apply(
+    saveContinuations(
+      store.view(),
+      (store.view().turn.continuations ?? []).map((entry) =>
+        entry.callId === updated.callId ? updated : entry,
+      ),
+    ),
+  );
+}
+
+export async function settleContinuationCall(
+  runtime: StepRuntime,
+  store: SessionStore,
+  callId: string,
+  toolName: string | undefined,
+  output: ToolResultPart["output"],
+  usage?: TokenUsage,
+  result?: RuntimeActionResult,
+): Promise<void> {
+  await store.apply(endContinuation(store.view(), callId));
+  if (toolName === undefined) return;
+  const part: ToolResultPart = { output, toolCallId: callId, toolName, type: "tool-result" };
+  await store.apply(
+    settle(
+      store.view(),
+      {
+        results: [
+          {
+            part,
+            ...(result !== undefined && { result }),
+            ...(usage !== undefined && { usage }),
+          },
+        ],
+      },
+      runtime.config.continuations,
+    ),
+  );
 }

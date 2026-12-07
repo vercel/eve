@@ -56,6 +56,7 @@ export interface FencedActorConfig {
   readonly maxStepsPerTurn?: number;
   readonly now?: () => number;
   readonly ownerId?: string;
+  readonly rootSessionIdOf?: (sessionId: string) => string | undefined;
   readonly onEvent?: (
     sessionId: string,
     publication: SessionPublication,
@@ -171,8 +172,23 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
   function acquireOrEnqueue(sessionId: string, input?: HarnessStepInput) {
     return casSessionRecord<Claim | undefined>(config.storage, sessionId, (existing) => {
       if (existing === undefined && input === undefined) return { kind: "done", result: undefined };
+      if (
+        existing !== undefined &&
+        existing.actorName !== undefined &&
+        config.agent.name !== undefined &&
+        existing.actorName !== config.agent.name
+      ) {
+        throw new Error(
+          `Session "${sessionId}" belongs to actor "${existing.actorName}", not "${config.agent.name}".`,
+        );
+      }
       const ts = now();
-      const current = existing ?? createInitialSessionRecord(sessionId, ts);
+      const current =
+        existing ??
+        createInitialSessionRecord(sessionId, ts, {
+          actorName: config.agent.name,
+          rootSessionId: config.rootSessionIdOf?.(sessionId),
+        });
       const id = deliveryIdOf(input);
       const active = isSessionLeaseActive(current, ts);
       const queued =
@@ -333,6 +349,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           const id = deliveryIdOf(taken);
           const leased = runnable || pendingInputs.length > 0;
           const next: SessionRecord = {
+            ...(latest.actorName !== undefined && { actorName: latest.actorName }),
             compaction: snapshot.session.compaction,
             continuationToken: snapshot.session.continuationToken,
             deliveredIds:
@@ -346,6 +363,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             ownerId: leased ? ownerId : undefined,
             pendingInputs,
             retiredChunkIds: chunksOutside(latest.historyChunkIds, historyChunkIds),
+            ...(latest.rootSessionId !== undefined && { rootSessionId: latest.rootSessionId }),
             schemaVersion: latest.schemaVersion,
             serializedContext: snapshot.serializedContext,
             sessionId,

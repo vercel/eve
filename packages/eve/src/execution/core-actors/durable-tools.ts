@@ -1,7 +1,13 @@
 import type { ToolResultPart } from "ai";
 
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
+import {
+  continuationsOfKind,
+  findContinuation,
+  replaceContinuation,
+  settleContinuationCall,
+  type ContinuationDriver,
+} from "#execution/continuation-driver.js";
 import {
   parkSession,
   stepSourceOf,
@@ -9,15 +15,11 @@ import {
   type StepRuntime,
 } from "#execution/step-session.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
-import {
-  endContinuation,
-  saveContinuations,
-  settle,
-} from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { ToolSchemaSource } from "#tools/schema.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
@@ -50,8 +52,7 @@ export function createBuiltinDurableDriver(
   const now = options.now ?? (() => Date.now());
 
   function readState(entry: ToolContinuation): DurableContinuationState | undefined {
-    if (entry.kind !== BUILTIN_DURABLE_CONTINUATION_KIND || !isObject(entry.state))
-      return undefined;
+    if (!isObject(entry.state)) return undefined;
     const { completedSteps, input, sleepWakeAtByIndex, toolName } = entry.state;
     if (
       typeof toolName !== "string" ||
@@ -68,47 +69,21 @@ export function createBuiltinDurableDriver(
     };
   }
 
-  async function settleCall(
-    runtime: StepRuntime,
-    store: SessionStore,
-    callId: string,
-    toolName: string | undefined,
-    output: ToolResultPart["output"],
-    result?: Parameters<typeof settle>[1]["results"][number]["result"],
-  ): Promise<void> {
-    await store.apply(endContinuation(store.view(), callId));
-    if (toolName === undefined) return;
-    const part: ToolResultPart = { output, toolCallId: callId, toolName, type: "tool-result" };
-    await store.apply(
-      settle(
-        store.view(),
-        { results: [{ part, ...(result !== undefined && { result }) }] },
-        runtime.config.continuations,
-      ),
-    );
-  }
-
   return {
     async cancel(runtime, store, callId) {
       const work = store
         .view()
         .turn.batches.map((batch) => batch.work[callId])
         .find((entry) => entry !== undefined);
-      await settleCall(runtime, store, callId, work?.call.toolName, {
+      await settleContinuationCall(runtime, store, callId, work?.call.toolName, {
         type: "error-text",
         value: DURABLE_CALL_CANCELLED,
       });
     },
-    inspect(_runtime, store) {
-      return (store.view().turn.continuations ?? []).flatMap(({ state: _state, ...summary }) =>
-        summary.kind === BUILTIN_DURABLE_CONTINUATION_KIND ? [summary] : [],
-      );
-    },
+    inspect: (_runtime, store) => continuationsOfKind(store, BUILTIN_DURABLE_CONTINUATION_KIND),
     kind: BUILTIN_DURABLE_CONTINUATION_KIND,
     async resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult> {
-      const current = (store.view().turn.continuations ?? []).find(
-        (entry) => entry.callId === callId && entry.kind === BUILTIN_DURABLE_CONTINUATION_KIND,
-      );
+      const current = findContinuation(store, callId, BUILTIN_DURABLE_CONTINUATION_KIND);
       const state = current === undefined ? undefined : readState(current);
       if (current === undefined || state === undefined) {
         return { outcome: { kind: "continue" }, session: store.session() };
@@ -116,9 +91,17 @@ export function createBuiltinDurableDriver(
 
       const finish = async (
         output: ToolResultPart["output"],
-        result?: Parameters<typeof settle>[1]["results"][number]["result"],
+        result?: RuntimeActionResult,
       ): Promise<StepResult> => {
-        await settleCall(runtime, store, callId, state.toolName, output, result);
+        await settleContinuationCall(
+          runtime,
+          store,
+          callId,
+          state.toolName,
+          output,
+          undefined,
+          result,
+        );
         return { outcome: { kind: "continue" }, session: store.session() };
       };
 
@@ -169,10 +152,7 @@ export function createBuiltinDurableDriver(
             },
             ...(waiting !== undefined && { waiting }),
           };
-          const remaining = (store.view().turn.continuations ?? []).map((entry) =>
-            entry.callId === callId ? updated : entry,
-          );
-          await store.apply(saveContinuations(store.view(), remaining));
+          await replaceContinuation(store, updated);
           if (waiting === undefined && !ended()) await runtime.config.checkpoint?.(store.session());
         }));
 
@@ -181,6 +161,9 @@ export function createBuiltinDurableDriver(
         async sleep(ms: number) {
           if (activeSteps > 0) {
             throw new Error("ctx.sleep() cannot be called while a ctx.step() is in flight.");
+          }
+          if (!Number.isFinite(ms)) {
+            throw new TypeError(`ctx.sleep() takes a finite number of milliseconds, not ${ms}.`);
           }
           const at = (sleepWakeAtByIndex[String(sleepCounter++)] ??= now() + Math.max(0, ms));
           if (now() < at) {

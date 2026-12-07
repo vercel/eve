@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, sqlite } from "#embed/core-session.js";
+import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
 import { createFencedActorRuntime } from "#execution/core-actors/fenced-actor.js";
 import { createSqliteStorage } from "#execution/core-actors/storage.js";
 import { createScriptedModel } from "#internal/testing/scripted-model.js";
@@ -86,6 +88,87 @@ describe("FencedActor with node:sqlite persistence", () => {
       expect(second.fence).toBe(2);
       expect(second.settledTurn?.output).toBe("SQLite visits=1");
       storage2.close?.();
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
+  it("resumes a sleeping durable subagent across closing and reopening SQLite without replaying ctx.step", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "eve-fenced-subagent-"));
+    const dbPath = join(dir, "subagents.sqlite");
+    let clock = 5_000;
+    let fetchRuns = 0;
+
+    const makeAgent = () => ({
+      instructions: "Coordinator.",
+      model: createScriptedModel((opts) =>
+        JSON.stringify(opts.prompt).includes("Order 99 fetched after sleep.")
+          ? "Disk subagent finished order 99."
+          : {
+              toolCall: {
+                id: "disk-sub-1",
+                input: { prompt: "Fetch order 99", target: "worker" },
+                name: "agent",
+              },
+            },
+      ).model,
+      modelContextWindowTokens: 128_000,
+      name: "sqlite-parent",
+      subagents: {
+        worker: {
+          description: "Durable SQLite worker.",
+          model: createScriptedModel((opts) =>
+            JSON.stringify(opts.prompt).includes('"orderId":"99"') &&
+            JSON.stringify(opts.prompt).includes('"run":1')
+              ? "Order 99 fetched after sleep."
+              : { toolCall: { id: "disk-poll-1", input: { orderId: "99" }, name: "fetch_order" } },
+          ).model,
+          modelContextWindowTokens: 128_000,
+          tools: {
+            fetch_order: defineBuiltinDurableTool({
+              description: "Fetch once then sleep.",
+              inputSchema: z.object({ orderId: z.string() }),
+              run: async ({ orderId }: { readonly orderId: string }, ctx) => {
+                const record = await ctx.step("fetch", () => {
+                  fetchRuns += 1;
+                  return { id: orderId, run: fetchRuns };
+                });
+                await ctx.sleep(5_000);
+                return record;
+              },
+            }),
+          },
+        },
+      },
+    });
+
+    try {
+      const session1 = createCoreSession({
+        agent: makeAgent(),
+        now: () => clock,
+        sessionId: "sqlite-sub-parent",
+        storage: sqlite(dbPath),
+      });
+      const parked = await session1.send("Process order 99");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(10_000);
+      expect(fetchRuns).toBe(1);
+      session1.close();
+
+      clock = 10_000;
+      const session2 = createCoreSession({
+        agent: makeAgent(),
+        now: () => clock,
+        sessionId: "sqlite-sub-parent",
+        storage: sqlite(dbPath),
+      });
+      expect(await session2.scanDueAlarms(10_000)).toContain("sqlite-sub-parent");
+      const finished = await session2.wake();
+      expect(finished?.status).toBe("idle");
+      expect(finished?.settledTurn?.output).toBe("Disk subagent finished order 99.");
+      expect(fetchRuns).toBe(1);
+      expect(await session2.scanDueAlarms(10_000)).toEqual([]);
+      session2.close();
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }

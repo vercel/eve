@@ -140,7 +140,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
 
-    const step = createKernel({
+    const kernelConfig: KernelConfig = {
       abortSignal: input.abortSignal,
       capabilities: input.capabilities,
       checkpoint:
@@ -155,7 +155,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       sessionUsageLimit: input.agent.settings.limits?.sessionUsage,
       steeringSignal: input.steeringSignal,
       tools: input.tools,
-    });
+    };
+    const step = createKernel(kernelConfig);
 
     let session = input.session;
     let slice!: Awaited<ReturnType<typeof runSlice>>;
@@ -188,9 +189,29 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
       }
       const stopWith = async (stop: CoreStop, from: HarnessSession) => {
-        const view = sessionView(currentProjection(ctx), from.state);
+        let current = from;
+        if (stop === "cancel" && input.continuations?.length) {
+          const pending =
+            sessionView(currentProjection(ctx), current.state).turn.continuations ?? [];
+          if (pending.length > 0) {
+            current = (
+              await createKernel({
+                ...kernelConfig,
+                control: async (runtime, store) => {
+                  for (const { callId, kind } of pending) {
+                    await input
+                      .continuations!.find((d) => d.kind === kind)
+                      ?.cancel(runtime, store, callId);
+                  }
+                  return { outcome: { kind: "idle" }, session: store.session() };
+                },
+              })(current)
+            ).session;
+          }
+        }
+        const view = sessionView(currentProjection(ctx), current.state);
         const stopped = await applyTransition(
-          from,
+          current,
           stop === "cancel" ? cancel(view) : fail(view, stop),
           publish,
         );
