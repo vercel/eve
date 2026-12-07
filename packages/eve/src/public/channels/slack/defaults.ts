@@ -58,6 +58,7 @@ import {
   statusWritesSettled,
 } from "#public/channels/slack/thread-status.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 const log = createLogger("slack.defaults");
 const STATUS_HOLD_MS = 3_000;
@@ -502,11 +503,12 @@ export const defaultEvents: SlackChannelInternalEvents = {
     });
   },
 
-  "turn.started"(_event, ctx) {
+  "turn.started"(event, ctx) {
     const { channel } = ctx;
     channel.state.pendingTaskResults = null;
     channel.state.pendingToolCallMessage = null;
     streamByState.delete(channel.state);
+    if (startsReplyTurn(event, ctx.view)) return;
     turnsJustStarted.add(channel.state);
     showStatusBehindTurn(ctx, () => ({ text: "Thinking...", force: true }));
   },

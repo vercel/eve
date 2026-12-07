@@ -75,7 +75,11 @@ export type {
   ConversationSpaceType,
   ConversationSpaceVisibility,
 } from "#shared/conversation-context.js";
-export type { SessionRespondOptions, SessionSendOptions } from "#channel/session.js";
+export type {
+  SessionReplyOptions,
+  SessionRespondOptions,
+  SessionSendOptions,
+} from "#channel/session.js";
 export type {
   ChannelCreateOptions,
   ChannelCreateResult,
