@@ -171,32 +171,32 @@
       ],
       "highlights": [
         {
-          "title": "Verify once, remember for the whole conversation",
-          "body": "`lookup_order` checks the order number and email, then saves the verified customer and order in durable session state. Follow-up questions never ask the customer to verify again, even days later.",
-          "href": "/docs/concepts/state",
-          "file": "agent/lib/session.ts",
-          "start": "export const supportSession = defineState",
-          "end": "}));"
-        },
-        {
-          "title": "Actions appear only when policy allows",
-          "body": "`cancel_order` is a dynamic tool. The model only sees it while the verified order is still unshipped, so it can't cancel a shipped order, however the customer asks.",
+          "title": "Agent has access to dynamic tools based on order status",
+          "body": "eve allows you to define tools which are contextually available, such as exposing the `cancel_order` tool only if an order hasn’t shipped yet.",
           "href": "/docs/guides/dynamic-capabilities",
           "file": "agent/tools/cancel_order.ts",
           "start": "export default defineDynamic",
           "end": "if (!check.eligible) return null;"
         },
         {
-          "title": "Shipping updates in the same thread",
-          "body": "The orders channel declares an `order.updated` event. After verifying an order, the agent subscribes to it, and each carrier update arrives in the customer's existing conversation on whichever channel they used.",
+          "title": "Bind conversation to an order",
+          "body": "eve’s customizable session state allows you to bind the conversation to a specific customer and order.",
+          "href": "/docs/concepts/state",
+          "file": "agent/lib/session.ts",
+          "start": "export const supportSession = defineState",
+          "end": "}));"
+        },
+        {
+          "title": "Subscribe to order updates",
+          "body": "Your agent can subscribe to updates for a given order, meaning the agent can deliver an update directly to the customer when their order ships and when a package arrives at their door.",
           "href": "/docs/channels/custom",
           "file": "agent/channels/orders.ts",
           "start": "catalog: () => [",
           "end": "return { input: { orderId } };"
         },
         {
-          "title": "Escalate to your team",
-          "body": "`escalate_to_human` opens at most one ticket per order and links it to the conversation, so a specialist can reply or take over from the dashboard, or from your helpdesk once you connect it.",
+          "title": "Escalate to human support",
+          "body": "The `escalate_to_human` tool opens a ticket in your support tool linked to the conversation, so a specialist can take over and reply in the active bot conversation, then hand back control when the issue is resolved.",
           "href": "/docs/tools",
           "file": "agent/tools/escalate_to_human.ts",
           "start": "async execute({ reason, summary, priority }, ctx) {",
@@ -205,7 +205,7 @@
       ],
       "steps": [
         {
-          "title": "Get the template",
+          "title": "Set up the template",
           "markdown": "Copy the template and start it locally:\n\n```bash\nnpx degit vercel/eve/apps/templates/eve-support-agent-template support-agent\ncd support-agent\npnpm install\npnpm dev\n```\n\nOpen `/dashboard` next to the `eve dev` terminal to see the demo orders and the escalation queue."
         },
         {
@@ -233,7 +233,7 @@
           "label": "iMessage and SMS",
           "integration": "linq",
           "why": "Customers already live in Messages. A Linq line gives your agent a real phone number for iMessage and SMS, so support starts with a text instead of a ticket form, and shipping updates arrive where customers will see them.",
-          "alternatives": ["photon", "chat-sdk-sendblue", "twilio"],
+          "alternatives": ["photon", "chat-sdk-sendblue", "blooio"],
           "platform": "imessage"
         },
         {
@@ -257,7 +257,7 @@
           "label": "Telegram",
           "integration": "telegram",
           "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
-          "alternatives": ["chat-sdk-whatsapp", "discord"],
+          "alternatives": [],
           "platform": "telegram"
         }
       ]

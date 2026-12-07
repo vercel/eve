@@ -309,11 +309,9 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
 
       {page.alternatives.length > 0 ? (
         <section className="flex flex-col gap-4 border-b py-10">
-          <h2 className="text-gray-1000 text-heading-20">
-            Other ways to reach customers on {page.channel.label}
-          </h2>
+          <h2 className="text-gray-1000 text-heading-20">Other {page.channel.label} providers</h2>
           <p className="text-gray-900">
-            The agent stays the same. Add another provider's channel instead:
+            The agent stays the same. Connect {page.channel.label} through another provider instead:
           </p>
           <ul className="grid gap-3 sm:grid-cols-2">
             {page.alternatives.map((alternative) => {
