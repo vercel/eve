@@ -670,8 +670,8 @@ test("a managed desktop needs a display", () => {
   resetConfig();
 });
 
-test("callTimeoutMs must be a positive integer", () => {
-  for (const callTimeoutMs of [0, -10, 1.5]) {
+test("callTimeoutMs must be a positive integer that fits a timer", () => {
+  for (const callTimeoutMs of [0, -10, 1.5, 2 ** 31]) {
     assert.throws(() => extension({ callTimeoutMs }), undefined, `accepted ${callTimeoutMs}`);
   }
   resetConfig();

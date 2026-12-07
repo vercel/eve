@@ -67,7 +67,7 @@ export default desktop({
   display: ":100", // X display for agent-desktop and launched apps; null targets a host desktop such as macOS
 
   // Limits
-  callTimeoutMs: 300_000, // one tool call's budget in ms; the call and its CLI process are killed past it
+  callTimeoutMs: 300_000, // one tool call's budget in ms (at most 2147483647); the call and its CLI process are killed past it
 
   // Output
   inlineScreenshots: true, // data URL in the tool output for channels/UIs and pixels for the model; off keeps the sandbox path

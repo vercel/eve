@@ -31,7 +31,7 @@ export default defineExtension({
        */
       inlineScreenshots: z.boolean().default(true),
       /** Time budget in milliseconds for one tool call, including the install check and desktop start. A call that runs past it is killed. */
-      callTimeoutMs: z.number().int().positive().default(CALL_DEADLINE_MS),
+      callTimeoutMs: z.number().int().positive().max(2_147_483_647).default(CALL_DEADLINE_MS),
     })
     .superRefine((config, ctx) => {
       if (config.manageDesktop && config.display === null) {
