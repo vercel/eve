@@ -34,6 +34,20 @@ describe("truncateTail", () => {
     expect(Buffer.byteLength(result.output, "utf8")).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
   });
 
+  it("keeps a UTF-8 tail that fills the byte limit exactly, including newlines", () => {
+    const line = `${"é".repeat(255)}x\n`;
+    const lineCount = MAX_OUTPUT_BYTES / 512;
+    const tail = line.repeat(lineCount);
+
+    expect(truncateTail(`extra\n${tail}`)).toEqual({
+      output: tail,
+      truncated: true,
+      lineTruncated: false,
+      totalLines: lineCount + 1,
+      outputLines: lineCount,
+    });
+  });
+
   it("caps individual lines at the max line length", () => {
     const longLine = "x".repeat(MAX_LINE_LENGTH + 500);
     const result = truncateTail(`short\n${longLine}`);
