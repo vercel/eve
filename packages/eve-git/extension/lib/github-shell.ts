@@ -11,7 +11,7 @@ import {
   type GitHubCoAuthor,
 } from "./attribution.ts";
 import { validateRepositoryRoot } from "./repository-root.ts";
-import { withSandboxLeaseLock } from "./sandbox-lease-lock.ts";
+import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
 import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
 import { shellQuote } from "./shell.ts";
@@ -149,8 +149,24 @@ interface GitHubShellDependencies {
 }
 
 const MAX_OUTPUT_BYTES = 100_000;
-const leaseQueues = new Map<string, Promise<void>>();
+const inFlightAppTokens = new Map<string, Promise<string>>();
+const tokenFetcherIds = new WeakMap<object, number>();
+let nextTokenFetcherId = 1;
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
+const COALESCIBLE_GH_TOP_LEVEL = new Set(["api", "search", "status"]);
+const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["gist", new Set(["list", "view"])],
+  ["issue", new Set(["comment", "list", "status", "view"])],
+  ["label", new Set(["list"])],
+  ["org", new Set(["list"])],
+  ["pr", new Set(["checks", "comment", "diff", "list", "review", "status", "view"])],
+  ["project", new Set(["field-list", "item-list", "list", "view"])],
+  ["release", new Set(["list", "view"])],
+  ["repo", new Set(["list", "view"])],
+  ["ruleset", new Set(["check", "list", "view"])],
+  ["run", new Set(["list", "view"])],
+  ["workflow", new Set(["list", "view"])],
+]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
 const GITHUB_USERNAME_UNAVAILABLE =
   /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
@@ -239,18 +255,13 @@ export async function executeGitHubShell(
       const resolved = await dependencies.getToken!(userAuth!);
       return resolved.token;
     }
-    const installation: {
-      type: "github_app_installation";
-      org: string;
-      repositories?: string[];
-      permissions?: string[];
-    } = { type: "github_app_installation", org: owner! };
-    if (name) installation.repositories = [name];
-    if (config.permissions) installation.permissions = [...config.permissions];
-    return await (dependencies.getConnectToken ?? getToken)(config.connector, {
-      authorizationDetails: [installation],
-      subject: { type: "app" },
-    });
+    return await resolveAppTokenSingleflight(
+      dependencies.getConnectToken ?? getToken,
+      config.connector,
+      owner!,
+      name,
+      config.permissions,
+    );
   })();
   const [sandboxResult, tokenResult] = await Promise.allSettled([sandboxTask, tokenTask]);
   if (sandboxResult.status === "rejected") throw sandboxResult.reason;
@@ -302,17 +313,18 @@ export async function executeGitHubShell(
     placeholderAuthorization,
     token,
   });
+  const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
   const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
-  let cleanupPathsRemoved = false;
   let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
   try {
-    result = await withGitHubCredentialLease(
-      sandbox,
-      dependencies,
-      placeholder,
+    result = await withSessionGitHubLease({
+      abortSignal: dependencies.abortSignal,
+      broker: config.broker,
+      cleanupPaths,
+      owner: placeholder,
       rules,
-      () => {
+      run: () => {
         ranCommand = true;
         const env: Record<string, string> = {
           GH_CONFIG_DIR: githubConfig,
@@ -336,20 +348,13 @@ export async function executeGitHubShell(
         env.PATH = "/usr/local/bin:/usr/bin:/bin";
         return sandbox.run({ command, env });
       },
-      config.broker,
-      cleanupPaths,
-      () => {
-        cleanupPathsRemoved = true;
-      },
-    );
+      sandbox,
+      ...(scopeKey !== undefined && { scopeKey }),
+      sessionId: dependencies.sessionId,
+    });
   } finally {
-    if (!cleanupPathsRemoved) {
-      if (ranCommand) {
-        await sandbox.removePath({ path: githubConfig, recursive: true, force: true });
-      }
-      if (wroteBodyFile) {
-        await sandbox.removePath({ path: bodyFile, force: true });
-      }
+    if (!ranCommand && wroteBodyFile) {
+      await sandbox.removePath({ path: bodyFile, force: true });
     }
   }
   const outsideLease =
@@ -381,6 +386,44 @@ export async function executeGitHubShell(
   };
 }
 
+function resolveAppTokenSingleflight(
+  fetcher: NonNullable<GitHubShellDependencies["getConnectToken"]>,
+  connector: string,
+  owner: string,
+  name: string | null,
+  permissions: readonly string[] | undefined,
+): Promise<string> {
+  let fetcherId = tokenFetcherIds.get(fetcher);
+  if (fetcherId === undefined) {
+    fetcherId = nextTokenFetcherId++;
+    tokenFetcherIds.set(fetcher, fetcherId);
+  }
+  const normalizedPermissions = permissions === undefined ? null : [...new Set(permissions)].sort();
+  const key = JSON.stringify([fetcherId, connector, owner, name, normalizedPermissions]);
+  const existing = inFlightAppTokens.get(key);
+  if (existing !== undefined) return existing;
+  const installation: {
+    type: "github_app_installation";
+    org: string;
+    repositories?: string[];
+    permissions?: string[];
+  } = { type: "github_app_installation", org: owner };
+  if (name) installation.repositories = [name];
+  if (permissions) installation.permissions = [...permissions];
+  const pending = Promise.resolve()
+    .then(() =>
+      fetcher(connector, {
+        authorizationDetails: [installation],
+        subject: { type: "app" },
+      }),
+    )
+    .finally(() => {
+      if (inFlightAppTokens.get(key) === pending) inFlightAppTokens.delete(key);
+    });
+  inFlightAppTokens.set(key, pending);
+  return pending;
+}
+
 interface LeaseCredential {
   readonly authorization: string;
   readonly placeholder: string;
@@ -388,45 +431,47 @@ interface LeaseCredential {
   readonly token: string;
 }
 
-type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
+function isCoalescibleCommand(argv: readonly string[]): boolean {
+  if (argv[0] !== "gh") return false;
+  const subcommand = argv[1];
+  if (!subcommand || subcommand.startsWith("-")) return false;
+  if (COALESCIBLE_GH_TOP_LEVEL.has(subcommand)) return true;
+  const action = argv[2];
+  if (!action || action.startsWith("-")) return false;
+  return COALESCIBLE_GH_SUBCOMMANDS.get(subcommand)?.has(action) ?? false;
+}
 
-async function withGitHubCredentialLease<T>(
-  sandbox: SandboxSession,
-  { sessionId, abortSignal }: Pick<GitHubShellDependencies, "sessionId" | "abortSignal">,
-  placeholder: string,
-  rules: LeaseRules,
-  run: () => PromiseLike<T>,
-  broker: GitHubConfig["broker"],
-  cleanupPaths: readonly string[],
-  onCleanupPathsRemoved: () => void,
-): Promise<T> {
-  const previous = leaseQueues.get(sessionId) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const current = previous.then(() => gate);
-  leaseQueues.set(sessionId, current);
-  await previous;
-  try {
-    return await withSandboxLeaseLock(
-      sandbox,
-      placeholder,
-      async () => {
-        await broker(sandbox, rules);
-        return await run();
-      },
-      {
-        cleanup: () => broker(sandbox, null),
-        cleanupPaths,
-        onCleanupPathsRemoved,
-        ...(abortSignal !== undefined && { signal: abortSignal }),
-      },
-    );
-  } finally {
-    release();
-    if (leaseQueues.get(sessionId) === current) leaseQueues.delete(sessionId);
+function leaseScopeKey(
+  argv: readonly string[],
+  config: GitHubConfig,
+  auth: SessionAuthContext | null,
+  owner: string | null,
+  repository: string | null,
+): string | undefined {
+  if (!isCoalescibleCommand(argv)) return undefined;
+  if (config.principalType === "user") {
+    return JSON.stringify([
+      "user",
+      config.connector,
+      auth
+        ? [
+            auth.authenticator,
+            auth.principalType,
+            auth.principalId,
+            auth.issuer ?? null,
+            auth.subject ?? null,
+          ]
+        : null,
+    ]);
   }
+  const permissions = config.permissions ? [...config.permissions].sort() : null;
+  return JSON.stringify([
+    "app",
+    config.connector,
+    owner?.toLowerCase() ?? null,
+    repository?.toLowerCase() ?? null,
+    permissions,
+  ]);
 }
 
 function leaseRules(
