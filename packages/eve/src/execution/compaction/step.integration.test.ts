@@ -363,7 +363,7 @@ describe("compaction summary call", () => {
     expect(gatewayOptions.gateway.caching).toBe("auto");
   });
 
-  it("stops a summary at maxTextTokens without sending it as maxOutputTokens or counting reasoning", async () => {
+  it("stops a summary at maxTextTokens, leaves room for reasoning, and counts the stopped call", async () => {
     const sent: { maxOutputTokens?: number; reasoning?: unknown }[] = [];
     const model = new MockLanguageModelV3({
       doStream: async (options) => {
@@ -397,14 +397,17 @@ describe("compaction summary call", () => {
       return [...checkpointOf(text), ...ctx.history.slice(-1)];
     };
 
-    await compactWith(model, async () => {}, strategy);
+    const result = await compactWith(model, async () => {}, strategy);
 
-    expect(sent).toEqual([{ maxOutputTokens: 32_768, reasoning: undefined }]);
+    expect(sent).toEqual([{ maxOutputTokens: 20 + 32_768, reasoning: undefined }]);
     expect(results).toHaveLength(1);
-    expect(results[0]!.finishReason).toBe("length");
+    expect(results[0]!.finishReason).toBe("text-limit");
     expect(results[0]!.text.startsWith("Alice asked for the quarterly report.")).toBe(true);
     expect(Buffer.byteLength(results[0]!.text) / 4).toBeGreaterThan(20);
     expect(Buffer.byteLength(results[0]!.text) / 4).toBeLessThan(40);
+    const usage = sessionUsage(result.session);
+    expect(usage.inputTokens).toBeGreaterThan(0);
+    expect(usage.outputTokens).toBe(Math.ceil(Buffer.byteLength(results[0]!.text) / 4));
   });
 
   it("compacts against the model's window when the agent alone is over the threshold", async () => {

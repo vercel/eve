@@ -95,8 +95,16 @@ describe("textCompaction()", () => {
   });
 
   it.each([
-    { finishReason: "length", hint: /used its whole output token budget/ },
-    { finishReason: "stop", hint: /\(finish reason: stop\)\.$/ },
+    {
+      feedback: "You ran out of output tokens",
+      finishReason: "length",
+      hint: /used its whole output token budget/,
+    },
+    {
+      feedback: "Your reply had no summary text.",
+      finishReason: "stop",
+      hint: /\(finish reason: stop\)\.$/,
+    },
   ])(
     "asks again, then names the finish reason when the summary stays empty ($finishReason)",
     async (empty) => {
@@ -106,20 +114,26 @@ describe("textCompaction()", () => {
       await expect(compact(longHistory, ctx)).rejects.toThrow(empty.hint);
 
       expect(call.mock.calls).toHaveLength(3);
-      expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(
-        "Your reply had no summary text.",
-      );
+      expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(empty.feedback);
     },
   );
 
-  it("caps the summary text at a tenth of the threshold and says so in the prompt", async () => {
-    const { ctx, requests } = context("automatic");
+  it.each([
+    { expected: 5_000, label: "half the room above the threshold", threshold: undefined },
+    { expected: 8_000, label: "a tenth of the threshold", threshold: 0.8 },
+  ])(
+    "caps the summary text at $label and says so in the prompt",
+    async ({ expected, threshold }) => {
+      const { ctx, requests } = context("automatic");
 
-    await compact(longHistory, ctx);
+      await textCompaction(threshold === undefined ? {} : { threshold })(
+        withHistory(ctx, longHistory),
+      );
 
-    expect(requests[0]!.maxTextTokens).toBe(9_000);
-    expect(requests[0]!.system).toContain("Keep the summary under 9000 tokens.");
-  });
+      expect(requests[0]!.maxTextTokens).toBe(expected);
+      expect(requests[0]!.system).toContain(`Keep the summary under ${expected} tokens.`);
+    },
+  );
 
   it("caps the summary text at the author's maxSummaryTokens", async () => {
     const { ctx, requests } = context("automatic");
@@ -133,23 +147,30 @@ describe("textCompaction()", () => {
     expect(() => textCompaction({ maxSummaryTokens: 0 })).toThrow(/maxSummaryTokens/);
   });
 
-  it("asks for a shorter summary when one passes the limit", async () => {
+  it.each([
+    {
+      feedback: "Your summary passed the 5000-token limit and was cut off.",
+      finishReason: "text-limit",
+    },
+    {
+      feedback: "You ran out of output tokens before finishing the summary",
+      finishReason: "length",
+    },
+  ])("asks again, naming why, when a summary is cut off ($finishReason)", async (cut) => {
     const { call, ctx } = context("automatic");
-    call.mockResolvedValueOnce({ finishReason: "length", messages: [], text: "Too long" });
+    call.mockResolvedValueOnce({ finishReason: cut.finishReason, messages: [], text: "Cut" });
 
     const kept = await compact(longHistory, ctx);
 
     expect(call.mock.calls).toHaveLength(2);
-    expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(
-      "Your summary passed the 9000-token limit and was cut off.",
-    );
+    expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(cut.feedback);
     expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
   });
 
   it("keeps the cut-off summary when every attempt passes the limit", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { call, ctx } = context("automatic");
-    call.mockResolvedValue({ finishReason: "length", messages: [], text: "CUT" });
+    call.mockResolvedValue({ finishReason: "text-limit", messages: [], text: "CUT" });
 
     const kept = await compact(longHistory, ctx);
 

@@ -617,11 +617,16 @@ async function modelExecutor(
       session,
     }) as Parameters<typeof streamText>[0]["providerOptions"];
     let strippedImages = false;
+    const estimatedInputTokens =
+      estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages);
     for (;;) {
       const maxOutputTokens = resolveMaxOutputTokens(
         reference?.contextWindowTokens,
-        estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
+        estimatedInputTokens,
         maxOutputTokensOverride,
+        prompt.maxTextTokens === undefined
+          ? undefined
+          : prompt.maxTextTokens + SUMMARY_REASONING_ALLOWANCE_TOKENS,
       );
       try {
         return await runModelCallWithRetries(
@@ -629,6 +634,7 @@ async function modelExecutor(
             streamCompactionCall({
               ...call,
               ...rest,
+              estimatedInputTokens,
               ...(maxOutputTokens !== undefined && { maxOutputTokens }),
               ...prepareNativeCompactionRequest(profile, {
                 messages: strippedImages ? stripInlineImages(rest.messages) : rest.messages,
@@ -719,6 +725,7 @@ export function compactedTurnInput<Message extends ModelMessage>(
 }
 
 const COMPACTION_SUMMARY_TIMEOUT_MS = 10 * 60_000;
+const SUMMARY_REASONING_ALLOWANCE_TOKENS = 32_768;
 
 async function streamCompactionCall(
   input: Omit<ModelRequest, "providerOptions"> &
@@ -730,14 +737,14 @@ async function streamCompactionCall(
       | "onLanguageModelCallEnd"
       | "providerOptions"
       | "telemetry"
-    > & { readonly maxOutputTokens?: number },
+    > & { readonly estimatedInputTokens: number; readonly maxOutputTokens?: number },
 ): Promise<{
   readonly finishReason: string;
   readonly messages: ModelMessage[];
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
 }> {
-  const { abortSignal, maxOutputTokens, maxTextTokens, ...rest } = input;
+  const { abortSignal, estimatedInputTokens, maxOutputTokens, maxTextTokens, ...rest } = input;
   const overBudget = new AbortController();
   const result = streamText({
     ...rest,
@@ -759,13 +766,14 @@ async function streamCompactionCall(
     if (part.type !== "text-delta" || maxTextTokens === undefined) continue;
     streamed += part.text;
     textBytes += Buffer.byteLength(part.text);
-    if (Math.ceil(textBytes / 4) > maxTextTokens) {
+    const textTokens = Math.ceil(textBytes / 4);
+    if (textTokens > maxTextTokens) {
       overBudget.abort();
       return {
-        finishReason: "length",
+        finishReason: "text-limit",
         messages: [{ content: [{ text: streamed, type: "text" }], role: "assistant" }],
         text: streamed,
-        usage: undefined,
+        usage: { inputTokens: estimatedInputTokens, outputTokens: textTokens },
       };
     }
   }
