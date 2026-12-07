@@ -63,6 +63,21 @@ describe("truncateTail", () => {
 });
 
 describe("truncateHead", () => {
+  it("keeps all lines and the trailing newline at the exact UTF-8 byte limit", () => {
+    const lineCount = 32;
+    const line = `${"é".repeat(MAX_OUTPUT_BYTES / lineCount / 2 - 1)}x\n`;
+    const text = line.repeat(lineCount);
+
+    expect(Buffer.byteLength(text, "utf8")).toBe(MAX_OUTPUT_BYTES);
+    expect(truncateHead(text)).toEqual({
+      output: text,
+      truncated: false,
+      lineTruncated: false,
+      totalLines: lineCount,
+      outputLines: lineCount,
+    });
+  });
+
   it("returns small text unchanged", () => {
     const result = truncateHead("line 1\nline 2\nline 3");
     expect(result.truncated).toBe(false);
