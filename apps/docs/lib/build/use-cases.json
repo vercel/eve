@@ -8,22 +8,158 @@
       "intro": "The eve support agent template is a working customer support agent for Fieldmade, a demo store. It verifies customers by order number and email, cancels and returns orders only when your policy allows, messages customers when their shipment moves, and escalates to a human who can take over the conversation from a dashboard. The template ships without a channel, so {channel} is one command away.",
       "template": {
         "name": "eve support agent template",
-        "path": "apps/templates/eve-support-agent-template",
-        "image": "imessage",
-        "imageAlt": "Fieldmade support conversations in iMessage: a delivery update, a return within policy, and a specialist taking over a damaged-item ticket"
+        "path": "apps/templates/eve-support-agent-template"
       },
+      "conversations": {
+        "updates": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Where's my order?",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "Hey, where's my order?"
+            },
+            {
+              "from": "agent",
+              "text": "Hi Maya! Your Canvas Duffel Bag (FM-1042) is on hold at the UPS hub in Chicago, now due in 2 business days. I'll message you as soon as it moves."
+            },
+            {
+              "divider": "Today 4:12 PM"
+            },
+            {
+              "from": "agent",
+              "text": "Good news: your duffel bag was just delivered to your front porch. Anything off? Just reply here."
+            }
+          ]
+        },
+        "returns": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Returning my jacket",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "The jacket I got last week doesn't fit. Can I send it back?"
+            },
+            {
+              "from": "agent",
+              "text": "Yes! Return RMA-1038 is approved for the Waxed Field Jacket. Here's your prepaid UPS label. Your $240.00 refund posts 5–7 days after it's scanned."
+            },
+            {
+              "from": "agent",
+              "attachment": "label"
+            }
+          ]
+        },
+        "takeover": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Devon Brooks",
+            "email": "devon@example.com"
+          },
+          "subject": "My order arrived crushed",
+          "lines": [
+            {
+              "from": "customer",
+              "attachment": "photo"
+            },
+            {
+              "from": "customer",
+              "text": "My order arrived crushed"
+            },
+            {
+              "from": "agent",
+              "text": "Sorry, Devon! The Archive Sample Pack (FM-1049) is final sale, but damage is an exception. I've opened SUP-1049 for a specialist."
+            },
+            {
+              "divider": "Today 2:38 PM"
+            },
+            {
+              "from": "agent",
+              "author": "Priya",
+              "text": "Hi Devon, Priya here. A free replacement ships today. No need to send the damaged one back."
+            },
+            {
+              "from": "customer",
+              "text": "Amazing, thank you!"
+            }
+          ]
+        },
+        "status-check": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Order FM-1042",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "What's the status of my order? My order ID is FM-1042 for maya@example.com."
+            },
+            {
+              "from": "agent",
+              "text": "Thanks, Maya. Your Canvas Duffel Bag (FM-1042) is on hold at the UPS hub in Chicago, now due in 2 business days. I'll message you here as soon as it moves."
+            },
+            {
+              "divider": "Today 4:12 PM"
+            },
+            {
+              "from": "agent",
+              "text": "Good news: your Canvas Duffel Bag (FM-1042) was just delivered to your front porch. Anything off? Just reply here."
+            }
+          ]
+        },
+        "cancel": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Order FM-1042",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "Actually, can you cancel that order?"
+            },
+            {
+              "from": "agent",
+              "text": "FM-1042 has already been delivered, so it can't be cancelled. You can still return it within 30 days of delivery. Want me to start a return?"
+            }
+          ]
+        }
+      },
+      "hero": [
+        {
+          "conversation": "updates",
+          "caption": "Order updates"
+        },
+        {
+          "conversation": "returns",
+          "caption": "Returns within policy"
+        },
+        {
+          "conversation": "takeover",
+          "caption": "Human takeover"
+        }
+      ],
       "demo": [
         {
           "title": "Ask about an order",
           "body": "Send “What's the status of my order? My order ID is FM-1042 for maya@example.com.” Then mark FM-1042 as Delivered in the dashboard, and the agent messages you in the same thread.",
-          "image": "step-imessage-update",
-          "imageAlt": "A customer asks about order FM-1042, and the agent later messages that it was delivered"
+          "conversation": "status-check"
         },
         {
           "title": "Ask for something the policy doesn't allow",
           "body": "Ask to cancel the delivered order. The cancel tool isn't available for shipped orders, so the agent explains why and offers a return instead.",
-          "image": "step-imessage-cancel",
-          "imageAlt": "A customer asks to cancel FM-1042, and the agent explains it was already delivered and offers a return"
+          "conversation": "cancel"
         },
         {
           "title": "Escalate to a person",
@@ -96,28 +232,32 @@
           "label": "iMessage and SMS",
           "integration": "linq",
           "why": "Customers already live in Messages. A Linq line gives your agent a real phone number for iMessage and SMS, so support starts with a text instead of a ticket form, and shipping updates arrive where customers will see them.",
-          "alternatives": ["photon", "chat-sdk-sendblue", "twilio"]
+          "alternatives": ["photon", "chat-sdk-sendblue", "twilio"],
+          "platform": "imessage"
         },
         {
           "slug": "email",
           "label": "email",
           "integration": "chat-sdk-resend",
           "why": "Email is still the front door for most support teams. With Resend, inbound mail reaches your agent through a webhook, and replies and shipping updates go out in the same thread from your verified domain.",
-          "alternatives": ["chat-sdk-gmail"]
+          "alternatives": ["chat-sdk-gmail"],
+          "platform": "email"
         },
         {
           "slug": "web-chat",
           "label": "web chat",
           "integration": "eve",
           "why": "A chat window in your site or app reaches customers while they're signed in and looking at the problem. The built-in eve channel streams replies to a React, Vue, Svelte, or Solid UI on your own origin.",
-          "alternatives": []
+          "alternatives": [],
+          "platform": "web-chat"
         },
         {
           "slug": "telegram",
           "label": "Telegram",
           "integration": "telegram",
           "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
-          "alternatives": ["chat-sdk-whatsapp", "discord"]
+          "alternatives": ["chat-sdk-whatsapp", "discord"],
+          "platform": "telegram"
         }
       ]
     }

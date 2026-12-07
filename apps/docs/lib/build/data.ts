@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type ChatConversation, type ChatPlatform, chatPlatforms } from "@/components/chat-mockups";
 import { getIntegration, type Integration } from "@/lib/integrations/data";
 import useCasesJson from "./use-cases.json";
 
@@ -25,6 +26,28 @@ const stepSchema = z.union([
 
 const slugSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
+const conversationSchema = z.strictObject({
+  business: z.string().min(1),
+  customer: z.strictObject({ name: z.string().min(1), email: z.string().optional() }),
+  subject: z.string().optional(),
+  lines: z
+    .array(
+      z.union([
+        z.strictObject({
+          from: z.enum(["customer", "agent"]),
+          text: z.string().min(1),
+          author: z.string().optional(),
+        }),
+        z.strictObject({
+          from: z.enum(["customer", "agent"]),
+          attachment: z.enum(["photo", "label"]),
+        }),
+        z.strictObject({ divider: z.string().min(1) }),
+      ]),
+    )
+    .min(1),
+}) satisfies z.ZodType<ChatConversation>;
+
 const useCasesSchema = z.strictObject({
   useCases: z
     .array(
@@ -37,16 +60,25 @@ const useCasesSchema = z.strictObject({
         template: z.strictObject({
           name: z.string().min(1),
           path: z.string().regex(/^apps\/templates\/[a-z0-9-]+$/),
-          image: z.string().min(1),
-          imageAlt: z.string().min(1),
         }),
+        conversations: z.record(z.string(), conversationSchema),
+        hero: z
+          .array(z.strictObject({ conversation: z.string().min(1), caption: z.string().min(1) }))
+          .min(1),
         demo: z.array(
-          z.strictObject({
-            title: z.string().min(1),
-            body: z.string().min(1),
-            image: z.string().min(1),
-            imageAlt: z.string().min(1),
-          }),
+          z.union([
+            z.strictObject({
+              title: z.string().min(1),
+              body: z.string().min(1),
+              conversation: z.string().min(1),
+            }),
+            z.strictObject({
+              title: z.string().min(1),
+              body: z.string().min(1),
+              image: z.string().min(1),
+              imageAlt: z.string().min(1),
+            }),
+          ]),
         ),
         highlights: z.array(
           z.strictObject({
@@ -66,6 +98,7 @@ const useCasesSchema = z.strictObject({
               slug: slugSchema,
               label: z.string().min(1),
               integration: z.string().min(1),
+              platform: z.enum(chatPlatforms as [string, ...string[]]),
               why: z.string().min(1),
               alternatives: z.array(z.string().min(1)),
             }),
@@ -78,7 +111,9 @@ const useCasesSchema = z.strictObject({
 
 type UseCaseData = z.infer<typeof useCasesSchema>["useCases"][number];
 
-export type BuildDemoStep = UseCaseData["demo"][number];
+export type BuildDemoStep =
+  | { title: string; body: string; conversation: ChatConversation }
+  | { title: string; body: string; image: string; imageAlt: string };
 
 /** A code excerpt from the template, located by its first and last lines. */
 export type BuildHighlight = UseCaseData["highlights"][number];
@@ -92,8 +127,6 @@ export interface BuildTemplate {
   name: string;
   /** Repository-relative template directory, such as `apps/templates/x`. */
   path: string;
-  image: string;
-  imageAlt: string;
   sourceUrl: string;
   degitSource: string;
 }
@@ -105,8 +138,15 @@ export interface BuildPage {
   description: string;
   intro: string;
   useCase: { slug: string; name: string };
-  channel: { slug: string; label: string; why: string; integration: Integration };
+  channel: {
+    slug: string;
+    label: string;
+    why: string;
+    platform: ChatPlatform;
+    integration: Integration;
+  };
   template: BuildTemplate;
+  hero: Array<{ caption: string; conversation: ChatConversation }>;
   demo: BuildDemoStep[];
   highlights: BuildHighlight[];
   steps: BuildStep[];
@@ -162,11 +202,9 @@ export const extractExcerpt = (source: string, start: string, end: string): stri
   return excerpt.map((line) => line.slice(indent)).join("\n");
 };
 
-const templateOf = ({ name, path, image, imageAlt }: UseCaseData["template"]): BuildTemplate => ({
+const templateOf = ({ name, path }: UseCaseData["template"]): BuildTemplate => ({
   name,
   path,
-  image,
-  imageAlt,
   sourceUrl: `https://github.com/${repository}/tree/main/${path}`,
   degitSource: `${repository}/${path}`,
 });
@@ -181,6 +219,12 @@ export const buildPages: BuildPage[] = useCasesSchema
       const slug = pageSlug(channel.slug);
       const integration = requireChannelIntegration(channel.integration, slug);
       const fill = (text: string) => text.replaceAll("{channel}", channel.label);
+      const conversation = (id: string): ChatConversation => {
+        const found = useCase.conversations[id];
+        if (!found)
+          throw new Error(`Build page "${slug}" references unknown conversation "${id}".`);
+        return found;
+      };
 
       return {
         slug,
@@ -188,9 +232,23 @@ export const buildPages: BuildPage[] = useCasesSchema
         description: fill(useCase.description),
         intro: fill(useCase.intro),
         useCase: { slug: useCase.slug, name: useCase.name },
-        channel: { slug: channel.slug, label: channel.label, why: channel.why, integration },
+        channel: {
+          slug: channel.slug,
+          label: channel.label,
+          why: channel.why,
+          platform: channel.platform as ChatPlatform,
+          integration,
+        },
         template: templateOf(useCase.template),
-        demo: useCase.demo,
+        hero: useCase.hero.map((item) => ({
+          caption: item.caption,
+          conversation: conversation(item.conversation),
+        })),
+        demo: useCase.demo.map((step) =>
+          "conversation" in step
+            ? { ...step, conversation: conversation(step.conversation) }
+            : step,
+        ),
         highlights: useCase.highlights,
         steps: useCase.steps.map((step) => ({
           title: fill(step.title),
