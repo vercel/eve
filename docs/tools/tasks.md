@@ -216,12 +216,12 @@ with `status: "awaiting-input"`. Answer through `respond()`; see
 [Aggregate a turn](/docs/guides/client/streaming#aggregate-a-turn).
 [Slack](/docs/channels/slack/reference#task-card) also shows task activity.
 
-A steering message sent with `turnPolicy: "steer"` (the default) ends an `eve__task_wait`. It also
-aborts the `abortSignal` of any `execute` call the turn waits on,
-but it never interrupts a task. The model reads the message and decides what to do with each task.
-It can keep the task, correct an agent by calling it again with its `taskId`, or stop the task with
-`eve__task_cancel`. A `"queue"` message, or a message from another caller under the default
-`principal: "match"`, waits for the turn to end.
+A steering message sent with `turnPolicy: "steer"` (the default) ends `eve__task_wait` and aborts
+the `abortSignal` of `execute` calls the turn waits on. Working tasks keep running, except a
+non-matching message from the turn's person stops subagent tasks waiting on unanswered prompts
+(`superseded-by-message`) so the turn can settle. The model decides whether to keep, follow up by
+`taskId`, or cancel remaining tasks with `eve__task_cancel`. A `"queue"` message, or a message from
+another caller under `principal: "match"`, waits for the turn to end.
 
 ## Cancel a task
 

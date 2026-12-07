@@ -3,6 +3,8 @@ import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js"
 import type { SessionStateMap } from "#harness/types.js";
 import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -108,6 +110,19 @@ export function isTaskWorking(record: TaskRecord): boolean {
 
 export function workingTasks(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter(isTaskWorking);
+}
+
+export function tasksAwaitingPerson(view: SessionView, table: TaskTable): readonly TaskRecord[] {
+  const responded = new Set(
+    Object.values(view.responses)
+      .filter((response) => response.status !== "settled")
+      .map((response) => response.interactionId),
+  );
+  return workingTasks(table).filter((record) => {
+    if (record.kind !== "agent") return false;
+    const open = openInteractions(view, { about: { taskId: record.id } });
+    return open.length > 0 && !open.some((row) => responded.has(row.interactionId));
+  });
 }
 
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
@@ -440,4 +455,8 @@ function isTaskCall(value: unknown): value is TaskCall {
   return isObject(value) && isNonEmptyString(value.callId) && typeof value.turnId === "string";
 }
 
-export type TaskCancelReason = "task-cancel" | "turn-cancelled" | "turn-ended";
+export type TaskCancelReason =
+  | "superseded-by-message"
+  | "task-cancel"
+  | "turn-cancelled"
+  | "turn-ended";

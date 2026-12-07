@@ -486,7 +486,11 @@ export function endTask(
 
 export function finishRun(
   view: SessionView,
-  run: { readonly taskId?: string; readonly requestIds?: Iterable<string> },
+  run: {
+    readonly reason?: string;
+    readonly taskId?: string;
+    readonly requestIds?: Iterable<string>;
+  },
 ): Transition {
   const ids = new Set(run.requestIds);
   const tables = view.projection.view;
@@ -498,7 +502,7 @@ export function finishRun(
   );
   return unchanged(
     view,
-    withdrawn.map((row) => withdrawInteraction(row.interactionId, "asker-ended")),
+    withdrawn.map((row) => withdrawInteraction(row.interactionId, run.reason ?? "asker-ended")),
   );
 }
 

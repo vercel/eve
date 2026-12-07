@@ -187,7 +187,8 @@ async function cancelTasks(
     }
     if (record?.resumable === false || record?.kind === "agent") {
       const requestIds = runRequestIds(session, cancelled.send.run.runId);
-      withdraws.push((view) => finishRun(view, { requestIds, taskId }));
+      const reason = input.reason === "superseded-by-message" ? "superseded-by-message" : undefined;
+      withdraws.push((view) => finishRun(view, { reason, requestIds, taskId }));
     }
     targets.push({
       ends: record?.resumable === false || record?.kind === "agent",

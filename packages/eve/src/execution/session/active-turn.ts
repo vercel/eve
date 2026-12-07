@@ -15,6 +15,7 @@ import {
 } from "#kernel/admission.js";
 import { routeSelectedDelivery } from "#execution/session/route-selected-delivery.js";
 import type { SessionExecutionInput } from "#execution/session/turn.js";
+import { supersedeWaitingTasks } from "#execution/tasks/session.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { decodeSessionInboxPayload } from "#execution/session-inbox/protocol.js";
@@ -53,6 +54,7 @@ interface TrackedDelivery {
 export class ActiveTurn {
   private readonly tracked = new Map<number, TrackedDelivery>();
   private readonly runtimeResults: RuntimeEvent[] = [];
+  private readonly steeringContext: string[] = [];
   private readonly controller: AbortController;
   #cancelledBy: ControlOrigin | undefined;
   readonly #control: boolean;
@@ -163,6 +165,8 @@ export class ActiveTurn {
         break;
       }
       if (routed.kind === "turn") {
+        const note = await supersedeWaitingTasks(this.input.cursor, routed.delivery, this.identity);
+        if (note !== undefined) this.steeringContext.push(note);
         steering.push(routed.delivery);
         break;
       }
@@ -177,6 +181,11 @@ export class ActiveTurn {
     const delivery = steering.length === 1 ? steering[0]! : coalesceDeliveries(steering);
     if (delivery.caller !== undefined) this.caller = delivery.caller;
     return delivery;
+  }
+
+  takeSteeringContext(): readonly string[] | undefined {
+    if (this.steeringContext.length === 0) return undefined;
+    return this.steeringContext.splice(0);
   }
 
   takeBoundaryMessages(
@@ -212,7 +221,7 @@ export class ActiveTurn {
 
   async nextRuntimeEvent(timers: readonly Promise<string>[]): Promise<RuntimeEvent> {
     while (true) {
-      const steered = await this.routeAdmittedToChildren();
+      const { steered, superseded } = await this.routeAdmittedToChildren();
       if (
         this.signal.aborted ||
         pendingSessionEnd(this.input.cursor.serializedContext) !== undefined
@@ -221,6 +230,7 @@ export class ActiveTurn {
         return "cancelled";
       }
       if (steered) return { kind: "steering" };
+      if (superseded) return { kind: "input" };
       const event = this.runtimeResults.shift();
       if (event !== undefined) return event;
       const elapsed = await this.waitForInboxOrTimer(timers);
@@ -326,8 +336,12 @@ export class ActiveTurn {
     }
   }
 
-  private async routeAdmittedToChildren(): Promise<boolean> {
+  private async routeAdmittedToChildren(): Promise<{
+    readonly steered: boolean;
+    readonly superseded: boolean;
+  }> {
     let steered = false;
+    let superseded = false;
     for (const [sequence, flags] of this.tracked) {
       const delivery = this.input.queue.delivery(sequence);
       if (delivery === undefined) {
@@ -343,19 +357,28 @@ export class ActiveTurn {
           this.input.queue.replaceDelivery(sequence, undefined);
           this.forget(sequence);
           this.abort();
-          return false;
+          return { steered: false, superseded: false };
         }
         this.input.queue.replaceDelivery(sequence, routed.remainder);
         if (routed.remainder === undefined) {
           this.forget(sequence);
           continue;
         }
+        const note = await supersedeWaitingTasks(
+          this.input.cursor,
+          routed.remainder,
+          this.identity,
+        );
+        if (note !== undefined) {
+          superseded = true;
+          this.steeringContext.push(note);
+        }
       }
       if (flags.reportedSteering || !this.steersNow(sequence)) continue;
       flags.reportedSteering = true;
       steered = true;
     }
-    return steered;
+    return { steered, superseded };
   }
 
   get cancelledBy(): ControlOrigin | undefined {

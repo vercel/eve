@@ -264,11 +264,16 @@ export class SessionExecution {
 
   private async withSteering(
     turn: ActiveTurn,
-    input: Omit<TurnStepPayload, "delivery">,
+    input: Omit<TurnStepPayload, "context" | "delivery">,
   ): Promise<TurnStepPayload | undefined> {
     const delivery = await turn.takeSteering();
+    const context = delivery === undefined ? undefined : turn.takeSteeringContext();
     if (delivery === undefined && input.runtimeResults === undefined) return undefined;
-    return { ...input, ...(delivery !== undefined && { delivery }) };
+    return {
+      ...input,
+      ...(delivery !== undefined && { delivery }),
+      ...(context !== undefined && { context }),
+    };
   }
 
   private async resume(
@@ -308,7 +313,10 @@ export class SessionExecution {
         const answer = await turn.takeAnswers(pendingInteraction.requestIds);
         if (answer !== undefined) return { delivery: answer };
         const steering = await turn.takeSteering({ heldSince });
-        if (steering !== undefined) return { delivery: steering };
+        if (steering !== undefined) {
+          const context = turn.takeSteeringContext();
+          return { delivery: steering, ...(context !== undefined && { context }) };
+        }
       }
       if (
         paused.on === "tasks" &&

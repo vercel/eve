@@ -495,6 +495,16 @@ async function runSessionStepBody(
         runtimeActionResults: runtimeResults.results,
       };
     }
+    if (
+      !ignoredActiveDelivery &&
+      input.input?.context !== undefined &&
+      input.input.context.length > 0
+    ) {
+      resolved = {
+        ...resolved,
+        context: [...(resolved?.context ?? []), ...input.input.context],
+      };
+    }
 
     if (rawDelivery !== undefined) {
       const updatedAdapter = { ...adapter, state: { ...adapterCtx.state } };
