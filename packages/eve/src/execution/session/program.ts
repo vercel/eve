@@ -245,6 +245,7 @@ async function runSessionLoop(
     sessionId: boot.sessionId,
   });
   const sessionTimeout = boot.sessionTimeoutControl;
+  let timerFailure: Promise<never> | undefined;
   let prewarming: Promise<void> = Promise.resolve();
   let prewarmSettled = true;
   let awaitingFirstInput = false;
@@ -325,7 +326,7 @@ async function runSessionLoop(
     | { readonly kind: "transferred" }
   > => {
     while (true) {
-      const next = await nextTurnDelivery({
+      const delivery = nextTurnDelivery({
         cursor,
         hasWorkingTasks: () => workingTasks(sessionTaskTable(cursor)).length > 0,
         ignore,
@@ -333,6 +334,8 @@ async function runSessionLoop(
         queue,
         whileWaiting: stopSandboxOnceIdle,
       });
+      const next =
+        timerFailure === undefined ? await delivery : await Promise.race([delivery, timerFailure]);
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
@@ -511,7 +514,6 @@ async function runSessionLoop(
     if (initial.kind !== "action") return initial;
     let action = initial.action;
     let timerStarted = !defersTimer;
-    let timerFailure: Promise<never> | undefined;
 
     const armTimer = (): void => {
       if (timerStarted || sessionTimeout === undefined) return;
@@ -574,10 +576,7 @@ async function runSessionLoop(
       armTimer();
 
       turnControl ??= createTurnControl();
-      const next =
-        timerFailure === undefined
-          ? await nextParkedActivity()
-          : await Promise.race([nextParkedActivity(), timerFailure]);
+      const next = await nextParkedActivity();
 
       switch (next.kind) {
         case "reset":

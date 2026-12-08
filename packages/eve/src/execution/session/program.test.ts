@@ -129,4 +129,86 @@ describe("runPreparedSession deferred session timeout", () => {
       expect.anything(),
     );
   });
+
+  it.each(["transferred", "retained"] as const)(
+    "does not abort an in-flight prewarm handoff when deferred sessionTimeout.start() rejects (%s)",
+    async (outcome) => {
+      const timerStart = Promise.withResolvers<void>();
+      const handoff = Promise.withResolvers<
+        | { readonly kind: "transferred" }
+        | { readonly kind: "retained"; readonly reason: "activation-failed" }
+      >();
+      const prewarmEntered = Promise.withResolvers<void>();
+      const disposeHook = vi.fn(async () => {});
+      const inbox = createSessionInbox({
+        confirm: async () => {},
+        dispose: disposeHook,
+        isTakenOver: () => false,
+        open: (token) => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              expectedOwnerRunId: "owner-1",
+              kind: "session-prewarm" as const,
+              targetDeploymentId: "dpl_2",
+            };
+            await new Promise<never>(() => {});
+          },
+          token,
+        }),
+        ownerRunId: () => "owner-1",
+      });
+      await inbox.claimSessionHook("channel:alice");
+
+      const timeout: SessionTimeoutControl = {
+        dispose: vi.fn(async () => {}),
+        getDeadline: () => new Date(),
+        handleTimerElapsed: async () => "expired",
+        recordActivity: vi.fn(),
+        start: vi.fn(() => timerStart.promise),
+      };
+      const host: SessionHost = {
+        ...makeHost("parked"),
+        moves: {
+          adoptTakeover: vi.fn(async () => ({ kind: "transferred" as const })),
+          awaitAnchoredResult: vi.fn(async () => ({ output: "handed-off" })),
+          disposeAnchor: vi.fn(async () => {}),
+          tryCompactionTransfer: vi.fn(async () => ({
+            kind: "retained" as const,
+            reason: "same-deployment" as const,
+          })),
+          tryPrewarmTransfer: vi.fn(async () => {
+            prewarmEntered.resolve();
+            return await handoff.promise;
+          }),
+          tryTransfer: vi.fn(async () => ({
+            kind: "retained" as const,
+            reason: "same-deployment" as const,
+          })),
+        },
+      };
+
+      const run = runPreparedSession(makeBoot(timeout), inbox, host);
+      await prewarmEntered.promise;
+
+      const failure = new Error("timeout workflow throttled");
+      timerStart.reject(failure);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(disposeHook).not.toHaveBeenCalled();
+      expect(finalizeSession).not.toHaveBeenCalled();
+
+      if (outcome === "transferred") {
+        handoff.resolve({ kind: "transferred" });
+        await expect(run).resolves.toEqual({ output: "handed-off" });
+        expect(finalizeSession).not.toHaveBeenCalled();
+      } else {
+        handoff.resolve({ kind: "retained", reason: "activation-failed" });
+        await expect(run).rejects.toThrow("Agent workflow failed.");
+        expect(finalizeSession).toHaveBeenCalledWith(
+          expect.objectContaining({ error: failure, kind: "failed" }),
+          expect.anything(),
+        );
+      }
+    },
+  );
 });

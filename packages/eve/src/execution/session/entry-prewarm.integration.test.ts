@@ -556,3 +556,66 @@ describe("controls before a prewarmed session's first message", () => {
     });
   });
 });
+
+describe("prewarm handoff channel address ordering", () => {
+  it("claims the channel alias before the stable inbox on the successor", async () => {
+    const output = captureConsoleOutput();
+    const runtime = await createTestRuntime({ agent: { name: "prewarm-alias-order" } });
+    await runtime.run(async () => {
+      const channelAddress = `custom:prewarm-order:${crypto.randomUUID()}`;
+      const aliasToken = sessionInboxHookToken(channelAddress);
+      const anchor = await startSessionOwner(workflowEntry, [
+        {
+          kind: "initial",
+          ownerDeploymentId: "dpl_a",
+          sessionTimeoutMs: false,
+          input: { message: "Alice opens a channel thread." },
+          serializedContext: buildSerializedContext({
+            acceptedDeploymentId: "dpl_a",
+            channelKind: "http",
+            continuationToken: channelAddress,
+          }),
+        },
+      ]);
+      const stream = captureTurnEvents(anchor);
+      const world = await getWorld();
+      const stableToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
+      const successorClaimOrder: string[] = [];
+      const createEvent = world.events.create.bind(world.events);
+      const spy = vi.spyOn(world.events, "create").mockImplementation(async (...args) => {
+        const [runId] = args;
+        const event = args[1] as AnyEventRequest;
+        if (
+          runId !== anchor.runId &&
+          event.eventType === "hook_created" &&
+          (event.eventData.token === aliasToken || event.eventData.token === stableToken)
+        ) {
+          successorClaimOrder.push(event.eventData.token);
+        }
+        return await createEvent(...args);
+      });
+      try {
+        await stream.nextTurn();
+        await waitForParkedTurnStep(anchor.runId);
+        await waitForHook({ runId: anchor.runId }, { token: aliasToken });
+        await resumeHook(stableToken, {
+          kind: "session-prewarm",
+          expectedOwnerRunId: anchor.runId,
+          targetDeploymentId: "dpl_b",
+        });
+        await vi.waitFor(async () => {
+          expect((await waitForHookOwner(stableToken)).runId).not.toBe(anchor.runId);
+          expect((await waitForHookOwner(aliasToken)).runId).toBe(
+            (await waitForHookOwner(stableToken)).runId,
+          );
+        });
+        expect(successorClaimOrder).toEqual([aliasToken, stableToken]);
+      } finally {
+        spy.mockRestore();
+        stream.dispose();
+        if ((await world.runs.get(anchor.runId)).status === "running") await anchor.cancel();
+      }
+    });
+    expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
+  });
+});

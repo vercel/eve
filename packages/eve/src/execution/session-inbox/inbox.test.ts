@@ -749,6 +749,32 @@ describe("createSessionInbox", () => {
     expect(alias.return).not.toHaveBeenCalled();
   });
 
+  it("does not re-claim a taken-over token without force, while still allowing a forced reclaim", async () => {
+    const channelTakeover = createDeferred<IteratorResult<SessionInboxPayload>>();
+    const stable = createMockHook({ token: "stable" });
+    const channel = createMockHook({ reads: [channelTakeover.promise], token: "channel" });
+    const reclaimed = createMockHook({
+      reads: [Promise.resolve(resolved(send("reclaimed")))],
+      token: "channel",
+    });
+    installHooks(stable, channel, reclaimed);
+    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
+
+    await inbox.claimSessionHooks(["stable", "channel"]);
+    channelTakeover.reject(forceClaimed("wrun_successor"));
+    await vi.waitFor(() => expect(inbox.claimedTokens).toEqual(["stable"]));
+
+    await inbox.claimSessionHooks(["stable", "channel"]);
+    expect(createHookMock).toHaveBeenCalledTimes(2);
+    expect(inbox.claimedTokens).toEqual(["stable"]);
+
+    await inbox.claimSessionHook("channel", { force: true });
+    expect(createHookMock).toHaveBeenCalledTimes(3);
+    expect(inbox.claimedTokens).toEqual(["stable", "channel"]);
+    await expect(inbox.next()).resolves.toEqual(send("reclaimed"));
+    await inbox.dispose();
+  });
+
   it("disposes every alias with the inbox", async () => {
     const auth = createMockHook({ token: "alias" });
     installHooks(createMockHook({ token: "stable" }), auth);

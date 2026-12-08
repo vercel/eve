@@ -93,6 +93,13 @@ async function prepareInitialOwner(
     if (isHookConflictError(aliasClaim.reason)) return { kind: "alias-conflict" };
     throw aliasClaim.reason;
   }
+  if (
+    input.continuationToken !== "" &&
+    !inbox.claimedTokens.includes(input.continuationToken) &&
+    !inbox.hasPending()
+  ) {
+    return { kind: "alias-conflict" };
+  }
   return owner;
 }
 
