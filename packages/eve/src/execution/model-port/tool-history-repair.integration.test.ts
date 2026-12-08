@@ -123,8 +123,67 @@ describe("saved tool history", () => {
     },
   );
 
+  it("closes a gateway-executed call that never got a result before the next user message", async () => {
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () => ({
+      stream: convertArrayToReadableStream([
+        { type: "text-start", id: "text" },
+        { type: "text-delta", id: "text", delta: "Recovered." },
+        { type: "text-end", id: "text" },
+        {
+          type: "finish",
+          finishReason: { unified: "stop", raw: undefined },
+          usage: {
+            inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
+            outputTokens: { reasoning: 0, text: 1, total: 1 },
+          },
+        },
+      ]),
+    }));
+    const search = {
+      type: "tool-call" as const,
+      toolCallId: "toolu_search",
+      toolName: "web_search",
+      input: { objective: "finance agents" },
+      providerExecuted: true,
+    };
+    const step = createTestKernel({
+      agent: { model: { id: "repair-test" } },
+      handleEvent: foldingHandler(),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
+      tools: new Map(),
+    });
+    const session = withOpenTurn(
+      {
+        compaction: {},
+        continuationToken: "http:repair-test",
+        sessionId: "repair-test",
+        history: [
+          createUserMessage("user", "Research finance agents."),
+          { role: "assistant", content: [{ type: "text", text: "Searching." }, search] },
+        ],
+      },
+      { sequence: 1, turnId: "continue-turn" },
+    );
+    const ctx = new ContextContainer();
+    enterSessionProjection(ctx, session.state);
+    const next = await contextStorage.run(ctx, () => step(session, { message: "continue" }));
+
+    expect(next.next).toBeNull();
+    const prompt = doStream.mock.calls[0]![0].prompt;
+    const callIndex = prompt.findIndex(
+      (message) =>
+        message.role === "assistant" &&
+        message.content.some(
+          (part) => part.type === "tool-call" && part.toolCallId === search.toolCallId,
+        ),
+    );
+    expect(prompt[callIndex + 1]).toMatchObject({
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: search.toolCallId }],
+    });
+  });
+
   it.each([
-    "provider",
     "inline-result",
     "sdk-approval",
     "duplicate-call",
@@ -134,8 +193,6 @@ describe("saved tool history", () => {
     "provider-approval",
   ])("leaves %s history untouched", (kind) => {
     let messages: ModelMessage[] = [calling, user];
-    if (kind === "provider")
-      messages = [{ role: "assistant", content: [{ ...call, providerExecuted: true }] }, user];
     if (kind === "inline-result") messages = [{ role: "assistant", content: [call, result] }, user];
     if (kind === "sdk-approval") {
       const request = {
@@ -180,6 +237,21 @@ describe("saved tool history", () => {
       insertionIndex: 1,
     });
     expect(messages).toEqual(original);
+  });
+
+  it("closes a dangling provider call without local siblings unless the request still awaits it", () => {
+    const search = { ...call, providerExecuted: true, toolCallId: "toolu_search" };
+    const searching: ModelMessage = { role: "assistant", content: [search] };
+
+    expect(repairToolHistory({ endsRequest: true, messages: [user, searching] }).messages).toEqual([
+      user,
+      searching,
+    ]);
+    expect(repairToolHistory({ messages: [searching, user] }).messages).toEqual([
+      { role: "assistant", content: [{ ...search, providerExecuted: false }] },
+      { role: "tool", content: [{ ...unknownResult, toolCallId: search.toolCallId }] },
+      user,
+    ]);
   });
 
   it("closes a dangling provider call across split assistant messages without splicing between them", () => {
