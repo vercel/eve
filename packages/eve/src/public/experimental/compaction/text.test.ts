@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createFrameworkUserMessage } from "#harness/messages.js";
-import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import {
   type CompactionCallRequest,
@@ -10,6 +9,7 @@ import {
   withCompactionInternals,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 
 import {
   COMPACTION_PROMPT_ENVELOPE,

@@ -492,10 +492,10 @@ export async function ensureSandboxAccess(
       return await openSession();
     },
     open: openSession,
-    peek: () => opened?.sandbox ?? null,
     prepare(work) {
       enqueue(work === undefined ? requireOpened : () => work(openSession));
     },
+    peek: () => opened?.sandbox ?? null,
     async settle() {
       await preparations;
     },
