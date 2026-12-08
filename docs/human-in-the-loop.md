@@ -238,7 +238,7 @@ Without any asking tool, the model asks in its reply text, and the user's next m
 
 `ask_question` is an ordinary [workflow tool](/docs/tools/workflows) built on `ctx.ask()`. Write your own with `ctx.ask()` when you need a different schema or want to act on the answer in the same call.
 
-Only the person whose turn asked can answer a question, the same as an approval: eve refuses anyone else's answer and keeps the question open. An answered `ctx.ask()` returns `responder`, when available: the signed-in responder's `id`, `type`, and optional `issuer`, without channel attributes.
+Only the person whose turn asked can answer a question; eve refuses anyone else's answer and keeps the question open. An answered `ctx.ask()` returns `responder`, when available: the signed-in responder's `id`, `type`, and optional `issuer`, without channel attributes. It differs from the asker only when the asker was anonymous.
 
 ## Answering from a client or channel
 

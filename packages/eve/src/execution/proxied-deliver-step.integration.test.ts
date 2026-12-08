@@ -554,7 +554,11 @@ describe("routeProxiedDeliverStep questions held to the asker", () => {
         reason: "Only the person who was asked can answer this question.",
         status: "settled",
       });
-      expect(view.deliveries["bob-0"]).toMatchObject({ outcome: "refused", status: "settled" });
+      expect(view.deliveries["bob-0"]).toMatchObject({
+        outcome: "refused",
+        reason: "Only the person who was asked can answer this question.",
+        status: "settled",
+      });
 
       await parent.deliver(
         [{ answers: [{ interactionId: "ask-1", text: "staging" }] }],

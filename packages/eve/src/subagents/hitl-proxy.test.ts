@@ -213,18 +213,6 @@ describe("routeDeliverPayload", () => {
         },
       ).state;
 
-    it("routes the asker's answer to the asking tool", () => {
-      const routed = routeDeliverPayload({
-        payload: { answers: [{ interactionId: "q", text: "iad1" }] },
-        responder: alice,
-        state: askedOf(alice),
-      });
-      expect(routed.held).toEqual([]);
-      expect(routed.forChildren).toMatchObject([
-        { childContinuationToken: "child-q", payload: { answers: [{ interactionId: "q" }] } },
-      ]);
-    });
-
     it("holds back another person's answer and an unauthenticated one, with a reason", () => {
       const held = [bob, null].map((responder) =>
         routeDeliverPayload({
@@ -251,6 +239,18 @@ describe("routeDeliverPayload", () => {
           },
         ],
       ]);
+    });
+
+    it("keeps typed text that can't answer a held question as a message", () => {
+      const routed = routeDeliverPayload({
+        payload: { message: "sfo1" },
+        resolveMessage: true,
+        responder: null,
+        state: askedOf(alice),
+      });
+      expect(routed.held).toEqual([]);
+      expect(routed.forChildren).toEqual([]);
+      expect(routed.forSelf).toEqual({ message: "sfo1" });
     });
 
     it("routes anyone's answer to a question with no recorded asker", () => {

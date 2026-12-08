@@ -378,13 +378,8 @@ const questionRules = [
     requires: ["another-person", "buttons"],
     async run(conversation) {
       const options = await askWhichDay(conversation);
-      const option = (label: string) => {
-        const found = options.find((candidate) => candidate.label === label);
-        expect(found, `a ${label} option to press`).toBeDefined();
-        return found!;
-      };
-      await conversation.press(option("Sunday"), "bob");
-      await conversation.press(option("Saturday"));
+      await conversation.press(option(options, "Sunday"), "bob");
+      await conversation.press(option(options, "Saturday"));
       expectAnsweredSaturday(await conversation.waitForToolResult("ask_question"));
     },
   },

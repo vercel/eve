@@ -44,21 +44,21 @@ export function routeDeliverPayload(input: {
 }): RoutedDeliverPayload {
   const relays = readHitlState(input.state).relays;
   const projection = storedProjection(input.state);
+  const taken = (interactionId: string) => input.allowRoute?.(interactionId) === false;
+  const routeOf = (interactionId: string) =>
+    taken(interactionId) ? undefined : relays.get(interactionId);
   const heldReason = (interactionId: string): string | undefined => {
-    const requester = relays.get(interactionId)?.requester;
+    const requester = routeOf(interactionId)?.requester;
     if (requester === undefined) return undefined;
     if (input.responder === null) return UNAUTHENTICATED_FEEDBACK;
     return sameResponder(requester, input.responder) ? undefined : ASKER_ONLY_FEEDBACK;
   };
-  const taken = (interactionId: string) => input.allowRoute?.(interactionId) === false;
-  const routeOf = (interactionId: string) =>
-    taken(interactionId) ? undefined : relays.get(interactionId);
   const message = resolveMessageAgainstFirstRequest({
     enabled: input.resolveMessage === true,
     payload: input.payload,
     projection,
     routeOf,
-    taken,
+    taken: (interactionId) => taken(interactionId) || heldReason(interactionId) !== undefined,
   });
   const [textAnswer] = message.answers;
   const answers = [...(input.payload.answers ?? []), ...message.answers];

@@ -140,12 +140,12 @@ async function routeProxiedDeliver(
     const payloadMetadata = (sourceDelivery.deliveryMetadata ?? []).filter(
       (metadata) => metadata.payloadIndex === sourcePayloadIndex,
     );
-    const heldBy = payloadMetadata[0]?.deliveryId;
-    if (heldBy !== undefined) {
+    const answeredBy = payloadMetadata[0]?.deliveryId;
+    if (answeredBy !== undefined) {
       for (const [index, { answer, reason }] of routed.held.entries()) {
-        const responseId = `response_${heldBy}_held_${String(index)}`;
+        const responseId = `response_${answeredBy}_held_${String(index)}`;
         answers.push({
-          deliveryId: heldBy,
+          deliveryId: answeredBy,
           interactionId: answer.interactionId,
           responseId,
           value: answerValue(answer),
@@ -157,24 +157,20 @@ async function routeProxiedDeliver(
       routed.forChildren.length === 0 &&
       routed.refused.length + routed.held.length > 0 &&
       !hasDeliverableParentContent(routed.forSelf);
-    if (!refusedOnly && routed.forChildren.length === 0 && routed.held.length > 0) {
-      for (const metadata of payloadMetadata) {
-        routedDeliveries.push({
-          continues: true,
-          deliveryId: metadata.deliveryId,
-          principal: principalOf(sourceDelivery.auth),
-          source:
-            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
-        });
-      }
-    }
     if (refusedOnly) {
-      const reason =
-        routed.held[0]?.reason ??
-        staleRelayedAnswerReason(
-          routed.refused.map((answer) => answer.interactionId),
-          tables,
-        );
+      const reason = [
+        ...new Set([
+          ...routed.held.map((held) => held.reason),
+          ...(routed.refused.length > 0
+            ? [
+                staleRelayedAnswerReason(
+                  routed.refused.map((answer) => answer.interactionId),
+                  tables,
+                ),
+              ]
+            : []),
+        ]),
+      ].join("\n");
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
           deliveryId: metadata.deliveryId,
@@ -186,8 +182,10 @@ async function routeProxiedDeliver(
     } else if (routed.forSelf !== undefined) {
       parentPayloads.set(sourcePayloadIndex, routed.forSelf);
     }
-    const answeredBy = payloadMetadata[0]?.deliveryId;
-    if (routed.forChildren.length > 0 && answeredBy !== undefined) {
+    if (
+      answeredBy !== undefined &&
+      (routed.forChildren.length > 0 || (routed.held.length > 0 && !refusedOnly))
+    ) {
       const message = routed.forChildren.find((forChild) => forChild.message !== undefined);
       const askedIn = routed.forChildren
         .flatMap((child) => child.payload.answers)
