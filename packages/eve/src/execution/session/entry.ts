@@ -32,6 +32,7 @@ import { migrateSessionCheckpoint } from "#execution/session/checkpoint-migratio
 import { preV27Projection, withProjection } from "#execution/session/pre-v27-checkpoint.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
 import {
+  claimHandoffHooks,
   claimHandoffLease,
   sendSessionHandover,
   sessionAnchorToken,
@@ -182,7 +183,7 @@ async function bootHandoffOwner(
   if (prepared === undefined) return undefined;
   const inbox = createSessionInbox(workflowInboxTransport(sessionId));
   try {
-    await inbox.claimSessionHooks(hookTokens, { force: true, handover: attemptKey });
+    await claimHandoffHooks(inbox, { attemptKey, hookTokens, sessionId });
     prepared = await placeImportedSession(sessionId, prepared);
   } catch (error) {
     const claimedHooks = inbox.claimedTokens.length > 0;

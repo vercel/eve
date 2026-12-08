@@ -7,6 +7,7 @@ import {
 
 import { readAcceptedDeploymentId } from "#execution/session/accepted-deployment.js";
 import { claimHookOwnership, disposeHook, isHookConflictError } from "#execution/hook-ownership.js";
+import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import type {
   SessionHandoverPayload,
   SessionInboxHandle,
@@ -60,6 +61,24 @@ interface SessionHandoffInput {
   readonly isInitialOwner: boolean;
   readonly sessionId: string;
   readonly sessionWritable: WritableStream<Uint8Array>;
+}
+
+export async function claimHandoffHooks(
+  inbox: SessionInboxHandle,
+  input: {
+    readonly attemptKey?: string;
+    readonly hookTokens: readonly string[];
+    readonly sessionId: string;
+  },
+): Promise<void> {
+  const stableToken = sessionCommandHookToken(input.sessionId);
+  const aliases = input.hookTokens.filter((token) => token !== stableToken);
+  const firstOptions =
+    input.attemptKey === undefined ? { force: true } : { force: true, handover: input.attemptKey };
+  await inbox.claimSessionHooks(aliases.length > 0 ? aliases : input.hookTokens, firstOptions);
+  if (aliases.length > 0 && aliases.length < input.hookTokens.length) {
+    await inbox.claimSessionHook(stableToken, { force: true });
+  }
 }
 
 export function sessionAnchorToken(sessionId: string): string {
@@ -261,7 +280,8 @@ export class SessionHandoff {
       let watch: RunWatch | undefined;
       let deadline: Promise<AttemptSettlement> | undefined;
       while (true) {
-        if (watch === undefined && deadline === undefined && inbox.hasPending()) {
+        const needsDeadline = inbox.hasPending() || inbox.claimedTokens.length < hookTokens.length;
+        if (watch === undefined && deadline === undefined && needsDeadline) {
           const remaining = startedAt + HANDOFF_BOOT_DEADLINE_MS - Date.now();
           deadline = sleep(Math.max(0, remaining)).then(() => ({ kind: "deadline" }));
         }
@@ -336,7 +356,10 @@ export class SessionHandoff {
   }
 
   private async holdEveryToken(hookTokens: readonly string[]): Promise<void> {
-    await this.input.inbox.claimSessionHooks(hookTokens, { force: true });
+    await claimHandoffHooks(this.input.inbox, {
+      hookTokens,
+      sessionId: this.input.sessionId,
+    });
   }
 
   private recoverFromSilentCandidate(kind: "candidate-ended" | "deadline"): RetainedAttempt {
@@ -364,9 +387,10 @@ export class SessionHandoff {
         return { reason: "checkpoint-incompatible" };
       case "failed":
         if (verdict.claimedHooks === true) {
-          await inbox.claimSessionHooks(attempt.hookTokens, {
-            force: true,
-            handover: attempt.attemptKey,
+          await claimHandoffHooks(inbox, {
+            attemptKey: attempt.attemptKey,
+            hookTokens: attempt.hookTokens,
+            sessionId: this.input.sessionId,
           });
           abandonHandoverIfRunEnds(inbox, {
             attemptKey: attempt.attemptKey,
