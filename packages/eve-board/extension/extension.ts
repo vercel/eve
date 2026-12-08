@@ -1,7 +1,7 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import type { BoardAuthorize, BoardClaimAuthorize } from "./lib/authorize.ts";
+import type { BoardAuthorize, BoardClaimAuthorize, BoardToolAuthorize } from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_ID_PATTERN,
@@ -41,6 +41,7 @@ const watchChannel = z
 
 const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
+const authorizeTool = fn<BoardToolAuthorize>();
 
 const removedConfigurers = z.unknown().optional();
 const CONFIGURERS_REMOVED =
@@ -108,6 +109,8 @@ export default defineExtension({
       authorize: authorize.optional(),
       /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
       authorizeClaim: authorizeClaim.optional(),
+      /** Decides which `@eve/board` tools are offered on each turn. When omitted, all board tools follow their default visibility; when set, every tool fails closed unless this returns `true`. */
+      authorizeTool: authorizeTool.optional(),
       configurers: removedConfigurers,
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z

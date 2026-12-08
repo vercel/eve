@@ -1,6 +1,12 @@
 import { createLogger } from "eve/internal/channels";
 import type { SandboxSession } from "eve/sandbox";
-import { defineTool, type ToolContext } from "eve/tools";
+import {
+  defineDynamic,
+  defineTool,
+  type DynamicContext,
+  type DynamicToolResult,
+  type ToolContext,
+} from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
 
@@ -8,6 +14,7 @@ import type {
   BoardAuthorizeAction,
   BoardAuthorizeRequest,
   BoardClaimAuthorizeRequest,
+  BoardToolName,
 } from "./authorize.ts";
 import {
   listAccessibleBoards,
@@ -191,6 +198,38 @@ export function holdsSessionTask(): boolean {
   return readSessionClaim() !== null;
 }
 
+export function gateBoardTool<T extends DynamicToolResult>(
+  tool: BoardToolName,
+  settings: Settings,
+  build: (ctx: DynamicContext) => T | null,
+) {
+  return defineDynamic(async (ctx): Promise<DynamicToolResult> => {
+    const authorizeTool = settings().authorizeTool;
+    if (authorizeTool !== undefined) {
+      try {
+        const allowed =
+          (await authorizeTool({
+            auth: ctx.session.auth.current ?? null,
+            channel: {
+              kind: ctx.channel.kind,
+              metadata: ctx.channel.metadata ?? {},
+            },
+            tool,
+          })) === true;
+        if (!allowed) return null;
+      } catch (error) {
+        log.error("board tool authorization callback failed", {
+          error,
+          errorId: crypto.randomUUID(),
+          tool,
+        });
+        return null;
+      }
+    }
+    return build(ctx);
+  });
+}
+
 function heldClaim(ctx: ToolContext): string {
   const task = boardMetadata(ctx).boardTask;
   if (task == null) {
@@ -344,7 +383,6 @@ function requireContent(text: string | undefined, attach: readonly string[] | un
   }
 }
 
-/** Lists the boards the agent can access. */
 export function defineBoardBoardsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -357,7 +395,6 @@ export function defineBoardBoardsTool(settings: Settings) {
   });
 }
 
-/** Lists the board's channels. */
 export function defineBoardChannelsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -371,7 +408,6 @@ export function defineBoardChannelsTool(settings: Settings) {
   });
 }
 
-/** Reads a thread, or a channel's threads. */
 export function defineBoardReadTool(settings: Settings) {
   return defineTool({
     description:
@@ -434,7 +470,6 @@ export function defineBoardReadTool(settings: Settings) {
   });
 }
 
-/** Starts a thread in a channel. */
 export function defineBoardPostTool(settings: Settings) {
   return defineTool({
     description: `Start a new board thread in a channel. Reply in an existing thread instead when one fits. ${SHARED}`,
@@ -460,7 +495,6 @@ export function defineBoardPostTool(settings: Settings) {
   });
 }
 
-/** Replies in a thread. */
 export function defineBoardReplyTool(settings: Settings) {
   return defineTool({
     description: `Post in a board thread right away, before your turn ends: progress while you work, a reply with files, or a reply in another thread. Defaults to this session's thread. In a session a board message started, your final message is posted there when your turn ends, so don't repeat it here. If a reply already says everything, such as files with a line about them, end your turn with \`no_reply\`. ${SHARED}`,
@@ -497,7 +531,6 @@ export function defineBoardReplyTool(settings: Settings) {
   });
 }
 
-/** Keeps a note in a thread, on the board only. */
 export function defineBoardNoteTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -521,7 +554,6 @@ export function defineBoardNoteTool(settings: Settings) {
   });
 }
 
-/** Reacts to a message. */
 export function defineBoardReactTool(settings: Settings) {
   return defineTool({
     description:
@@ -539,7 +571,6 @@ export function defineBoardReactTool(settings: Settings) {
   });
 }
 
-/** Sets or unsets labels on a thread. */
 export function defineBoardLabelTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -570,7 +601,6 @@ export function defineBoardLabelTool(settings: Settings) {
   });
 }
 
-/** Schedules a message that wakes the agent later. */
 export function defineBoardScheduleTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -611,7 +641,6 @@ export function defineBoardScheduleTool(settings: Settings) {
   });
 }
 
-/** Cancels a scheduled message. */
 export function defineBoardCancelScheduleTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -627,7 +656,6 @@ export function defineBoardCancelScheduleTool(settings: Settings) {
   });
 }
 
-/** Lists pending scheduled messages. */
 export function defineBoardSchedulesTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -656,7 +684,6 @@ export function defineBoardSchedulesTool(settings: Settings) {
   });
 }
 
-/** Lists the board's actors, to mention them. */
 export function defineBoardActorsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -680,7 +707,6 @@ export function defineBoardActorsTool(settings: Settings) {
   });
 }
 
-/** Creates a task on the board's queue. */
 export function defineBoardCreateTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -918,7 +944,6 @@ const queue = z
     "Claim a ready task from this queue when the watch matches, and work the claimed task's thread. Leave it out to reply in the matching thread.",
   );
 
-/** Creates a watch, or updates an existing watch in place when `id` is provided. */
 export function defineBoardWatchTool(settings: Settings) {
   return defineTool({
     approval: always(),
@@ -998,7 +1023,6 @@ export function defineBoardWatchTool(settings: Settings) {
   });
 }
 
-/** Lists the agent's watches. */
 export function defineBoardWatchesTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -1061,7 +1085,6 @@ export function defineBoardWatchesTool(settings: Settings) {
   });
 }
 
-/** Removes a watch. */
 export function defineBoardUnwatchTool(settings: Settings) {
   return defineTool({
     approval: always(),

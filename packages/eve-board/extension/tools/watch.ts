@@ -1,5 +1,9 @@
 import extension from "../extension.ts";
-import { defineBoardWatchTool } from "../lib/tools.ts";
+import { defineBoardWatchTool, gateBoardTool } from "../lib/tools.ts";
 
 /** Creates a board watch, or updates an existing watch in place when `id` is provided. */
-export default defineBoardWatchTool(() => extension.config);
+export default gateBoardTool(
+  "watch",
+  () => extension.config,
+  () => defineBoardWatchTool(() => extension.config),
+);

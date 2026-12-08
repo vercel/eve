@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { BOARD_TOOL_NAMES } from "../extension/lib/authorize.ts";
+import extension from "../extension/extension.ts";
 import {
   defineBoardBoardsTool,
   defineBoardChannelsTool,
@@ -24,6 +26,7 @@ import {
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
+  gateBoardTool,
   holdsSessionTask,
   holdsTask,
 } from "../extension/lib/tools.ts";
@@ -772,7 +775,7 @@ test("schedules lists the session's check-ins, and actors finds handles to menti
   );
 });
 
-test("rare tools are deferred, and task tools are offered only while the session holds a task", () => {
+test("rare tools are deferred, and task tools are offered only while the session holds a task", async () => {
   const deferred = (tool: unknown) => (tool as { deferred?: boolean }).deferred === true;
   for (const define of [
     defineBoardNoteTool,
@@ -804,8 +807,16 @@ test("rare tools are deferred, and task tools are offered only while the session
   ]) {
     assert.equal(deferred(define(settings)), false, define.name);
   }
-  assert.equal(deferred(noReplyTool), false);
-  assert.equal((noReplyTool as { endsTurn?: unknown }).endsTurn, true);
+  const evaluate = (sentinel: object, ctx: unknown) =>
+    (sentinel as Record<symbol, (input: unknown) => Promise<unknown>>)[Symbol.for("eve.dynamic")]!(
+      ctx,
+    );
+  const resolvedNoReply = await evaluate(noReplyTool, {
+    channel: { kind: "board", metadata: {} },
+    session: { auth: { current: null } },
+  });
+  assert.equal(deferred(resolvedNoReply), false);
+  assert.equal((resolvedNoReply as { endsTurn?: unknown }).endsTurn, true);
 
   const approvalOf = (tool: unknown) => (tool as { approval?: (ctx: unknown) => unknown }).approval;
   assert.equal(approvalOf(defineBoardWatchTool(settings))?.({}), "user-approval");
@@ -862,4 +873,106 @@ test("the task tools accept only results, reasons, and hold kinds the board stor
     accepts(defineBoardBlockTaskTool(), { kind: "Needs input", reason: "Which region?" }),
     false,
   );
+});
+
+test("authorizeTool gates every board tool fail-closed by turn auth and channel", async () => {
+  const resolve = async (
+    sentinel: unknown,
+    auth: unknown,
+    channel: { readonly kind: string; readonly metadata: Record<string, unknown> } = {
+      kind: "github",
+      metadata: {},
+    },
+  ) =>
+    await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
+      Symbol.for("eve.dynamic")
+    ]!({
+      channel,
+      session: { auth: { current: auth } },
+    });
+
+  const dummy = defineBoardReadTool(settings);
+  const unrestricted = gateBoardTool(
+    "read",
+    () => ({}),
+    () => dummy,
+  );
+  assert.equal(await resolve(unrestricted, null), dummy);
+
+  const seen: { tool: string; kind: string; principalId: string | null }[] = [];
+  const gated = gateBoardTool(
+    "read",
+    () => ({
+      authorizeTool: async ({ tool, auth, channel }) => {
+        seen.push({
+          kind: channel.kind,
+          principalId: auth?.principalId ?? null,
+          tool,
+        });
+        return channel.kind === "board" && auth?.principalType === "user";
+      },
+    }),
+    () => dummy,
+  );
+  assert.equal(await resolve(gated, { principalId: "u1", principalType: "user" }), null);
+  assert.equal(
+    await resolve(
+      gated,
+      { principalId: "u1", principalType: "user" },
+      { kind: "board", metadata: { boardChannel: "fixes" } },
+    ),
+    dummy,
+  );
+  assert.deepEqual(seen, [
+    { kind: "github", principalId: "u1", tool: "read" },
+    { kind: "board", principalId: "u1", tool: "read" },
+  ]);
+
+  const throwing = gateBoardTool(
+    "post",
+    () => ({
+      authorizeTool: () => {
+        throw new Error("secret db failure");
+      },
+    }),
+    () => dummy,
+  );
+  assert.equal(await resolve(throwing, { principalId: "u1", principalType: "user" }), null);
+
+  extension({
+    authorizeTool: ({ tool, channel }) => channel.kind === "board" && tool !== "watch",
+  });
+  try {
+    const toolExports = await Promise.all(
+      BOARD_TOOL_NAMES.map(async (name) => [
+        name,
+        (await import(`../extension/tools/${name}.ts`)).default,
+      ]),
+    );
+    const heldMeta = {
+      boardTask: { id: "1", until: new Date(Date.now() + 60_000).toISOString() },
+    };
+    for (const [name, tool] of toolExports) {
+      assert.equal(
+        await resolve(tool, null, { kind: "github", metadata: heldMeta }),
+        null,
+        `${name} must be hidden on github turns`,
+      );
+      if (name === "watch" || name === "release_task") {
+        assert.equal(
+          await resolve(tool, null, { kind: "board", metadata: heldMeta }),
+          null,
+          `${name} must be hidden when denied or precondition fails`,
+        );
+      } else {
+        assert.notEqual(
+          await resolve(tool, null, { kind: "board", metadata: heldMeta }),
+          null,
+          `${name} must be offered on authorized board turns`,
+        );
+      }
+    }
+  } finally {
+    extension({});
+  }
 });

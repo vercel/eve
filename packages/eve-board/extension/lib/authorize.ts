@@ -57,3 +57,52 @@ export interface BoardClaimAuthorizeRequest {
 export type BoardClaimAuthorize = (
   request: BoardClaimAuthorizeRequest,
 ) => boolean | Promise<boolean>;
+
+/** Every tool name exposed by `@eve/board`. */
+export const BOARD_TOOL_NAMES = [
+  "actors",
+  "block_task",
+  "boards",
+  "cancel_schedule",
+  "channels",
+  "claim_task",
+  "complete_task",
+  "create_task",
+  "fail_task",
+  "label",
+  "no_reply",
+  "note",
+  "post",
+  "react",
+  "read",
+  "release_task",
+  "reply",
+  "schedule",
+  "schedules",
+  "tasks",
+  "unwatch",
+  "watch",
+  "watches",
+] as const;
+
+/** A tool name passed to {@link BoardToolAuthorize}. */
+export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
+
+/** Context passed to `authorizeTool` before offering a board tool on a turn. */
+export interface BoardToolAuthorizeRequest {
+  /** Which `@eve/board` tool is being resolved. */
+  readonly tool: BoardToolName;
+  /** The session's current caller, or `null` when the session has none. */
+  readonly auth: SessionAuthContext | null;
+  /** The active session's channel kind and metadata. */
+  readonly channel: {
+    readonly kind: string;
+    readonly metadata: Readonly<Record<string, unknown>>;
+  };
+}
+
+/**
+ * Decides whether a board tool is offered on the current turn. Return `true` to offer the tool;
+ * any other value or a thrown error omits it.
+ */
+export type BoardToolAuthorize = (request: BoardToolAuthorizeRequest) => boolean | Promise<boolean>;
