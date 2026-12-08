@@ -14,11 +14,16 @@ export const maxDuration = 800;
 const chatRoute = createChatRoute({
   config,
   sources: [geistdocsSource],
+  rateLimit: { ids: ["ask-ai"] },
 });
 
 export const POST = async (request: Request) => {
   const analyticsRequest = request.clone();
   const response = await chatRoute.POST(request);
+  if (response.status === 429) {
+    void analyticsRequest.body?.cancel();
+    return response;
+  }
   const body: unknown = await analyticsRequest.json().catch(() => null);
 
   if (typeof body === "object" && body !== null && "messages" in body) {
