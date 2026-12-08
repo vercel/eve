@@ -7,6 +7,7 @@ import { CapabilitiesKey } from "#context/keys.js";
 import { createCoreSession, type CoreSessionHandle } from "#embed/core-session.js";
 import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
 import type { ActorDeliverResult } from "#execution/core-actors/fenced-actor.js";
+import { createStoredLineStore } from "#execution/core-actors/session-lines.js";
 import {
   chunkStorageKey,
   isSessionLeaseActive,
@@ -22,7 +23,7 @@ import {
   registerStreamContractChecker,
 } from "#protocol/session-events/checker.js";
 import { registerStreamLineChecker } from "#protocol/session-events/checker-hook.js";
-import type { StoredLine } from "#protocol/session-events/envelope.js";
+import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { copyView, emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
@@ -236,6 +237,10 @@ interface Stats {
   cancellations: number;
   historyReads: number;
   toolRuns: number;
+  outboxCrashes: number;
+  outboxSteals: number;
+  outboxAmbiguous: number;
+  outboxTransient: number;
 }
 
 const emptyStats = (): Stats => ({
@@ -248,6 +253,10 @@ const emptyStats = (): Stats => ({
   duplicateDeliveries: 0,
   historyReads: 0,
   leaseLosses: 0,
+  outboxAmbiguous: 0,
+  outboxCrashes: 0,
+  outboxSteals: 0,
+  outboxTransient: 0,
   settledTurns: 0,
   steals: 0,
   stepRerunsBeforeCommit: 0,
@@ -294,8 +303,17 @@ function receiptsIn(value: unknown, into: Set<string>): void {
   }
 }
 
-function createSimulatedStorage(simulation: Simulation, rng: Rng, rates: FaultRates) {
+function createSimulatedStorage(
+  simulation: Simulation,
+  rng: Rng,
+  rates: FaultRates,
+  cut: (worker: Worker, action: "crash" | "steal") => Promise<void>,
+) {
   const base = createMemoryStorage();
+  const linePrefix = `lines:${simulation.sessionId}/`;
+  const outboxRng = mulberry32(simulation.seed ^ 0x73ae2171);
+  let outboxFaultSpent = false;
+  let failLineOf: Worker | undefined;
   const mirror = new Map<string, string>();
   const receipts = new Set<string>();
   const parkedDeletes: string[] = [];
@@ -311,7 +329,8 @@ function createSimulatedStorage(simulation: Simulation, rng: Rng, rates: FaultRa
     if (work >= WORK_BUDGET) throw new Error("simulated work budget exhausted");
   };
 
-  const kindOf = (key: string) => (key.startsWith(SESSION_KEY_PREFIX) ? "record" : "chunk");
+  const kindOf = (key: string) =>
+    key.startsWith(SESSION_KEY_PREFIX) ? "record" : key.startsWith(linePrefix) ? "line" : "chunk";
   const record = (): SessionRecord | undefined => {
     const raw = mirror.get(recordKey);
     return raw === undefined ? undefined : (JSON.parse(raw) as SessionRecord);
@@ -389,11 +408,37 @@ function createSimulatedStorage(simulation: Simulation, rng: Rng, rates: FaultRa
     return {
       async cas(key, expectedVersion, value) {
         alive();
+        if (!healed && worker === failLineOf && key.startsWith(linePrefix)) {
+          failLineOf = undefined;
+          simulation.stats.outboxTransient += 1;
+          simulation.trace.push("outbox line transient");
+          throw new Error("simulated transient outbox CAS failure");
+        }
         trip("cas", key);
         const result = await base.cas(key, expectedVersion, value);
         if (!result.ok) return result;
         mirror.set(key, value);
-        if (key === recordKey) observeRecord(value, worker);
+        if (key === recordKey) {
+          const previousPosition = simulation.committedPosition;
+          observeRecord(value, worker);
+          if (
+            !healed &&
+            !outboxFaultSpent &&
+            !worker.dead &&
+            simulation.committedPosition > previousPosition &&
+            outboxRng.bool(0.4)
+          ) {
+            outboxFaultSpent = true;
+            const action = outboxRng.pick(["ambiguous", "crash", "steal", "transient"] as const);
+            simulation.trace.push(`outbox ${action} after record CAS`);
+            if (action === "ambiguous") {
+              simulation.stats.outboxAmbiguous += 1;
+              throw new Error("simulated ambiguous outbox record CAS");
+            }
+            if (action === "transient") failLineOf = worker;
+            else await cut(worker, action);
+          }
+        }
         if (!healed && rng.bool(rates.ambiguous)) {
           simulation.stats.ambiguousCommits += 1;
           simulation.trace.push(`cas ${kindOf(key)} ambiguous`);
@@ -444,6 +489,57 @@ function createSimulatedStorage(simulation: Simulation, rng: Rng, rates: FaultRa
   };
 }
 
+async function checkStoredLines(simulation: Simulation, storage: SessionStorage): Promise<void> {
+  const { committed, sessionId, violations } = simulation;
+  const store = createStoredLineStore(storage);
+  const haveStream = await store.has(sessionId);
+  const tail = haveStream ? await store.tail(sessionId) : -1;
+  const prefix = `lines:${sessionId}/c/`;
+  const keys = [...(await storage.list(prefix))].sort();
+  if (
+    keys.length !== tail + 1 ||
+    keys.some((key, seq) => key !== `${prefix}${String(seq).padStart(12, "0")}`)
+  ) {
+    violations.push(`stored stream has ${keys.length} keys with gaps, extras, or duplicates`);
+  }
+  if (!haveStream) {
+    if (committed.length > 0) {
+      violations.push(`stored stream missing for ${committed.length} committed lines`);
+    }
+    return;
+  }
+
+  const checker = createStreamChecker();
+  const decoder = new TextDecoder();
+  let seq = 0;
+  let factSeq = 0;
+  for await (const chunk of store.readable(sessionId)) {
+    const line: unknown = JSON.parse(decoder.decode(chunk));
+    if (!isStoredLine(line)) {
+      violations.push(`stored line ${seq} is not a valid StoredLine`);
+    } else {
+      if ("facts" in line) {
+        const expected = committed[factSeq]?.line;
+        if (
+          !(expected && "facts" in expected) ||
+          JSON.stringify(line.facts) !== JSON.stringify(expected.facts)
+        ) {
+          violations.push(`stored fact line ${factSeq} (at ${seq}) does not match committed facts`);
+        }
+        factSeq += 1;
+      } else {
+        violations.push(`stored line ${seq} is an ephemeral progress line`);
+      }
+      for (const violation of checker.check(line, seq))
+        violations.push(`stored stream contract ${violation.rule} at ${seq}: ${violation.message}`);
+    }
+    seq += 1;
+  }
+  if (seq !== keys.length) violations.push(`read ${seq} of ${keys.length} stored lines`);
+  if (factSeq !== committed.length)
+    violations.push(`read ${factSeq} of ${committed.length} committed fact lines`);
+}
+
 async function runSimulation(seed: number): Promise<Simulation> {
   const workload = mulberry32(seed);
   const simulation: Simulation = {
@@ -464,6 +560,22 @@ async function runSimulation(seed: number): Promise<Simulation> {
     simulation,
     mulberry32(seed ^ 0x9e3779b9),
     workload.pick(FAULT_PROFILES),
+    async (worker, action) => {
+      const slot = workers.indexOf(worker);
+      if (slot < 0) return;
+      if (action === "crash") {
+        stats.outboxCrashes += 1;
+        crash(slot);
+      } else {
+        const previous = storage.record();
+        const other = workers[slot === 0 ? 1 : 0]!;
+        simulation.clock += LEASE_MS + 1;
+        await rest(track(`${other.name}.wake() at outbox cut`, () => other.session.wake()));
+        if (previous?.ownerId !== undefined && (storage.record()?.fence ?? 0) > previous.fence) {
+          stats.outboxSteals += 1;
+        }
+      }
+    },
   );
   const { tracked } = simulation;
   const hop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -735,6 +847,8 @@ async function runSimulation(seed: number): Promise<Simulation> {
   } catch (error) {
     violations.push(`history() threw: ${error instanceof Error ? error.message : String(error)}`);
   }
+
+  await checkStoredLines(simulation, storage.connect(healer));
 
   const { committed } = simulation;
   const scratch = createStreamChecker();

@@ -1,8 +1,9 @@
 import type { SessionLineStore } from "#execution/session-line-store.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
+import { parseSessionRecord, sessionStorageKey, type SessionRecord } from "./session-record.js";
 import type { SessionStorage } from "./storage.js";
 
 export interface StoredEventStreamOptions {
@@ -16,17 +17,31 @@ export interface StoredLineStore extends SessionLineStore {
   prepare(sessionId: string): Promise<void>;
   append(sessionId: string, chunk: Uint8Array): Promise<void>;
   close(sessionId: string): Promise<void>;
+  drain(record: SessionRecord): Promise<void>;
+  emitProgress(sessionId: string, events: readonly SessionEvent[]): void;
   expire(sessionId: string): Promise<void>;
   has(sessionId: string): Promise<boolean>;
+  onProgress(sessionId: string, listener: ProgressListener): () => void;
 }
+
+type ProgressListener = (after: number, events: readonly SessionEvent[]) => void;
 
 interface Tail {
   count: number;
   closed: boolean;
   expired: boolean;
   failure?: { readonly reason: unknown };
+  readonly listeners: Set<ProgressListener>;
   readonly waiters: Set<() => void>;
 }
+
+const newTail = (): Tail => ({
+  closed: false,
+  count: 0,
+  expired: false,
+  listeners: new Set(),
+  waiters: new Set(),
+});
 
 const LINES_KEY_PREFIX = "lines:";
 const linesPrefix = (sessionId: string) => `${LINES_KEY_PREFIX}${sessionId}/`;
@@ -34,6 +49,35 @@ const chunksPrefix = (sessionId: string) => `${linesPrefix(sessionId)}c/`;
 const chunkKey = (sessionId: string, index: number) =>
   `${chunksPrefix(sessionId)}${String(index).padStart(12, "0")}`;
 const closedKey = (sessionId: string) => `${linesPrefix(sessionId)}closed`;
+
+const nextSeqOf = (keys: readonly string[], sessionId: string): number => {
+  const prefix = chunksPrefix(sessionId);
+  return keys.reduce((next, key) => {
+    const seq = key.startsWith(prefix) ? Number(key.slice(prefix.length)) : Number.NaN;
+    return Number.isSafeInteger(seq) ? Math.max(next, seq + 1) : next;
+  }, 0);
+};
+
+export async function storedLineCount(storage: SessionStorage, sessionId: string): Promise<number> {
+  return nextSeqOf(await storage.list(chunksPrefix(sessionId)), sessionId);
+}
+
+export async function drainPendingLines(
+  storage: SessionStorage,
+  sessionId: string,
+  record: SessionRecord,
+): Promise<void> {
+  for (const { seq, encoded } of record.pendingLines ?? []) {
+    const key = chunkKey(sessionId, seq);
+    if ((await storage.cas(key, null, encoded)).ok) continue;
+    if ((await storage.get(key))?.value !== encoded) {
+      throw new Error(
+        `Session "${sessionId}" already stores a different line at sequence ${seq}; refusing to drop committed line ${seq}.`,
+      );
+    }
+  }
+  if (record.linesClosed === true) await storage.cas(closedKey(sessionId), null, "closed");
+}
 
 const encode = (chunk: Uint8Array): string => bytesToBase64(chunk);
 const decode = (value: string): Uint8Array => base64ToBytes(value);
@@ -74,42 +118,81 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
     }
   };
 
+  const drain = async (record: SessionRecord): Promise<void> => {
+    const { sessionId } = record;
+    await drainPendingLines(storage, sessionId, record);
+    const tail = live.get(sessionId);
+    if (tail === undefined || tail.expired) return;
+    const count = Math.max(tail.count, record.nextLineSeq ?? 0);
+    const closed = tail.closed || record.linesClosed === true;
+    if (count === tail.count && closed === tail.closed) return;
+    tail.count = count;
+    tail.closed = closed;
+    wakeAll(tail.waiters);
+  };
+
+  const recover = async (sessionId: string): Promise<SessionRecord | undefined> => {
+    const entry = await storage.get(sessionStorageKey(sessionId));
+    if (entry === undefined) return undefined;
+    const record = parseSessionRecord(entry.value);
+    if (record.nextLineSeq === undefined) return undefined;
+    await drain(record);
+    return record;
+  };
+
   const ensureLive = async (sessionId: string): Promise<Tail> => {
     const existing = live.get(sessionId);
     if (existing !== undefined) return existing;
-    const keys = await storage.list(linesPrefix(sessionId));
-    const prefix = chunksPrefix(sessionId);
-    const tail: Tail = {
-      closed: keys.includes(closedKey(sessionId)),
-      count: keys.filter((key) => key.startsWith(prefix)).length,
-      expired: false,
-      waiters: new Set(),
-    };
+    const tail = newTail();
     live.set(sessionId, tail);
-    return tail;
+    try {
+      if ((await recover(sessionId)) === undefined) {
+        const keys = await storage.list(linesPrefix(sessionId));
+        tail.closed ||= keys.includes(closedKey(sessionId));
+        tail.count = Math.max(tail.count, nextSeqOf(keys, sessionId));
+      }
+      return tail;
+    } catch (error) {
+      live.delete(sessionId);
+      throw error;
+    }
   };
 
   const stored = async (sessionId: string): Promise<Tail | undefined> => {
+    const record = await recover(sessionId);
+    if (record !== undefined) {
+      return { ...newTail(), closed: true, count: record.nextLineSeq ?? 0 };
+    }
     const keys = await storage.list(linesPrefix(sessionId));
     if (keys.length === 0) return undefined;
-    const prefix = chunksPrefix(sessionId);
-    return {
-      closed: true,
-      count: keys.filter((key) => key.startsWith(prefix)).length,
-      expired: false,
-      waiters: new Set(),
-    };
+    return { ...newTail(), closed: true, count: nextSeqOf(keys, sessionId) };
   };
 
   const tailOf = async (sessionId: string): Promise<Tail> => {
-    const tail =
-      live.get(sessionId) ??
+    const local = live.get(sessionId);
+    if (local?.expired) fail(`Session "${sessionId}" has expired.`, "StreamExpiredError");
+    if (local !== undefined) {
+      await recover(sessionId);
+      return local;
+    }
+    return (
       (await stored(sessionId)) ??
-      fail(`Session "${sessionId}" has no stream here.`, "WorkflowRunNotFoundError");
-    return tail.expired ? fail(`Session "${sessionId}" has expired.`, "StreamExpiredError") : tail;
+      fail(`Session "${sessionId}" has no stream here.`, "WorkflowRunNotFoundError")
+    );
   };
 
   return {
+    drain,
+    emitProgress(sessionId, events) {
+      const tail = live.get(sessionId);
+      if (tail === undefined || tail.closed || tail.expired || events.length === 0) return;
+      for (const listener of tail.listeners) listener(tail.count, events);
+    },
+    onProgress(sessionId, listener) {
+      const tail = live.get(sessionId);
+      tail?.listeners.add(listener);
+      return () => tail?.listeners.delete(listener);
+    },
     append: (sessionId, chunk) =>
       serialized(sessionId, async () => {
         const tail = await ensureLive(sessionId);
@@ -123,8 +206,7 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
               return;
             }
             const keys = await storage.list(linesPrefix(sessionId));
-            const prefix = chunksPrefix(sessionId);
-            tail.count = keys.filter((key) => key.startsWith(prefix)).length;
+            tail.count = nextSeqOf(keys, sessionId);
             if (keys.includes(closedKey(sessionId))) {
               tail.closed = true;
               wakeAll(tail.waiters);
@@ -168,7 +250,7 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
     tailInfo: async (sessionId) => ({ tailIndex: (await tailOf(sessionId)).count - 1 }),
     open(sessionId) {
       if (live.has(sessionId)) throw new Error(`Session "${sessionId}" already has a stream.`);
-      const tail: Tail = { closed: false, count: 0, expired: false, waiters: new Set() };
+      const tail = newTail();
       live.set(sessionId, tail);
       return new WritableStream<Uint8Array>({
         async write(chunk) {
@@ -243,6 +325,14 @@ export async function* streamStoredEvents(
     if (startIndex > tailIndex) return;
   }
 
+  const progress: { readonly after: number; readonly events: readonly SessionEvent[] }[] = [];
+  let arrived: (() => void) | undefined;
+  const unsubscribe = follow
+    ? lines.onProgress(sessionId, (after, events) => {
+        progress.push({ after, events });
+        arrived?.();
+      })
+    : undefined;
   const reader = lines.readable(sessionId, startIndex).getReader();
   const cancel = () => void reader.cancel(signal?.reason).catch(() => {});
   signal?.addEventListener("abort", cancel, { once: true });
@@ -250,8 +340,20 @@ export async function* streamStoredEvents(
   const eventReader = createEventReader();
   try {
     let position = startIndex;
+    let reading: ReturnType<typeof reader.read> | undefined;
     while (!signal?.aborted) {
-      const { done, value } = await reader.read();
+      while (progress[0] !== undefined && progress[0].after <= position) {
+        for (const event of progress.shift()!.events) {
+          yield* eventReader.read({ progress: event }, position - 1);
+        }
+      }
+      reading ??= reader.read();
+      const woken = new Promise<undefined>((resolve) => (arrived = () => resolve(undefined)));
+      const next = await Promise.race([reading, woken]);
+      arrived = undefined;
+      if (next === undefined) continue;
+      reading = undefined;
+      const { done, value } = next;
       if (done || signal?.aborted) return;
       for (const raw of decoder.decode(value).split("\n")) {
         const trimmed = raw.trim();
@@ -263,6 +365,7 @@ export async function* streamStoredEvents(
       }
     }
   } finally {
+    unsubscribe?.();
     signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
     reader.releaseLock();

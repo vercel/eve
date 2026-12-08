@@ -587,9 +587,13 @@ describe("createCoreSession coherence", () => {
     const before = sessionWrites;
     const queued = await session.send("Bob: are you there?");
 
-    expect(sessionWrites - before).toBeLessThanOrEqual(2);
+    expect(sessionWrites - before).toBeLessThanOrEqual(3);
     expect(queued.status).toBe("parked");
     expect(queued.wakeAt).toBe(6_000);
+    const parked = JSON.parse((await base.get(`session:${session.sessionId}`))!.value) as {
+      pendingLines?: unknown[];
+    };
+    expect(parked.pendingLines).toBeUndefined();
     expect(scripted.callCount()).toBe(1);
 
     clock = 7_000;
@@ -1958,5 +1962,107 @@ describe("createCoreSession unified session surface", () => {
     await session.compact();
     await session.compact();
     expect(scripted.callCount()).toBe(1);
+  });
+
+  it("runs observers and on handlers for a committed batch whose line drain fails, and a reader recovers the lines", async () => {
+    const base = memory();
+    let failLine = true;
+    const storage: SessionStorage = {
+      ...base,
+      cas: async (key, version, value) => {
+        if (failLine && key.startsWith("lines:")) {
+          failLine = false;
+          throw new Error("line storage offline");
+        }
+        return await base.cas(key, version, value);
+      },
+    };
+    const observed: string[] = [];
+    const handled: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          on: { "turn.started": () => void handled.push("turn.started") },
+        }),
+        model: createScriptedModel(["Hi Alice."]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      onEvent: (publication) => {
+        for (const fact of factsOf(publication)) observed.push(fact.type);
+      },
+      sessionId: "drain-fails",
+      storage,
+    });
+
+    expect((await session.send("Hello")).settledTurn?.output).toBe("Hi Alice.");
+    expect(failLine).toBe(false);
+    expect(observed).toEqual(expect.arrayContaining(["turn.started", "turn.settled"]));
+    expect(handled).toEqual(["turn.started"]);
+    const replayed: string[] = [];
+    for await (const event of session.stream({ follow: false })) replayed.push(event.type);
+    expect(replayed).toEqual(expect.arrayContaining(["turn.started", "turn.settled"]));
+  });
+
+  it("streams content.delta live to followers before send() resolves, stores only committed lines, and resumes pre-upgrade line sequences", async () => {
+    const base = memory();
+    let readCasWrites = 0;
+    let reading = false;
+    const storage: SessionStorage = {
+      ...base,
+      cas: async (key, version, value) => {
+        if (reading) readCasWrites += 1;
+        return await base.cas(key, version, value);
+      },
+    };
+    const agent = {
+      model: createScriptedModel(["Hello stream!", "Second turn!"]).model,
+      modelContextWindowTokens: 128_000,
+    };
+    const session = createCoreSession({ agent, sessionId: "outbox-edge-1", storage });
+
+    const live: { readonly sent: boolean; readonly type: string }[] = [];
+    let sent = false;
+    const following = (async () => {
+      for await (const event of session.stream({ follow: true })) {
+        live.push({ sent, type: event.type });
+        if (event.type === "turn.settled") return;
+      }
+    })();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const first = await session.send("First");
+    sent = true;
+    await following;
+    expect(first.status).toBe("idle");
+    expect(live.find(({ type }) => type === "content.delta")?.sent).toBe(false);
+    expect(live.at(-1)?.type).toBe("turn.settled");
+    const idleRecord = JSON.parse((await base.get("session:outbox-edge-1"))!.value) as {
+      nextLineSeq?: number;
+      pendingLines?: unknown[];
+    };
+    expect(idleRecord.pendingLines).toBeUndefined();
+    expect(idleRecord.nextLineSeq).toBe((await base.list("lines:outbox-edge-1/c/")).length);
+
+    reading = true;
+    const firstStream: string[] = [];
+    for await (const event of session.stream({ follow: false })) firstStream.push(event.type);
+    reading = false;
+    expect(firstStream).not.toContain("content.delta");
+    expect(firstStream).toContain("content.completed");
+    expect(firstStream).toContain("turn.settled");
+    expect(readCasWrites).toBe(0);
+
+    const legacyEntry = (await base.get("session:outbox-edge-1"))!;
+    const legacy = JSON.parse(legacyEntry.value) as Record<string, unknown>;
+    delete legacy.nextLineSeq;
+    delete legacy.pendingLines;
+    await base.cas("session:outbox-edge-1", legacyEntry.version, JSON.stringify(legacy));
+
+    const resumed = createCoreSession({ agent, sessionId: "outbox-edge-1", storage });
+    const second = await resumed.send("Second");
+    expect(second.settledTurn?.output).toBe("Second turn!");
+    const fullStream: string[] = [];
+    for await (const event of resumed.stream({ follow: false })) fullStream.push(event.type);
+    expect(fullStream.filter((type) => type === "turn.settled")).toHaveLength(2);
+    expect(fullStream).not.toContain("content.delta");
   });
 });

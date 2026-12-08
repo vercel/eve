@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createStoredLineStore, streamStoredEvents } from "#execution/core-actors/session-lines.js";
+import {
+  createStoredLineStore,
+  drainPendingLines,
+  storedLineCount,
+  streamStoredEvents,
+} from "#execution/core-actors/session-lines.js";
+import { createInitialSessionRecord } from "#execution/core-actors/session-record.js";
 import { createMemoryStorage } from "#execution/core-actors/storage.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 
@@ -118,6 +124,70 @@ describe("the session line store over SessionStorage", () => {
     for await (const event of streamStoredEvents(createStoredLineStore(storage), "session-resume", {
       follow: false,
     })) {
+      replayed.push(event.type);
+    }
+    expect(replayed).toEqual(["session.started", "session.ended"]);
+  });
+
+  it("continues a legacy pre-outbox stream with a gap after its highest stored sequence", async () => {
+    const storage = createMemoryStorage();
+    await storage.cas("lines:session-gap/c/000000000000", null, "a");
+    await storage.cas("lines:session-gap/c/000000000002", null, "c");
+
+    await expect(storedLineCount(storage, "session-gap")).resolves.toBe(3);
+    await expect(storedLineCount(storage, "session-empty")).resolves.toBe(0);
+  });
+
+  it("drains a committed line idempotently but fails loudly when its slot holds a different line", async () => {
+    const storage = createMemoryStorage();
+    const record = {
+      ...createInitialSessionRecord("session-drain", 0),
+      nextLineSeq: 1,
+      pendingLines: [{ encoded: "committed", seq: 0 }],
+    };
+    await drainPendingLines(storage, "session-drain", record);
+    await drainPendingLines(storage, "session-drain", record);
+    await expect(storage.get("lines:session-drain/c/000000000000")).resolves.toMatchObject({
+      value: "committed",
+    });
+
+    await expect(
+      drainPendingLines(storage, "session-drain", {
+        ...record,
+        pendingLines: [{ encoded: "different", seq: 0 }],
+      }),
+    ).rejects.toThrow('Session "session-drain" already stores a different line at sequence 0');
+  });
+
+  it("delivers live progress to followers after the lines it followed, without storing it", async () => {
+    const storage = createMemoryStorage();
+    const store = createStoredLineStore(storage);
+    const fact = (type: "session.ended" | "session.started", at: string) =>
+      encodeLineBytes({ at, facts: [{ data: {}, type }] });
+    await store.append("session-live", fact("session.started", "2026-10-01T00:00:00.000Z"));
+
+    const live: { readonly line: number; readonly type: string }[] = [];
+    const following = (async () => {
+      for await (const event of streamStoredEvents(store, "session-live", { follow: true })) {
+        live.push({ line: event.meta.position.line, type: event.type });
+      }
+    })();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    store.emitProgress("session-live", [
+      { data: { delta: "Hi", partId: "part-1" }, type: "content.delta" },
+    ]);
+    await store.append("session-live", fact("session.ended", "2026-10-01T00:00:01.000Z"));
+    await store.close("session-live");
+    await following;
+
+    expect(live).toEqual([
+      { line: 0, type: "session.started" },
+      { line: 0, type: "content.delta" },
+      { line: 1, type: "session.ended" },
+    ]);
+    await expect(storage.list("lines:session-live/c/")).resolves.toHaveLength(2);
+    const replayed: string[] = [];
+    for await (const event of streamStoredEvents(store, "session-live", { follow: false })) {
       replayed.push(event.type);
     }
     expect(replayed).toEqual(["session.started", "session.ended"]);

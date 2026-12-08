@@ -126,6 +126,7 @@ export interface CoreSubagentDriverOptions {
   readonly capabilities?: FencedActorConfig["capabilities"];
   readonly hostPorts?: HostPorts;
   readonly leaseMs?: number;
+  readonly lines?: FencedActorConfig["lines"];
   readonly now?: () => number;
   readonly onEvent?: FencedActorConfig["onEvent"];
 }
@@ -362,6 +363,7 @@ const driverOptionsOf = (options: CoreSubagentDriverOptions): CoreSubagentDriver
   capabilities: options.capabilities,
   hostPorts: options.hostPorts,
   leaseMs: options.leaseMs,
+  lines: options.lines,
   now: options.now,
   onEvent: options.onEvent,
   storage: options.storage,
