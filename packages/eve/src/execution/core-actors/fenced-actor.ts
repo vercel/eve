@@ -198,31 +198,35 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     }
   };
 
+  const assertOwnedActor = (sessionId: string, existing: SessionRecord | undefined) => {
+    if (
+      existing?.actorName !== undefined &&
+      config.agent.name !== undefined &&
+      existing.actorName !== config.agent.name
+    ) {
+      throw new Error(
+        `Session "${sessionId}" belongs to actor "${existing.actorName}", not "${config.agent.name}".`,
+      );
+    }
+  };
+
+  const initialRecord = (sessionId: string, ts: number) =>
+    createInitialSessionRecord(sessionId, ts, {
+      actorName: config.agent.name,
+      rootSessionId: config.rootSessionIdOf?.(sessionId),
+    });
+
   function acquireOrEnqueue(sessionId: string, input: HarnessStepInput): Promise<Claim>;
   function acquireOrEnqueue(sessionId: string): Promise<Claim | undefined>;
   function acquireOrEnqueue(sessionId: string, input?: HarnessStepInput) {
     return casSessionRecord<Claim | undefined>(config.storage, sessionId, (existing) => {
       if (existing === undefined && input === undefined) return { kind: "done", result: undefined };
-      if (
-        existing !== undefined &&
-        existing.actorName !== undefined &&
-        config.agent.name !== undefined &&
-        existing.actorName !== config.agent.name
-      ) {
-        throw new Error(
-          `Session "${sessionId}" belongs to actor "${existing.actorName}", not "${config.agent.name}".`,
-        );
-      }
+      assertOwnedActor(sessionId, existing);
       if (existing !== undefined && isSessionEnded(existing)) {
         return { kind: "done", result: { acquired: false, ended: true, record: existing } };
       }
       const ts = now();
-      const current =
-        existing ??
-        createInitialSessionRecord(sessionId, ts, {
-          actorName: config.agent.name,
-          rootSessionId: config.rootSessionIdOf?.(sessionId),
-        });
+      const current = existing ?? initialRecord(sessionId, ts);
       const id = deliveryIdOf(input);
       const active = isSessionLeaseActive(current, ts);
       const queued =
@@ -252,11 +256,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
   function acquireForControl(sessionId: string): Promise<Claim> {
     return casSessionRecord<Claim>(config.storage, sessionId, (existing) => {
+      assertOwnedActor(sessionId, existing);
       if (existing !== undefined && isSessionEnded(existing)) {
         return { kind: "done", result: { acquired: false, ended: true, record: existing } };
       }
       const ts = now();
-      const current = existing ?? createInitialSessionRecord(sessionId, ts);
+      const current = existing ?? initialRecord(sessionId, ts);
       if (isSessionLeaseActive(current, ts)) {
         return { kind: "done", result: { acquired: false, record: current } };
       }

@@ -936,6 +936,43 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await storage.list("")).toEqual([]);
   });
 
+  it("rejects clear, compact, and end on another named actor's idle session in shared storage", async () => {
+    const storage = createMemoryStorage();
+    const actorFor = (name: string) => {
+      const core = createCoreAgent({
+        model: createScriptedModel(["Hi.", "Again."]).model,
+        modelContextWindowTokens: 128_000,
+        name,
+      });
+      return createFencedActorRuntime({
+        agent: core.agent,
+        resolveModel: core.resolveModel,
+        rootSessionIdOf: (sessionId) => `root:${sessionId}`,
+        storage,
+        tools: core.tools,
+      });
+    };
+    const alpha = actorFor("alpha");
+    const beta = actorFor("beta");
+
+    expect((await alpha.deliver("sess-alpha", { message: "Hello" })).status).toBe("idle");
+    const owned = await alpha.getRecord("sess-alpha");
+    const ownership = /belongs to actor "alpha", not "beta"/;
+    await expect(beta.clear("sess-alpha")).rejects.toThrow(ownership);
+    await expect(beta.compact("sess-alpha")).rejects.toThrow(ownership);
+    await expect(beta.end("sess-alpha", "done")).rejects.toThrow(ownership);
+    expect(await alpha.getRecord("sess-alpha")).toEqual(owned);
+
+    await beta.clear("sess-beta");
+    expect(await beta.getRecord("sess-beta")).toMatchObject({
+      actorName: "beta",
+      rootSessionId: "root:sess-beta",
+    });
+    await expect(alpha.end("sess-beta", "done")).rejects.toThrow(
+      /belongs to actor "beta", not "alpha"/,
+    );
+  });
+
   it("skips an unreadable session record while scanning for due alarms", async () => {
     const storage = createMemoryStorage();
     const core = createCoreAgent({
