@@ -52,9 +52,14 @@ export function createJustBashSandboxProvider(
   options: JustBashSandboxCreateOptions = {},
 ): SandboxProviderImplementation<undefined, JustBashPreparedArtifact, JustBashSessionState, {}> {
   const autoInstall = options.autoInstall ?? true;
+  const interpreters = {
+    ...(options.javascript === true && { javascript: true }),
+    ...(options.python === true && { python: true }),
+  };
 
   async function connect(context: SandboxSessionContext, rootPath: string, storagePath: string) {
     return await createBashSandbox({
+      ...interpreters,
       experimental: options.experimental,
       justBash: await importJustBashModule(context.resolveProjectPath(".")),
       resolveProjectPath: (path) => context.resolveProjectPath(path),
@@ -103,7 +108,7 @@ export function createJustBashSandboxProvider(
       }
     },
     async prepare(context) {
-      const templateKey = context.templateKey({ version: 2 }).slice(0, 24);
+      const templateKey = context.templateKey({ ...interpreters, version: 2 }).slice(0, 24);
       const templateRootPath = resolveTemplateRootPath(context.storagePath, templateKey);
       if (await pathExists(templateRootPath)) {
         await touchDirectory(templateRootPath);
@@ -114,6 +119,7 @@ export function createJustBashSandboxProvider(
       const temporaryTemplateRootPath = `${templateRootPath}.${randomUUID()}.tmp`;
       let published = false;
       const templateSandbox = await createBashSandbox({
+        ...interpreters,
         justBash: await installJustBashModule({
           appRoot: context.resolveProjectPath("."),
           autoInstall,

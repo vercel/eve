@@ -58,7 +58,7 @@ import type { TurnControl } from "#execution/session/turn-control.js";
 import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#harness/workflow-tool-runs.js";
+} from "#execution/tools/workflow/runs.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -264,11 +264,11 @@ export class SessionExecution {
 
   private async withSteering(
     turn: ActiveTurn,
-    input: Omit<TurnStepPayload, "delivery">,
+    input: Omit<TurnStepPayload, "delivery" | "supersedeWaitingTasksBefore">,
   ): Promise<TurnStepPayload | undefined> {
-    const delivery = await turn.takeSteering();
-    if (delivery === undefined && input.runtimeResults === undefined) return undefined;
-    return { ...input, ...(delivery !== undefined && { delivery }) };
+    const steering = await turn.takeSteering();
+    if (steering === undefined && input.runtimeResults === undefined) return undefined;
+    return { ...input, ...steering };
   }
 
   private async resume(
@@ -306,9 +306,9 @@ export class SessionExecution {
         const callbacks = this.input.queue.takeAuthorizations(pendingInteraction.attemptIds);
         if (callbacks !== undefined) return { delivery: { kind: "deliver", payloads: callbacks } };
         const answer = await turn.takeAnswers(pendingInteraction.requestIds);
-        if (answer !== undefined) return { delivery: answer };
+        if (answer !== undefined) return answer;
         const steering = await turn.takeSteering({ heldSince });
-        if (steering !== undefined) return { delivery: steering };
+        if (steering !== undefined) return steering;
       }
       if (
         paused.on === "tasks" &&

@@ -29,7 +29,9 @@ export type {
   TurnState,
 } from "./state.js";
 
-export const SESSION_PROJECTION_STATE_KEY = "eve.harness.sessionProjection";
+import { SESSION_PROJECTION_STATE_KEY } from "#kernel/projection.js";
+
+export { SESSION_PROJECTION_STATE_KEY };
 
 export interface SessionView {
   readonly turn: TurnState;

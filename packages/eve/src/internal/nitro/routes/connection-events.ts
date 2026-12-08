@@ -73,7 +73,8 @@ export async function handleConnectionEventRequest(
           data: parseJsonValue(delivery),
           requestTraceContext,
         },
-        bundle.compiledArtifactsSource,
+        bundle.compiledArtifactsSource ??
+          resolveNitroCompiledArtifactsSource(input.artifactsConfig),
       );
       return new Response(null, { status: delivered ? 202 : 410 });
     } catch (error) {

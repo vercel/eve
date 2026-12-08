@@ -46,10 +46,25 @@ if (JSON.stringify(actualSlugs) !== JSON.stringify(expectedSlugs)) {
   );
 }
 
+const expectedFilesBySlug: Readonly<Record<string, RegistryFile[]>> = {
+  raindrop: [
+    {
+      path: "registry/instrumentation/raindrop.ts",
+      target: "agent/instrumentation/raindrop.ts",
+    },
+    {
+      path: "registry/instrumentation/raindrop-lifecycle.ts",
+      target: "agent/instrumentation/raindrop-lifecycle.ts",
+    },
+  ],
+};
+
+const packageManagedExportPolicySlugs = new Set(["braintrust", "raindrop"]);
+
 for (const item of items) {
   const slug = item.name.slice("instrumentation/".length);
   const expectedPath = `registry/instrumentation/${slug}.ts`;
-  const expectedFiles: RegistryFile[] = [
+  const expectedFiles: RegistryFile[] = expectedFilesBySlug[slug] ?? [
     {
       path: expectedPath,
       target: `agent/instrumentation/${slug}.ts`,
@@ -62,7 +77,7 @@ for (const item of items) {
   for (const file of expectedFiles) {
     await access(join(docsRoot, file.path));
   }
-  if (slug !== "braintrust") {
+  if (!packageManagedExportPolicySlugs.has(slug)) {
     const source = await readFile(join(docsRoot, expectedPath), "utf8");
     if (
       !source.includes("redact: true") ||

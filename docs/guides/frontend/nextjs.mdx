@@ -1,6 +1,11 @@
 ---
 title: "Next.js"
 description: "Add an eve chat to a Next.js app, from setup and authentication to saved conversations and deployment."
+related:
+  - /docs/guides/frontend
+  - /docs/guides/auth-and-route-protection
+  - /docs/guides/deployment/vercel
+  - /docs/guides/client
 ---
 
 Your Next.js app and your eve agent run side by side on the same domain. Pages go to Next.js, and requests to `/eve/v1/*` go to the agent. The agent runs as its own service, never inside the Next.js server. Your React code is the same whichever setup you pick below.
@@ -411,10 +416,3 @@ Options for `withEve` from `eve/next`. All are optional.
 | `EVE_NEXT_PRODUCTION_PORT`   | Next.js hosting: first port for agents that `next start` runs. Defaults to `4274`                          |
 | `EVE_NEXT_PRODUCTION_ORIGIN` | Next.js hosting: address of a proxy serving your agents under `servicePrefix`. Turns off automatic startup |
 | `EVE_PUBLIC_ROUTE_PREFIX`    | Self-hosting: an agent's public path, such as `/eve/support`, so callback links work                       |
-
-## What to read next
-
-- [Frontend overview](/docs/guides/frontend): everything the chat hook can do
-- [Authentication](../auth-and-route-protection): checking who's calling
-- [Deploy to Vercel](../deployment/vercel): services, credentials, and sandboxes
-- [Client SDK](/docs/guides/client): calling the agent from server code

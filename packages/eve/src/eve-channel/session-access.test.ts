@@ -1,0 +1,497 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  RunExpiredError,
+  WorkflowRunNotFoundError,
+  WorkflowWorldError,
+} from "#compiled/@workflow/errors/index.js";
+import type { RouteHandlerArgs } from "#channel/routes.js";
+import type { SessionAuthContext } from "#channel/types.js";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { registerInProcessRun } from "#execution/hosts.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
+import { eveChannel } from "#eve-channel/index.js";
+import type { EveChannelConfig } from "#eve-channel/types.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { localDev } from "#public/channels/auth.js";
+import {
+  EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
+  EVE_SESSION_CANCEL_ROUTE_PATTERN,
+  EVE_SESSION_CLEAR_ROUTE_PATTERN,
+  EVE_SESSION_COMPACT_ROUTE_PATTERN,
+  EVE_SESSION_END_ROUTE_PATTERN,
+  EVE_SESSION_RESET_ROUTE_PATTERN,
+  EVE_SESSION_ROUTE_PATTERN,
+  EVE_SESSION_STREAM_ROUTE_PATTERN,
+  EVE_SESSION_STUBS_ROUTE_PATTERN,
+  EVE_SUBAGENT_STREAM_ROUTE_PATTERN,
+} from "#protocol/routes.js";
+import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+
+const world = vi.hoisted(() => ({
+  get: vi.fn(),
+}));
+vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+  getWorld: async () => ({ runs: { get: world.get } }),
+}));
+
+const alice = user("alice");
+const bob = user("bob");
+const carol = user("carol");
+const router: SessionAuthContext = {
+  attributes: {},
+  authenticator: "oidc",
+  issuer: "https://oidc.vercel.com/acme",
+  principalId: "owner:acme:project:router:environment:production",
+  principalType: "service",
+};
+const deployment: SessionAuthContext = { ...router, principalType: "runtime" };
+
+const STREAM = EVE_SESSION_STREAM_ROUTE_PATTERN;
+const DESCENDANTS = EVE_DESCENDANT_STREAM_ROUTE_PATTERN;
+const SUBAGENT = EVE_SUBAGENT_STREAM_ROUTE_PATTERN;
+const MESSAGE = { message: "hello" };
+const ANSWER = { answers: [{ interactionId: "approval", optionId: "approve" }] };
+
+const SESSION_NOT_FOUND = { status: 404, body: { error: "Session not found.", ok: false } };
+const SESSION_NOT_ACTIVE = { status: 409, body: { code: "session_not_active", ok: false } };
+
+const ROUTES: readonly {
+  readonly name: string;
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly body?: Record<string, unknown>;
+  readonly unavailable: { readonly status: number; readonly body: Record<string, unknown> };
+}[] = [
+  { name: "stream", method: "GET", path: STREAM, unavailable: SESSION_NOT_FOUND },
+  {
+    name: "descendant stream",
+    method: "GET",
+    path: DESCENDANTS,
+    unavailable: { status: 404, body: { code: "descendant_unavailable" } },
+  },
+  {
+    name: "subagent stream",
+    method: "GET",
+    path: SUBAGENT,
+    unavailable: { status: 404, body: { error: "Subagent stream not found." } },
+  },
+  {
+    name: "stubs",
+    method: "GET",
+    path: EVE_SESSION_STUBS_ROUTE_PATTERN,
+    unavailable: SESSION_NOT_FOUND,
+  },
+  {
+    name: "send",
+    method: "POST",
+    path: EVE_SESSION_ROUTE_PATTERN,
+    body: MESSAGE,
+    unavailable: SESSION_NOT_ACTIVE,
+  },
+  {
+    name: "answer",
+    method: "POST",
+    path: EVE_SESSION_ROUTE_PATTERN,
+    body: ANSWER,
+    unavailable: SESSION_NOT_ACTIVE,
+  },
+  {
+    name: "prepare",
+    method: "POST",
+    path: EVE_SESSION_ROUTE_PATTERN,
+    body: {},
+    unavailable: { status: 200, body: { ok: true, status: "no_active_session" } },
+  },
+  ...[
+    ["cancel", EVE_SESSION_CANCEL_ROUTE_PATTERN],
+    ["compact", EVE_SESSION_COMPACT_ROUTE_PATTERN],
+    ["clear", EVE_SESSION_CLEAR_ROUTE_PATTERN],
+    ["end", EVE_SESSION_END_ROUTE_PATTERN],
+    ["reset", EVE_SESSION_RESET_ROUTE_PATTERN],
+  ].map(([name, path]) => ({
+    name: name!,
+    method: "POST" as const,
+    path: path!,
+    body: {},
+    unavailable: SESSION_NOT_ACTIVE,
+  })),
+];
+
+function user(name: string): SessionAuthContext {
+  return {
+    attributes: {},
+    authenticator: "oidc",
+    issuer: "https://oidc.vercel.com/acme",
+    principalId: name,
+    principalType: "user",
+    subject: name,
+  };
+}
+
+function createdBy(input: Parameters<typeof sessionMembersAttribute>[0]) {
+  world.get.mockResolvedValue({
+    attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input) },
+  });
+}
+
+beforeEach(() => {
+  world.get.mockReset();
+});
+
+describe("session access", () => {
+  it.each(ROUTES)(
+    "answers $name from a non-member the way it answers an unknown session",
+    async ({ method, path, body, unavailable }) => {
+      createdBy({ auth: alice, audienceAuth: alice });
+      const { response, attached, dispatched } = await request(
+        { auth: () => ({ ...bob, allowToolStubs: true }) },
+        method,
+        path,
+        body,
+      );
+      expect(response.status).toBe(unavailable.status);
+      expect(await response.json()).toMatchObject(unavailable.body);
+      expect(attached).toEqual([]);
+      expect(dispatched).toEqual([]);
+    },
+  );
+
+  it.each(ROUTES.filter((route) => route.name !== "stubs"))(
+    "lets the creating principal use $name",
+    async ({ method, path, body }) => {
+      createdBy({ auth: alice, audienceAuth: alice });
+      const { attached } = await request({ auth: () => alice }, method, path, body);
+      expect(attached.length).toBeGreaterThan(0);
+    },
+  );
+
+  it("lets a trusted forwarder and the user it created a session for use it", async () => {
+    createdBy({ auth: alice, audienceAuth: router, initiatorAuth: alice });
+    expect((await read(router)).attached).toEqual(["session"]);
+    expect((await read(alice)).attached).toEqual(["session"]);
+    expect((await read(bob)).response.status).toBe(404);
+  });
+
+  it("checks sessions hosted in this process", async () => {
+    const unregister = registerInProcessRun("session", () => ({
+      attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }) },
+      createdAt: new Date(),
+      runId: "session",
+      status: "running",
+    }));
+    try {
+      expect((await read(alice)).attached).toEqual(["session"]);
+      expect((await read(bob)).response.status).toBe(404);
+      expect(world.get).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("refuses every remote caller for a session recorded with no principal", async () => {
+    createdBy({ auth: null });
+    expect((await read(alice)).response.status).toBe(404);
+    expect((await read(router)).response.status).toBe(404);
+  });
+
+  it.each([STREAM, DESCENDANTS, SUBAGENT])(
+    "lets the deployment's own runtime principal read %s of any session",
+    async (path) => {
+      createdBy({ auth: alice, audienceAuth: alice });
+      expect((await read(deployment, path)).attached.length).toBeGreaterThan(0);
+      createdBy({ auth: null });
+      expect((await read(deployment, path)).attached.length).toBeGreaterThan(0);
+    },
+  );
+
+  it("treats runtime and local-dev principals from other authenticators as ordinary callers", async () => {
+    createdBy({ auth: alice });
+    for (const impostor of [
+      { ...bob, authenticator: "custom", principalType: "runtime" },
+      { ...bob, authenticator: "custom", principalType: "local-dev" },
+    ]) {
+      expect((await read(impostor)).response.status).toBe(404);
+    }
+  });
+
+  it("lets local development use any session", async () => {
+    vi.stubEnv("EVE_DEV", "1");
+    try {
+      createdBy({ auth: alice, audienceAuth: alice });
+      expect((await request({ auth: localDev() }, "GET", STREAM)).attached).toEqual(["session"]);
+      expect(
+        (await request({ auth: localDev() }, "POST", EVE_SESSION_ROUTE_PATTERN, MESSAGE))
+          .dispatched,
+      ).toEqual(["send"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["session", "subagent"] as const)(
+    "keeps positively old pre-release %s runs open without consulting sessionAccess",
+    async (type) => {
+      world.get.mockResolvedValue({
+        attributes: { [EVE_TYPE_ATTRIBUTE]: type, [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+      });
+      const sessionAccess = vi.fn(() => false);
+      expect((await read(bob, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+      expect((await send(bob, { sessionAccess })).dispatched).toEqual(["send"]);
+      expect(sessionAccess).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "current version missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
+        },
+      },
+    ],
+    [
+      "release version missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.10.0",
+        },
+      },
+    ],
+    [
+      "prerelease of the members release missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.10.0-canary.1",
+        },
+      },
+    ],
+    [
+      "future version missing the attribute",
+      {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "2.0.0",
+        },
+      },
+    ],
+    ["missing version attribute", { attributes: { [EVE_TYPE_ATTRIBUTE]: "session" } }],
+    [
+      "unrecognized version attribute",
+      { attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "unknown" } },
+    ],
+    ["empty attributes", { attributes: {} }],
+    [
+      "non-session workflow with an old version",
+      { attributes: { [EVE_TYPE_ATTRIBUTE]: "timeout", [EVE_VERSION_ATTRIBUTE]: "1.8.0" } },
+    ],
+    [
+      "expired pre-release session",
+      {
+        attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+        expiredAt: new Date(Date.now() - 1_000),
+      },
+    ],
+  ])("denies %s instead of treating it as legacy", async (_label, run) => {
+    world.get.mockResolvedValue(run);
+    const sessionAccess = vi.fn(() => true);
+    const readResult = await read(bob, STREAM, { sessionAccess });
+    expect(readResult.response.status).toBe(404);
+    expect(readResult.attached).toEqual([]);
+    const sendResult = await send(bob, { sessionAccess });
+    expect(sendResult.response.status).toBe(409);
+    expect(sendResult.dispatched).toEqual([]);
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it("denies an in-process run that is missing the members attribute", async () => {
+    const unregister = registerInProcessRun("session", () => ({
+      attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.8.0" },
+      createdAt: new Date(),
+      runId: "session",
+      status: "running",
+    }));
+    try {
+      const { response, attached } = await read(bob);
+      expect(response.status).toBe(404);
+      expect(attached).toEqual([]);
+    } finally {
+      unregister();
+    }
+  });
+
+  it.each([
+    ["not found", new WorkflowRunNotFoundError("session")],
+    ["expired", new RunExpiredError("session")],
+    ["unsafe entity id", Object.assign(new Error("unsafe"), { name: "UnsafeEntityIdError" })],
+    ["bad request", new WorkflowWorldError("bad id", { status: 400 })],
+  ])("denies when the run lookup reports %s", async (_label, error) => {
+    world.get.mockRejectedValue(error);
+    const sessionAccess = vi.fn(() => true);
+    const readResult = await read(bob, STREAM, { sessionAccess });
+    expect(readResult.response.status).toBe(404);
+    expect(readResult.attached).toEqual([]);
+    const sendResult = await send(bob, { sessionAccess });
+    expect(sendResult.response.status).toBe(409);
+    expect(sendResult.dispatched).toEqual([]);
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it("fails closed with a retryable 503 when access can't be checked", async () => {
+    world.get.mockRejectedValue(new Error("backend down"));
+    const { response, attached } = await read(alice);
+    expect(response.status).toBe(503);
+    expect(attached).toEqual([]);
+  });
+});
+
+describe("sessionAccess", () => {
+  it("admits a non-member the policy allows, per request", async () => {
+    createdBy({ auth: alice, audienceAuth: alice });
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(
+      (caller) => caller.principalId === "bob",
+    );
+    expect((await read(bob, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+    expect((await send(bob, { sessionAccess })).dispatched).toEqual(["send"]);
+    expect((await read(carol, STREAM, { sessionAccess })).response.status).toBe(404);
+    expect(sessionAccess).toHaveBeenCalledWith(bob, {
+      request: expect.any(Request),
+      sessionId: "session",
+    });
+    expect((await read(bob)).response.status).toBe(404);
+  });
+
+  it("is not consulted for members", async () => {
+    createdBy({ auth: alice });
+    const sessionAccess = vi.fn(() => false);
+    expect((await read(alice, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it("answers 500 when the policy throws", async () => {
+    createdBy({ auth: alice });
+    const sessionAccess = () => {
+      throw new Error("policy down");
+    };
+    const { response, attached } = await read(bob, STREAM, { sessionAccess });
+    expect(response.status).toBe(500);
+    expect(attached).toEqual([]);
+  });
+});
+
+describe("forwarded principals", () => {
+  const trustedForwarders = () => true;
+
+  it("does not grant membership to a principal forwarded after creation", async () => {
+    createdBy({ auth: alice, audienceAuth: router });
+    const sent = await send(router, { forwardedPrincipal: { current: carol }, trustedForwarders });
+    expect(sent.dispatched).toEqual(["send"]);
+    expect((await read(carol)).response.status).toBe(404);
+    expect((await read(bob)).response.status).toBe(404);
+  });
+
+  it("lets a trusted forwarder speak for a member it isn't itself", async () => {
+    createdBy({ auth: alice });
+    const sent = await send(router, { forwardedPrincipal: { current: alice }, trustedForwarders });
+    expect(sent.dispatched).toEqual(["send"]);
+    expect((await read(router)).response.status).toBe(404);
+  });
+
+  it("refuses a non-member forwarder speaking for a non-member", async () => {
+    createdBy({ auth: alice });
+    const sent = await send(router, { forwardedPrincipal: { current: carol }, trustedForwarders });
+    expect(sent.response.status).toBe(409);
+    expect(sent.dispatched).toEqual([]);
+  });
+});
+
+async function read(
+  caller: SessionAuthContext,
+  path = STREAM,
+  config: Omit<EveChannelConfig, "auth"> = {},
+) {
+  return await request({ ...config, auth: () => caller }, "GET", path);
+}
+
+async function send(
+  caller: SessionAuthContext,
+  options: Omit<EveChannelConfig, "auth"> & {
+    readonly forwardedPrincipal?: unknown;
+  } = {},
+) {
+  const { forwardedPrincipal, ...config } = options;
+  return await request({ ...config, auth: () => caller }, "POST", EVE_SESSION_ROUTE_PATTERN, {
+    ...MESSAGE,
+    ...(forwardedPrincipal !== undefined && { forwardedPrincipal }),
+  });
+}
+
+async function request(
+  config: EveChannelConfig,
+  method: "GET" | "POST",
+  path: string,
+  body?: Record<string, unknown>,
+): Promise<{
+  readonly attached: string[];
+  readonly dispatched: string[];
+  readonly response: Response;
+}> {
+  const route = eveChannel(config).routes!.find(
+    (candidate) => candidate.method === method && candidate.path === path,
+  )!;
+  const attached: string[] = [];
+  const dispatched: string[] = [];
+  const receipt = (operation: string) => async () => {
+    dispatched.push(operation);
+    return operation === "prewarm"
+      ? { status: "ready" }
+      : { deliveryId: "delivery", sessionId: "session", status: "accepted" };
+  };
+  const args = {
+    ...mockAgentRouteArgs(),
+    ...mockChannelContext(() => {
+      throw new Error("Unexpected channel dispatch.");
+    }),
+    params: {
+      sessionId: "session",
+      parentSessionId: "session",
+      callId: "call",
+      childSessionId: "child",
+    },
+    waitUntil: () => undefined,
+    requestIp: "127.0.0.1",
+    attachSession: (id: string) => {
+      attached.push(id);
+      return {
+        id,
+        getLineStream: async () => new ReadableStream({ start: (c) => c.close() }),
+        getStreamTailIndex: async () => -1,
+        ...Object.fromEntries(
+          ["send", "respond", "prewarm", "cancel", "compact", "clear", "end"].map((operation) => [
+            operation,
+            receipt(operation),
+          ]),
+        ),
+      } as never;
+    },
+    to: () => {
+      throw new Error("Unexpected remote dispatch.");
+    },
+  } satisfies RouteHandlerArgs;
+  const url = new URL("http://localhost" + path);
+  if (path === DESCENDANTS) {
+    url.searchParams.set("children", JSON.stringify([{ position: 0, sessionId: "child" }]));
+  }
+  const init =
+    body === undefined
+      ? { method }
+      : { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method };
+  const response = (await route.handler(new Request(url, init), args)) as Response;
+  return { attached, dispatched, response };
+}

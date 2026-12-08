@@ -15,14 +15,15 @@ async function forward(request: NextRequest, { params }: Context): Promise<Respo
   url.search = request.nextUrl.search;
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  const headers: Record<string, string> = {
+    accept: request.headers.get("accept") ?? "application/json",
+  };
+  if (hasBody) {
+    headers["content-type"] = request.headers.get("content-type") ?? "application/json";
+  }
   const upstream = await fetch(url, {
     method: request.method,
-    headers: {
-      accept: request.headers.get("accept") ?? "application/json",
-      ...(hasBody
-        ? { "content-type": request.headers.get("content-type") ?? "application/json" }
-        : {}),
-    },
+    headers,
     body: hasBody ? await request.arrayBuffer() : undefined,
     cache: "no-store",
   });

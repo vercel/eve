@@ -170,6 +170,22 @@ interface ConnectionPresentation extends Omit<Presentation, "badge">, Connection
 }
 
 const channelPresentations: Record<string, ChannelPresentation> = {
+  "assistant-ui": {
+    logo: "assistant-ui",
+    docsHref: "https://www.assistant-ui.com/docs/runtimes/eve/quickstart",
+    keywords: ["chat", "ui", "react", "components", "shadcn", "frontend", "hitl", "generative ui"],
+    install: `Create an assistant-ui app with the eve template:
+
+\`\`\`bash
+npx create-assistant-ui@latest -t eve my-app
+\`\`\`
+
+For an existing app, follow the maintained [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart). It owns the required eve agent, Next.js integration, UI components, and CSS setup.`,
+    quickStart: `The template configures the eve agent, mounts \`withEve(withAui(...))\` in \`next.config.ts\`, and creates the assistant-ui runtime page. For an existing app, use the [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart) before adding the runtime page so the eve server, UI components, and required styles are in place.`,
+    configure: `The adapter uses eve's native HTTP channel and its existing session routes; it does not add a server channel or its own authentication. Configure the eve channel to authenticate browser users before production. The default eve policy rejects production browser traffic until you replace it with your application's auth policy.
+
+If the app uses connections that can request authorization, mount the \`authorization\` data-part renderer described in the [assistant-ui eve runtime docs](https://www.assistant-ui.com/docs/runtimes/eve/overview#connector-authorization). The standard thread leaves unmatched authorization parts unrendered, so users cannot complete connector sign-in without it.`,
+  },
   slack: {
     logo: "slack",
     docsHref: "/docs/channels/slack",
@@ -240,7 +256,7 @@ export default discordChannel({
     logo: "teams",
     docsHref: "/docs/channels/teams",
     keywords: ["chat", "messaging", "bot", "microsoft"],
-    install: `Add this channel from eve's registry. This writes \`agent/channels/teams.ts\`:
+    install: `Add Teams from eve's registry. The guided setup runs the [Vercel Connect](https://vercel.com/docs/connect) CLI and writes \`agent/channels/teams.ts\`:
 
 \`\`\`bash
 eve add channel/teams
@@ -249,16 +265,14 @@ eve add channel/teams
 
 \`\`\`ts
 // agent/channels/teams.ts
+import { connectTeamsCredentials } from "@vercel/connect/eve";
 import { teamsChannel } from "eve/channels/teams";
 
 export default teamsChannel({
-  credentials: {
-    appId: () => process.env.TEAMS_APP_ID!,
-    appPassword: () => process.env.TEAMS_APP_PASSWORD!,
-  },
+  credentials: connectTeamsCredentials("microsoft-teams/my-agent"),
 });
 \`\`\``,
-    configure: `Register an Azure Bot, configure the messaging endpoint to eve's route (\`/eve/v1/teams\`), and supply the app ID and password via environment variables. See the [Teams channel docs](/docs/channels/teams) for the full provisioning checklist.`,
+    configure: `Vercel Connect creates and installs a managed Microsoft Teams app, including administrator consent, and routes verified activities to the route eve serves (\`/eve/v1/teams\`). To register an Azure Bot yourself instead, see the [Teams channel docs](/docs/channels/teams) for self-managed credentials.`,
   },
   telegram: {
     logo: "telegram",
@@ -2489,6 +2503,42 @@ const connectionPresentations: Record<string, ConnectionPresentation> = {
     configureNote:
       "Browser Use runs tasks in managed cloud browsers. Add approval gates or tool filters before allowing unattended browser actions.",
   },
+  dataforseo: {
+    logo: "dataforseo",
+    docsHref: "https://docs.dataforseo.com/v3/",
+    keywords: ["mcp", "seo", "serp", "keywords", "backlinks", "search", "rankings", "analytics"],
+    authModes: [],
+    quickStart: `Create \`agent/connections/dataforseo.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/dataforseo.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.dataforseo.com/v3/mcp",
+  description:
+    "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
+  headers: () => {
+    const login = process.env.DATAFORSEO_USERNAME!;
+    const password = process.env.DATAFORSEO_PASSWORD!;
+    const token = Buffer.from(\`\${login}:\${password}\`).toString("base64");
+    return {
+      Authorization: \`Basic \${token}\`,
+    };
+  },
+});
+\`\`\`
+
+Keep both credentials in server-side environment variables. eve builds the HTTP Basic \`Authorization\` header at request time and does not expose credentials to the model.`,
+    configure: `Find your API login and password in the [DataForSEO dashboard](https://app.dataforseo.com/api-access), then set them as server-side environment variables:
+
+\`\`\`bash
+DATAFORSEO_USERNAME=your_login
+DATAFORSEO_PASSWORD=your_password
+\`\`\`
+
+DataForSEO bills per API call. Add an \`approval\` callback or narrow \`tools\` before allowing unattended queries. See the [DataForSEO API docs](https://docs.dataforseo.com/v3/) and [Connections docs](/docs/connections).`,
+  },
   waydock: {
     logo: "waydock",
     docsHref: "https://waydock.ai/docs/quickstart",
@@ -2875,6 +2925,44 @@ The allowlist limits the connection to Context7's two read-only documentation to
     keywords: ["mcp", "treasury", "cash", "payments", "accounting", "oauth", "connect"],
     authModes: ["user"],
   },
+  exa: {
+    logo: "exa",
+    docsHref: "https://docs.exa.ai/reference/exa-mcp",
+    keywords: ["mcp", "web search", "search", "web fetch", "crawl", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "exa/exa", service: "exa", name: "exa" } },
+    quickStart: `Create \`agent/connections/exa.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/exa.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+  description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+  auth: connect("exa"),
+
+  // For a single-account Exa API key, replace the auth line above with:
+  // headers: () => ({ "x-api-key": process.env.EXA_API_KEY! }),
+
+  tools: { allow: ["web_search_exa", "web_fetch_exa"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Exa's two read-only search and fetch tools (\`web_search_exa\` and \`web_fetch_exa\`), keeping usage-based tools such as \`agent_run\` out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create exa --name exa --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Exa account. For a single-account setup without Vercel Connect, replace \`auth: connect("exa")\` with \`headers: () => ({ "x-api-key": process.env.EXA_API_KEY! })\` using an API key from the [Exa dashboard](https://dashboard.exa.ai/api-keys).
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have built-in Exa-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents; on a Gateway agent, adding both exposes two search tools. Add \`approval: always()\` if you want user confirmation before billed Exa queries. See the [Exa MCP docs](https://docs.exa.ai/reference/exa-mcp) and [Connections docs](/docs/connections).`,
+  },
   firecrawl: {
     logo: "firecrawl",
     docsHref: "https://docs.firecrawl.dev/mcp-server",
@@ -3255,6 +3343,49 @@ The MCP method signs each user in to their own Tavily account. Tool calls use th
     keywords: ["mcp", "sql", "analytics", "pipes", "datasources", "queries", "connect"],
     authModes: ["app"],
   },
+  tinyfish: {
+    logo: "tinyfish",
+    docsHref: "https://docs.tinyfish.ai/mcp-integration",
+    keywords: ["mcp", "web search", "content extraction", "browser automation", "oauth", "connect"],
+    authModes: ["user"],
+    quickStart: `Create \`agent/connections/tinyfish.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/tinyfish.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "batch_status",
+  "fetch_content",
+  "get_deep_research",
+  "get_monitor",
+  "get_run",
+  "get_search_usage",
+  "get_wallet",
+  "list_browser_sessions",
+  "list_fetch_usage",
+  "list_monitors",
+  "list_runs",
+  "search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://agent.tinyfish.ai/mcp",
+  description:
+    "TinyFish: search the web, fetch page content, and run browser automation and research.",
+  auth: connect("tinyfish"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+The connection does not require approval for documented read-only tools. It requires approval for every other tool, including unknown future tools.`,
+    configureNote:
+      "The registry connection requires approval for browser automation, deep research, monitors, browser sessions, wallet actions, cancellations, and unrecognized tools. Keep that fail-closed policy unless you have reviewed the tool's effects and TinyFish credit usage.",
+  },
   todoist: {
     logo: "todoist",
     docsHref: "/docs/connections/mcp",
@@ -3507,34 +3638,45 @@ export default otelIntegration({
   },
   raindrop: {
     logo: "raindrop",
-    docsHref: "/docs/observability/otel",
-    keywords: ["otel", "opentelemetry", "tracing", "observability", "ai issues", "otlp"],
-    install: `Add Raindrop instrumentation from eve's registry. Raindrop ingests OTLP directly:
+    docsHref: "https://www.raindrop.ai/docs/integrations/eve",
+    keywords: [
+      "otel",
+      "opentelemetry",
+      "tracing",
+      "observability",
+      "ai issues",
+      "events",
+      "raindrop",
+    ],
+    install: `Add Raindrop instrumentation from eve's registry. This installs \`@raindrop-ai/eve\` and writes both the OpenTelemetry destination and the turn lifecycle provider:
 
 \`\`\`bash
 eve add instrumentation/raindrop
 \`\`\``,
 
-    quickStart: `Create \`agent/instrumentation/raindrop.ts\` and send traces to Raindrop's OTLP endpoint with your write key:
+    quickStart: `Create \`agent/instrumentation/raindrop.ts\` for Raindrop's OpenTelemetry exporter and AI SDK telemetry integration:
 
 \`\`\`ts
 // agent/instrumentation/raindrop.ts
-import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { defineRaindropInstrumentation } from "@raindrop-ai/eve";
 import { otelIntegration } from "eve/instrumentation/otel";
 
-export default otelIntegration({
-  exportPolicy: {
-    span: () => ({ redact: true, inputs: true, outputs: true }),
-  },
-  traceExporter: new OTLPHttpProtoTraceExporter({
-    url: "https://api.raindrop.ai/v1/traces",
-    headers: {
-      Authorization: \`Bearer \${process.env.RAINDROP_WRITE_KEY}\`,
-    },
-  }),
+export default defineRaindropInstrumentation({
+  otelIntegration,
+  writeKey: process.env.RAINDROP_WRITE_KEY,
 });
+\`\`\`
+
+Add \`agent/instrumentation/raindrop-lifecycle.ts\` so Raindrop receives eve's turn lifecycle events (\`turn.started\` and \`turn.settled\`):
+
+\`\`\`ts
+// agent/instrumentation/raindrop-lifecycle.ts
+import { defineRaindropLifecycle } from "@raindrop-ai/eve";
+import { defineInstrumentation } from "eve/instrumentation";
+
+export default defineRaindropLifecycle({ defineInstrumentation });
 \`\`\``,
-    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Raindrop's Vercel AI SDK integration picks up the AI SDK spans eve emits on every turn. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Passing \`otelIntegration\` and \`defineInstrumentation\` explicitly ensures \`eve build\` bundles the integration without runtime \`node_modules\`. Inputs and outputs are redacted by default; set \`recordInputs: true\` or \`recordOutputs: true\` on \`defineRaindropInstrumentation\` only when you want full prompt and response content captured. See the [Raindrop eve integration docs](https://www.raindrop.ai/docs/integrations/eve) and the [OpenTelemetry guide](/docs/observability/otel).`,
   },
   oodle: {
     logo: "oodle",

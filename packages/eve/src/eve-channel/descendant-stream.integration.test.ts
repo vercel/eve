@@ -23,7 +23,19 @@ import { convertLegacyEvents } from "#execution/v26-history.js";
 import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
+
+const ALICE_MEMBER = sessionMembersAttribute({
+  auth: { authenticator: "test", principalId: "alice", principalType: "user", attributes: {} },
+});
+
+vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+  getWorld: async () => ({
+    runs: { get: async () => ({ attributes: { [SESSION_MEMBERS_ATTRIBUTE]: ALICE_MEMBER } }) },
+  }),
+}));
 
 async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
   const result: T[] = [];

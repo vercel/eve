@@ -21,8 +21,6 @@ const APP_ROOT = "/tmp/weather-agent";
 const PRODUCTION: HostMode = { preset: undefined };
 const VERCEL: HostMode = { preset: "vercel" };
 
-type Modules = Array<NonNullable<Parameters<typeof compileFromMemory>[0]["modules"]>[number]>;
-
 interface AgentVariant {
   readonly externalDependencies?: readonly string[];
   readonly sandbox?: "host" | "just-bash" | "vercel";
@@ -33,53 +31,40 @@ interface AgentVariant {
 
 async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") {
   const agentRoot = `${APP_ROOT}/agent`;
-  const modules: Modules = [];
-  if (variant.sandbox !== undefined) {
-    const provider =
-      variant.sandbox === "host"
-        ? HostSandbox
-        : variant.sandbox === "just-bash"
-          ? JustBashSandbox
-          : VercelSandbox;
-    modules.push({
-      logicalPath: "sandbox.ts",
-      loadNamespace: async () => {
-        const environment = provider.environment();
-        return { environment, default: defineSandbox(() => environment.open()) };
-      },
-    });
-  }
-  if (variant.websocket === true) {
-    modules.push({
-      logicalPath: "channels/voice.ts",
-      loadNamespace: async () => ({
-        default: defineChannel({ routes: [WS("/eve/v1/voice/ws", async () => ({ open() {} }))] }),
-      }),
-    });
-  }
-  if (variant.dynamicSchedules === true) {
-    modules.push({
-      logicalPath: "schedules/reminders.ts",
-      loadNamespace: async () => ({
-        default: defineDynamicSchedules({
-          auth: () => null,
-          inputSchema: z.object({ task: z.string() }),
-          run: async () => {},
-          tool: false,
-        }),
-      }),
-    });
-  }
+  const sandbox =
+    variant.sandbox === undefined
+      ? undefined
+      : (() => {
+          const provider =
+            variant.sandbox === "host"
+              ? HostSandbox
+              : variant.sandbox === "just-bash"
+                ? JustBashSandbox
+                : VercelSandbox;
+          const environment = provider.environment();
+          return { environment, default: defineSandbox(() => environment.open()) };
+        })();
+  const channels =
+    variant.websocket === true
+      ? { voice: defineChannel({ routes: [WS("/eve/v1/voice/ws", async () => ({ open() {} }))] }) }
+      : undefined;
+  const schedules =
+    variant.dynamicSchedules === true
+      ? {
+          reminders: defineDynamicSchedules({
+            auth: () => null,
+            inputSchema: z.object({ task: z.string() }),
+            run: async () => {},
+            tool: false,
+          }),
+        }
+      : undefined;
+  const tools: Record<string, unknown> = {};
   if (variant.tool === "ordinary") {
-    modules.push({
-      logicalPath: "tools/weather.ts",
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: "Check the weather.",
-          execute: async () => null,
-          inputSchema: {},
-        }),
-      }),
+    tools.weather = defineTool({
+      description: "Check the weather.",
+      execute: async () => null,
+      inputSchema: {},
     });
   }
   if (variant.tool === "workflow" || variant.tool === "workflow-program") {
@@ -90,14 +75,10 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
       }),
       inputSchema: {},
     });
-    const tool =
+    tools["run-program"] =
       variant.tool === "workflow-program"
         ? attachWorkflowProgramOptions(definition, { maxSubagents: 4 })
         : definition;
-    modules.push({
-      logicalPath: "tools/run-program.ts",
-      loadNamespace: async () => ({ default: tool }),
-    });
   }
   const { manifest } = await compileFromMemory({
     agentRoot,
@@ -108,9 +89,12 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
         build: { externalDependencies: [...variant.externalDependencies] },
       }),
     },
+    ...(channels !== undefined && { channels }),
     model: "openai/gpt-5.4",
-    modules,
     name,
+    ...(sandbox !== undefined && { sandbox }),
+    ...(schedules !== undefined && { schedules }),
+    ...(Object.keys(tools).length > 0 && { tools }),
   });
   return manifest;
 }

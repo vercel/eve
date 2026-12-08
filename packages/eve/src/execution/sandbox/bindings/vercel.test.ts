@@ -1,5 +1,8 @@
 import { runInternalCommand, spawnBoundedCommand } from "#execution/sandbox/internal-shell.js";
-import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
+import {
+  sandboxConnectionDisposal,
+  sandboxConnectionPooling,
+} from "#execution/sandbox/connection-disposal.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
@@ -3061,5 +3064,37 @@ describe("Vercel active timeout", () => {
     finished.resolve({ exitCode: 0 });
     await process.wait();
     await sandboxConnectionDisposal(handle.connection)?.();
+  });
+
+  it("supports per-step reopen, timeout safety margin, and health tracking only on fatal errors", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const pooling = sandboxConnectionPooling(handle.connection);
+    expect(pooling).toBeDefined();
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    await sandboxConnectionDisposal(handle.connection)?.();
+    await expect(handle.sandbox.removePath({ path: "old", force: true })).rejects.toThrow(
+      /finished execution scope/,
+    );
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    const reopened = pooling!.reopen();
+    sessionSandbox.fs.rm.mockRejectedValueOnce(
+      Object.assign(new Error("bad path"), { status: 400 }),
+    );
+    await expect(reopened.removePath({ path: "bad", force: false })).rejects.toThrow("bad path");
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 50_000);
+    expect(pooling!.isReusable?.()).toBe(false);
+
+    const session = sessionSandbox.currentSession();
+    session.timeout = 60 * 60_000;
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    sessionSandbox.fs.rm.mockRejectedValueOnce(Object.assign(new Error("gone"), { status: 410 }));
+    await expect(reopened.removePath({ path: "old", force: true })).rejects.toThrow("gone");
+    expect(pooling!.isReusable?.()).toBe(false);
+    await sandboxConnectionDisposal(reopened)?.();
   });
 });

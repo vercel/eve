@@ -2,6 +2,10 @@
 title: "Slack Reference"
 description: "Slack channel options, credentials, inbound hooks, code channels, rendering, human-in-the-loop, proactive targets, and attachments."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
+  - /docs/channels/chat-sdk
 ---
 
 This page documents every part of `slackChannel` from `eve/channels/slack`. For setup and common tasks, start with [Slack](/docs/channels/slack).
@@ -155,9 +159,3 @@ Slack must reach the preview route without an authentication challenge. For a Co
 | A long response can't be uploaded as a snippet          | Add the `files:write` bot scope and reinstall the app.                                                                                  |
 | The thread says the agent couldn't deliver its answer   | Search the Vercel runtime logs for the notice's error id on the `final reply was not delivered to Slack` line.                          |
 | The webhook arrives but the agent doesn't reply         | Check the Vercel runtime logs, then the session in [**Agent Runs**](/docs/observability/agent-runs) when your team has access.          |
-
-## What to read next
-
-- [Channels overview](/docs/channels): the channel contract and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic
-- [Chat SDK adapters](/docs/channels/chat-sdk): use a Chat SDK Slack adapter and runtime instead of eve's Slack integration

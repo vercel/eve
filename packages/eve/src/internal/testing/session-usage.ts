@@ -1,7 +1,11 @@
 import { usageOf } from "#harness/facts.js";
-import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "#harness/session-machine/view.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import { withModelUsage } from "#harness/session-usage.js";
-import { advance } from "#harness/session-machine/current.js";
+import {
+  advanceProjection,
+  saveProjection,
+  SESSION_PROJECTION_STATE_KEY,
+} from "#kernel/projection.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -11,16 +15,10 @@ export function withSessionUsage<T extends { readonly state?: SessionStateMap }>
   usage: Partial<TokenUsage>,
 ): T {
   const projection = storedProjection(session.state);
-  return {
-    ...session,
-    state: {
-      ...session.state,
-      [SESSION_PROJECTION_STATE_KEY]: {
-        ...projection,
-        view: withModelUsage(projection.view, usageOf(usage)),
-      },
-    },
-  };
+  return saveProjection(session, {
+    ...projection,
+    view: withModelUsage(projection.view, usageOf(usage)),
+  });
 }
 
 export function acceptSessionBudget<T extends { readonly state?: SessionStateMap }>(session: T): T {
@@ -44,7 +42,7 @@ export function acceptSessionBudget<T extends { readonly state?: SessionStateMap
     ...session,
     state: {
       ...session.state,
-      [SESSION_PROJECTION_STATE_KEY]: advance(
+      [SESSION_PROJECTION_STATE_KEY]: advanceProjection(
         projection,
         { at: "2026-10-22T00:00:00.000Z", facts },
         projection.view.position,

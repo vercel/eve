@@ -85,6 +85,79 @@ export function mountRefNamespace(logicalPath: string): string {
   return mountNamespace(logicalPath);
 }
 
+export async function validateExtensionCompatibilityAtRoot(input: {
+  readonly appRoot: string;
+  readonly optionalDependencies?: ReadonlySet<string>;
+  readonly packageName: string;
+  readonly source: ProjectSource;
+  readonly sourceRoot: string;
+}): Promise<{
+  readonly diagnostics: DiscoverDiagnostic[];
+  readonly externalDependencies: readonly string[];
+}> {
+  const compatibilityPath = join(input.sourceRoot, EXTENSION_COMPATIBILITY_MANIFEST_FILENAME);
+  let compatibility;
+  try {
+    compatibility = parseExtensionCompatibilityManifest(
+      await input.source.readTextFile(compatibilityPath),
+      compatibilityPath,
+    );
+  } catch (error) {
+    if (error instanceof UnsupportedExtensionManifestVersionError) {
+      return {
+        diagnostics: [
+          createDiscoverErrorDiagnostic({
+            code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
+            message: `Extension "${input.packageName}" uses an old epoch-based distribution manifest at "${compatibilityPath}". Rebuild the extension with this eve release or install a compatible extension release.`,
+            sourcePath: compatibilityPath,
+          }),
+        ],
+        externalDependencies: [],
+      };
+    }
+    return {
+      diagnostics: [
+        createDiscoverErrorDiagnostic({
+          code: DISCOVER_EXTENSION_COMPATIBILITY_INVALID,
+          message: `Extension "${input.packageName}" has no valid compatibility manifest at "${compatibilityPath}". Rebuild or reinstall the extension. ${error instanceof Error ? error.message : String(error)}`,
+          sourcePath: compatibilityPath,
+        }),
+      ],
+      externalDependencies: [],
+    };
+  }
+
+  const incompatible = checkExtensionVersionCompatibility(
+    compatibility,
+    resolveInstalledPackageInfo().version,
+  );
+  if (incompatible !== undefined) {
+    return {
+      diagnostics: [
+        createDiscoverErrorDiagnostic({
+          code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
+          message:
+            incompatible.kind === "newer-eve"
+              ? `Extension "${input.packageName}" was built with eve ${incompatible.minimumVersion}. Upgrade eve to ${incompatible.minimumVersion} or later, or install an extension built with your eve version.`
+              : `Extension "${input.packageName}" requires distribution contract ${incompatible.contractMajor}, which this eve does not support. Rebuild the extension with this eve or install a compatible extension release.`,
+          sourcePath: compatibilityPath,
+        }),
+      ],
+      externalDependencies: [],
+    };
+  }
+
+  const externalDependencies = await resolveActiveExtensionExternalDependencies(
+    input.source,
+    input.sourceRoot,
+    input.appRoot,
+    compatibility.build?.externalDependencies ?? [],
+    input.optionalDependencies ?? new Set(),
+  );
+
+  return { diagnostics: [], externalDependencies };
+}
+
 export async function locateExtensionMount(input: {
   readonly source: ProjectSource;
   readonly agentRoot: string;
@@ -112,62 +185,16 @@ export async function locateExtensionMount(input: {
     };
   }
 
-  const compatibilityPath = join(location.distRoot, EXTENSION_COMPATIBILITY_MANIFEST_FILENAME);
-  let compatibility;
-  try {
-    compatibility = parseExtensionCompatibilityManifest(
-      await input.source.readTextFile(compatibilityPath),
-      compatibilityPath,
-    );
-  } catch (error) {
-    if (error instanceof UnsupportedExtensionManifestVersionError) {
-      return {
-        diagnostics: [
-          createDiscoverErrorDiagnostic({
-            code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
-            message: `Extension "${location.packageName}" uses an old epoch-based distribution manifest at "${compatibilityPath}". Rebuild the extension with this eve release or install a compatible extension release.`,
-            sourcePath: compatibilityPath,
-          }),
-        ],
-      };
-    }
-    return {
-      diagnostics: [
-        createDiscoverErrorDiagnostic({
-          code: DISCOVER_EXTENSION_COMPATIBILITY_INVALID,
-          message: `Extension "${location.packageName}" has no valid compatibility manifest at "${compatibilityPath}". Rebuild or reinstall the extension. ${error instanceof Error ? error.message : String(error)}`,
-          sourcePath: compatibilityPath,
-        }),
-      ],
-    };
+  const validated = await validateExtensionCompatibilityAtRoot({
+    appRoot: input.appRoot,
+    optionalDependencies: location.optionalDependencies,
+    packageName: location.packageName,
+    source: input.source,
+    sourceRoot: location.distRoot,
+  });
+  if (validated.diagnostics.length > 0) {
+    return { diagnostics: validated.diagnostics };
   }
-
-  const incompatible = checkExtensionVersionCompatibility(
-    compatibility,
-    resolveInstalledPackageInfo().version,
-  );
-  if (incompatible !== undefined) {
-    return {
-      diagnostics: [
-        createDiscoverErrorDiagnostic({
-          code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
-          message:
-            incompatible.kind === "newer-eve"
-              ? `Extension "${location.packageName}" was built with eve ${incompatible.minimumVersion}. Upgrade eve to ${incompatible.minimumVersion} or later, or install an extension built with your eve version.`
-              : `Extension "${location.packageName}" requires distribution contract ${incompatible.contractMajor}, which this eve does not support. Rebuild the extension with this eve or install a compatible extension release.`,
-          sourcePath: compatibilityPath,
-        }),
-      ],
-    };
-  }
-
-  const externalDependencies = await resolveActiveExtensionExternalDependencies(
-    input.source,
-    location.distRoot,
-    input.appRoot,
-    compatibility.build?.externalDependencies ?? [],
-    location.optionalDependencies,
-  );
 
   return {
     location: {
@@ -176,7 +203,7 @@ export async function locateExtensionMount(input: {
       packageName: location.packageName,
       packageRoot: location.packageRoot,
       sourceRoot: location.distRoot,
-      externalDependencies,
+      externalDependencies: validated.externalDependencies,
     },
     diagnostics: [],
   };
@@ -301,19 +328,22 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
+  const baseLocation = {
+    namespace,
+    specifier,
+    packageName,
+    packageRoot,
+    builtIn: builtInExtension !== null,
+    distRoot: resolve(packageRoot, extension.dist),
+    optionalDependencies: collectOptionalPackageDependencies(pkg),
+  };
+  const location =
+    extension.source === undefined
+      ? baseLocation
+      : { ...baseLocation, authoredSourceRoot: resolve(packageRoot, extension.source) };
+
   return {
-    location: {
-      namespace,
-      specifier,
-      packageName,
-      packageRoot,
-      ...(extension.source === undefined
-        ? {}
-        : { authoredSourceRoot: resolve(packageRoot, extension.source) }),
-      builtIn: builtInExtension !== null,
-      distRoot: resolve(packageRoot, extension.dist),
-      optionalDependencies: collectOptionalPackageDependencies(pkg),
-    },
+    location,
     diagnostics: [],
   };
 }

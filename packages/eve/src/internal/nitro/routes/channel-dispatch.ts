@@ -11,7 +11,10 @@ import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import { createAgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import {
+  createAgentDescriptionRouteArgs,
+  createResolvedAgentDescriptionRouteArgs,
+} from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
@@ -236,7 +239,24 @@ async function buildRouteArgs(input: {
     deliverySource,
   );
 
-  const agent = createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
+  const inProcessGraph =
+    config.kind === "development" && config.inProcess !== undefined ? config.inProcess : undefined;
+  const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
+  const hasPureMemorySkills =
+    inProcessSource?.kind === "memory" &&
+    inProcessSource.manifest.workspaceResourceRoot.contentHash === undefined;
+  const agent = hasPureMemorySkills
+    ? createResolvedAgentDescriptionRouteArgs(() => {
+        const current = inProcessGraph!.getAgent();
+        if (current.compiled === undefined) {
+          throw new Error("In-process development agent is missing a compiled runtime bundle.");
+        }
+        return {
+          agent: current.compiled.resolvedAgent,
+          fallbackName: current.name ?? current.id,
+        };
+      })
+    : createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
   return createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => resolveNitroCompiledArtifactsSource(config),

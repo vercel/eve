@@ -1,6 +1,11 @@
 ---
 title: "Sessions, Runs & Streaming"
 description: "The ID-addressed session contract: messages, controls, the NDJSON event stream, and reconnecting."
+related:
+  - /docs/concepts/execution-model-and-durability
+  - /docs/channels
+  - /docs/guides/client
+  - /docs/guides/frontend
 ---
 
 Every eve app serves the same stable HTTP API for [sessions](./execution-model-and-durability). The API returns a session handle, streams the session's events, and lets a reader reconnect from a cursor.
@@ -173,10 +178,3 @@ Each new event line goes through these stages in order:
 Before the next model call, eve evaluates [dynamic values](../guides/dynamic-capabilities) from `defineDynamic`. Hooks and dynamic values read the current `ctx.channel.metadata`.
 
 Channels and hooks observe what was written and can't change it.
-
-## What to read next
-
-- [Execution model & durability](./execution-model-and-durability): how a session survives restarts and how parked work resumes.
-- [Channels](/docs/channels): how platform addresses map to sessions.
-- [Client SDK](/docs/guides/client): call these routes from scripts and server-side code.
-- [Frontend](/docs/guides/frontend): `useEveAgent` instead of raw routes.

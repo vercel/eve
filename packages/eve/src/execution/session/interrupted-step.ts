@@ -6,11 +6,13 @@ import {
   withAttachmentStagingScope,
 } from "#execution/cancelled-model-call-batch.js";
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
-import { hasUserFileParts, stageHistoryAttachments } from "#harness/attachment-staging.js";
+import { hasUserFileParts, stageHistoryAttachments } from "#execution/attachments/staging.js";
 import type { OrphanedLine } from "#execution/publish-session-events.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
+import { formatSupersededTasksContext } from "#execution/tasks/session.js";
+import { reconcileInterruptedTasks } from "#execution/tasks/steps.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
 import {
   createImportedHistoryMessages,
@@ -21,7 +23,7 @@ import {
 } from "#harness/messages.js";
 import { compactInput, isEmptyInput, withoutSettledInput } from "#harness/hitl/index.js";
 import { supersede } from "#harness/session-machine/cascade.js";
-import { isProgramCall, programsOf } from "#harness/session-machine/programs.js";
+import { isProgramCall, programsOf } from "#execution/code-mode/programs.js";
 import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
 import { answeredCallIds } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
@@ -149,7 +151,12 @@ export async function recoverInterruptedStep(input: {
   | { readonly session: HarnessSession; readonly stepInput: HarnessStepInput | undefined }
 > {
   const { attempt, ctx } = input;
-  let session = input.session;
+  const reconciled = await reconcileInterruptedTasks({
+    projection: currentProjection(ctx),
+    session: input.session,
+    since: attempt.since,
+  });
+  let session = reconciled.session;
   const publish = async (publication: SessionPublication) => {
     session = await input.publish(publication, session);
   };
@@ -308,10 +315,20 @@ export async function recoverInterruptedStep(input: {
   if (note !== undefined) session = changeHistory(session, { append: [note] });
   const stopped = input.failed?.stopped === true;
   if (stopped || (input.failed === undefined && interruptions <= MAX_TURN_INTERRUPTIONS)) {
+    const recoveredInput =
+      !stopped && reconciled.superseded.length > 0 && stepInput?.message !== undefined
+        ? {
+            ...stepInput,
+            context: [
+              ...(stepInput.context ?? []),
+              formatSupersededTasksContext(reconciled.superseded),
+            ],
+          }
+        : stepInput;
     return {
       session:
         turnId === undefined ? session : withTurnInterruptions(session, turnId, interruptions),
-      stepInput,
+      stepInput: recoveredInput,
     };
   }
 
