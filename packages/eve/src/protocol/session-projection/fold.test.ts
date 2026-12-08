@@ -7,6 +7,7 @@ import {
   emptyPreviews,
   copyView,
   foldLines,
+  foldReceivedEvent,
   type ReceivedEvent,
 } from "#protocol/session-projection/fold.js";
 import { foldEvents } from "#protocol/session-projection/fold-events.js";
@@ -465,6 +466,30 @@ describe("the shared fold", () => {
     const view = folded([...lines.slice(0, 3), { at, facts: [newer] }]);
     expect(view.turns.turn_0).toMatchObject({ outcome: "handed-off", status: "settled" });
     expect(activeTurn(view)).toBeUndefined();
+  });
+
+  it("folds live progress trailing the last folded line, but never a replayed progress line", () => {
+    const [opening, request] = turnLines(0, { opensSession: true });
+    const scope = { runId: "run_0", turnId: "turn_0" };
+    const delta = (text: string, partId: string) => ({
+      data: { delta: text, kind: "text" as const, partId },
+      scope,
+      type: "content.delta" as const,
+    });
+    const view = emptySessionView();
+    const previews = emptyPreviews();
+    foldLines(view, [opening!, request!, { progress: delta("Stored", "p_stored") }], 0, {
+      previews,
+    });
+    const last = view.position - 1;
+    const replayed = { at, endOfLine: true, position: { index: 0, line: last } };
+    foldReceivedEvent(view, { ...delta(" again", "p_stored"), meta: replayed }, previews);
+    expect(previews.parts.p_stored?.text).toBe("Stored");
+
+    const live = { ...replayed, position: { index: 1, line: last } };
+    foldReceivedEvent(view, { ...delta("Live", "p_live"), meta: live }, previews);
+    expect(previews.parts.p_live?.text).toBe("Live");
+    expect(view.position).toBe(last + 1);
   });
 
   it("folds a line once, however often a reader replays it", () => {

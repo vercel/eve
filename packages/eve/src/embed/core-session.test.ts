@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { Conversation } from "#client/conversation.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
 import {
   defineBuiltinDurableTool,
@@ -2064,5 +2065,48 @@ describe("createCoreSession unified session surface", () => {
     for await (const event of resumed.stream({ follow: false })) fullStream.push(event.type);
     expect(fullStream.filter((type) => type === "turn.settled")).toHaveLength(2);
     expect(fullStream).not.toContain("content.delta");
+  });
+
+  it("lets a Conversation accept every live content.delta and show the preview before send() resolves", async () => {
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          { toolCall: { id: "look-1", input: {}, name: "look" } },
+          "Hello stream!",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          look: defineTool({
+            description: "Look around.",
+            execute: async () => ({ seen: true }),
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      sessionId: "live-conversation",
+    });
+    const conversation = new Conversation();
+    const observed: { readonly accepted: boolean; readonly type: string }[] = [];
+    const previews: { readonly sent: boolean; readonly text: string }[] = [];
+    let sent = false;
+    const following = (async () => {
+      for await (const event of session.stream({ follow: true })) {
+        observed.push({ accepted: conversation.observe(event), type: event.type });
+        for (const part of conversation.state.messages.at(-1)?.parts ?? []) {
+          if (part.type === "text" && part.state === "streaming") {
+            previews.push({ sent, text: part.text });
+          }
+        }
+        if (event.type === "turn.settled") return;
+      }
+    })();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await session.send("Hi")).status).toBe("idle");
+    sent = true;
+    await following;
+
+    expect(observed.filter(({ type }) => type === "content.delta")).toHaveLength(1);
+    expect(observed.filter(({ accepted }) => !accepted)).toEqual([]);
+    expect(previews[0]).toEqual({ sent: false, text: "Hello stream!" });
   });
 });

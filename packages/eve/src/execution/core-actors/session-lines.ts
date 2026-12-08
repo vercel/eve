@@ -340,11 +340,17 @@ export async function* streamStoredEvents(
   const eventReader = createEventReader();
   try {
     let position = startIndex;
+    let progressIndex = 1;
     let reading: ReturnType<typeof reader.read> | undefined;
     while (!signal?.aborted) {
       while (progress[0] !== undefined && progress[0].after <= position) {
         for (const event of progress.shift()!.events) {
-          yield* eventReader.read({ progress: event }, position - 1);
+          for (const emitted of eventReader.read({ progress: event }, position - 1)) {
+            yield {
+              ...emitted,
+              meta: { ...emitted.meta, position: { index: progressIndex++, line: position - 1 } },
+            } as SessionStreamEvent;
+          }
         }
       }
       reading ??= reader.read();
@@ -359,7 +365,11 @@ export async function* streamStoredEvents(
         const trimmed = raw.trim();
         if (trimmed.length === 0) continue;
         const parsed: unknown = JSON.parse(trimmed);
-        if (isStoredLine(parsed)) yield* eventReader.read(parsed, position);
+        if (isStoredLine(parsed)) {
+          const emitted = eventReader.read(parsed, position);
+          progressIndex = Math.max(1, emitted.length);
+          yield* emitted;
+        }
         if (!follow && tailIndex !== undefined && position >= tailIndex) return;
         position += 1;
       }
