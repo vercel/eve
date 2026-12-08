@@ -324,7 +324,9 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
   const rawBoards = settings.boards ?? {};
   const wildcard = rawBoards["*"];
   const wildcardObj = typeof wildcard === "object" && wildcard !== null ? wildcard : undefined;
-  const discover = !pinnedByEnv && wildcard !== false;
+  const discover =
+    !pinnedByEnv &&
+    (settings.boards === undefined || (wildcard !== undefined && wildcard !== false));
 
   const byKey = new Map<string, ResolvedBoardConfig>();
   const keys: string[] = [];
@@ -366,7 +368,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
       return singleBoardSet(routeBase, defaults);
     }
     throw new Error(
-      'Board extension `boards` with `"*": false` must configure at least one board.',
+      'Board extension `boards` without `"*"` (or with `"*": false`) must configure at least one board.',
     );
   }
 

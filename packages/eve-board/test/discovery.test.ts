@@ -329,7 +329,7 @@ test("a name-based override applies by board ID when its team is written differe
     { id: "brd_sec", name: "Security" },
   ]);
   const unverified = (): BoardSettings => ({
-    boards: { security: { can: ["read"], team: "vercel" } },
+    boards: { "*": true, security: { can: ["read"], team: "vercel" } },
     profile: "helper",
   });
   boards.failingTeams.add("vercel");
@@ -363,7 +363,7 @@ test("a name-based override applies by board ID when its team is written differe
 
   for (const team of ["vercel", "team_vercel"]) {
     const settings = (): BoardSettings => ({
-      boards: { security: { can: ["read"], team } },
+      boards: { "*": true, security: { can: ["read"], team } },
       profile: "helper",
     });
     for (const ref of ["security", "Security", "brd_sec"]) {
@@ -542,4 +542,46 @@ test("BOARD_URL disables discovery for team and wildcard mounts, rejects immutab
     boards: [{ board: "sec", id: "brd_sec", team: "acme" }],
     defaultBoardId: null,
   });
+});
+
+test('a boards map without "*" stays limited to its listed boards and only "*" opts in to discovery', async () => {
+  await startTeamBoards([
+    { default: true, id: "brd_gen", name: "General" },
+    { id: "brd_sec", name: "Security" },
+    { id: "brd_ops", name: "Ops" },
+  ]);
+  const allowlist = (): BoardSettings => ({
+    boards: { security: { can: ["read"], id: "brd_sec" } },
+    profile: "helper",
+  });
+
+  const listed = await runTool(defineBoardBoardsTool(allowlist), {}, { callId: "allow-ls" });
+  assert.deepEqual(
+    listed.boards.map((entry: { board: string }) => entry.board),
+    ["security"],
+  );
+  assert.equal(listed.defaultBoardId, null);
+
+  for (const ref of ["Ops", "brd_ops", "General", "brd_gen"]) {
+    await assert.rejects(
+      runTool(
+        defineBoardReadTool(allowlist),
+        { board: ref, channel: "general" },
+        { callId: `allow-${ref}` },
+      ),
+      /Unknown board/u,
+      ref,
+    );
+  }
+
+  const optedIn = (): BoardSettings => ({
+    boards: { "*": true, security: { can: ["read"], id: "brd_sec" } },
+    profile: "helper",
+  });
+  const discovered = await runTool(defineBoardBoardsTool(optedIn), {}, { callId: "optin-ls" });
+  assert.deepEqual(discovered.boards.map((entry: { board: string }) => entry.board).sort(), [
+    "brd_gen",
+    "brd_ops",
+    "security",
+  ]);
 });
