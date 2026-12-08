@@ -8,8 +8,8 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -106,7 +106,7 @@ jobs:
     name: test-integration (windows-latest)
     runs-on: ubuntu-latest
     needs: [test-integration-shard]
-    if: ${{ !cancelled() }}
+    if: always()
     steps:
       - name: Require all shards
         env:
@@ -232,7 +232,7 @@ jobs:
   test-scenario:
     runs-on: ubuntu-latest
     needs: [test-scenario-shard]
-    if: ${{ !cancelled() }}
+    if: always()
     steps:
       - name: Require both halves
         env:

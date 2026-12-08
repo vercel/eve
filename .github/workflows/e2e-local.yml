@@ -5,8 +5,8 @@ on:
   pull_request:
 
 concurrency:
-  group: e2e-local-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: e2e-local-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -188,7 +188,7 @@ jobs:
     name: e2e-local
     runs-on: ubuntu-latest
     needs: [e2e]
-    if: ${{ !cancelled() }}
+    if: always()
     steps:
       - name: Require successful e2e matrix
         env:

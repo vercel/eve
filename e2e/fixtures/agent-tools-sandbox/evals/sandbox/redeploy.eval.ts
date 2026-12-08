@@ -175,21 +175,24 @@ const VARIANT_COPY_ENTRIES = [
   ".env.local",
 ] as const;
 
-/** Builds and deploys a mutated copy of the fixture without touching the repo tree. */
-const DEPLOY_RETRYABLE_ERROR_RE =
+const VERCEL_CLI_RETRYABLE_ERROR_RE =
   /very fast pace|rate.?limit|too many requests|\b429\b|missing files|\b50[234]\b|ECONNRESET|ETIMEDOUT/iu;
-const DEPLOY_RATE_LIMIT_RE = /very fast pace|rate.?limit|too many requests|\b429\b/iu;
+const VERCEL_CLI_RATE_LIMIT_RE = /very fast pace|rate.?limit|too many requests|\b429\b/iu;
 
-async function deployPrebuiltWithRetry(
+async function runVercelWithRetry(
   t: EveEvalContext,
-  cwd: string,
   args: readonly string[],
-  phase: string,
+  label: string,
+  cwd?: string,
 ): Promise<{ readonly stdout: string }> {
   const maxAttempts = 4;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await execFileAsync("vercel", [...args], { ...EXEC_OPTIONS, cwd });
+      return await execFileAsync(
+        "vercel",
+        [...args],
+        cwd === undefined ? EXEC_OPTIONS : { ...EXEC_OPTIONS, cwd },
+      );
     } catch (error) {
       const details = error as {
         readonly stdout?: string;
@@ -197,19 +200,22 @@ async function deployPrebuiltWithRetry(
         readonly message?: string;
       };
       const combined = `${details.stdout ?? ""}\n${details.stderr ?? ""}\n${details.message ?? ""}`;
-      if (attempt >= maxAttempts || !DEPLOY_RETRYABLE_ERROR_RE.test(combined)) {
+      if (attempt >= maxAttempts || !VERCEL_CLI_RETRYABLE_ERROR_RE.test(combined)) {
         throw error;
       }
-      const baseDelaySeconds = DEPLOY_RATE_LIMIT_RE.test(combined) ? attempt * 45 : attempt * 10;
+      const baseDelaySeconds = VERCEL_CLI_RATE_LIMIT_RE.test(combined)
+        ? attempt * 45
+        : attempt * 10;
       const delayMs = (baseDelaySeconds + Math.floor(Math.random() * 20) + 5) * 1_000;
       t.log(
-        `retrying vercel deploy (${phase}) in ${Math.round(delayMs / 1_000)}s (attempt ${attempt + 1}/${maxAttempts})`,
+        `retrying ${label} in ${Math.round(delayMs / 1_000)}s (attempt ${attempt + 1}/${maxAttempts})`,
       );
       await t.sleep(delayMs);
     }
   }
 }
 
+/** Builds and deploys a mutated copy of the fixture without touching the repo tree. */
 async function buildAndDeployVariant(
   t: EveEvalContext,
   phase: string,
@@ -249,11 +255,11 @@ async function buildAndDeployVariant(
         ? []
         : ["--env", `EVE_SANDBOX_IMAGE_TAG=${process.env.EVE_SANDBOX_IMAGE_TAG}`]),
     ];
-    const deploy = await deployPrebuiltWithRetry(
+    const deploy = await runVercelWithRetry(
       t,
-      tempDir,
       ["deploy", "--prebuilt", "--yes", "--target=preview", ...deploymentEnvArgs, ...tokenArgs],
-      phase,
+      `vercel deploy (${phase})`,
+      tempDir,
     );
     const deploymentUrl = deploy.stdout.trim().split("\n").at(-1)?.trim();
     if (deploymentUrl === undefined || !deploymentUrl.startsWith("https://")) {
@@ -280,10 +286,10 @@ async function pointAlias(
   const scopeArgs =
     process.env.VERCEL_ORG_ID === undefined ? [] : ["--scope", process.env.VERCEL_ORG_ID];
   t.log(`aliasing ${alias} -> ${deploymentUrl} (${phase})`);
-  await execFileAsync(
-    "vercel",
+  await runVercelWithRetry(
+    t,
     ["alias", "set", deploymentUrl, alias, ...tokenArgs, ...scopeArgs],
-    EXEC_OPTIONS,
+    `vercel alias set (${phase})`,
   );
 }
 

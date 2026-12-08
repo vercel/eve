@@ -5,8 +5,8 @@ on:
   pull_request:
 
 concurrency:
-  group: e2e-vercel-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: e2e-vercel-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -177,32 +177,20 @@ jobs:
             image_env_args=(--env "EVE_SANDBOX_IMAGE_TAG=$EVE_SANDBOX_IMAGE_TAG")
           fi
 
-          vercel link --yes --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
-          vercel env pull --yes --environment=preview "${token_args[@]}"
-          VERCEL_OIDC_TOKEN="$(node --env-file=.env.local -p 'process.env.VERCEL_OIDC_TOKEN ?? ""')"
-          # Sandbox templates key on VERCEL_PROJECT_ID (present at build and
-          # runtime). Do not add VERCEL_TEAM_ID: it does not exist at runtime,
-          # so the deployed function could not resolve a team-scoped template.
-          VERCEL=1 \
-            VERCEL_ENV=preview \
-            VERCEL_TARGET_ENV=preview \
-            VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
-            pnpm exec eve build --profile "$EVE_BUILD_PROFILE"
-          deploy_prebuilt() {
+          run_vercel_with_retry() {
+            local label="$1"
+            shift
             local attempt stdout_file stderr_file status combined delay jitter
             stdout_file="$(mktemp)"
             stderr_file="$(mktemp)"
             for attempt in 1 2 3 4; do
               set +e
-              vercel deploy --prebuilt --yes --target=preview \
-                --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
-                "${image_env_args[@]}" \
-                "${token_args[@]}" >"$stdout_file" 2>"$stderr_file"
+              "$@" >"$stdout_file" 2>"$stderr_file"
               status=$?
               set -e
               cat "$stderr_file" >&2
               if [ "$status" -eq 0 ]; then
-                tail -n 1 "$stdout_file"
+                cat "$stdout_file"
                 rm -f "$stdout_file" "$stderr_file"
                 return 0
               fi
@@ -219,7 +207,7 @@ jobs:
                   delay=$((attempt * 10))
                 fi
                 jitter=$((RANDOM % 20 + 5))
-                echo "Retrying vercel deploy in $((delay + jitter))s (attempt $((attempt + 1))/4)..." >&2
+                echo "Retrying $label in $((delay + jitter))s (attempt $((attempt + 1))/4)..." >&2
                 sleep $((delay + jitter))
                 continue
               fi
@@ -228,7 +216,24 @@ jobs:
             done
           }
 
-          DEPLOYMENT_URL="$(deploy_prebuilt)"
+          run_vercel_with_retry "vercel link" \
+            vercel link --yes --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
+          run_vercel_with_retry "vercel env pull" \
+            vercel env pull --yes --environment=preview "${token_args[@]}"
+          VERCEL_OIDC_TOKEN="$(node --env-file=.env.local -p 'process.env.VERCEL_OIDC_TOKEN ?? ""')"
+          # Sandbox templates key on VERCEL_PROJECT_ID (present at build and
+          # runtime). Do not add VERCEL_TEAM_ID: it does not exist at runtime,
+          # so the deployed function could not resolve a team-scoped template.
+          VERCEL=1 \
+            VERCEL_ENV=preview \
+            VERCEL_TARGET_ENV=preview \
+            VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
+            pnpm exec eve build --profile "$EVE_BUILD_PROFILE"
+          DEPLOYMENT_URL="$(run_vercel_with_retry "vercel deploy" \
+            vercel deploy --prebuilt --yes --target=preview \
+              --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
+              "${image_env_args[@]}" \
+              "${token_args[@]}" | tail -n 1)"
 
           wait_for_target() {
             local target="$1"
@@ -266,7 +271,8 @@ jobs:
             ALIAS="eve-e2e-${{ matrix.name }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ strategy.job-index }}.vercel.app"
             # vercel alias does not infer the team from the project link the way
             # link/deploy do, so pass the scope explicitly.
-            vercel alias set "$DEPLOYMENT_URL" "$ALIAS" "${token_args[@]}" "${scope_args[@]}"
+            run_vercel_with_retry "vercel alias set" \
+              vercel alias set "$DEPLOYMENT_URL" "$ALIAS" "${token_args[@]}" "${scope_args[@]}"
             wait_for_target "https://$ALIAS"
             EVE_E2E_REDEPLOY_ALIAS="$ALIAS" \
               npx eve eval --tag redeploy --strict --verbose --exclude-tag real-model \
@@ -326,7 +332,7 @@ jobs:
     name: e2e-vercel
     runs-on: ubuntu-latest
     needs: [e2e]
-    if: ${{ !cancelled() }}
+    if: always()
     steps:
       - name: Require successful e2e matrix
         env:
