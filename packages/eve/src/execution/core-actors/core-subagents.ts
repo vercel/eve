@@ -249,6 +249,9 @@ async function writeTask(storage: SessionStorage, sessionId: string, id: string,
   throw new Error(`Failed to record task "${id}" for session "${sessionId}".`);
 }
 
+const isRecordEnded = (record: SessionRecord | undefined) =>
+  record !== undefined && storedProjection(record.state).view.session.status === "ended";
+
 const isRecordDue = (record: SessionRecord | undefined, at: number) =>
   record !== undefined &&
   storedProjection(record.state).view.session.status !== "ended" &&
@@ -435,8 +438,17 @@ export function createCoreActorRuntime(
     }
     return found;
   };
+  const stopIfEnded = async <T extends ActorDeliverResult | undefined>(
+    sessionId: string,
+    result: T,
+  ): Promise<T> => {
+    if (result?.exit?.kind === "ended") await self.stopTasks(sessionId);
+    return result;
+  };
   const self: CoreActorRuntime = {
     ...fenced,
+    deliver: async (sessionId, input, deliverOptions) =>
+      await stopIfEnded(sessionId, await fenced.deliver(sessionId, input, deliverOptions)),
     subagent: (target) => subagents?.subagent(target),
     async pending(sessionId) {
       const record = await fenced.getRecord(sessionId);
@@ -493,7 +505,9 @@ export function createCoreActorRuntime(
       const due = new Set<string>();
       for (const id of await fenced.scanDueAlarms(at)) {
         const root = await backgroundRootOf(options.storage, id);
-        if (root !== undefined) due.add(root);
+        if (root === undefined || due.has(root)) continue;
+        if (root === id || !isRecordEnded(await readRecordDirect(options.storage, root)))
+          due.add(root);
       }
       return [...due];
     },
@@ -515,12 +529,17 @@ export function createCoreActorRuntime(
       if (wokeChild !== undefined && !isRecordDue(await fenced.getRecord(sessionId), now())) {
         return wokeChild;
       }
-      return (await fenced.wake(sessionId, wakeOptions)) ?? wokeChild;
+      return await stopIfEnded(sessionId, (await fenced.wake(sessionId, wakeOptions)) ?? wokeChild);
     },
     async wakeTasks(sessionId, wakeOptions) {
+      const tasks = await tasksOf(sessionId);
+      if (tasks.length > 0 && isRecordEnded(await fenced.getRecord(sessionId))) {
+        for (const { child, childSessionId } of tasks) await stopChild(child, childSessionId);
+        return undefined;
+      }
       let woke: ActorDeliverResult | undefined;
       const at = now();
-      for (const { child, childSessionId } of await tasksOf(sessionId)) {
+      for (const { child, childSessionId } of tasks) {
         const childWoke = isRecordDue(await child.getRecord(childSessionId), at)
           ? await child.wake(childSessionId, wakeOptions)
           : await child.wakeTasks(childSessionId, wakeOptions);

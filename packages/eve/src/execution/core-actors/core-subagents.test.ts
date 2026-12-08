@@ -1678,6 +1678,67 @@ describe("durable core subagents", () => {
     expect(parentCalls.callCount()).toBe(2);
   });
 
+  it("stops a sleeping background task instead of waking it once the parent ends on its budget", async () => {
+    let clock = 1_000;
+    let resumed = 0;
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens >= 100 },
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "bg-nap",
+              input: { background: true, prompt: "Nap", target: "napper" },
+              name: "agent",
+            },
+            usage: { inputTokens: 10, outputTokens: 1 },
+          },
+          { text: "Launched.", usage: { inputTokens: 200, outputTokens: 1 } },
+          "Should not run after the budget ended the session.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          napper: {
+            description: "Naps durably.",
+            model: createScriptedModel([
+              { toolCall: { id: "nap-1", input: {}, name: "nap" } },
+              "Rested.",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              nap: defineBuiltinDurableTool({
+                description: "Sleep.",
+                inputSchema: z.object({}),
+                run: async (_input, ctx) => {
+                  await ctx.sleep(60_000);
+                  resumed += 1;
+                  return { ok: true };
+                },
+              }),
+            },
+          },
+        },
+      },
+      capabilities: { requestInput: false },
+      now: () => clock,
+      sessionId: "bg-budget-ended",
+      storage: memory(),
+    });
+
+    expect((await session.send("Start nap")).settledTurn?.output).toBe("Launched.");
+    await expect.poll(async () => await session.scanDueAlarms(61_000)).toEqual(["bg-budget-ended"]);
+    expect((await session.send("Anything else?")).exit?.kind).toBe("ended");
+
+    clock = 61_000;
+    expect(await session.scanDueAlarms(61_000)).toEqual([]);
+    expect((await session.wake())?.sessionId).not.toBe("bg-budget-ended::sub::bg-nap");
+    expect(resumed).toBe(0);
+    expect(await latestOutcome(session, "bg-budget-ended::sub::bg-nap")).toBe("cancelled");
+    expect(
+      (await session.runtime.getRecord("bg-budget-ended::sub::bg-nap"))?.wakeAt,
+    ).toBeUndefined();
+  });
+
   it("refuses to mark a reopened root ended while a background task is still running in another runtime", async () => {
     const storage = memory();
     let releaseChild!: () => void;
