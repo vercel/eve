@@ -139,7 +139,7 @@ const view = foldEvents(emptySessionView(), snapshot.events);
 const record = delivery(view, deliveryId);
 
 if (record?.status === "settled" && record.outcome === "handled" && record.turnId) {
-  const part = reply(view, record.turnId).find((item) => item.kind === "result");
+  const part = reply(view, record.turnId).findLast((item) => item.kind === "result");
   const data = part?.value as Summary | undefined;
 }
 ```
