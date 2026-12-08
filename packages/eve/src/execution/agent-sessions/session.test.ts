@@ -118,6 +118,7 @@ function auth(principalId: string, issuer?: string): SessionAuth {
 }
 
 let remoteAgents: readonly string[] | undefined = [];
+let schedule: AgentSessionContext["schedule"];
 
 function agentContext(callId: string): AgentSessionContext {
   return {
@@ -126,6 +127,7 @@ function agentContext(callId: string): AgentSessionContext {
     bundle: { source: { kind: "bundled" } },
     dynamicSelections: {},
     ...(remoteAgents !== undefined && { remoteAgents }),
+    schedule,
     sandbox: { sessionId: "session" },
     trace: { originAudience: "unknown" },
     parent: {
@@ -303,6 +305,23 @@ describe.each([
       ["Bob requests a separate turn.", "call-3"],
       ["Bob adds a note to his queued turn.", "call-3"],
     ]);
+  });
+
+  it("sends a later call's message without the schedule that opened the session", async () => {
+    schedule = { definition: "workflows", instance: "daily-summary" };
+    const { sessions, serve } = serveRun();
+    const reviewer = sessions.open("reviewer");
+    await reviewer.send("The scheduled run opens the review.");
+    schedule = undefined;
+    serve("call-2", "bob");
+    const bobs = reviewer.send("Bob continues the review.");
+    await landNewestFirst();
+    await bobs;
+
+    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    expect(
+      vi.mocked(sendAgentSessionMessageStep).mock.calls.map(([input]) => input.context.schedule),
+    ).toEqual([undefined]);
   });
 
   it("delivers and records each message for the call and auth it was sent with", async () => {

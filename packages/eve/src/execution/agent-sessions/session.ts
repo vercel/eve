@@ -348,6 +348,7 @@ class RunAgentSession implements AgentSession {
       receipt = await this.#run.host.agentSessions.send({
         ...message,
         ...opened,
+        context: { ...opened.context, schedule: sender.context.schedule },
         callId: reply.turnCallId,
       });
       if (receipt.sessionId !== opened.address.sessionId) {
