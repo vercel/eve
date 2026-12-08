@@ -85,8 +85,9 @@ integration or scenario runs.
 
 ## Coding principles
 
-1. **Public APIs are sensitive.** Prefer a `research/` plan, e2e coverage for
-   golden paths and failure modes, and clear docs.
+1. **Public APIs are sensitive.** Public API changes usually require a
+   `research/` plan, e2e coverage for golden paths and failure modes, and clear
+   docs.
 2. **Lean, pure core.** `packages/eve/src/kernel/` is a pure, synchronous state
    machine (`advance(state, event) -> { state, effect }`) driven by
    `runKernel` in `execution/kernel-host.ts`. Never add I/O, vendor/provider
@@ -181,9 +182,9 @@ packages), regenerating `pnpm-lock.yaml` in the same PR. See
 
 - Update `docs/**` alongside public behavior changes and run `pnpm docs:check`.
 - **Docs budget (`pnpm guard:docs-budget`):** When changing `packages/` without
-  a `minor`/`major` changeset, net added lines in `docs/` Markdown and JSDoc
-  cannot exceed deleted lines—do not document fixes (use the changeset); put
-  larger docs fixes in a docs-only PR.
+  a `minor`/`major` changeset, lines added to `docs/` Markdown and JSDoc cannot
+  exceed lines deleted—do not document fixes (use the changeset); put larger
+  docs fixes in a docs-only PR.
 - Route moves: update authored links and add permanent redirects from old HTML
   and Markdown URLs.
 - Sidebar order lives in `docs/meta.json`. Use Title Case for `title`
@@ -195,7 +196,7 @@ packages), regenerating `pnpm-lock.yaml` in the same PR. See
 - Every PR touching published `eve` needs `pnpm changeset` (`patch` for
   fixes/non-API changes, `minor` for additive public API, `major` only for
   breaking stable API; never `major` for experimental/internal). Docs-only,
-  internal-tooling, and fixture PRs need none.
+  internal-tooling, and fixture PRs need none. When in doubt, add one.
 - Start the changeset body with one release-note sentence. PRs with changesets
   must prefix the PR title (and squash-merge subject) with `feat:`, `perf:`,
   `fix:`, `docs(feature):`, `docs(bugfix):`, or an internal type (`chore:`,
@@ -222,5 +223,6 @@ Use established codebase patterns for these baseline invariants:
   secrets, credentials, or PII in cleartext.
 - **Bound untrusted work:** Cap request-driven loops, pagination, recursion,
   and body/file reads (page size, timeout, max depth, max bytes).
-- **SSRF protection:** Validate outbound fetch/webhook/import destinations from
-  user input against internal resources using existing project helpers.
+- **SSRF protection:** Validate outbound destinations before fetching—block
+  user-supplied fetch/webhook/import destinations from reaching internal
+  resources, using existing project helpers.
