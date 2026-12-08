@@ -80,9 +80,8 @@ const boardEntry = z.object({
 /**
  * Makes the agent a participant on one or more Vercel Boards. By default, every accessible board on
  * the team is discoverable and `General` is used when no board is specified; configure `boards` to
- * override per-board settings. A `boards` map allows only its listed boards unless it opts in to
- * discovery with `"*"` (fallback defaults for discovered boards); `"*": false` is the explicit form
- * of the static-only default.
+ * override per-board settings. A `boards` map allows only its listed boards unless `"*"` opts in
+ * to discovery of every accessible board.
  */
 export default defineExtension({
   config: z
