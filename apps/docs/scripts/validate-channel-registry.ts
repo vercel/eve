@@ -71,6 +71,7 @@ const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
   "chat-sdk-lark": "@larksuite/vercel-chat-adapter",
   "chat-sdk-beeper": "@beeper/chat-adapter-matrix",
   "chat-sdk-resend": "@resend/chat-sdk-adapter",
+  "chat-sdk-inkbox": "@inkbox/chat-sdk-adapter",
 };
 
 const targetSlugsByCatalogSlug: Readonly<Record<string, string>> = {
@@ -90,6 +91,7 @@ const targetSlugsByCatalogSlug: Readonly<Record<string, string>> = {
   "chat-sdk-lark": "lark",
   "chat-sdk-beeper": "beeper",
   "chat-sdk-resend": "resend",
+  "chat-sdk-inkbox": "inkbox",
 };
 
 const fileValidationExemptCatalogSlugs = new Set(["chat-sdk-gmail"]);
@@ -98,6 +100,7 @@ const fileValidationExemptCatalogSlugs = new Set(["chat-sdk-gmail"]);
 const nonStreamingCatalogSlugs = new Set([
   "chat-sdk-agentphone",
   "chat-sdk-dial",
+  "chat-sdk-inkbox",
   "chat-sdk-kapso",
   "chat-sdk-messenger",
   "chat-sdk-resend",

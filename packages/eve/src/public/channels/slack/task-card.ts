@@ -222,6 +222,8 @@ function outputLine(card: RenderCard, row: CallRow): string | undefined {
 
 function stoppedLine(reason: CallRow["reason"]): string {
   switch (reason) {
+    case "superseded-by-message":
+      return "Stopped when a new message arrived";
     case "task-cancel":
       return "Stopped early since it was no longer needed";
     case "turn-cancelled":

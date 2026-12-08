@@ -1,36 +1,42 @@
+import { buildAgentGraph } from "#agent-graph/build.js";
+import type {
+  AgentInstructionsSpec,
+  AgentNodeSpec,
+  AgentSandboxSpec,
+  AgentSkillSpec,
+  AgentSubagentSpec,
+  AgentToolSpec,
+} from "#agent-graph/spec.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
-import {
-  compileFromMemory,
-  type CompileFromMemoryInput,
-} from "#internal/testing/compile-from-memory.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
-import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
-import type { SandboxAccess } from "#sandbox/state.js";
-import {
-  createRuntimeSession,
-  type RuntimeSession,
-  withRuntimeSession,
-} from "#runtime/sessions/runtime-session.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
-import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
-import {
-  defineSandboxProvider,
-  type SandboxSessionContext,
-  type SandboxSessionIdleOptions,
-} from "#sandbox/provider.js";
 import {
   buildActiveSessionContext,
   type ActiveSessionInit,
   runWithActiveSessionContext,
 } from "#internal/testing/active-session-context.js";
+import { toToolSpecRecord } from "#internal/testing/compile-from-memory.js";
 import { mockSandbox, type MockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { defineSandbox } from "#public/definitions/sandbox.js";
+import type { AgentGraph } from "#runtime/graph.js";
+import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+import {
+  createRuntimeSession,
+  type RuntimeSession,
+  withRuntimeSession,
+} from "#runtime/sessions/runtime-session.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { ResolvedToolDefinition } from "#runtime/types.js";
+import {
+  defineSandboxProvider,
+  type SandboxSessionContext,
+  type SandboxSessionIdleOptions,
+} from "#sandbox/provider.js";
+import type { SandboxAccess } from "#sandbox/state.js";
+import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 interface TestAppDescriptor {
   readonly agent?: {
@@ -39,8 +45,16 @@ interface TestAppDescriptor {
     readonly model?: string;
     readonly name?: string;
   };
-  readonly tools?: readonly ResolvedToolDefinition[];
-  readonly modules?: readonly ProgrammaticAgentModule[];
+  readonly channels?: Readonly<Record<string, unknown>>;
+  readonly connections?: Readonly<Record<string, unknown>>;
+  readonly hooks?: Readonly<Record<string, unknown>>;
+  readonly instructions?: AgentInstructionsSpec;
+  readonly memory?: unknown;
+  readonly sandbox?: AgentSandboxSpec;
+  readonly schedules?: Readonly<Record<string, unknown>>;
+  readonly skills?: Readonly<Record<string, AgentSkillSpec>>;
+  readonly subagents?: Readonly<Record<string, AgentSubagentSpec>>;
+  readonly tools?: readonly ResolvedToolDefinition[] | Readonly<Record<string, AgentToolSpec>>;
   readonly beforeSandboxStart?: (sessionId: string) => Promise<void>;
   readonly sandboxIdle?: {
     readonly idleTimeoutMs?: number | false;
@@ -58,6 +72,8 @@ export interface RunAsSessionInit {
 }
 
 export interface TestRuntime {
+  readonly agent: SessionAgent;
+  readonly graph: AgentGraph;
   readonly session: RuntimeSession;
   readonly manifest: CompiledAgentManifest;
   readonly moduleMap: CompiledModuleMap;
@@ -148,57 +164,51 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     descriptor.beforeSandboxStart,
     descriptor.sandboxIdle,
   );
-  const compileInput: CompileFromMemoryInput = {
-    name: descriptor.agent?.name ?? DEFAULT_AGENT_NAME,
-    model: descriptor.agent?.model ?? TEST_DEFAULT_MODEL_ID,
+  const environment = sandboxes.provider.environment(
+    descriptor.sandboxIdle?.idleTimeoutMs === undefined
+      ? undefined
+      : { idleTimeoutMs: descriptor.sandboxIdle.idleTimeoutMs },
+  );
+  const resolvedTools = Array.isArray(descriptor.tools) ? descriptor.tools : [];
+  const tools = toToolSpecRecord(descriptor.tools);
+  const config = descriptor.agent?.definition ?? {
     limits: descriptor.agent?.limits,
-    agent: descriptor.agent?.definition,
-    modules: [
-      {
-        loadNamespace: async () => {
-          const environment = sandboxes.provider.environment(
-            descriptor.sandboxIdle?.idleTimeoutMs === undefined
-              ? undefined
-              : { idleTimeoutMs: descriptor.sandboxIdle.idleTimeoutMs },
-          );
-          return {
-            environment,
-            default: defineSandbox(({ session }) => {
-              sandboxes.events.push(`definition:${session.id}`);
-              return environment.open();
-            }),
-          };
-        },
-        logicalPath: "sandbox.ts",
-      },
-      ...(descriptor.modules ?? []),
-    ],
+    model: descriptor.agent?.model ?? TEST_DEFAULT_MODEL_ID,
+  };
+  const root: AgentNodeSpec = {
+    ...config,
+    model: config.model as AgentNodeSpec["model"],
+    name: descriptor.agent?.name ?? DEFAULT_AGENT_NAME,
+    ...(descriptor.channels !== undefined && { channels: descriptor.channels }),
+    ...(descriptor.connections !== undefined && { connections: descriptor.connections }),
+    ...(descriptor.hooks !== undefined && { hooks: descriptor.hooks }),
+    ...(descriptor.instructions !== undefined && { instructions: descriptor.instructions }),
+    ...(descriptor.memory !== undefined && { memory: descriptor.memory }),
+    sandbox: descriptor.sandbox ?? {
+      environment,
+      default: defineSandbox(({ session }) => {
+        sandboxes.events.push(`definition:${session.id}`);
+        return environment.open();
+      }),
+    },
+    ...(descriptor.schedules !== undefined && { schedules: descriptor.schedules }),
+    ...(descriptor.skills !== undefined && { skills: descriptor.skills }),
+    ...(descriptor.subagents !== undefined && { subagents: descriptor.subagents }),
+    ...(tools !== undefined && { tools }),
   };
 
-  if (descriptor.tools !== undefined && descriptor.tools.length > 0) {
-    Object.assign(compileInput, {
-      tools: descriptor.tools.map((tool) => ({
-        name: tool.name,
-        label:
-          tool.label === false
-            ? false
-            : tool.label?.start === undefined
-              ? undefined
-              : { start: tool.label.start },
-        description: tool.description,
-        execute: tool.execute,
-        inputSchema: serializeInputSchema(tool.inputSchema),
-        outputSchema:
-          tool.outputSchema === undefined ? undefined : serializeOutputSchema(tool.outputSchema),
-        approval: tool.approval,
-        toModelOutput: tool.toModelOutput,
-      })),
-    });
+  const name = descriptor.agent?.name ?? DEFAULT_AGENT_NAME;
+  const graph = await buildAgentGraph(
+    { appRoot: "/virtual/eve-memory-app", root },
+    { sourcePrefix: `memory:${name}:` },
+  );
+  if (graph.compiledArtifactsSource.kind !== "memory") {
+    throw new Error("Expected in-memory compiled artifacts from buildAgentGraph().");
   }
-
-  const { manifest, modelMetadata, moduleMap } = await compileFromMemory(compileInput);
+  const { manifest, modelMetadata } = graph.compiledArtifactsSource;
+  const moduleMap = graph.moduleMap!;
+  const agent = fromAgentGraph(graph);
   const session = createRuntimeSession(descriptor.agent?.name ?? DEFAULT_AGENT_NAME);
-  const tools = descriptor.tools ?? [];
 
   function install(): void {
     installBundledCompiledArtifacts({
@@ -222,11 +232,15 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     init: RunAsSessionInit | undefined,
     fn: () => Promise<T> | T,
   ): Promise<T> {
-    const sessionInit: ActiveSessionInit = buildActiveSessionContextInit(init);
-
-    return await run(async () => {
-      return await runWithActiveSessionContext(sessionInit, fn);
-    });
+    const sandbox = init?.sandboxAccess ?? init?.sandbox?.access;
+    const sessionInit: ActiveSessionInit = {
+      sessionId: init?.sessionId ?? "session_test",
+      turn: init?.turn ?? { id: "turn_test_001", sequence: 1 },
+      ...(init?.parent !== undefined && { parent: init.parent }),
+      ...(sandbox !== undefined && { sandbox }),
+      ...(init?.channel !== undefined && { channel: init.channel }),
+    };
+    return await run(() => runWithActiveSessionContext(sessionInit, fn));
   }
 
   function reset(): void {
@@ -243,7 +257,6 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
   ): Promise<unknown> {
     const name = typeof tool === "string" ? tool : tool.name;
     return await run(async () => {
-      const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
       const definition = createNodeHarnessTools({ node: graph.root }).get(name);
       if (definition === undefined) throw new Error(`Tool "${name}" is not installed.`);
       if (definition.execute === undefined) throw new Error(`Tool "${name}" is not executable.`);
@@ -252,7 +265,9 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
   }
 
   return {
+    agent,
     executeTool,
+    graph,
     manifest,
     moduleMap,
     reset,
@@ -261,39 +276,8 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     sandboxCleanups: sandboxes.endedSessionIds,
     sandboxEvents: sandboxes.events,
     session,
-    tools,
+    tools: resolvedTools,
   };
 }
 
 export { buildActiveSessionContext };
-
-function buildActiveSessionContextInit(init: RunAsSessionInit | undefined): ActiveSessionInit {
-  const sessionId = init?.sessionId ?? "session_test";
-  const turn = init?.turn ?? { id: "turn_test_001", sequence: 1 };
-  const sandboxAccess = init?.sandboxAccess ?? init?.sandbox?.access;
-
-  const mutable: {
-    sessionId: string;
-    turn: SessionTurn;
-    parent?: SessionParent;
-    sandbox?: SandboxAccess;
-    channel?: ChannelAdapter;
-  } = {
-    sessionId,
-    turn,
-  };
-
-  if (init?.parent !== undefined) {
-    mutable.parent = init.parent;
-  }
-
-  if (sandboxAccess !== undefined) {
-    mutable.sandbox = sandboxAccess;
-  }
-
-  if (init?.channel !== undefined) {
-    mutable.channel = init.channel;
-  }
-
-  return mutable;
-}

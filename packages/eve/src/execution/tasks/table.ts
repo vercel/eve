@@ -1,8 +1,10 @@
 import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { readRunningWork, writeRunningWork } from "#harness/running-work.js";
-import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
+import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
+import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
+import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -108,6 +110,74 @@ export function isTaskWorking(record: TaskRecord): boolean {
 
 export function workingTasks(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter(isTaskWorking);
+}
+
+export function unsettledResponseInteractionIds(view: SessionView): ReadonlySet<string> {
+  return new Set(
+    Object.values(view.responses)
+      .filter((response) => response.status !== "settled")
+      .map((response) => response.interactionId),
+  );
+}
+
+function waitsOnParentInteraction(view: SessionView, row: InteractionRow): boolean {
+  const waitedId = row.request.signIn?.waitsOn;
+  if (waitedId === undefined) return false;
+  const waited = view.interactions[waitedId];
+  return (
+    waited !== undefined &&
+    waited.status === "open" &&
+    interactionOwner(view, waited).taskId === undefined
+  );
+}
+
+export function tasksAwaitingPerson(
+  view: SessionView,
+  table: TaskTable,
+  options: {
+    readonly excludeDeliveryIds?: ReadonlySet<string>;
+    readonly introducedBefore?: number;
+    readonly supersededSince?: number;
+  } = {},
+): readonly TaskRecord[] {
+  const responded = unsettledResponseInteractionIds(view);
+  const answeredTasks = new Set<string>();
+  if (options.excludeDeliveryIds !== undefined && options.excludeDeliveryIds.size > 0) {
+    for (const response of Object.values(view.responses)) {
+      if (!options.excludeDeliveryIds.has(response.deliveryId)) continue;
+      const row = view.interactions[response.interactionId];
+      if (row === undefined) continue;
+      const taskId = interactionOwner(view, row).taskId;
+      if (taskId !== undefined) answeredTasks.add(taskId);
+    }
+  }
+  const partiallySupersededTasks = new Set<string>();
+  if (options.supersededSince !== undefined) {
+    for (const row of Object.values(view.interactions)) {
+      if (
+        row.status !== "settled" ||
+        row.outcome !== "withdrawn" ||
+        row.reason !== "superseded-by-message" ||
+        row.closedAt === undefined ||
+        row.closedAt < options.supersededSince
+      ) {
+        continue;
+      }
+      const taskId = interactionOwner(view, row).taskId;
+      if (taskId !== undefined) partiallySupersededTasks.add(taskId);
+    }
+  }
+  return workingTasks(table).filter((record) => {
+    if (record.kind !== "agent" || answeredTasks.has(record.id)) return false;
+    if (partiallySupersededTasks.has(record.id)) return true;
+    const open = openInteractions(view, { about: { taskId: record.id } }).filter(
+      (row) => !waitsOnParentInteraction(view, row),
+    );
+    const unanswered = open.filter((row) => !responded.has(row.interactionId));
+    if (unanswered.length === 0) return false;
+    const before = options.introducedBefore;
+    return before === undefined || unanswered.some((row) => row.introducedAt < before);
+  });
 }
 
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
@@ -440,4 +510,8 @@ function isTaskCall(value: unknown): value is TaskCall {
   return isObject(value) && isNonEmptyString(value.callId) && typeof value.turnId === "string";
 }
 
-export type TaskCancelReason = "task-cancel" | "turn-cancelled" | "turn-ended";
+export type TaskCancelReason =
+  | "superseded-by-message"
+  | "task-cancel"
+  | "turn-cancelled"
+  | "turn-ended";

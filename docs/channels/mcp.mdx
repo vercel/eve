@@ -1,6 +1,10 @@
 ---
 title: "MCP Channel"
 description: "Publish an eve agent as an MCP server with auth support."
+related:
+  - /docs/guides/auth-and-route-protection
+  - /docs/connections/mcp
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 The MCP channel publishes your agent as an MCP server, so clients such as Claude Code can hand it long-running work. It lives in `agent/channels/mcp.ts`. Clients start and follow that work with four tools: `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`. The channel can also [publish the agent's tools](#publish-the-agents-tools) for clients to call directly, and [its skills](#publish-the-agents-skills) for clients to read.
@@ -243,9 +247,3 @@ The endpoint serves MCP `2026-07-28` and stateless `2025-11-25` Streamable HTTP,
 | `mcpChannel requires auth. Use none() for explicit public access.`                              | Set `auth`. Use `none()` only when the endpoint should be public.                                                  |
 | `mcpChannel publishes nothing with agent, tools, and skills all false. Enable one.`             | Turn on at least one of `agent`, `tools`, or `skills`.                                                             |
 | `Sandbox provider "<name>" cannot keep a sandbox between invokeTool calls` on a keyed tool call | Use Vercel Sandbox, just-bash, or a custom provider with `toolSessions: true` for [tool sessions](#tool-sessions). |
-
-## What to read next
-
-- [Authentication](../guides/auth-and-route-protection): configure inbound route authentication
-- [MCP connections](../connections/mcp): let an eve agent call another MCP server
-- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming): the sessions behind invocations

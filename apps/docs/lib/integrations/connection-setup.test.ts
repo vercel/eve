@@ -9,7 +9,9 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import inkboxConnection from "../../registry/connections/inkbox";
 import sentConnection from "../../registry/connections/sent";
+import tinyfish from "../../registry/connections/tinyfish";
 
 // Connect's runtime pulls in channel auth; these tests exercise only the authored approval policy.
 vi.mock("@vercel/connect/eve", () => ({
@@ -94,6 +96,45 @@ describe("Agentcard connection setup", () => {
     expect(quickStart).not.toContain("AGENTCARD_CONNECTOR");
     expect(setup.configureVariants["mcp:user"]).toContain("vercel connect create agentcard");
     expect(setup.configureVariants["mcp:user"]).not.toContain("--name");
+  });
+});
+
+describe("TinyFish connection setup", () => {
+  it("keeps the gallery quick start and registry approval policy aligned", () => {
+    const integration = getIntegration("tinyfish")!;
+    const setup = buildConnectionSetup(integration);
+    const quickStart = setup.variants["mcp:user"];
+    const policy = tinyfish.approval;
+
+    expect(quickStart).toContain('url: "https://agent.tinyfish.ai/mcp"');
+    expect(quickStart).toContain('auth: connect("tinyfish")');
+    expect(setup.configureVariants["mcp:user"]).toContain("vercel connect create tinyfish");
+    expect(integration.quickStart).toContain("const READ_ONLY_TOOLS = new Set([");
+    expect(integration.quickStart).toContain("approval: ({ toolName }) =>");
+    expect(integrationMarkdown(integration)).toContain("requires approval for browser automation");
+    expect(integrationMarkdown(integration)).toContain("fail-closed policy");
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("TinyFish must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "search",
+      "fetch_content",
+      "tinyfish__search",
+      "tinyfish__fetch_content",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "run_web_automation",
+      "create_browser_session",
+      "top_up_wallet",
+      "cancel_monitor",
+      "tinyfish__future_tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 
@@ -215,6 +256,66 @@ describe("Upstash connection setup", () => {
     expect(markdown).toContain("eve add connection/upstash");
     expect(markdown).toContain("vercel connect create upstash-redis --name upstash");
     expect(markdown.replace(/\s+/g, " ")).toContain(source.trim().replace(/\s+/g, " "));
+  });
+});
+
+describe("Exa connection setup", () => {
+  it("pins the MCP Connect method and limits tools to search and fetch", () => {
+    const integration = getIntegration("exa")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/exa.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/exa");
+    expect(markdown).toContain("vercel connect create exa --name exa --connection-method mcp");
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain('tools: { allow: ["web_search_exa", "web_fetch_exa"] }');
+  });
+});
+
+describe("DataForSEO connection setup", () => {
+  it("shows the Basic-auth connection file and required credentials in the gallery", () => {
+    const integration = getIntegration("dataforseo")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/dataforseo.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/dataforseo");
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain("DATAFORSEO_USERNAME");
+    expect(markdown).toContain("DATAFORSEO_PASSWORD");
+  });
+});
+
+describe("Inkbox connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
+    const integration = getIntegration("inkbox")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/inkbox.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/inkbox");
+    expect(markdown).toContain(
+      "vercel connect create inkbox --name inkbox --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+
+    const { approval } = inkboxConnection;
+    if (typeof approval !== "function") {
+      throw new Error("Inkbox requires a per-tool approval policy.");
+    }
+    expect(approval({ toolName: "inkbox__inkbox_identity_get" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "inkbox__inkbox_note_create" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "inkbox__inkbox_email_send" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "inkbox__inkbox_call_place" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "inkbox__inkbox_email_delete" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "inkbox__future_tool" } as never)).toBe("user-approval");
   });
 });
 

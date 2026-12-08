@@ -612,26 +612,21 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
           });
           await withHost(
             {
-              modules: [
-                {
-                  loadNamespace: async () => ({
-                    default: defineMemory({
-                      provider: {
-                        recall: {
-                          "turn.started": async (context) => {
-                            if (context.turn.sequence === 0) return null;
-                            throw Object.assign(new Error("This operation was aborted"), {
-                              name: "AbortError",
-                            });
-                          },
-                        },
+              memory: {
+                "failing-recall": defineMemory({
+                  provider: {
+                    recall: {
+                      "turn.started": async (context) => {
+                        if (context.turn.sequence === 0) return null;
+                        throw Object.assign(new Error("This operation was aborted"), {
+                          name: "AbortError",
+                        });
                       },
-                      scope: "test",
-                    }),
-                  }),
-                  logicalPath: "memory/failing-recall.ts",
-                },
-              ],
+                    },
+                  },
+                  scope: "test",
+                }),
+              },
               name: agentName,
               respond: () => textStreamResult("Noted."),
             },

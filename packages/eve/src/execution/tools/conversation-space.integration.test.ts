@@ -77,22 +77,19 @@ describe("ctx.conversation in tools", () => {
       });
       const runtime = await createTestRuntime({
         agent: { name: `conversation-space-${event.channel}` },
-        modules: [
-          { logicalPath: "channels/slack.ts", loadNamespace: async () => ({ default: slack }) },
-          {
-            logicalPath: "tools/read_space.ts",
-            loadNamespace: async () => ({
-              default: defineTool({
-                description: "Reports where the conversation happens.",
-                inputSchema: { additionalProperties: false, properties: {}, type: "object" },
-                execute: async (_input: unknown, ctx: ToolContext) => {
-                  reported(ctx.conversation);
-                  return { ok: true };
-                },
-              }),
-            }),
-          },
-        ],
+        channels: {
+          slack: slack,
+        },
+        tools: {
+          read_space: defineTool({
+            description: "Reports where the conversation happens.",
+            inputSchema: { additionalProperties: false, properties: {}, type: "object" },
+            execute: async (_input: unknown, ctx: ToolContext) => {
+              reported(ctx.conversation);
+              return { ok: true };
+            },
+          }),
+        },
       });
 
       await runtime.run(async () => {

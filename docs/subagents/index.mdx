@@ -1,6 +1,8 @@
 ---
 title: "Subagents"
 description: "Delegate work to root-agent copies or declared specialists with their own tools and sandbox."
+related:
+  - /docs/guides/remote-agents
 ---
 
 A subagent is a specialist agent your agent can delegate work to. Each one lives under `agent/subagents/<name>/` with its own `agent.ts`. The parent model reads the subagent's `description` to decide when to delegate, sends it a message, and gets its reply back.
@@ -166,7 +168,7 @@ The subagent tool's description is the subagent's `description`, plus a note tha
 
 To require structured output, call the child from an authored workflow tool with [`ctx.agent(name)`](/docs/tools/workflows#delegate-work-ctxagent) and pass `outputSchema` to `send()`.
 
-Approvals, questions, and sign-ins from a child appear on the parent session, so the parent's channel can prompt for them. On text-only channels, typing an option of the first open prompt, such as `approve` or `deny`, answers that prompt; each message answers one prompt. A tool approval stays open until the child accepts the answer, because the child's approval policy decides who may answer.
+Approvals, questions, and sign-ins from a child appear on the parent session, so the parent's channel can prompt for them. On text-only channels, typing an option of the first open prompt, such as `approve` or `deny`, answers that prompt; each message answers one prompt. If the person the turn serves sends a non-matching message instead of answering, eve stops the waiting subagent task and withdraws its prompt (`superseded-by-message`) so the turn can settle; otherwise a tool approval stays open until the child accepts the answer, because the child's approval policy decides who may answer.
 
 Each child has its own session and stream. The parent stream records:
 
@@ -206,7 +208,3 @@ You can also export `disableTool()` from `agent/tools/agent.ts`, or author your 
 ## When to split
 
 Create a subagent when a task needs a different prompt or role, fewer tools, or its own sandbox. When the agent keeps its role and needs only an optional procedure, use a [skill](/docs/skills) instead.
-
-## What to read next
-
-- [Remote agents](/docs/guides/remote-agents): call another eve deployment as a subagent.

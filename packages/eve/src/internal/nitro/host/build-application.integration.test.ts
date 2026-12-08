@@ -235,7 +235,6 @@ describe("buildApplication", () => {
     expect(createHostNitroMock).toHaveBeenCalledTimes(1);
     expect(createHostNitroMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        development: false,
         locations: expect.objectContaining({
           appRoot,
           buildDir: expect.stringContaining(join(appRoot, ".eve", "builds")),
@@ -847,26 +846,16 @@ describe("buildApplication", () => {
       agentRoot,
       appRoot,
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          logicalPath: "channels/eve.ts",
-          loadNamespace: async () => ({
-            default: eveChannel({ auth: none() }),
-          }),
-        },
-        {
-          logicalPath: "channels/custom.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              routes: [
-                POST("/outside/wake", async () => new Response()),
-                POST("/eve/v1/inside/wake", async () => new Response()),
-                POST("/inside/wake", async () => new Response()),
-              ],
-            }),
-          }),
-        },
-      ],
+      channels: {
+        eve: eveChannel({ auth: none() }),
+        custom: defineChannel({
+          routes: [
+            POST("/outside/wake", async () => new Response()),
+            POST("/eve/v1/inside/wake", async () => new Response()),
+            POST("/inside/wake", async () => new Response()),
+          ],
+        }),
+      },
       name: "scenario-test-agent",
     });
 

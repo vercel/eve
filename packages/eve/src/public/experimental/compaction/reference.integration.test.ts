@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -31,7 +31,7 @@ function context(
   return withCompactionInternals(
     {
       abortSignal: new AbortController().signal,
-      call: async () => ({ messages: [answer("SUMMARY")], text: "SUMMARY" }),
+      call: async () => ({ finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" }),
       estimate: estimateTokens,
       fixedTokens: 0,
       getSandbox: async () => sandbox,

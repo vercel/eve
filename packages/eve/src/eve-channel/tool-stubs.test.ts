@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkflowRunNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
@@ -20,6 +22,16 @@ vi.mock("#execution/tool-stubs/steps.js", () => ({
 }));
 vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+  getWorld: async () => ({
+    runs: {
+      get: async (sessionId: string) => {
+        if (sessionId === "missing") throw new WorkflowRunNotFoundError(sessionId);
+        return {
+          attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }) },
+        };
+      },
+    },
+  }),
   getRun: () => ({
     get exists() {
       return storage.exists();
@@ -237,13 +249,10 @@ async function request(
     },
   } satisfies RouteHandlerArgs;
   if (create !== undefined) attachRouteSessionCreator(args, create);
-  return (await route.handler(
-    new Request("https://agent.test" + path, {
-      method,
-      ...(method === "GET"
-        ? {}
-        : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
-    }),
-    args,
-  )) as Response;
+  const init: RequestInit = { method };
+  if (method !== "GET") {
+    init.body = JSON.stringify(body);
+    init.headers = { "content-type": "application/json" };
+  }
+  return (await route.handler(new Request("https://agent.test" + path, init), args)) as Response;
 }

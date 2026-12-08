@@ -27,6 +27,7 @@ import type {
 import {
   buildSessionAttributes,
   buildSubagentRootAttributes,
+  EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
@@ -67,6 +68,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#internal/invocation/metadata.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
@@ -79,7 +81,11 @@ import {
   endStrandedSession,
   resolveStrandedSessionId,
 } from "#execution/session-inbox/end-stranded-session.js";
-import { waitForSessionHooksRelease } from "#execution/session-inbox/hook-release.js";
+import {
+  SessionHooksReleaseTimeoutError,
+  waitForSessionHooksRelease,
+} from "#execution/session-inbox/hook-release.js";
+import { isRunInactive } from "#shared/run-errors.js";
 import {
   AcceptedSessionIdentityError,
   resolveSessionInbox,
@@ -155,8 +161,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
           });
     const attributes = {
       ...sessionAttributes,
+      [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
+      [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
       ...(input.externalInvocation === undefined
         ? {}
         : buildInvocationAttributes(input.externalInvocation)),
@@ -356,20 +364,42 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   }
 
   if (command.kind === "reset") {
-    await waitForSessionHooksRelease(
-      [
-        sessionCommandHookToken(hook.sessionId),
-        logicalSessionToken(token),
-        ...(startAddress === undefined ? [] : [startAddress]),
-      ],
-      { ownerRunId: hook.runId, sessionId: hook.sessionId },
-    );
+    await finishWorkflowReset(hook, logicalSessionToken(token), startAddress);
   }
 
   const result = activeCommandResult(command, hook.sessionId);
   return (
     result.status === "accepted" ? { ...result, inbox } : result
   ) as SessionCommandResult<TCommand>;
+}
+
+async function finishWorkflowReset(
+  hook: SessionInboxOwnerRecord,
+  addressedToken: string,
+  startAddress: string | undefined,
+): Promise<void> {
+  const stableToken = sessionCommandHookToken(hook.sessionId);
+  const tokens = [stableToken, addressedToken];
+  if (startAddress !== undefined) tokens.push(startAddress);
+  const session = { ownerRunId: hook.runId, sessionId: hook.sessionId };
+  try {
+    await waitForSessionHooksRelease(tokens, session);
+    return;
+  } catch (error) {
+    if (!(error instanceof SessionHooksReleaseTimeoutError)) throw error;
+    const holder = await findSessionHookHolder(sessionInboxHookToken(stableToken));
+    if (holder !== undefined && holder.runId !== hook.runId) throw error;
+  }
+  log.warn("Session reset timed out; cancelling its workflow run", session);
+  try {
+    await workflowHost.cancelRun(
+      hook.runId,
+      "Session reset timed out waiting for command inbox release",
+    );
+  } catch (error) {
+    if (!isRunInactive(error)) throw error;
+  }
+  await waitForSessionHooksRelease(tokens, session);
 }
 
 async function settleStrandedCommand<TCommand extends SessionCommand>(

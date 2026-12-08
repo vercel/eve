@@ -200,10 +200,12 @@ should stay out of the e2e matrix unless they intentionally own evals.
 
 When adding e2e coverage:
 
-- Put the eval in the fixture app's `evals/` directory.
+- Put the eval in the fixture app's `evals/` directory (or pick the fixture that exercises the surface you changed).
 - Keep it runnable with only `eve eval --strict`.
 - Keep it deterministic: no external service startup or injected env
   requirements (beyond model-provider credentials).
+- Write model-facing eval prompts as benign, process-oriented narratives with neutral named actors (such as Alice and Bob) describing the ordinary workflow that produces the state under test. Avoid terse, adversarial, or probe-like wording that triggers provider refusals and live-model flake—without weakening the behavior or security boundary under test.
+- E2E suites cannot run locally against Vercel CI worlds; add or update the fixture eval, commit and push, and iterate on CI results if needed.
 - If the behavior cannot fit that shape yet, leave it out and rebuild it later
   as a first-class eval story.
 

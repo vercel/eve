@@ -28,8 +28,10 @@ import {
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
 import {
+  assertDirectReplyOwner,
   assertRunnableSessionOwner,
   findSessionHookHolder,
+  isDirectReplyPayload,
   resumeRunnableHook,
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
@@ -149,13 +151,13 @@ async function resumeCurrentOwner(
   } catch (error) {
     if (!isOwnerDeploymentDeletedError(error)) throw error;
     const holder = await findSessionHookHolder(token);
-    if (holder?.hook === undefined) throw error;
-    const readFailure = await holder.hook.metadata.then(
+    if (holder === undefined) throw error;
+    const readFailure = await holder.metadata.then(
       () => undefined,
       (cause: unknown) => cause ?? error,
     );
     if (readFailure === undefined) return await resumeRunnableHook(token, command);
-    const stranded = await strandedIfDeploymentDeleted(readFailure, holder.hook);
+    const stranded = await strandedIfDeploymentDeleted(readFailure, holder);
     throw stranded === readFailure ? error : stranded;
   }
 }
@@ -208,7 +210,8 @@ export async function resumeSessionStartHook(
   }
   const address = logicalSessionInboxToken(hook.token);
   if (hook.runId !== sessionId || address === undefined) return undefined;
-  await assertRunnableSessionOwner({ runId: hook.runId });
+  await assertRunnableSessionOwner(hook.runId);
+  if (isDirectReplyPayload(payload)) await assertDirectReplyOwner(hook.runId);
   const { metadata: _metadata, ...resumable } = hook;
   const isReset = isObject(payload) && payload.kind === "reset";
   try {

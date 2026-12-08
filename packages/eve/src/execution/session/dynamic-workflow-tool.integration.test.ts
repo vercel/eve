@@ -100,24 +100,14 @@ async function withDynamicRun(
       }),
       name,
     },
-    modules: [
-      {
-        logicalPath: "tools/support.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(() => (isOffered() ? { confirm_deploy: tool } : null)),
-        }),
-      },
-      {
-        logicalPath: "tools/read_notes.ts",
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Read the release notes.",
-            execute: () => "No notes.",
-            inputSchema: {},
-          }),
-        }),
-      },
-    ],
+    tools: {
+      support: defineDynamic(() => (isOffered() ? { confirm_deploy: tool } : null)),
+      read_notes: defineTool({
+        description: "Read the release notes.",
+        execute: () => "No notes.",
+        inputSchema: {},
+      }),
+    },
   });
   const continuationToken = `http:${name}`;
 

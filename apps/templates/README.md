@@ -6,6 +6,13 @@ The [Data Agent Template](./eve-data-agent-template/README.md) adds a Slack agen
 
 The root workspace intentionally excludes these projects. Do not use `workspace:` dependencies or import files from elsewhere in this repository. Keep `eve` as a normal npm dependency and update the template lockfile when its dependencies change.
 
+Keep every template on the same versions:
+
+- `packageManager` matches the root `package.json`.
+- The `eve` dependency is the same published version everywhere, including nested packages such as `eve-discord-agent-template/daemon`.
+
+When adding, importing, or updating a template, match these versions. When bumping either one, bump it in every template in the same PR and regenerate each template's `pnpm-lock.yaml`.
+
 Deploy with Vercel clones a template from `main` and installs its committed lockfile, so the template must work with the published `eve` version that lockfile pins. When template code needs a newer `eve` API, bump `eve` and regenerate the lockfile in the same change, once that version is published.
 
 Some templates copy files unchanged from `apps/docs/registry`, such as the eve Web Chat components, or from another template, such as the chat template's auth helpers. `scripts/sync-template-files.mjs` lists them; edit the source, not the copy. Run `pnpm sync:template-files` to update the copies; `pnpm check:template-files` fails in CI when a copy drifts or is not marked `linguist-generated` in `.gitattributes`.

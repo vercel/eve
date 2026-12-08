@@ -41,11 +41,17 @@ export async function writeSandboxPreparedArtifactsManifest(input: {
 }
 
 export async function loadSandboxPreparedArtifact(input: {
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly nodeId: string;
+  readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
   readonly providerName: string;
 }): Promise<SandboxPreparedArtifact | undefined> {
-  const manifest = await loadSandboxPreparedArtifactsManifest(input.compiledArtifactsSource);
+  const manifest =
+    input.preparedArtifacts !== undefined
+      ? input.preparedArtifacts()
+      : input.compiledArtifactsSource !== undefined
+        ? await loadSandboxPreparedArtifactsManifest(input.compiledArtifactsSource)
+        : null;
   const entry = manifest?.entries.find((candidate) => candidate.nodeId === input.nodeId);
   if (entry !== undefined && entry.providerName !== input.providerName) {
     throw new Error(
@@ -62,6 +68,9 @@ export async function loadSandboxPreparedArtifactsManifest(
 ): Promise<SandboxPreparedArtifactsManifest | null> {
   if (source.kind === "bundled") {
     return readBundledCompiledArtifacts()?.sandboxPreparedArtifacts ?? null;
+  }
+  if (source.kind === "memory") {
+    return source.sandboxPreparedArtifacts ?? null;
   }
   const path = resolveRuntimeCompilerArtifactPaths(source.appRoot).sandboxPreparedArtifactsPath;
   try {

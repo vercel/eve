@@ -5,7 +5,6 @@ import type { GeneratedCompiledArtifactsFiles } from "#internal/application/comp
 export const EVE_RUNTIME_PLUGIN_ID = "#eve/runtime";
 
 export interface HostRuntime {
-  readonly localTracing: boolean;
   readonly workflowSandbox: boolean;
 }
 
@@ -22,11 +21,6 @@ export function createRuntimePluginSource(
     `import ${stringifyEsmImportSpecifier(compiledArtifacts.bootstrapPath)};`,
     `import ${stringifyEsmImportSpecifier(compiledArtifacts.workflowWorldPluginPath)};`,
     `import { closeWorkflowWorld } from ${source("src/execution/install-workflow-world.ts")};`,
-    ...(runtime.localTracing
-      ? [
-          `import { installLocalTracing } from ${source("src/internal/nitro/host/local-tracing-runtime.ts")};`,
-        ]
-      : []),
     ...(runtime.workflowSandbox
       ? [
           `import { installWorkflowSandboxRuntime } from ${source("src/internal/nitro/host/workflow-sandbox-runtime.ts")};`,
@@ -35,7 +29,6 @@ export function createRuntimePluginSource(
     "",
     "export default function eveRuntimePlugin(nitroApp) {",
     '  nitroApp.hooks.hook("close", closeWorkflowWorld);',
-    ...(runtime.localTracing ? ["  installLocalTracing(nitroApp);"] : []),
     ...(runtime.workflowSandbox ? ["  installWorkflowSandboxRuntime();"] : []),
     "}",
     "",

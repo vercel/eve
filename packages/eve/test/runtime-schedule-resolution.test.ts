@@ -8,20 +8,10 @@ describe("resolveSchedules", () => {
   it("hydrates effective compiled schedules into runtime-owned models", async () => {
     const { manifest } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineSchedule({ cron: "0 8 * * *", run: async () => undefined }),
-          }),
-          logicalPath: "schedules/daily-digest.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineSchedule({ cron: "0 0 * * 0", content: "Clean stale data." }),
-          }),
-          logicalPath: "schedules/cleanup.ts",
-        },
-      ],
+      schedules: {
+        "daily-digest": defineSchedule({ cron: "0 8 * * *", run: async () => undefined }),
+        cleanup: defineSchedule({ cron: "0 0 * * 0", content: "Clean stale data." }),
+      },
     });
 
     await expect(resolveSchedules({ manifest })).resolves.toEqual([

@@ -64,7 +64,8 @@ function createWorkflowTransformPlugin(): Plugin {
       if (
         normalizedId.includes(`/${WORKFLOW_TEST_OUTPUT_DIR}/`) ||
         normalizedId.includes("/node_modules/") ||
-        !isJavaScriptLikePath(id)
+        !isJavaScriptLikePath(id) ||
+        (!code.includes("use step") && !code.includes("use workflow"))
       ) {
         return null;
       }

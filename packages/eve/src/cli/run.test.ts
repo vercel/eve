@@ -813,12 +813,18 @@ describe("eve dev --input", () => {
         telemetry,
       );
 
-      await withInteractiveTerminal(async () => {
-        const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
-        await screen.opened();
-        screen.requestExit();
-        await run;
-      });
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      try {
+        await withInteractiveTerminal(async () => {
+          const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
+          await screen.opened();
+          screen.requestExit();
+          await run;
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 5_000 });
+      } finally {
+        exit.mockRestore();
+      }
 
       expect(screen.onboardingSignal()?.aborted).toBe(true);
       expect(telemetry.trackSetupTerminal).toHaveBeenCalledExactlyOnceWith({
@@ -945,22 +951,6 @@ describe("eve dev --input", () => {
     expect(startHost).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ developmentExtensions: { enabled: [] } }),
-    );
-  });
-
-  it("passes explicit recovery to the local host", async () => {
-    const startHost = vi.fn(() => ({
-      start: async () => ({
-        kind: "started" as const,
-        appRoot: "/canonical/app",
-        url: "http://127.0.0.1:4321/",
-      }),
-      close: async () => {},
-    }));
-    await runInteractiveDev(["dev", "--resume"], { startHost });
-    expect(startHost).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ resume: true }),
     );
   });
 
@@ -1700,5 +1690,50 @@ describe("resolveTuiDisplayOptions", () => {
     expect(resolved).not.toHaveProperty("subagents");
     expect(resolved).not.toHaveProperty("contextSize");
     expect(resolved.logs).toBe("error");
+  });
+});
+
+describe("eve remote connect --session", () => {
+  it("forwards --session to the terminal UI and rejects blank IDs or --print", async () => {
+    const runDevelopmentTui = vi.fn(async () => {});
+    await withInteractiveTerminal(() =>
+      runCli(
+        ["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "sess_remote_1"],
+        { error: () => {}, log: () => {} },
+        { runDevelopmentTui },
+      ),
+    );
+    expect(runDevelopmentTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialSessionId: "sess_remote_1",
+        target: expect.objectContaining({
+          kind: "remote",
+          serverUrl: "http://127.0.0.1:3000/",
+        }),
+      }),
+    );
+
+    await expect(
+      runCli(["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "   "], {
+        error: () => {},
+        log: () => {},
+      }),
+    ).rejects.toThrow("Expected a non-empty session ID.");
+
+    await expect(
+      runCli(
+        [
+          "remote",
+          "connect",
+          "--url",
+          "http://127.0.0.1:3000",
+          "--session",
+          "sess_remote_1",
+          "--print",
+          "hi",
+        ],
+        { error: () => {}, log: () => {} },
+      ),
+    ).rejects.toThrow("--session attaches the terminal UI and cannot be used with --print.");
   });
 });

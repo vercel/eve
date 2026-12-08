@@ -35,10 +35,11 @@ export type { DevelopmentTuiTarget } from "./target.js";
 export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
   readonly target: DevelopmentTuiTarget;
   readonly createSession?: () => Promise<SessionHandle>;
-  readonly initialAgentInfo?: AgentInfoResult;
   readonly readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
+  readonly serverReady?: Promise<void>;
   readonly headers?: Readonly<Record<string, string>>;
   readonly initialInput?: string;
+  readonly initialSessionId?: string;
   readonly onboard?: boolean;
   readonly onOnboardingStep?: (input: EveCliSetupStepEvent) => void;
   readonly onOnboardingTerminal?: (input: EveCliSetupTerminalEvent) => void;
@@ -93,9 +94,11 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   const {
     target,
     createSession,
-    initialAgentInfo,
+    readAgentInfo,
+    serverReady,
     headers,
     initialInput,
+    initialSessionId,
     onboard,
     onOnboardingStep,
     onOnboardingTerminal,
@@ -139,9 +142,9 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   };
   if (createSession !== undefined) {
     options.createSession = createSession;
-    if (initialAgentInfo !== undefined) options.initialAgentInfo = initialAgentInfo;
     if (serverUrl !== "") options.serverUrl = serverUrl;
-    if (input.readAgentInfo !== undefined) options.readAgentInfo = input.readAgentInfo;
+    if (readAgentInfo !== undefined) options.readAgentInfo = readAgentInfo;
+    if (serverReady !== undefined) options.serverReady = serverReady;
   } else {
     options.client = client;
     options.serverUrl = serverUrl;
@@ -156,6 +159,7 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
     options.remote = prepared.remote;
   }
   if (initialInput !== undefined) options.initialInput = initialInput;
+  if (initialSessionId !== undefined) options.initialSessionId = initialSessionId;
   if (startup !== undefined) {
     options.renderer = startup.renderer;
     options.startup = startup;

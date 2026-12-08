@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
+import { scheduleCollectionTools } from "#context/schedule-collection-tools.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
+import { callableJsonSchema } from "#internal/testing/callable-schema.js";
 import { defineDynamicSchedules } from "#public/schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
+import { defineJsonSchema, serializeInputSchema, toInputSchema } from "#tools/schema.js";
 
 const valid = {
   provider: inMemoryScheduleProvider(),
@@ -15,6 +18,11 @@ describe("normalizeScheduleCollectionDefinition", () => {
   it.each([
     ["no auth", { auth: undefined }, '"auth" is required'],
     ["no input schema", { inputSchema: undefined }, '"inputSchema" is required'],
+    [
+      "a function without schema metadata",
+      { inputSchema: () => ({}) },
+      '"inputSchema" is required',
+    ],
     ["a malformed schema", { inputSchema: { "~standard": {} } }, "validate function"],
     ["no run", { run: undefined }, '"run" is required'],
     [
@@ -117,9 +125,60 @@ describe("normalizeScheduleCollectionDefinition", () => {
     expect(normalizeScheduleCollectionDefinition(definition, "Invalid.").id).toBe(id);
   });
 
-  it("accepts a schema and callback without configured deliveries", () => {
+  it("accepts a callable Standard Schema and callback without configured deliveries", () => {
+    const inputSchema = callableJsonSchema<{ task: string }>({ type: "object" });
     expect(() =>
-      normalizeScheduleCollectionDefinition(defineDynamicSchedules(valid), "Invalid."),
+      normalizeScheduleCollectionDefinition(
+        defineDynamicSchedules({ ...valid, inputSchema }),
+        "Invalid.",
+      ),
     ).not.toThrow();
+  });
+});
+
+describe("schedule collection tool payloads", () => {
+  it("returns defaults applied by a callable Standard Schema payload validator", async () => {
+    const inputSchema = callableJsonSchema<{ task: string }>({
+      type: "object",
+      properties: { task: { type: "string", default: "Send report" } },
+    });
+    const definition = defineDynamicSchedules({ ...valid, inputSchema });
+    const create = scheduleCollectionTools(definition, "requests")!.schedule__requests__create!;
+    const input = { name: "report", expression: { type: "delay", minutes: 1 }, payload: {} };
+
+    await expect(toInputSchema(create.inputSchema)!["~standard"].validate(input)).resolves.toEqual({
+      value: { ...input, payload: { task: "Send report" } },
+    });
+  });
+
+  it("rebases document-local references in the advertised payload schema", () => {
+    const inputSchema = defineJsonSchema({
+      type: "object",
+      definitions: { Task: { type: "string" } },
+      properties: {
+        task: { $ref: "#/definitions/Task" },
+        next: { anyOf: [{ $ref: "#" }, { type: "null" }] },
+        external: { $ref: "https://example.com/schema#/definitions/Task" },
+        resource: { $id: "https://example.com/resource", items: { $ref: "#" } },
+      },
+      examples: [{ task: "Send report", $ref: "#" }],
+    });
+    const definition = defineDynamicSchedules({ ...valid, inputSchema });
+    const create = scheduleCollectionTools(definition, "requests")!.schedule__requests__create!;
+
+    expect(serializeInputSchema(create.inputSchema)).toMatchObject({
+      properties: {
+        payload: {
+          definitions: { Task: { type: "string" } },
+          properties: {
+            task: { $ref: "#/properties/payload/definitions/Task" },
+            next: { anyOf: [{ $ref: "#/properties/payload" }, { type: "null" }] },
+            external: { $ref: "https://example.com/schema#/definitions/Task" },
+            resource: { $id: "https://example.com/resource", items: { $ref: "#" } },
+          },
+          examples: [{ task: "Send report", $ref: "#" }],
+        },
+      },
+    });
   });
 });

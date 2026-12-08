@@ -13,8 +13,9 @@ import { shellQuote } from "./shell.ts";
 type ComputerUseSandbox = Pick<SandboxSession, "resolvePath" | "run" | "writeTextFile">;
 
 const DRIVER_VERSION = "0.12.5";
-const DESKTOP_INSTALL_VERSION = "2026-11-03.1";
+const DESKTOP_INSTALL_VERSION = "2026-11-13.1";
 
+/** Cache key that changes when the embedded computer-use driver or desktop install script changes. */
 export const COMPUTER_USE_REVALIDATION_KEY = `computer-use:${DRIVER_VERSION}:${DESKTOP_INSTALL_VERSION}`;
 
 /** Install the desktop packages and embedded driver required by computer use. */

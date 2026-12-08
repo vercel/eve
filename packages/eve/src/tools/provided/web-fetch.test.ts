@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { webFetch, WEB_FETCH_INPUT_SCHEMA } from "#tools/provided/web-fetch.js";
 
 function issues(value: unknown): readonly { readonly message: string }[] | undefined {

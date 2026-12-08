@@ -15,6 +15,7 @@
     "@chat-adapter/whatsapp": "4.45.0",
     "@chat-adapter/x": "4.45.0",
     "@getdial/chat-sdk-adapter": "0.2.0",
+    "@inkbox/chat-sdk-adapter": "0.7.42",
     "@kapso/chat-adapter": "0.1.1",
     "@larksuite/vercel-chat-adapter": "0.3.0",
     "@liveblocks/chat-sdk-adapter": "3.25.2",

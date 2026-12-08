@@ -2,10 +2,14 @@ const INPUT_CONTENT_ATTRIBUTES: ReadonlySet<string> = new Set([
   "agent.channel.delivery.input",
   "agent.session.title",
   "agent.approval.request",
+  "ai.decision.questions",
+  "ai.decision.state",
   "ai.documents",
   "ai.prompt",
+  "ai.prompt.messages",
   "ai.prompt.toolChoice",
   "ai.prompt.tools",
+  "ai.request.text",
   "ai.value",
   "ai.values",
   "gen_ai.input.messages",
@@ -17,6 +21,7 @@ const INPUT_CONTENT_ATTRIBUTES: ReadonlySet<string> = new Set([
 
 const OUTPUT_CONTENT_ATTRIBUTES: ReadonlySet<string> = new Set([
   "agent.approval.response",
+  "ai.decision.answers",
   "ai.embedding",
   "ai.embeddings",
   "ai.ranking",

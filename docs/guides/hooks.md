@@ -1,6 +1,11 @@
 ---
 title: "Hooks"
 description: "Subscribe to runtime stream events from agent/hooks/."
+related:
+  - /docs/tools
+  - /docs/concepts/context-control
+  - /docs/reference/typescript-api
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 A hook runs your code after the agent records an event on its session stream, such as a session starting or a turn ending. Each hook is a file under `agent/hooks/`. Use hooks for audit logs, metrics and alerts, or copying sessions and messages to your own database. A hook sees events from every channel; to handle one channel's events, see [Scope side effects to a channel](#scope-side-effects-to-a-channel).
@@ -26,6 +31,8 @@ export default defineHook({
 The hook's name is its path without the extension: `agent/hooks/audit.ts` is `"audit"`, and `agent/hooks/auth/load-profile.ts` is `"auth/load-profile"`. `defineHook`, `HookDefinition`, and `HookContext` come from `eve/hooks`.
 
 The `events` map keys each handler by event type, and `*` matches every event. Any event in [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming) works, such as `session.started`, `turn.settled`, `content.completed`, and `call.settled`. Progress events (`content.delta`, `call.input`, and `call.progress`) reach only handlers keyed on their exact type, never `*`.
+
+`session.ended` reaches hooks only when a turn fails in a way that ends the session: a model call fails terminally, model selection fails, or a session that can't prompt for input reaches its [usage limit](/docs/agent-config#runtime-limits). When a hook calls [`ctx.end()`](#end-the-session-from-a-hook), or the session expires, is reset or closed, or its workflow fails, eve records `session.ended` on the stream and, when it can restore the session, delivers it to channel handlers and [instrumentation](../observability/instrumentation), but hooks don't run: the ending session may not restore, and no turn remains to run your code in. Ending a [stranded session](../concepts/execution-model-and-durability#stranded-sessions) runs none of your code, so only the stream records its `session.ended`. Recording `session.ended` on either path is best effort. To observe every session end, read the session stream.
 
 Handlers can call external services, [cancel the running turn](#cancel-the-running-turn-from-a-hook), [continue a finished turn](#continue-a-turn-from-a-hook), and [end the session](#end-the-session-from-a-hook). They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
 
@@ -222,10 +229,3 @@ While the parent's turn waits on that child, the relayed request makes it wait f
 | Subscribe to platform-specific events           | a channel handler                              |
 
 Hooks and channel event handlers have the same shape. When both handle an event, both run.
-
-## What to read next
-
-- [Tools](../tools)
-- [Context control](../concepts/context-control)
-- [Session context](../reference/typescript-api)
-- [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming)

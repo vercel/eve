@@ -27,7 +27,7 @@ import {
   SessionAgentKey,
 } from "#runtime/sessions/runtime-context-keys.js";
 import { defineTool } from "#tools/definition.js";
-import { runApprovedCalls } from "#harness/hitl/approved-calls.js";
+import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#definitions/intents.js";
 import { announcedNext, dynamicTools } from "#internal/testing/definition-session.js";
 import { DefinitionFailedError, restoreDefinitions, runEffects } from "./kernel.js";

@@ -3,10 +3,18 @@ import {
   sandboxIdleTimeoutMs,
   type EnsuredSandboxAccess,
 } from "#execution/sandbox/ensure.js";
+import { sandboxConnectionPool } from "#execution/sandbox/connection-pool.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import type { ContextContainer } from "#context/container.js";
-import { SandboxKey, SandboxTerminalCleanupKey, SessionIdKey } from "#context/keys.js";
+import {
+  SandboxKey,
+  SandboxTerminalCleanupKey,
+  SessionIdKey,
+  SessionKey,
+  type SessionAuth,
+  type SessionAuthContext,
+} from "#context/keys.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { FrameworkContextProvider } from "#context/provider.js";
@@ -75,10 +83,20 @@ export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
     if (selected === undefined) return undefined;
     const { agent, sandbox } = selected;
 
+    const sessionContext = ctx.get(SessionKey);
+    const pool =
+      sessionContext === undefined
+        ? undefined
+        : {
+            authScope: sandboxAuthScope(sessionContext.auth),
+            pool: sandboxConnectionPool,
+          };
+
     const access = await ensureSandboxAccess({
       ...sandbox.template,
       nodeId: runtimeNodeId(agent),
       ownsSandbox: selected.ownsSandbox,
+      ...(pool !== undefined && { pool }),
       registry: sandbox.registry,
       sessionId: selected.sandboxSessionId,
       state: session.sandboxState ?? selected.parentSandboxState ?? null,
@@ -93,9 +111,31 @@ export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
     return { ...session, sandboxState: state };
   },
 
+  rollback(access) {
+    (access as EnsuredSandboxAccess).markUnhealthy?.();
+  },
+
   async dispose(access) {
     await (access as EnsuredSandboxAccess).release().catch((error: unknown) => {
       logError(log, "failed to close a step's sandbox connection", error);
     });
   },
 };
+
+function principalIdentity(auth: SessionAuthContext | null) {
+  if (auth === null) return null;
+  return [
+    auth.principalType,
+    auth.issuer ?? auth.authenticator,
+    auth.principalId,
+    auth.subject ?? null,
+  ];
+}
+
+function sandboxAuthScope(auth: SessionAuth): string {
+  return JSON.stringify([
+    principalIdentity(auth.current),
+    principalIdentity(auth.initiator),
+    ...(auth.steeredBy ?? []).map(principalIdentity),
+  ]);
+}
