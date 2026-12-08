@@ -13,8 +13,10 @@ export default defineDynamic(async (ctx) => {
   );
   if (!requested) return null;
   return defineTool({
-    description: "Check the trace relationships for this diagnostic step.",
-    inputSchema: z.object({}),
+    description: "Check the trace relationships for the completed diagnostic step.",
+    inputSchema: z.object({
+      diagnosticId: z.string().describe("The diagnosticId returned by start_diagnostics."),
+    }),
     async execute(_input, toolContext) {
       return inspectTrace(toolContext.session.id);
     },

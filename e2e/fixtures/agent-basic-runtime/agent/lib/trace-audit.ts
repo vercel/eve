@@ -6,8 +6,7 @@ interface AuditSpan {
   spanId: string;
   parentSpanId?: string;
   attributes: Readonly<Record<string, unknown>>;
-  finished: Promise<void>;
-  finish: () => void;
+  ended: boolean;
 }
 
 // Instrumentation and tools load in separate bundles, so they share the buffer
@@ -34,17 +33,12 @@ export const traceAuditProcessor: SpanProcessor = {
       runs.set(runId, spans);
       if (runs.size > 64) runs.delete(runs.keys().next().value!);
     }
-    let finish!: () => void;
-    const finished = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
     spans.push({
       name: span.name,
       ...reference,
       parentSpanId: span.parentSpanContext?.spanId,
       attributes: { ...span.attributes },
-      finished,
-      finish,
+      ended: false,
     });
     while (spans.length > 128) spans.shift();
   },
@@ -58,42 +52,29 @@ export const traceAuditProcessor: SpanProcessor = {
     const recorded = runs.get(runId)?.find((entry) => entry.spanId === span.spanContext().spanId);
     if (recorded !== undefined) {
       recorded.attributes = { ...span.attributes };
-      recorded.finish();
+      recorded.ended = true;
     }
   },
   async forceFlush() {},
   async shutdown() {},
 };
 
-export async function inspectTrace(runId: string) {
+export function inspectTrace(runId: string) {
   const owned = runs.get(runId) ?? [];
-  // The tool's own span is durable and starts only when the call completes, so
-  // the audit reads the step that requested it and that step's model call.
+  // PrivateSpanFilteringProcessor buffers a step's child chat span until its
+  // parent agent.step ends, so inspect the most recently completed step pair.
   const modelOf = (step: AuditSpan) =>
     owned.find(
       (span) =>
+        span.ended &&
         span.name.startsWith("chat ") &&
         span.parentSpanId === step.spanId &&
         span.traceId === step.traceId,
     );
   const step = [...owned]
     .reverse()
-    .find((span) => span.name === "agent.step" && modelOf(span) !== undefined);
+    .find((span) => span.ended && span.name === "agent.step" && modelOf(span) !== undefined);
   const model = step === undefined ? undefined : modelOf(step);
-  // Streaming tool calls can execute before the model's terminal callback.
-  if (model !== undefined) {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        model.finished,
-        new Promise<void>((resolve) => {
-          timeout = setTimeout(resolve, 5_000);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
   return {
     modelStep: step !== undefined && model !== undefined,
     content:
