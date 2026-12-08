@@ -27,6 +27,7 @@ export function planAdmission(input: {
   const deliveries: AdmittedDelivery[] = [];
   const inputs: HarnessStepInput[] = [];
   const principal = principalOf(delivery.auth);
+  const reply = delivery.reply;
   for (const { input: stepInput, payload } of input.payloads) {
     const index = delivery.payloads.indexOf(payload);
     const metadata = delivery.deliveryMetadata?.find((entry) => entry.payloadIndex === index);
@@ -52,14 +53,14 @@ export function planAdmission(input: {
         });
       continue;
     }
-    if (status === undefined) deliveries.push({ deliveryId, principal, source });
+    if (status === undefined) deliveries.push(defined({ deliveryId, principal, reply, source }));
     const consumed: ConsumedDelivery = defined({
       deliveryId,
       history:
         (stepInput.history?.length ?? 0) > 0
           ? toImportedHistoryMessages(stepInput.history!)
           : undefined,
-      parts: stepInput.message === undefined ? [] : userPartsOf(stepInput.message),
+      parts: stepInput.message === undefined || reply ? [] : userPartsOf(stepInput.message),
     });
     const { answers, ...rest } = stepInput;
     inputs.push(

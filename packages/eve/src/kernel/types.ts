@@ -1,6 +1,6 @@
 import type { ContinuationSummary } from "#kernel/continuation.js";
 
-export type KernelMode = "normal" | "clear_only" | "compact_only";
+export type KernelMode = "normal" | "clear_only" | "compact_only" | "direct_reply";
 
 export type KernelPhase =
   | "enter"
@@ -87,6 +87,7 @@ export type WorkEffect =
 export type TerminalEffect =
   | { readonly kind: "clear_context" }
   | { readonly kind: "compact_history" }
+  | { readonly kind: "direct_reply" }
   | {
       readonly kind: "resume_continuation";
       readonly callId: string;

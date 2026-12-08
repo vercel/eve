@@ -404,6 +404,10 @@ async function runSessionStepBody(
         for (const payload of delivery.payloads) {
           const deliveredPayload =
             delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth };
+          if (delivery.reply === true) {
+            delivered.push({ input: { message: payload.message }, payload });
+            continue;
+          }
           const result = adapter.deliver
             ? await adapter.deliver(deliveredPayload, adapterCtx)
             : defaultDeliverResult(deliveredPayload);

@@ -6,6 +6,7 @@ import { compactHistory } from "#execution/compaction/step.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
+import { isReplyInput, replyDirectly } from "#execution/step/direct-reply.js";
 import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#execution/step/intake.js";
 import {
   createStepRuntimeAndStore,
@@ -196,7 +197,9 @@ async function driveKernel(
       ? "clear_only"
       : runtime.config.compactOnly === true
         ? "compact_only"
-        : "normal";
+        : isReplyInput(store, input)
+          ? "direct_reply"
+          : "normal";
   const ending = mode === "normal" ? endingStepKeys(store.view()) : undefined;
 
   let stoppedResult: StepResult | undefined;
@@ -369,6 +372,8 @@ async function driveKernel(
     }
     case "compact_history":
       return await compactHistory(runtime, store);
+    case "direct_reply":
+      return await replyDirectly(runtime, store, input!);
     case "resume_continuation":
       return await runProgramStep(
         runtime,

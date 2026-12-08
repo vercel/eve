@@ -295,17 +295,19 @@ function acceptedDelivery(sessionId = "worker-session"): Delivery {
 }
 
 function attachedSession(id: string, send = vi.fn<Session["send"]>()): Session {
-  return {
+  const session = {
     cancel: vi.fn<Session["cancel"]>(),
     clear: vi.fn<Session["clear"]>(),
     compact: vi.fn<Session["compact"]>(),
     end: vi.fn<Session["end"]>(),
     id,
     prewarm: vi.fn<Session["prewarm"]>(),
+    reply: vi.fn(),
     respond: vi.fn<Session["respond"]>(),
     send,
     stream: vi.fn<Session["stream"]>(),
   };
+  return session;
 }
 
 function scheduledClaim(): Awaited<

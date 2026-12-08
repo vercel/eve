@@ -55,6 +55,7 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
           principalPolicy: command.principalPolicy,
         }),
         ...(command.steeredBy !== undefined && { steeredBy: command.steeredBy }),
+        ...(command.reply === true && { reply: true }),
       };
     }
     case "deliver": {
