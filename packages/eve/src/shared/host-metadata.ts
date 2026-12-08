@@ -1,6 +1,6 @@
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ChannelRouteMethod } from "#shared/channel-route-method.js";
 import type { WorkspaceResourceRoot } from "#runtime/types.js";
 import type {
   AgentSourceComposition,

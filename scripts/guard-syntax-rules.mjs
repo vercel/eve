@@ -1288,6 +1288,61 @@ export function checkRule73(file, violations) {
   );
 }
 
+// ---------- Rules 74–78: directional domain imports ----------
+
+const LEAF_IMPORTS = [
+  ["computer-use", []],
+  ["extensions", []],
+  ["evals", ["cli/"]],
+  ["self-modification", ["setup/"]],
+];
+const EXTENSION_MOUNT_IMPORTS = new Set([
+  "#extensions/git/extension/lib/signed-commit.js",
+  "#extensions/git/extension/lib/tooling.js",
+]);
+
+export function checkDomainImports(file, violations) {
+  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+  const testSupport = EVE_TESTING_DIR.slice(EVE_SRC.length);
+  const ast = file.getAst();
+  for (const imp of file.getImports().imports) {
+    const target = aliasOfSpecifier(file.posix, imp.specifier);
+    let rule;
+    if (from.startsWith("protocol/") && /^#(?:channel|internal|execution)\//.test(target)) {
+      rule = 74;
+    } else if (from.startsWith("client/") && /^#(?:internal|execution|cli)\//.test(target)) {
+      rule = 75;
+    } else if (from.startsWith("shared/") && target.startsWith("#public/")) {
+      rule = 76;
+    } else if (
+      target.startsWith("#cli/") &&
+      !["cli/", "setup/", "evals/", testSupport].some((prefix) => from.startsWith(prefix))
+    ) {
+      rule = 77;
+    } else if (
+      LEAF_IMPORTS.some(
+        ([leaf, callers]) =>
+          target.startsWith(`#${leaf}/`) &&
+          ![`${leaf}/`, ...callers].some((prefix) => from.startsWith(prefix)),
+      ) &&
+      !(from === "internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
+    ) {
+      rule = 78;
+    }
+    if (rule !== undefined) {
+      push(
+        violations,
+        rule,
+        file,
+        ast,
+        imp.node,
+        `imports ${imp.specifier} (resolved: ${target}) across a domain boundary.`,
+      );
+    }
+  }
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1325,4 +1380,5 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule71(file, v);
   checkRule72(file, v);
   checkRule73(file, v);
+  checkDomainImports(file, v);
 }

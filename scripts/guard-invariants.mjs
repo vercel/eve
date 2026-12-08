@@ -256,6 +256,13 @@
  *             host runtime, not direct imports of Workflow session modules.
  *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
  *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
+ *   rule 74 — `protocol/` cannot import `channel/`, `internal/`, or `execution/`.
+ *   rule 75 — `client/` cannot import `internal/`, `execution/`, or `cli/`.
+ *   rule 76 — `shared/` cannot import `public/`.
+ *   rule 77 — Only `cli/`, `setup/`, `evals/`, and test support may import `cli/`.
+ *   rule 78 — Keep `computer-use/`, `extensions/`, `evals/`, and `self-modification/`
+ *             as leaves. Only their own domains, the exact internal git mount,
+ *             `cli/` (evals), and `setup/` (self-modification) may import them.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
