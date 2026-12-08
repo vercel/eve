@@ -35,7 +35,7 @@ function makeContext(binding: SubscriptionBinding, bundle: CompiledBundle): Cont
 }
 
 export function createInProcessSubscriptionOwners(): {
-  readonly owners: SubscriptionOwners;
+  readonly owners: SubscriptionOwners & { retireSession(sessionId: string): Promise<void> };
   readonly close: () => void;
 } {
   const entries = new Map<string, ActiveSubscriptionEntry>();

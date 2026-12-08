@@ -1,5 +1,14 @@
+import { isAbsolute, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
-import type { AgentModuleCandidate, ProgrammaticModuleNamespace } from "#compiler/source-graph.js";
+import type { CompiledAgentNodeManifest, CompiledExtensionMount } from "#compiler/manifest.js";
+import {
+  memoizeModuleNamespaceFactories,
+  type AgentModuleBacking,
+  type AgentModuleCandidate,
+  type ProgrammaticModuleNamespace,
+} from "#compiler/source-graph.js";
 import {
   discoverBundledExtension,
   type BundledExtensionDescriptor,
@@ -22,6 +31,7 @@ export interface DevelopmentExtensionSelection {
 const DEV_EXTENSION_REVISION = `eve@${resolveInstalledPackageInfo().version}:development-extensions-v1`;
 
 let descriptorsById: ReadonlyMap<string, BundledExtensionDescriptor> | undefined;
+const loadedNamespaces = new Map<string, Promise<ProgrammaticModuleNamespace>>();
 
 function getDescriptorsById(): ReadonlyMap<string, BundledExtensionDescriptor> {
   descriptorsById ??= new Map([
@@ -37,6 +47,75 @@ function getDescriptorsById(): ReadonlyMap<string, BundledExtensionDescriptor> {
     ],
   ]);
   return descriptorsById;
+}
+
+function loadDescriptorNamespace(
+  descriptor: BundledExtensionDescriptor,
+): Promise<ProgrammaticModuleNamespace> {
+  const existing = loadedNamespaces.get(descriptor.namespace);
+  if (existing !== undefined) return existing;
+  const pending = (async () => {
+    const { default: extension } = await import(descriptor.importSpecifier);
+    return { default: extension(descriptor.config) };
+  })().catch((error) => {
+    loadedNamespaces.delete(descriptor.namespace);
+    throw error;
+  });
+  loadedNamespaces.set(descriptor.namespace, pending);
+  return pending;
+}
+
+function isInsideDirectory(filePath: string, directoryPath: string): boolean {
+  const rel = relative(directoryPath, filePath);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+export function isPrebuiltDevelopmentExtensionSourcePath(
+  sourcePath: string,
+  namespace: string,
+): boolean {
+  if (!sourcePath.endsWith(".js") && !sourcePath.endsWith(".mjs")) return false;
+  const descriptor = getDescriptorsById().get(namespace);
+  return descriptor !== undefined && isInsideDirectory(sourcePath, descriptor.sourceDirectory);
+}
+
+export function isPrebuiltDevelopmentExtensionMount(
+  node: Pick<CompiledAgentNodeManifest, "bindings">,
+  mount: CompiledExtensionMount,
+): boolean {
+  const descriptor = getDescriptorsById().get(mount.namespace);
+  if (descriptor === undefined || !descriptor.entryPath.endsWith(".js")) return false;
+  const binding = node.bindings[mount.mountSourceId];
+  return (
+    binding !== undefined &&
+    binding.backing.kind === "programmatic" &&
+    binding.backing.registryId === `eve:development-extension:${descriptor.namespace}`
+  );
+}
+
+export async function loadPrebuiltDevelopmentExtensionModule(
+  sourcePath: string,
+  namespace: string,
+): Promise<ProgrammaticModuleNamespace> {
+  const descriptor = getDescriptorsById().get(namespace);
+  if (descriptor !== undefined) await loadDescriptorNamespace(descriptor);
+  return (await import(pathToFileURL(sourcePath).href)) as ProgrammaticModuleNamespace;
+}
+
+export async function loadDevelopmentExtensionProgrammaticModule(
+  backing: Extract<AgentModuleBacking, { readonly kind: "programmatic" }>,
+): Promise<ProgrammaticModuleNamespace | undefined> {
+  const prefix = "eve:development-extension:";
+  if (!backing.registryId.startsWith(prefix)) return undefined;
+  const namespace = backing.registryId.slice(prefix.length);
+  const descriptor = getDescriptorsById().get(namespace);
+  if (descriptor === undefined) return undefined;
+  if (backing.revision !== DEV_EXTENSION_REVISION) {
+    throw new Error(
+      `Programmatic source "${backing.registryId}" revision mismatch: artifact requires "${backing.revision}", registry provides "${DEV_EXTENSION_REVISION}".`,
+    );
+  }
+  return memoizeModuleNamespaceFactories(await loadDescriptorNamespace(descriptor));
 }
 
 export const defaultDevelopmentExtensions = (): DevelopmentExtensionSelection => ({
@@ -99,10 +178,7 @@ export async function prepareDevelopmentExtensions(input: {
         sourceId: decl.sourceId,
       }),
     );
-    liveLoaders.set(decl.sourceId, async () => {
-      const { default: extension } = await import(descriptor.importSpecifier);
-      return { default: extension(descriptor.config) };
-    });
+    liveLoaders.set(decl.sourceId, () => loadDescriptorNamespace(descriptor));
   }
   return { candidates, liveLoaders, manifest: { ...input.manifest, resolvedExtensions } };
 }
