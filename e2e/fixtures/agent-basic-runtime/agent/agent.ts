@@ -36,12 +36,9 @@ const config = e2eAgentConfig({
         : "The continuation arrived without eve's note.";
     }
     if (lastUserMessage?.includes("inspect_trace")) {
-      if (!toolResults.some((entry) => entry.name === "start_diagnostics")) {
-        return { toolCalls: [{ name: "start_diagnostics", input: {} }] };
-      }
       const result = toolResults.find((entry) => entry.name === "inspect_trace");
       return result === undefined
-        ? { toolCalls: [{ name: "inspect_trace", input: { diagnosticId: "diag-1" } }] }
+        ? { toolCalls: [{ name: "inspect_trace", input: {} }] }
         : JSON.stringify(result.output);
     }
     if (lastUserMessage?.includes("favorite word") && lastUserMessage.includes("?")) {

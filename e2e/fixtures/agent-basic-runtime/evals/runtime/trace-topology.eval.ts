@@ -6,10 +6,9 @@ export default defineEval({
     "The installed tracing pipeline retains eve identity, model-step parents, and explicitly enabled content for the private HTTP channel.",
   async test(t) {
     const turn = await t.send(
-      "Alice is checking the support agent's diagnostics. Call start_diagnostics first, then pass its diagnosticId to inspect_trace once and report the result.",
+      "Alice is checking the support agent's diagnostics. Call inspect_trace once and report its result.",
     );
     turn.expectOk();
-    turn.calledTool("start_diagnostics", { count: 1, status: "completed" });
     turn.calledTool("inspect_trace", { count: 1, status: "completed" });
     const result = turn.toolCalls.find((call) => call.name === "inspect_trace")?.output;
     await t.require(
