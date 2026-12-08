@@ -224,6 +224,7 @@ export class SessionInputQueue {
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
     const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
+    if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];
