@@ -470,7 +470,7 @@ export async function resolveEveChildCommand(
     const candidate = join(directory, name);
     const resolved = await realpath(candidate).catch(() => undefined);
     if (resolved !== undefined && resolved !== bun && (await isExecutable(resolved))) {
-      return resolved;
+      return candidate;
     }
   }
   throw new Error(

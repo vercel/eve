@@ -1,6 +1,6 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -112,7 +112,28 @@ describe("resolveEveChildCommand", () => {
           path: [shimDir, nodeDir].join(delimiter),
           platform: "linux",
         }),
-      ).resolves.toBe(await realpath(join(nodeDir, "node")));
+      ).resolves.toBe(join(nodeDir, "node"));
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a version manager's node shim as the PATH entry so it dispatches by name",
+    async () => {
+      const { bun, shimDir } = await createPath();
+      const managerDir = join(dirname(shimDir), "manager");
+      await mkdir(join(managerDir, "shims"), { recursive: true });
+      await writeFile(join(managerDir, "mise"), "#!/bin/sh\n");
+      await chmod(join(managerDir, "mise"), 0o755);
+      await symlink(join(managerDir, "mise"), join(managerDir, "shims", "node"));
+
+      await expect(
+        resolveEveChildCommand({
+          bunVersion: "1.4.5",
+          execPath: bun,
+          path: [shimDir, join(managerDir, "shims")].join(delimiter),
+          platform: "linux",
+        }),
+      ).resolves.toBe(join(managerDir, "shims", "node"));
     },
   );
 
