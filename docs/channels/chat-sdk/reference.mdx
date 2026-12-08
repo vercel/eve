@@ -220,13 +220,15 @@ Without both, including with the default `auth: null`, the thread gets only a no
 
 ## Proactive sessions
 
-To start a session without an incoming webhook, call `to(channel, target).send(message, { auth })` from a schedule `run` handler, or `ctx.to(channel, target).send(message, { auth })` from another channel. The target is a serialized Chat SDK thread, or `{ threadId, adapterName }` when you have only a provider-native thread id:
+To start a session without an incoming webhook, call `to(channel, target).send(message, { auth })` from a schedule `run` handler, or `ctx.to(channel, target).send(message, { auth })` from another channel. Target a serialized Chat SDK thread, or `{ adapterName, threadId }` with a thread ID that the adapter accepts. Each adapter validates its own format before dispatch; for `@resend/chat-sdk-adapter`, build the thread ID with `openDM()` after initializing `bot`:
 
 ```ts
-await to(channel, { adapterName: "resend", threadId: "resend:user@example.com" }).send(
-  "Your weekly digest is ready.",
-  { auth: null },
-);
+await bot.initialize();
+const threadId = await bot.getAdapter("resend").openDM("user@example.com");
+
+await to(channel, { adapterName: "resend", threadId }).send("Your weekly digest is ready.", {
+  auth: null,
+});
 ```
 
 ## Attachments
