@@ -1,7 +1,7 @@
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import {
-  definedMemoOf,
-  isDefinedMemo,
+  isNamespace,
+  namespaceName,
   type DynamicKey,
   type Memo,
   type Occurrence,
@@ -91,8 +91,20 @@ export function openMemos(input: {
     }
     return digestOf(keyJson);
   };
-  const runShared = async (first: unknown, key: DynamicKey) => {
-    const { fn, name } = definedMemoOf(first as Parameters<typeof definedMemoOf>[0]);
+  const extractNamespace = (
+    key: DynamicKey,
+  ): { readonly name: string; readonly rest: DynamicKey } | undefined => {
+    if (isNamespace(key)) return { name: namespaceName(key), rest: null };
+    if (Array.isArray(key) && key.length > 0 && isNamespace(key[0])) {
+      return { name: namespaceName(key[0]), rest: key.slice(1) };
+    }
+    return undefined;
+  };
+  const runShared = async (
+    name: string,
+    key: DynamicKey,
+    fn: (occurrence: Occurrence) => unknown,
+  ) => {
     const scope = sharedMemoScope(name);
     const digest = digestKey(key, `"${input.label}": ctx.memo("${name}") key`);
     const ref = sharedMemoRef(scope, digest);
@@ -118,7 +130,7 @@ export function openMemos(input: {
       const started = Date.now();
       const result = toJson(
         (await withContextScopeValue(RUNNING_GLOBAL_KEY, token, () =>
-          fn(key, {
+          fn({
             abortSignal: input.abortSignal,
             idempotencyKey: `${input.sessionId}:${scope}:memo:${digest}`,
           }),
@@ -136,7 +148,7 @@ export function openMemos(input: {
         durationMs: Date.now() - started,
         file: input.label,
         key: digest,
-        memo: name,
+        namespace: name,
         reason: input.shared?.afterDeployment?.(scope) === true ? "deployment change" : "new key",
       });
       return result;
@@ -150,11 +162,10 @@ export function openMemos(input: {
       if (inFlight.get(ref) === pending) inFlight.delete(ref);
     }
   };
-  const memo = (async (first: unknown, second: unknown) => {
+  const memo = (async (key: DynamicKey, fn: (occurrence: Occurrence) => unknown) => {
     assertOpen();
-    if (isDefinedMemo(first)) return runShared(first, second);
-    const key = first as DynamicKey;
-    const fn = second as (occurrence: Occurrence) => unknown;
+    const ns = extractNamespace(key);
+    if (ns !== undefined) return runShared(ns.name, ns.rest, fn);
     const digest = digestKey(key, `"${input.label}": ctx.memo key`);
     if (seen.has(digest))
       throw new Error(
@@ -214,6 +225,11 @@ function toJson(value: unknown, subject: string, isKey = false): JsonValue {
       throw fail(String(current), path);
     }
     if (typeof current !== "object") throw fail(typeof current, path);
+    if (isNamespace(current)) {
+      throw new Error(
+        `${subject} received a Namespace at ${path}. Pass a defineNamespace() handle as the root key (ctx.memo(ns, fn)) or as the first element of a tuple key (ctx.memo([ns, ...], fn)).`,
+      );
+    }
     if (Array.isArray(current))
       return current.map((entry, i) => {
         if (entry === undefined) throw fail("undefined", `${path}[${i}]`);

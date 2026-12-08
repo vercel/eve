@@ -18,7 +18,7 @@ import type { ApprovalDecision } from "#approval/status.js";
 import { session as publicSession } from "#protocol/session-projection/public-view.js";
 import { once } from "#tools/approval/policies.js";
 import { z } from "#compiled/zod/index.js";
-import { defineMemo, type DynamicContext } from "#dynamic/definition.js";
+import { defineNamespace, type DynamicContext } from "#dynamic/definition.js";
 import {
   enterSessionProjection,
   enterSessionProjectionAt,
@@ -962,25 +962,27 @@ describe("runEffects", () => {
     });
   });
 
-  describe("defineMemo", () => {
+  describe("defineNamespace", () => {
     it("shares one result across multiple dynamic files and coalesces concurrent calls", async () => {
       let runs = 0;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const workspace = defineMemo("workspace", async (tenantId: string) => {
-        runs += 1;
-        await gate;
-        return { id: tenantId, plan: "enterprise" };
-      });
+      const workspace = defineNamespace("workspace");
+      const getWorkspace = (evalCtx: DynamicContext, tenantId: string) =>
+        evalCtx.memo([workspace, tenantId], async () => {
+          runs += 1;
+          await gate;
+          return { id: tenantId, plan: "enterprise" };
+        });
 
       const seen: string[] = [];
       const ctx = session(
         async (evalCtx) => {
           const [a, b] = await Promise.all([
-            evalCtx.memo(workspace, "acme"),
-            evalCtx.memo(workspace, "acme"),
+            getWorkspace(evalCtx, "acme"),
+            getWorkspace(evalCtx, "acme"),
           ]);
           seen.push(`tools:${a.id}:${b.plan}`);
           return null;
@@ -988,12 +990,12 @@ describe("runEffects", () => {
         [],
         [
           async (evalCtx) => {
-            const ws = await evalCtx.memo(workspace, "acme");
+            const ws = await getWorkspace(evalCtx, "acme");
             seen.push(`brief-0:${ws.id}`);
             return defineInstructions({ content: `Tenant ${ws.id}` });
           },
           async (evalCtx) => {
-            const ws = await evalCtx.memo(workspace, "acme");
+            const ws = await getWorkspace(evalCtx, "acme");
             seen.push(`brief-1:${ws.plan}`);
             return defineInstructions({ content: `Plan ${ws.plan}` });
           },
@@ -1015,25 +1017,63 @@ describe("runEffects", () => {
       expect(runs).toBe(1);
     });
 
+    it("supports bare namespaces and rejects namespaces nested outside the tuple head", async () => {
+      let bareRuns = 0;
+      const config = defineNamespace("config");
+      const ctx = session(
+        async (evalCtx) => {
+          await evalCtx.memo(config, () => {
+            bareRuns += 1;
+            return { region: "us-east" };
+          });
+          return null;
+        },
+        [],
+        [
+          async (evalCtx) => {
+            const c = await evalCtx.memo(config, () => {
+              bareRuns += 1;
+              return { region: "other" };
+            });
+            return defineInstructions({ content: `Region ${c.region}` });
+          },
+        ],
+      );
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(bareRuns).toBe(1);
+
+      const bad = session(async (evalCtx) => {
+        await evalCtx.memo(["prefix", config], () => null);
+        return null;
+      });
+      await expect(evaluateValues(bad, { conversation: [] })).rejects.toThrow(
+        "received a Namespace at $[1]",
+      );
+    });
+
     it("prunes shared keys only when every consumer stops using them and discards on deployment change", async () => {
       let runs = 0;
       let tenant = "t1";
       let secondUsesShared = true;
-      const lookup = defineMemo("lookup", (id: string) => {
-        runs += 1;
-        return { id, run: runs };
-      });
+      const lookup = defineNamespace("lookup");
 
       const ctx = session(
         async (evalCtx) => {
-          await evalCtx.memo(lookup, tenant);
+          await evalCtx.memo([lookup, tenant], () => {
+            runs += 1;
+            return { id: tenant, run: runs };
+          });
           return null;
         },
         [],
         [
           async (evalCtx) => {
             if (!secondUsesShared) return null;
-            const value = await evalCtx.memo(lookup, "t1");
+            const value = await evalCtx.memo([lookup, "t1"], () => {
+              runs += 1;
+              return { id: "t1", run: runs };
+            });
             return defineInstructions({ content: `v:${value.id}` });
           },
         ],
@@ -1059,24 +1099,27 @@ describe("runEffects", () => {
       expect(runs).toBe(3);
     });
 
-    it("shares memoized results between dynamic definitions and hooks", async () => {
+    it("shares namespaced memos between dynamic definitions and hooks", async () => {
       let runs = 0;
       let hookSaw = "";
-      const profile = defineMemo("profile", (id: string) => {
-        runs += 1;
-        return { id, tier: "gold" };
-      });
+      const profile = defineNamespace("profile");
 
       const ctx = session(
         async (evalCtx) => {
-          await evalCtx.memo(profile, "u1");
+          await evalCtx.memo([profile, "u1"], () => {
+            runs += 1;
+            return { id: "u1", tier: "gold" };
+          });
           return null;
         },
         [
           {
             events: {
               "turn.started": async (_event: unknown, hookCtx: HookContext<"turn.started">) => {
-                const value = await hookCtx.memo(profile, "u1");
+                const value = await hookCtx.memo([profile, "u1"], () => {
+                  runs += 1;
+                  return { id: "u1", tier: "silver" };
+                });
                 hookSaw = `${value.id}:${value.tier}`;
               },
             },

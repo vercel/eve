@@ -18,7 +18,6 @@
   "ApprovalStatus",
   "ConnectionToolAnnotations",
   "DefinedAgent",
-  "DefinedMemo",
   "DynamicContext",
   "DynamicKey",
   "DynamicLocalSubagentDefinition",
@@ -30,6 +29,7 @@
   "EveLanguageModel",
   "Harness",
   "Memo",
+  "Namespace",
   "Occurrence",
   "RemoteAgentDefinition",
   "RemoteAgentDefinitionInput",
@@ -39,6 +39,6 @@
   "TokenUsage",
   "defineAgent",
   "defineDynamic",
-  "defineMemo",
+  "defineNamespace",
   "defineRemoteAgent"
 ]

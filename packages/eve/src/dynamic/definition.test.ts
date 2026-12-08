@@ -9,10 +9,11 @@ import { defineDynamic as defineDynamicModel } from "#public/definitions/model.j
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
 import {
   assertDynamicSentinelKeys,
-  defineMemo,
+  defineNamespace,
   dynamicEvaluate,
-  isDefinedMemo,
   isDynamicSentinel,
+  isNamespace,
+  namespaceName,
 } from "./definition.js";
 
 const tool = defineTool({ description: "Echo.", execute: async () => null, inputSchema: {} });
@@ -90,28 +91,15 @@ describe("defineHook", () => {
   });
 });
 
-describe("defineMemo", () => {
-  it("validates name, reserved prefixes, and callback, and types ctx.memo(memo, key)", () => {
-    const workspace = defineMemo("workspace", (tenantId: string) => ({
-      id: tenantId,
-      plan: "pro",
-    }));
-    expect(isDefinedMemo(workspace)).toBe(true);
-    expect(isDefinedMemo({ name: "workspace" })).toBe(false);
+describe("defineNamespace", () => {
+  it("validates name and reserved prefixes and preserves identity", () => {
+    const workspace = defineNamespace("workspace");
+    expect(isNamespace(workspace)).toBe(true);
+    expect(namespaceName(workspace)).toBe("workspace");
+    expect(isNamespace({ name: "workspace" })).toBe(false);
 
-    expect(() => defineMemo("", () => null)).toThrow("non-empty string name");
-    expect(() => defineMemo("eve.internal", () => null)).toThrow('reserved "eve." prefix');
-    expect(() => defineMemo("eve:mount", () => null)).toThrow('reserved "eve:" prefix');
-    expect(() => defineMemo("workspace", "not-a-fn" as never)).toThrow(
-      "requires a function as its second argument",
-    );
-
-    defineDynamicTools(async (ctx) => {
-      const value = await ctx.memo(workspace, "t1");
-      expectTypeOf(value).toEqualTypeOf<{ id: string; plan: string }>();
-      // @ts-expect-error: key type must match defineMemo's TKey.
-      await ctx.memo(workspace, 123);
-      return null;
-    });
+    expect(() => defineNamespace("")).toThrow("non-empty string name");
+    expect(() => defineNamespace("eve.internal")).toThrow('reserved "eve." prefix');
+    expect(() => defineNamespace("eve:mount")).toThrow('reserved "eve:" prefix');
   });
 });
