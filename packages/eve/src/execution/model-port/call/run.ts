@@ -73,6 +73,7 @@ import {
 } from "#harness/messages.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
+  recordRunUsage,
   requestRun as requestRunFact,
   retryRun,
   startRun as startRunFact,
@@ -515,6 +516,13 @@ export async function runModelStep(
   } catch (rawError) {
     const error = rawError instanceof CompactionStageError ? rawError.error : rawError;
     throwIfSessionStreamDead(error);
+    if (compactionFailure === undefined && runtime.config.abortSignal?.aborted === true) {
+      const usage = takeUnkeptUsage();
+      const { runId } = store.position();
+      if (usage !== undefined && runId !== undefined) {
+        await store.apply(recordRunUsage(runId, usage));
+      }
+    }
     throwIfTurnAborted(runtime.config.abortSignal);
     if (error instanceof DefinitionFailedError) {
       return await failTurn(runtime, store, error, "REACTION_FAILED");
