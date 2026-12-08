@@ -144,6 +144,11 @@ async function loadSourceBackedRuntimeModelReference(
   if (reference.sourceModelOption !== undefined) {
     return agentToolOptionModel(definition, reference.sourceModelOption, reference.source);
   }
+  if (reference.sourceModelResolver === true) {
+    throw new Error(
+      `The agent({ models }) resolver for "${reference.id}" in "${reference.source.logicalPath}" must evaluate before the model is called.`,
+    );
+  }
   const normalizedDefinition = normalizeAgentDefinition(
     definition,
     `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to match the public eve shape.`,
@@ -173,7 +178,8 @@ function agentToolOptionModel(
   key: string,
   source: NonNullable<RuntimeModelReference["source"]>,
 ): RuntimeModel {
-  const option = readAgentToolModels(definition)?.get(key);
+  const models = readAgentToolModels(definition);
+  const option = models?.kind === "static" ? models.options.get(key) : undefined;
   if (option === undefined) {
     throw new Error(
       `The model option "${key}" this session chose is no longer one of the agent({ models }) options in "${source.logicalPath}".`,

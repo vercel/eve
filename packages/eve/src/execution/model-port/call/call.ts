@@ -12,6 +12,7 @@ import {
 } from "ai";
 
 import {
+  AgentSessionRuntimeOverridesKey,
   AuthKey,
   DisabledProviderToolsKey,
   HistoryStateKey,
@@ -561,7 +562,10 @@ export class ModelCaller {
       onStepStart: hooks.onStepStart,
       prepareStep: hooks.prepareStep,
       reasoning:
-        options.reasoningOverride ?? reference.reasoning ?? agentSettings(runtime).reasoning,
+        options.reasoningOverride ??
+        runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+        reference.reasoning ??
+        agentSettings(runtime).reasoning,
       runtimeContext,
       stopWhen: isStepCount(1),
       telemetry: attempt?.telemetry,

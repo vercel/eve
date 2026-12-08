@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NonRetryableError } from "#shared/run-errors.js";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
@@ -178,6 +178,51 @@ describe("openAgentSessionStep", () => {
     ).rejects.toBeInstanceOf(NonRetryableError);
     expect(mocks.createSession).not.toHaveBeenCalled();
   });
+
+  it("binds a standalone reasoning override to a local child runtime", async () => {
+    mocks.createSession.mockResolvedValue({ sessionId: "child-1" });
+
+    await openAgentSessionStep({
+      ...message,
+      name: "reviewer",
+      reasoning: "high",
+    });
+
+    expect(mocks.runtimeConfig).toMatchObject({
+      agentSessionRuntimeOverrides: { reasoning: "high" },
+    });
+    expect(mocks.runtimeConfig).not.toHaveProperty("agentSessionRuntimeOverrides.model");
+  });
+
+  it("rejects a reasoning override for a remote target and conflicting or invalid reasoning without retrying", async () => {
+    mocks.targetKind = "remote";
+    await expect(
+      openAgentSessionStep({ ...message, name: "reviewer", reasoning: "high" }),
+    ).rejects.toBeInstanceOf(NonRetryableError);
+
+    mocks.targetKind = "local";
+    await expect(
+      openAgentSessionStep({
+        ...message,
+        model: {
+          model: "anthropic/claude-opus-5.5",
+          modelContextWindowTokens: 200_000,
+          reasoning: "low",
+        },
+        name: "reviewer",
+        reasoning: "high",
+      }),
+    ).rejects.toThrow("conflicting reasoning values");
+
+    await expect(
+      openAgentSessionStep({
+        ...message,
+        name: "reviewer",
+        reasoning: "max" as never,
+      }),
+    ).rejects.toBeInstanceOf(NonRetryableError);
+    expect(mocks.createSession).not.toHaveBeenCalled();
+  });
 });
 
 describe("openAgentSessionStep with an agent({ models }) option", () => {
@@ -290,6 +335,170 @@ describe("openAgentSessionStep with an agent({ models }) option", () => {
 
     expect(mocks.runtimeConfig).toMatchObject({
       agentSessionRuntimeOverrides: { model: { id: "openai/gpt-6-sol" } },
+    });
+  });
+});
+
+describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () => {
+  const gatewayCatalogPayload = {
+    data: [
+      {
+        context_window: 1_000_000,
+        id: "anthropic/claude-opus-5.5",
+        name: "Claude Opus 5.5",
+        owned_by: "anthropic",
+        reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+        released: 500,
+        tags: ["tool-use"],
+        type: "language",
+      },
+      {
+        context_window: 200_000,
+        id: "anthropic/claude-opus-4.8",
+        name: "Claude Opus 4.8",
+        owned_by: "anthropic",
+        reasoning_options: [{ type: "effort", values: ["low", "high"] }],
+        released: 300,
+        tags: ["tool-use"],
+        type: "language",
+      },
+    ],
+  };
+  const wildcardTool = agent({ models: "*" });
+  const resolverTool = agent({ models: (selection) => selection.model });
+  const toolSource = {
+    logicalPath: "tools/agent.ts",
+    sourceId: "tools-agent",
+    sourceKind: "module",
+  };
+
+  function setupTool(tool: ReturnType<typeof agent>): void {
+    mocks.bundle = {
+      compiledArtifactsSource: { kind: "bundled" },
+      graph: {},
+      modelMetadata: async () => ({ fetchedAt: null, models: [] }),
+      moduleMap: {
+        nodes: {
+          __root__: {
+            modules: { "tools-agent": { default: tool } },
+          },
+        },
+      },
+      resolvedAgent: {
+        tools: [
+          {
+            ...toolSource,
+            behavior: { handling: { kind: "workflow-tool" } },
+            name: "agent",
+          },
+        ],
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(gatewayCatalogPayload), { status: 200 })),
+    );
+    mocks.createSession.mockResolvedValue({ sessionId: "child-1" });
+    setupTool(wildcardTool);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("resolves model queries via AI Gateway and defaults omitted reasoning to provider-default", async () => {
+    await openAgentSessionStep({
+      ...message,
+      model: "opus 5.5",
+      name: "agent",
+      reasoning: "high",
+      toolName: "agent",
+    });
+    expect(mocks.runtimeConfig).toMatchObject({
+      agentSessionRuntimeOverrides: {
+        model: {
+          contextWindowTokens: 1_000_000,
+          id: "anthropic/claude-opus-5.5",
+          reasoning: "high",
+        },
+      },
+    });
+
+    await openAgentSessionStep({
+      ...message,
+      model: "opus 5.5",
+      name: "agent",
+      toolName: "agent",
+    });
+    expect(mocks.runtimeConfig).toMatchObject({
+      agentSessionRuntimeOverrides: {
+        model: {
+          contextWindowTokens: 1_000_000,
+          id: "anthropic/claude-opus-5.5",
+          reasoning: "provider-default",
+        },
+      },
+    });
+  });
+
+  it("fails before creating a child session with candidate suggestions on ambiguous queries", async () => {
+    const attempt = openAgentSessionStep({
+      ...message,
+      model: "opus",
+      name: "agent",
+      toolName: "agent",
+    });
+
+    await expect(attempt).rejects.toBeInstanceOf(NonRetryableError);
+    await expect(attempt).rejects.toThrow("anthropic/claude-opus-5.5 (Claude Opus 5.5)");
+    expect(mocks.createSession).not.toHaveBeenCalled();
+  });
+
+  it("forwards a standalone reasoning override when model is omitted", async () => {
+    await openAgentSessionStep({
+      ...message,
+      name: "agent",
+      reasoning: "low",
+      toolName: "agent",
+    });
+
+    expect(mocks.runtimeConfig).toMatchObject({
+      agentSessionRuntimeOverrides: { reasoning: "low" },
+    });
+    expect(mocks.runtimeConfig).not.toHaveProperty("agentSessionRuntimeOverrides.model");
+  });
+
+  it("binds a serializable sourceModelResolver reference for callback resolvers", async () => {
+    setupTool(resolverTool);
+
+    await openAgentSessionStep({
+      ...message,
+      model: "opus 5.5",
+      name: "agent",
+      reasoning: "medium",
+      toolName: "agent",
+    });
+
+    expect(mocks.runtimeConfig).toEqual(
+      expect.objectContaining({
+        agentSessionRuntimeOverrides: {
+          model: {
+            contextWindowTokens: 1_000_000,
+            id: "anthropic/claude-opus-5.5",
+            reasoning: "medium",
+            source: toolSource,
+            sourceModelResolver: true,
+          },
+        },
+      }),
+    );
+    expect(JSON.parse(JSON.stringify(mocks.runtimeConfig))).toMatchObject({
+      agentSessionRuntimeOverrides: {
+        model: { id: "anthropic/claude-opus-5.5", sourceModelResolver: true },
+      },
     });
   });
 });

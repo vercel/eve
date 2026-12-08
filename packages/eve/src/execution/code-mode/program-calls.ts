@@ -8,6 +8,7 @@ import type { HarnessToolLookup } from "#harness/types.js";
 import { admitWorkflowTask } from "#harness/workflow-admission.js";
 import { agentModelsServeWorkflow } from "#runtime/subagents/workflow.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
@@ -98,11 +99,12 @@ function agentCallInput(
   toolName: string,
   input: JsonObject,
 ): JsonObject {
-  const { message, model, outputSchema } = input;
+  const { message, model, outputSchema, reasoning } = input;
   return {
     message: typeof message === "string" ? message : "",
     target: isAgentModelsTool(definition) ? "agent" : toolName,
     ...(typeof model === "string" && { model }),
+    ...(typeof reasoning === "string" && { reasoning: reasoning as AgentReasoningDefinition }),
     ...(isObject(outputSchema) && { outputSchema: outputSchema as JsonObject }),
   } satisfies ProgramAgentCallInput;
 }

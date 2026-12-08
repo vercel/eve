@@ -14,6 +14,7 @@ const agent = vi.hoisted(() => ({
   delivered: [] as WorkflowToolRunMessage[],
   models: [] as unknown[],
   read: [] as string[],
+  reasonings: [] as unknown[],
   replyIds: [] as Array<string | undefined>,
   turns: [] as Array<(payload: RuntimeActionResultHookPayload) => void>,
 }));
@@ -33,13 +34,16 @@ vi.mock("#execution/agent-sessions/steps.js", () => ({
   openAgentSessionStep: async ({
     message,
     model,
+    reasoning,
     replyId,
   }: {
     readonly message: string;
     readonly model?: unknown;
+    readonly reasoning?: unknown;
     readonly replyId?: string;
   }) => {
     agent.models.push(model);
+    agent.reasonings.push(reasoning);
     agent.read.push(message);
     agent.replyIds.push(replyId);
     return {
@@ -162,6 +166,7 @@ function replies(): Array<{ readonly callId: string; readonly output: unknown }>
 async function startReview(): Promise<ReturnType<typeof startServeBody>> {
   agent.delivered.length = 0;
   agent.models.length = 0;
+  agent.reasonings.length = 0;
   agent.read.length = 0;
   agent.replyIds.length = 0;
   agent.turns.length = 0;
@@ -170,18 +175,23 @@ async function startReview(): Promise<ReturnType<typeof startServeBody>> {
   return started;
 }
 
-async function startModelReview(model?: string): Promise<ReturnType<typeof startServeBody>> {
+async function startModelReview(
+  model?: string,
+  reasoning?: string,
+): Promise<ReturnType<typeof startServeBody>> {
   agent.delivered.length = 0;
   agent.models.length = 0;
+  agent.reasonings.length = 0;
   agent.read.length = 0;
   agent.replyIds.length = 0;
   agent.turns.length = 0;
   return startServeBody({
     ...input,
-    input:
-      model === undefined
-        ? { message: "Review the release plan." }
-        : { message: "Review the release plan.", model },
+    input: {
+      message: "Review the release plan.",
+      ...(model !== undefined && { model }),
+      ...(reasoning !== undefined && { reasoning }),
+    },
     toolName: "agent",
     workflowId: "workflow//eve//agentModelsServeWorkflow",
   });
@@ -279,6 +289,51 @@ it.each([
     error: {
       message:
         "An agent task keeps the model it started with. This task has ended; start a new task to use another model.",
+    },
+    status: "failed",
+  });
+});
+
+it("forwards model and reasoning when opening the root copy and allows repeating or omitting reasoning on continuation", async () => {
+  const started = await startModelReview("opus 5.5", "high");
+  await settle();
+  expect(agent.models).toEqual(["opus 5.5"]);
+  expect(agent.reasonings).toEqual(["high"]);
+
+  agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "The plan looks ready." }));
+  await settle();
+  started.control.apply({
+    ...fridayCheck,
+    call: {
+      ...fridayCheck.call,
+      input: { message: fridayCheck.call.input.message, reasoning: "high" },
+    },
+  });
+  await settle();
+  expect(agent.read).toEqual(["Review the release plan.", "Check it against the Friday freeze."]);
+
+  started.control.apply({ kind: "end", reason: "The session ended." });
+  await started.outcome;
+});
+
+it.each([
+  ["a different reasoning effort", "high", "low"],
+  ["a reasoning effort for a task using default reasoning", undefined, "high"],
+])("rejects %s when continuing the task", async (_case, startedWith, continuedWith) => {
+  const started = await startModelReview(undefined, startedWith);
+  await settle();
+  started.control.apply({
+    ...fridayCheck,
+    call: {
+      ...fridayCheck.call,
+      input: { message: fridayCheck.call.input.message, reasoning: continuedWith },
+    },
+  });
+
+  await expect(started.outcome).resolves.toMatchObject({
+    error: {
+      message:
+        "An agent task keeps the reasoning effort it started with. This task has ended; start a new task to use another reasoning effort.",
     },
     status: "failed",
   });

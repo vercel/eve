@@ -70,6 +70,7 @@ export type InternalAgentModelDefinition = {
   source?: ModuleSourceRef;
   sourceField?: "compaction.model";
   sourceModelOption?: string;
+  sourceModelResolver?: true;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
   credentialed?: true;

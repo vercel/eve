@@ -124,10 +124,7 @@ export type ResolvedToolDefinition = Readonly<
   >
 > &
   ResolvedModuleSourceRef & {
-    readonly agentToolModels?: ReadonlyMap<
-      string,
-      import("#models/options.js").NormalizedModelOption
-    >;
+    readonly agentToolModels?: import("#tools/agent-models.js").AgentToolModelsConfig;
     readonly behavior?: CompiledToolBehavior;
     readonly owner: AgentSourceOwner;
     readonly inputSchema: ToolSchema | null;
