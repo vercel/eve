@@ -6,6 +6,23 @@ export function renderLinearInteractions(requests: readonly Interaction[]): stri
   return requests.map(renderLinearInteraction).join("\n\n");
 }
 
+export function renderLinearPromptReminder(request: Interaction): string {
+  const rendered = renderLinearInteractions([request]);
+  const options = request.request.options;
+  if (options === undefined || options.length === 0) return rendered;
+  const choices = formatChoiceList(options.map((option) => option.label));
+  return [
+    `Your message is waiting until this request is resolved. Choose ${choices}, or reply with an option name or number.`,
+    rendered,
+  ].join("\n\n");
+}
+
+function formatChoiceList(labels: readonly string[]): string {
+  if (labels.length === 1) return labels[0]!;
+  if (labels.length === 2) return `${labels[0]} or ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")}, or ${labels.at(-1)}`;
+}
+
 export function linearInteractionSignal(requests: readonly Interaction[]): {
   readonly signal?: "select";
   readonly signalMetadata?: JsonObject;
