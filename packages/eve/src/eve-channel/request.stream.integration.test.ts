@@ -1,3 +1,4 @@
+// @linux-only: in-memory stream catch-up handoff is OS-independent
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { InternalSession } from "#channel/session.js";
 import { followStreamLines, type FollowedLine } from "#client/open-stream.js";
@@ -17,7 +18,7 @@ it.each([0, 1])(
     const controller = new AbortController();
     onTestFinished(async () => {
       controller.abort();
-      await writer.abort();
+      await writer.abort().catch(() => {});
       unregister();
       vi.restoreAllMocks();
       vi.useRealTimers();
