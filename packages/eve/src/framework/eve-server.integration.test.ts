@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -12,7 +12,7 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
-import { resolveSharedEveDevServer } from "./eve-server.js";
+import { resolveEveChildCommand, resolveSharedEveDevServer } from "./eve-server.js";
 
 const tempRoots: string[] = [];
 
@@ -75,4 +75,62 @@ describe("resolveSharedEveDevServer", () => {
 
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("resolveEveChildCommand", () => {
+  async function createPath(): Promise<{ bun: string; nodeDir: string; shimDir: string }> {
+    const root = await mkdtemp(join(tmpdir(), "eve-child-command-"));
+    tempRoots.push(root);
+    const bun = join(root, "bun");
+    const shimDir = join(root, "bun-node");
+    const nodeDir = join(root, "node-bin");
+    await writeFile(bun, "#!/bin/sh\n");
+    await chmod(bun, 0o755);
+    await mkdir(shimDir);
+    await symlink(bun, join(shimDir, "node"));
+    await mkdir(nodeDir);
+    await writeFile(join(nodeDir, "node"), "#!/bin/sh\n");
+    await chmod(join(nodeDir, "node"), 0o755);
+    return { bun, nodeDir, shimDir };
+  }
+
+  it("uses its own executable when it runs on Node.js", async () => {
+    await expect(
+      resolveEveChildCommand({ execPath: "/usr/bin/node", path: "", platform: "linux" }),
+    ).resolves.toBe("/usr/bin/node");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "skips Bun's node shim and picks Node.js from PATH under Bun",
+    async () => {
+      const { bun, nodeDir, shimDir } = await createPath();
+
+      await expect(
+        resolveEveChildCommand({
+          bunVersion: "1.4.5",
+          execPath: bun,
+          path: [shimDir, nodeDir].join(delimiter),
+          platform: "linux",
+        }),
+      ).resolves.toBe(await realpath(join(nodeDir, "node")));
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "names Node.js when only Bun's node shim is on PATH",
+    async () => {
+      const { bun, shimDir } = await createPath();
+
+      await expect(
+        resolveEveChildCommand({
+          bunVersion: "1.4.5",
+          execPath: bun,
+          path: shimDir,
+          platform: "linux",
+        }),
+      ).rejects.toThrow(
+        "eve needs Node.js to run its dev server, but this process runs on Bun 1.4.5 and no Node.js `node` is on PATH. Install Node.js, or run the app without `--bun`.",
+      );
+    },
+  );
 });

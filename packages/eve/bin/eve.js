@@ -184,11 +184,21 @@ async function assertSupportedNodeVersion(
   requiredRange = packageNodeEngine,
   options = createBootstrapOptions(),
   dependencies = {},
+  bunVersion = process.versions.bun,
 ) {
   const semver = await loadVendoredSemver(options, dependencies);
 
   if (semver.validRange(requiredRange) === null) {
     throw new Error(`eve declares an invalid Node.js engine range: "${requiredRange}".`);
+  }
+  if (bunVersion !== undefined) {
+    throw new Error(
+      [
+        `eve requires Node.js ${requiredRange}.`,
+        `You are running Bun ${bunVersion}.`,
+        "Run the app without `--bun`, or make sure `node` on PATH is Node.js.",
+      ].join(" "),
+    );
   }
   if (semver.satisfies(version, requiredRange)) {
     return;
@@ -302,6 +312,7 @@ export async function runEveCli(argv = process.argv.slice(2), overrides = {}, de
     dependencies.nodeEngineRequirement,
     options,
     dependencies,
+    dependencies.bunVersion,
   );
 
   const cliEntrypointPath = await ensureBuiltCli(options, dependencies);
