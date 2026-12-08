@@ -1,18 +1,17 @@
-export const GH_SIGNED_COMMIT_VERSION = "7";
+export const GH_SIGNED_COMMIT_VERSION = "6";
 
 export const GH_SIGNED_COMMIT_SOURCE = String.raw`#!/usr/bin/env node
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 
 const args = process.argv.slice(2);
-const options = { base: undefined, body: undefined, merge: undefined, signoff: false };
+const options = { base: undefined, body: undefined, merge: undefined };
 for (let i = 0; i < args.length; i += 1) {
   const value = args[i];
   if (value === "--repo") options.repo = args[++i];
   else if (value === "--branch") options.branch = args[++i];
   else if (value === "--base") options.base = args[++i];
   else if (value === "--merge") options.merge = args[++i];
-  else if (value === "-s" || value === "--signoff") options.signoff = true;
   else if (value === "-m") options.message = args[++i];
   else if (value === "-b") options.body = args[++i];
   else fail("unknown argument: " + value);
@@ -45,54 +44,25 @@ async function main() {
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
     throw new Error("no staged changes; stage files with git add before running gh-signed-commit");
   }
-  const signOff = await prepareSignOff(options.message, inRepo, "staged changes are preserved");
   let head = await branchHead(options.branch);
-  const branchExists = head !== null;
-  if (!branchExists) {
+  if (head === null) {
     const base = options.base || (await request("GET", "/repos/" + owner + "/" + repo)).default_branch;
     const baseHead = await branchHead(base);
     if (baseHead === null) throw new Error("base ref not found: " + base);
+    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
+      ref: "refs/heads/" + options.branch,
+      sha: baseHead,
+    });
     head = baseHead;
   }
 
-  let oid;
-  if (signOff === null) {
-    if (!branchExists) {
-      await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
-        ref: "refs/heads/" + options.branch,
-        sha: head,
-      });
-    }
-    oid = (await createCommitOnBranch(options.branch, head, commitMessage(options.message, options.body), changes)).oid;
-  } else {
-    oid = await publishWithTempBranch(head, branchExists, async (temp) => {
-      const runCommit = async (body) => {
-        const message = commitMessage(options.message, body);
-        const result = await createCommitOnBranch(temp, head, message, changes);
-        const author = requireAuthor(result);
-        return {
-          oid: result.oid,
-          author,
-          mismatch: findSignOffMismatch([message.headline, message.body].filter(Boolean).join("\n"), author),
-        };
-      };
-      const firstBody = signOff.auto ? withSignOff(options.body, signOff.candidate) : options.body;
-      let res = await runCommit(firstBody);
-      if (res.mismatch) {
-        if (!signOff.auto) throw new Error(signOffMismatchError(res.mismatch, res.author));
-        await resetTempBranch(temp, head);
-        res = await runCommit(withSignOff(options.body, res.author));
-        if (res.mismatch) throw new Error(signOffMismatchError(res.mismatch, res.author));
-      }
-      return res.oid;
-    }, "staged changes are preserved");
-  }
+  const oid = await createCommitOnBranch(options.branch, head, commitMessage(options.message, options.body), changes);
   syncStagedCheckout(oid, git("write-tree").toString().trim());
   process.stdout.write(oid + "\n");
 }
 
 async function createCommitOnBranch(branchName, expectedHeadOid, message, changes) {
-  const query = "mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url author { name email } } } }";
+  const query = "mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }";
   const response = await fetch(api + "/graphql", {
     method: "POST",
     headers,
@@ -112,51 +82,21 @@ async function createCommitOnBranch(branchName, expectedHeadOid, message, change
   if (!response.ok || payload.errors?.length) {
     throw new Error("GitHub commit failed: " + (payload.errors?.map((item) => item.message).join("; ") || response.status));
   }
-  const commit = payload.data?.createCommitOnBranch?.commit;
-  if (!commit?.oid) throw new Error("GitHub commit returned no oid");
-  return { oid: commit.oid, author: commit.author ?? null };
+  const oid = payload.data?.createCommitOnBranch?.commit?.oid;
+  if (!oid) throw new Error("GitHub commit returned no oid");
+  return oid;
 }
 
 async function publishServerMerge(inRepo) {
   if (inRepo) assertGitQuiet(["diff", "--cached", "--quiet"], "staged changes would be overwritten; commit or unstage them before running --merge");
-  const headline = options.message || "Merge " + options.merge + " into " + options.branch;
-  const signOff = await prepareSignOff(headline, inRepo, "");
   const head = await branchHead(options.branch);
   if (head === null) throw new Error("branch not found: " + options.branch);
   const localHead = inRepo ? tryRevParse("HEAD") : null;
-  let oid;
-  if (signOff === null) {
-    const result = await mergeBranchOnGitHub(options.branch, options.merge, options.body ? headline + "\n\n" + options.body : options.message, false);
-    if (result === null) {
-      process.stdout.write(head + "\n");
-      return;
-    }
-    oid = result.oid;
-  } else {
-    oid = await publishWithTempBranch(head, true, async (temp) => {
-      const runMerge = async (body) => {
-        const msg = body ? headline + "\n\n" + body : headline;
-        const result = await mergeBranchOnGitHub(temp, options.merge, msg, false);
-        if (result === null) return { alreadyMerged: true };
-        const author = requireAuthor(result);
-        return { oid: result.oid, author, mismatch: findSignOffMismatch(msg, author) };
-      };
-      const firstBody = signOff.auto ? withSignOff(options.body, signOff.candidate) : options.body;
-      let res = await runMerge(firstBody);
-      if (res.alreadyMerged) return null;
-      if (res.mismatch) {
-        if (!signOff.auto) throw new Error(signOffMismatchError(res.mismatch, res.author));
-        await resetTempBranch(temp, head);
-        res = await runMerge(withSignOff(options.body, res.author));
-        if (res.alreadyMerged) return null;
-        if (res.mismatch) throw new Error(signOffMismatchError(res.mismatch, res.author));
-      }
-      return res.oid;
-    }, "");
-    if (oid === null) {
-      process.stdout.write(head + "\n");
-      return;
-    }
+  const headline = options.message || "Merge " + options.merge + " into " + options.branch;
+  const oid = await mergeBranchOnGitHub(options.branch, options.merge, options.body ? headline + "\n\n" + options.body : options.message);
+  if (oid === null) {
+    process.stdout.write(head + "\n");
+    return;
   }
   if (inRepo && localHead === head) {
     try {
@@ -211,92 +151,33 @@ async function publishLocalMerge(mergeHead) {
     throw new Error("cannot publish this merge with signed commits: GitHub's merge would still conflict after restoring the overlapping paths. Ask a person to push the merge with a signing key. Your staged resolution is preserved.");
   }
   stagedChanges(expectedTree);
-  const signOff = await prepareSignOff(headline, true, "the staged resolution is preserved");
 
-  const oid = await publishWithTempBranch(head, true, async (temp) => {
-    const buildCommits = async (body, allowRetry) => {
-      let tip = head;
-      if (restore.length > 0) {
-        const trailers = (body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
-        const prepMessage = commitMessage("Prepare merge of " + label + " into " + options.branch, trailers);
-        const prepCommit = await createCommitOnBranch(temp, head, prepMessage, prep);
-        if (signOff) {
-          const author = requireAuthor(prepCommit);
-          const mismatch =
-            findSignOffMismatch([prepMessage.headline, prepMessage.body].filter(Boolean).join("\n"), author) ||
-            findSignOffMismatch([headline, body].filter(Boolean).join("\n"), author);
-          if (mismatch) {
-            if (allowRetry) return { retryAuthor: author };
-            throw new Error(signOffMismatchError(mismatch, author));
-          }
-        }
-        tip = prepCommit.oid;
-      }
-      const mergeMessage = body ? headline + "\n\n" + body : headline;
-      const mergeCommit = await mergeBranchOnGitHub(temp, mergeHead, mergeMessage, true);
-      if (mergeCommit === null) throw new Error("GitHub reported " + tip + " already contains " + label);
-      if (signOff) {
-        const author = requireAuthor(mergeCommit);
-        const mismatch = findSignOffMismatch(mergeMessage, author);
-        if (mismatch) {
-          if (allowRetry && restore.length === 0) return { retryAuthor: author };
-          throw new Error(signOffMismatchError(mismatch, author));
-        }
-      }
-      expectFetched(temp, mergeCommit.oid, tip, expectedTree, mergeHead);
-      const resolve = stagedChanges("FETCH_HEAD");
-      if (resolve.additions.length > 0 || resolve.deletions.length > 0) {
-        const resolveMessage = commitMessage(restore.length > 0 ? headline + " (resolve conflicts)" : headline, body);
-        const resolution = await createCommitOnBranch(temp, mergeCommit.oid, resolveMessage, resolve);
-        if (signOff) {
-          const author = requireAuthor(resolution);
-          const mismatch = findSignOffMismatch([resolveMessage.headline, resolveMessage.body].filter(Boolean).join("\n"), author);
-          if (mismatch) throw new Error(signOffMismatchError(mismatch, author));
-        }
-        expectFetched(temp, resolution.oid, mergeCommit.oid, stagedTree);
-        return { oid: resolution.oid };
-      }
-      return { oid: mergeCommit.oid };
-    };
-    const firstBody = signOff?.auto ? withSignOff(options.body, signOff.candidate) : options.body;
-    let built = await buildCommits(firstBody, Boolean(signOff?.auto));
-    if (built.retryAuthor) {
-      await resetTempBranch(temp, head);
-      built = await buildCommits(withSignOff(options.body, built.retryAuthor), false);
-    }
-    return built.oid;
-  }, "the staged resolution is preserved");
-  for (const name of ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]) {
-    fs.rmSync(git("rev-parse", "--git-path", name).toString().trim(), { force: true });
-  }
-  git("reset", "--soft", oid);
-  git("update-ref", "refs/remotes/origin/" + options.branch, oid);
-  process.stdout.write(oid + "\n");
-}
-
-async function publishWithTempBranch(seedHead, branchExists, produceOid, preservedNote) {
-  const temp = "gh-signed-commit/" + seedHead.slice(0, 12) + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  const temp = "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + Date.now().toString(36);
   let created = false;
   let oid = null;
   try {
-    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", { ref: "refs/heads/" + temp, sha: seedHead });
+    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", { ref: "refs/heads/" + temp, sha: head });
     created = true;
-    oid = await produceOid(temp);
-    if (oid === null) return null;
-    if (branchExists) {
-      await request("PATCH", "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(options.branch), { sha: oid, force: false });
-    } else {
-      await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", { ref: "refs/heads/" + options.branch, sha: oid });
+    let tip = head;
+    if (restore.length > 0) {
+      const trailers = (options.body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
+      tip = await createCommitOnBranch(temp, head, commitMessage("Prepare merge of " + label + " into " + options.branch, trailers), prep);
     }
+    const mergeOid = await mergeBranchOnGitHub(temp, mergeHead, options.body ? headline + "\n\n" + options.body : headline);
+    if (mergeOid === null) throw new Error("GitHub reported " + tip + " already contains " + label);
+    expectFetched(temp, mergeOid, tip, expectedTree, mergeHead);
+    const resolve = stagedChanges("FETCH_HEAD");
+    if (resolve.additions.length > 0 || resolve.deletions.length > 0) {
+      const resolution = await createCommitOnBranch(temp, mergeOid, commitMessage(restore.length > 0 ? headline + " (resolve conflicts)" : headline, options.body), resolve);
+      expectFetched(temp, resolution, mergeOid, stagedTree);
+      oid = resolution;
+    } else oid = mergeOid;
+    await request("PATCH", "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(options.branch), { sha: oid, force: false });
   } catch (error) {
     const now = await branchHead(options.branch).catch(() => null);
     if (oid === null || now !== oid) {
-      const unchanged = branchExists ? now === seedHead : now === null;
-      const state = unchanged
-        ? options.branch + (branchExists ? " was not changed" : " was not created")
-        : options.branch + " now points at " + (now || "an unknown commit");
-      const suffix = preservedNote ? "; " + state + ", and " + preservedNote : "; " + state;
-      throw new Error((error instanceof Error ? error.message : String(error)) + suffix);
+      const state = now === head ? options.branch + " was not changed" : options.branch + " now points at " + (now || "an unknown commit");
+      throw new Error((error instanceof Error ? error.message : String(error)) + "; " + state + ", and the staged resolution is preserved");
     }
   } finally {
     if (created || (await branchHead(temp).catch(() => null))) {
@@ -304,142 +185,12 @@ async function publishWithTempBranch(seedHead, branchExists, produceOid, preserv
       if (!deleted || !deleted.ok) process.stderr.write("gh-signed-commit: could not delete temporary branch " + temp + "; delete it by hand\n");
     }
   }
-  return oid;
-}
-
-async function resetTempBranch(temp, sha) {
-  await request("PATCH", "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(temp), { sha, force: true });
-}
-
-function parseSignOffs(text) {
-  const results = [];
-  for (const raw of (text || "").split(/\r?\n/)) {
-    if (!/^\s*signed-off-by:/iu.test(raw)) continue;
-    const match = /^Signed-off-by: (\S(?:.*\S)?) <([^<>\s]+)>[ \t]*$/iu.exec(raw);
-    results.push(match ? { raw, valid: true, name: match[1], email: match[2] } : { raw, valid: false, name: "", email: "" });
+  for (const name of ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]) {
+    fs.rmSync(git("rev-parse", "--git-path", name).toString().trim(), { force: true });
   }
-  return results;
-}
-
-function sameAuthor(signOff, author) {
-  return (
-    signOff.valid &&
-    signOff.name.trim().toLowerCase() === author.name.trim().toLowerCase() &&
-    signOff.email.trim().toLowerCase() === author.email.trim().toLowerCase()
-  );
-}
-
-function formatSignOff(author) {
-  return "Signed-off-by: " + author.name.trim() + " <" + author.email.trim() + ">";
-}
-
-function withSignOff(body, author) {
-  const trailer = formatSignOff(author);
-  const trimmed = (body || "").trimEnd();
-  if (!trimmed) return trailer;
-  if (trimmed.split(/\r?\n/).some((line) => line.trim().toLowerCase() === trailer.toLowerCase())) return body;
-  const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n/);
-  const last = paragraphs[paragraphs.length - 1].split(/\r?\n/);
-  const extendsTrailers = last.every((line) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(line));
-  return trimmed + (extendsTrailers ? "\n" : "\n\n") + trailer;
-}
-
-function requireAuthor(commit) {
-  const name = typeof commit.author?.name === "string" ? commit.author.name.trim() : "";
-  const email = typeof commit.author?.email === "string" ? commit.author.email.trim() : "";
-  if (!name || !email) {
-    throw new Error("GitHub did not return commit author metadata for " + commit.oid + ", so Signed-off-by could not be verified");
-  }
-  return { name, email };
-}
-
-function findSignOffMismatch(text, author) {
-  for (const entry of parseSignOffs(text)) {
-    if (!sameAuthor(entry, author)) return entry;
-  }
-  return null;
-}
-
-function signOffMismatchError(bad, author) {
-  const found = bad.valid ? bad.name + " <" + bad.email + ">" : bad.raw.trim();
-  return (
-    "Signed-off-by " + JSON.stringify(found) +
-    " does not match GitHub commit author " + JSON.stringify(author.name + " <" + author.email + ">") +
-    "; pass --signoff (-s) without a manual Signed-off-by, or use: " + formatSignOff(author)
-  );
-}
-
-async function prepareSignOff(headline, inRepo, preservedNote) {
-  const callerSignOffs = parseSignOffs([headline, options.body].filter(Boolean).join("\n"));
-  const malformed = callerSignOffs.find((entry) => !entry.valid);
-  if (malformed) {
-    throw new Error(
-      "invalid Signed-off-by trailer " + JSON.stringify(malformed.raw.trim()) +
-      '; use "Signed-off-by: Name <email>" or pass --signoff (-s) to add it from the GitHub commit author',
-    );
-  }
-  if (!options.signoff && callerSignOffs.length === 0) return null;
-  const viewer = await lookupViewer();
-  if (viewer && viewer.name && callerSignOffs.length > 0) {
-    const wrongName = callerSignOffs.find((entry) => entry.name.toLowerCase() !== viewer.name.toLowerCase());
-    if (wrongName) {
-      const suffix = preservedNote ? "; " + options.branch + " was not changed, and " + preservedNote : "; " + options.branch + " was not changed";
-      throw new Error(
-        "Signed-off-by " + JSON.stringify(wrongName.name + " <" + wrongName.email + ">") +
-        " does not match authenticated GitHub author " + JSON.stringify(viewer.name) +
-        suffix + ". Pass --signoff (-s) without a manual Signed-off-by to add it automatically.",
-      );
-    }
-  }
-  const auto = options.signoff && callerSignOffs.length === 0;
-  return { auto, candidate: auto ? guessSignOffAuthor(viewer, inRepo) : null };
-}
-
-async function lookupViewer() {
-  try {
-    const response = await fetch(api + "/user", { headers });
-    if (response.ok) {
-      const user = await response.json();
-      const login = typeof user?.login === "string" ? user.login.trim() : "";
-      const name = (typeof user?.name === "string" ? user.name.trim() : "") || login;
-      const email = typeof user?.email === "string" ? user.email.trim() : "";
-      if (name) return { login, name, email: email || null, id: typeof user?.id === "number" ? user.id : null };
-    }
-    if (response.status === 403) {
-      const gql = await fetch(api + "/graphql", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ query: "query { viewer { login databaseId } }" }),
-      });
-      if (gql.ok) {
-        const payload = await gql.json();
-        const viewer = payload?.data?.viewer;
-        const login = typeof viewer?.login === "string" ? viewer.login.trim() : "";
-        if (login) return { login, name: login, email: null, id: typeof viewer?.databaseId === "number" ? viewer.databaseId : null };
-      }
-    }
-  } catch {}
-  return null;
-}
-
-function guessSignOffAuthor(viewer, inRepo) {
-  if (inRepo && viewer?.name) {
-    try {
-      const log = execFileSync("git", ["log", "-n", "5", "--format=%an%x00%ae%x00%ce", "HEAD"], { stdio: ["ignore", "pipe", "ignore"] }).toString();
-      for (const line of log.split(/\r?\n/)) {
-        if (!line) continue;
-        const [name, email, committerEmail] = line.split("\0");
-        if (committerEmail === "noreply@github.com" && name.trim().toLowerCase() === viewer.name.toLowerCase() && email.trim()) {
-          return { name: name.trim(), email: email.trim() };
-        }
-      }
-    } catch {}
-  }
-  if (viewer?.name && viewer.email) return { name: viewer.name, email: viewer.email };
-  if (viewer?.name && viewer.id && viewer.login) {
-    return { name: viewer.name, email: viewer.id + "+" + viewer.login + "@users.noreply.github.com" };
-  }
-  return { name: viewer?.name || "pending", email: "pending@invalid" };
+  git("reset", "--soft", oid);
+  git("update-ref", "refs/remotes/origin/" + options.branch, oid);
+  process.stdout.write(oid + "\n");
 }
 
 function expectFetched(branch, oid, parent, tree, second) {
@@ -459,7 +210,7 @@ function refPath(branch) {
   return ["heads", ...branch.split("/")].map(encodeURIComponent).join("/");
 }
 
-async function mergeBranchOnGitHub(base, head, commitMessage, localMerge) {
+async function mergeBranchOnGitHub(base, head, commitMessage) {
   const body = { base, head };
   if (commitMessage) body.commit_message = commitMessage;
   const response = await fetch(api + "/repos/" + owner + "/" + repo + "/merges", {
@@ -469,7 +220,7 @@ async function mergeBranchOnGitHub(base, head, commitMessage, localMerge) {
   });
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
-  if (localMerge && !response.ok) {
+  if (base !== options.branch && !response.ok) {
     throw new Error("GitHub could not merge " + head + " the way the local merge did (" + (payload.message || response.status) + "); ask a person to push this merge with a signing key");
   }
   if (response.status === 409) {
@@ -480,7 +231,7 @@ async function mergeBranchOnGitHub(base, head, commitMessage, localMerge) {
   if (payload.commit?.verification && payload.commit.verification.verified !== true) {
     throw new Error("GitHub did not verify merge commit " + payload.sha + " (" + (payload.commit.verification.reason || "unverified") + ")");
   }
-  return { oid: payload.sha, author: payload.commit?.author ?? null };
+  return payload.sha;
 }
 
 function commitMessage(headline, body) {

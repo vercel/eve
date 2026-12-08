@@ -1548,20 +1548,11 @@ test("gh-signed-commit --merge may run outside any git work tree, and nothing el
     );
 
   await runIn("gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", outside);
-  await runIn(
-    "gh-signed-commit --repo vercel/internal-agents --branch feat -s --merge main",
-    outside,
-  );
-  await runIn(
-    "gh-signed-commit --repo vercel/internal-agents --branch feat --signoff --merge main",
-    outside,
-  );
   assert.ok(runs.some(({ command }) => command.includes("gh-signed-commit")));
 
   for (const [command, rootCheck] of [
     ["gh-signed-commit --repo vercel/internal-agents --branch feat -m fix", outside],
     ["gh-signed-commit --repo vercel/internal-agents --branch feat -m --merge", outside],
-    ["gh-signed-commit --repo vercel/internal-agents --branch feat -s -m --merge", outside],
     ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", subdirectory],
     ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", unreadable],
   ] as const) {

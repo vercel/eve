@@ -32,7 +32,7 @@ Clone with \`gh repo clone owner/name\`. Use authenticated \`git fetch\`, \`git 
 
 Use GitHub CLI commands through the \`gh\` tool for issues, pull requests, reviews, Actions, CI, authentication status, configuration, aliases, extensions, and API requests. Common commands include \`gh pr create --draft\`, \`gh pr checks\`, \`gh run rerun --failed\`, and \`gh pr review\`, but they are not restrictions.
 
-Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run \`gh-signed-commit --repo owner/name --branch <branch> -m <headline>\` through the \`gh\` tool, then create the draft pull request through the same tool. To merge another branch such as \`main\` into \`<branch>\`, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\` through the \`gh\` tool; if there are conflicts, run \`git merge <ref>\` locally (after \`git fetch --unshallow\` in a shallow clone), resolve and stage the conflicted files with \`git add\`, then run \`gh-signed-commit --repo owner/name --branch <branch>\` to publish the signed merge. For repositories that require a DCO \`Signed-off-by\` trailer, pass \`-s\` (\`--signoff\`) so \`gh-signed-commit\` writes it from the GitHub commit author instead of constructing an email yourself.
+Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run \`gh-signed-commit --repo owner/name --branch <branch> -m <headline>\` through the \`gh\` tool, then create the draft pull request through the same tool. To merge another branch such as \`main\` into \`<branch>\`, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\` through the \`gh\` tool; if there are conflicts, run \`git merge <ref>\` locally (after \`git fetch --unshallow\` in a shallow clone), resolve and stage the conflicted files with \`git add\`, then run \`gh-signed-commit --repo owner/name --branch <branch>\` to publish the signed merge.
 `;
 
 export function githubInstructions(github: boolean, callerScoped = false): string {
@@ -45,10 +45,10 @@ export function githubInstructions(github: boolean, callerScoped = false): strin
 const SIGNED_COMMIT = `Stage only the intended changes. Repositories that require verified commits must use:
 
 \`\`\`sh
-gh-signed-commit --repo owner/name --branch <branch> --base <base> [-s] -m "<headline>" [-b "<body>"]
+gh-signed-commit --repo owner/name --branch <branch> --base <base> -m "<headline>" [-b "<body>"]
 \`\`\`
 
-The command commits only staged changes and synchronizes the checkout to the signed remote commit. Pass \`-s\` (\`--signoff\`) when a repository requires a DCO \`Signed-off-by\` trailer so \`gh-signed-commit\` writes the trailer from the GitHub commit author instead of guessing an identity; any manual \`Signed-off-by\` that does not match the GitHub commit author is rejected before the branch changes. To bring a branch up to date with another ref, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\` (with \`-s\` when DCO is required); on conflicts, unshallow the clone if needed, resolve \`git merge <ref>\` locally, stage the resolved files, and run \`gh-signed-commit\` to publish the signed merge. Then write the PR body to a file and create one draft:`;
+The command commits only staged changes and synchronizes the checkout to the signed remote commit. To bring a branch up to date with another ref, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\`; on conflicts, unshallow the clone if needed, resolve \`git merge <ref>\` locally, stage the resolved files, and run \`gh-signed-commit\` to publish the signed merge. Then write the PR body to a file and create one draft:`;
 
 const PLAIN_COMMIT = `Stage only the intended changes, commit them, and push the branch. Then write the PR body to a file and create one draft:`;
 
