@@ -8,7 +8,10 @@ import {
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 const at = "2026-10-09T00:00:00.000Z";
 const line = (deliveryId: string) => ({
@@ -35,10 +38,15 @@ function serve(bodies: readonly (readonly unknown[])[], tailIndex?: number) {
   return starts;
 }
 
-async function read(input: { readonly startIndex: number; readonly follow?: boolean }) {
+async function read(input: {
+  readonly startIndex: number;
+  readonly follow?: boolean;
+  readonly onCaughtUp?: () => void;
+}) {
   const positions: number[] = [];
   for await (const { position } of followStreamLines({
     follow: input.follow,
+    onCaughtUp: input.onCaughtUp,
     baseUrl: "https://eve.test",
     path: "/eve/v1/session/s/stream",
     resolveHeaders: async () => new Headers(),
@@ -111,6 +119,99 @@ describe("followStreamLines", () => {
       [line("b"), { $eve: "stream.ended" }],
     ]);
     await expect(read({ startIndex: 0 })).resolves.toEqual([0, 1]);
+    expect(starts).toEqual([0, 1]);
+  });
+
+  it("backs off exponentially after unmarked disconnects and resumes from its cursor", async () => {
+    vi.useFakeTimers();
+    const starts = serve([
+      [line("a")],
+      [{ $eve: "heartbeat" }],
+      [line("b"), { $eve: "stream.ended" }],
+    ]);
+    const reading = read({ startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(starts).toEqual([0, 1, 1]);
+  });
+
+  it("hands off immediately after catching up to tailIndex, then backs off on a later unmarked disconnect", async () => {
+    vi.useFakeTimers();
+    const starts = serve(
+      [[line("a")], [{ $eve: "heartbeat" }], [line("b"), { $eve: "stream.ended" }]],
+      0,
+    );
+    const onCaughtUp = vi.fn();
+    const reading = read({ startIndex: 0, onCaughtUp });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCaughtUp).toHaveBeenCalledOnce();
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(starts).toEqual([0, 1, 1]);
+  });
+
+  it("backs off when a tail-index catch-up response closes before reaching tailIndex", async () => {
+    vi.useFakeTimers();
+    const starts = serve([[line("a")], [line("b"), { $eve: "stream.ended" }]], 1);
+    const onCaughtUp = vi.fn();
+    const reading = read({ startIndex: 0, onCaughtUp });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(onCaughtUp).not.toHaveBeenCalled();
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(onCaughtUp).toHaveBeenCalledOnce();
+    expect(starts).toEqual([0, 1]);
+  });
+
+  it("backs off when a tail-index catch-up stream disconnects with an error after passing tailIndex", async () => {
+    vi.useFakeTimers();
+    const starts: number[] = [];
+    const encoder = new TextEncoder();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
+      const url = new URL(String(request instanceof Request ? request.url : request));
+      starts.push(Number(url.searchParams.get("startIndex") ?? "0"));
+      const headers = {
+        [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        [EVE_STREAM_TAIL_INDEX_HEADER]: "0",
+      };
+      if (starts.length === 1) {
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(encoder.encode(`${JSON.stringify(line("a"))}\n`));
+              return;
+            }
+            controller.error(new Error("terminated"));
+          },
+        });
+        return new Response(body, { headers });
+      }
+      return new Response(
+        `${JSON.stringify(line("b"))}\n${JSON.stringify({ $eve: "stream.ended" })}\n`,
+        {
+          headers,
+        },
+      );
+    });
+    const onCaughtUp = vi.fn();
+    const reading = read({ startIndex: 0, onCaughtUp });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(onCaughtUp).toHaveBeenCalledOnce();
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
     expect(starts).toEqual([0, 1]);
   });
 

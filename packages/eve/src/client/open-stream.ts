@@ -166,6 +166,7 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
 
     let streamEnded = false;
     let leaseEnded = false;
+    let disconnected = false;
     try {
       for await (const record of readNdjsonStream(connection.body, {
         signal: input.signal,
@@ -215,12 +216,13 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
       }
     } catch (error) {
       if (!isStreamDisconnectError(error)) throw error;
+      disconnected = true;
     } finally {
       connection.close();
     }
 
     if (streamEnded || input.signal?.aborted || !resolvePolicy().reconnect) return;
-    if (leaseEnded) continue;
+    if (leaseEnded || (!disconnected && requestTailIndex && passedTail())) continue;
 
     failures += 1;
     if (input.follow === false && failures >= retryPolicy.maxAttempts) {
