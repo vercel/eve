@@ -1,3 +1,4 @@
+import { contextStorage, type ContextContainer } from "#context/container.js";
 import { deserializeContext } from "#context/serialize.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { resolveSessionSandboxTarget } from "#execution/coordination-dispatch-shared.js";
@@ -33,6 +34,7 @@ import { usageSince } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type {
   PublishedSessionEvents,
+  SessionEventOrigin,
   SessionStepInput,
   SessionStepState,
 } from "#execution/publish-session-events.js";
@@ -46,7 +48,14 @@ import type {
 } from "#execution/tools/workflow/messages.js";
 import { workflowToolRunFailureOutput } from "#execution/tools/workflow/owner-inbox.js";
 import { readHitlState } from "#harness/hitl/index.js";
-import type { Transition } from "#harness/session-machine/commit.js";
+import {
+  commitTransitions,
+  dropClosedRecords,
+  saveTransition,
+  sessionView,
+  type Transition,
+} from "#harness/session-machine/commit.js";
+import { currentProjection, saveSessionProjection } from "#harness/session-machine/current.js";
 import { endTask, finishRun, settleTask } from "#harness/session-machine/transitions.js";
 import { lateTaskSpend, taskSpend } from "#harness/session-machine/runs.js";
 import {
@@ -54,6 +63,7 @@ import {
   suspendedSteps,
   type SessionView,
 } from "#harness/session-machine/view.js";
+import type { Commit, HarnessSession } from "#harness/types.js";
 import { stopRuns, waitedCallRuns, type RunStopTarget } from "#execution/stop-runs.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { TaskCancelReason } from "#execution/tasks/table.js";
@@ -239,6 +249,69 @@ async function cancelTasks(
   return { ...committed, sessionState: saveTable(committed.sessionState, current, finished) };
 }
 
+export async function cancelWaitingSubagentTasks(input: {
+  readonly ctx: ContextContainer;
+  readonly drain: () => Promise<void>;
+  readonly publish: (events: Commit, origin: SessionEventOrigin) => Promise<void>;
+  readonly session: HarnessSession;
+  readonly taskIds: readonly string[];
+}): Promise<HarnessSession> {
+  let table = readTaskTable(input.session.state);
+  const settles: Decision[] = [];
+  const withdraws: Decision[] = [];
+  const outcome: TaskOutcome = { reason: "superseded-by-message", status: "cancelled" };
+  const targets: RunStopTarget[] = [];
+  for (const taskId of input.taskIds) {
+    const record = findTask(table, taskId);
+    const cancelled = cancelTask(table, taskId);
+    table = cancelled.table;
+    settles.push(...taskSettled(record, cancelled.settled, outcome));
+    if (record?.resumable === false || record?.kind === "agent") {
+      settles.push((view) => endTask(view, { outcome, taskId }));
+    }
+    if (cancelled.send === undefined) continue;
+    if (record?.resumable === false || record?.kind === "agent") {
+      const requestIds = runRequestIds(input.session, cancelled.send.run.runId);
+      withdraws.push((view) =>
+        finishRun(view, { reason: "superseded-by-message", requestIds, taskId }),
+      );
+    }
+    targets.push({ ends: true, run: cancelled.send.run });
+  }
+  let nextSession: HarnessSession = writeTaskTable(input.session, table);
+  const applyDecisions = async (
+    decisions: readonly Decision[],
+    origin: SessionEventOrigin,
+  ): Promise<void> => {
+    if (decisions.length === 0) return;
+    const view = sessionView(currentProjection(input.ctx), nextSession.state);
+    const transitions = decisions.map((decide) => decide(view));
+    const events = commitTransitions(transitions);
+    if (events.length === 0) return;
+    for (const transition of transitions) nextSession = saveTransition(nextSession, transition);
+    await contextStorage.run(input.ctx, () => input.publish(events, origin));
+    await input.drain();
+    nextSession = dropClosedRecords(nextSession, currentProjection(input.ctx));
+    nextSession = saveSessionProjection(nextSession, input.ctx);
+  };
+  await applyDecisions(withdraws, "relayed");
+  await applyDecisions(settles, "own");
+  const cancelledOutright = await stopRuns(
+    targets,
+    { kind: "end", reason: TASK_CANCEL_REASON },
+    { waitForEnd: false },
+  );
+  if (cancelledOutright.length === 0) return nextSession;
+  let finished = readTaskTable(nextSession.state);
+  const cancelledRuns = new Set(cancelledOutright);
+  for (const record of finished.tasks) {
+    if (record.run !== undefined && cancelledRuns.has(record.run.runId)) {
+      finished = finishTaskRun(finished, record.id, record.run.runId);
+    }
+  }
+  return writeTaskTable(nextSession, finished);
+}
+
 type Decision = (view: SessionView) => Transition;
 
 async function commitTaskDecisions(
@@ -336,7 +409,7 @@ function countTaskRunUsage(
   };
 }
 
-function runRequestIds(session: DurableSession, runId: string): readonly string[] {
+function runRequestIds(session: Pick<DurableSession, "state">, runId: string): readonly string[] {
   return [...readHitlState(session.state).relays]
     .filter(([, route]) => route.runId === runId)
     .map(([requestId]) => requestId);

@@ -134,17 +134,31 @@ function waitsOnParentInteraction(view: SessionView, row: InteractionRow): boole
 export function tasksAwaitingPerson(
   view: SessionView,
   table: TaskTable,
-  options: { readonly introducedBefore?: number } = {},
+  options: {
+    readonly excludeDeliveryIds?: ReadonlySet<string>;
+    readonly introducedBefore?: number;
+  } = {},
 ): readonly TaskRecord[] {
   const responded = unsettledResponseInteractionIds(view);
+  const answeredTasks = new Set<string>();
+  if (options.excludeDeliveryIds !== undefined && options.excludeDeliveryIds.size > 0) {
+    for (const response of Object.values(view.responses)) {
+      if (!options.excludeDeliveryIds.has(response.deliveryId)) continue;
+      const row = view.interactions[response.interactionId];
+      if (row === undefined) continue;
+      const taskId = interactionOwner(view, row).taskId;
+      if (taskId !== undefined) answeredTasks.add(taskId);
+    }
+  }
   return workingTasks(table).filter((record) => {
-    if (record.kind !== "agent") return false;
+    if (record.kind !== "agent" || answeredTasks.has(record.id)) return false;
     const open = openInteractions(view, { about: { taskId: record.id } }).filter(
       (row) => !waitsOnParentInteraction(view, row),
     );
-    if (open.length === 0 || open.some((row) => responded.has(row.interactionId))) return false;
+    const unanswered = open.filter((row) => !responded.has(row.interactionId));
+    if (unanswered.length === 0) return false;
     const before = options.introducedBefore;
-    return before === undefined || open.some((row) => row.introducedAt < before);
+    return before === undefined || unanswered.some((row) => row.introducedAt < before);
   });
 }
 

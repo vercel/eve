@@ -289,4 +289,49 @@ describe("tasksAwaitingPerson", () => {
     ).toEqual(["task_a"]);
     expect(tasksAwaitingPerson(view, workingTable(), { introducedBefore: 4 })).toEqual([]);
   });
+
+  it("selects a multi-approval task when one approval was answered earlier and another remains unanswered, unless answered in the current delivery", () => {
+    const view = baseView({
+      interactions: {
+        int_a1: {
+          interactionId: "int_a1",
+          introducedAt: 4,
+          request: { kind: "approval", prompt: "Approve first?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_agent_a" },
+        },
+        int_a2: {
+          interactionId: "int_a2",
+          introducedAt: 4,
+          request: { kind: "approval", prompt: "Approve second?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_agent_a" },
+        },
+      },
+      responses: {
+        resp_a1: {
+          deliveryId: "d_first",
+          interactionId: "int_a1",
+          introducedAt: 5,
+          responseId: "resp_a1",
+          startedAt: T0,
+          status: "admitted",
+        },
+      },
+    });
+    expect(
+      tasksAwaitingPerson(view, workingTable(), {
+        excludeDeliveryIds: new Set(["d_later"]),
+        introducedBefore: 6,
+      }).map((task) => task.id),
+    ).toEqual(["task_a"]);
+    expect(
+      tasksAwaitingPerson(view, workingTable(), {
+        excludeDeliveryIds: new Set(["d_first"]),
+        introducedBefore: 6,
+      }),
+    ).toEqual([]);
+  });
 });

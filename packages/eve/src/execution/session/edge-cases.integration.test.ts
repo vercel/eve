@@ -44,6 +44,7 @@ import { readSessionEventHistory } from "#execution/session-event-stream.js";
 import { viewOfEvents } from "#protocol/session-projection/fold.js";
 import { failure } from "#protocol/session-projection/selectors.js";
 import { defineAgent } from "#public/definitions/agent.js";
+import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
 import { defineHook, type HookDefinition } from "#public/definitions/hook.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { always } from "#tools/approval/policies.js";
@@ -54,6 +55,7 @@ import {
   type WorkflowExecuteToolDefinition,
 } from "#tools/workflow-definition.js";
 import {
+  answerWithResponderWorkflow,
   holdUntilAbortedWorkflow,
   receiveDelegatedResultWorkflow,
 } from "#internal/testing/workflow-tool-fixtures.js";
@@ -368,6 +370,7 @@ async function withSession(
     readonly tools: readonly ToolSpec[];
     readonly model: LanguageModel;
     readonly modelCallsPerStep?: number;
+    readonly channel?: Channel<any>;
     readonly hooks?: Readonly<Record<string, HookDefinition>>;
     readonly parent?: SessionParent;
     readonly sessionUsage?: SessionUsageLimit;
@@ -390,6 +393,7 @@ async function withSession(
       }),
       name,
     },
+    ...(options.channel !== undefined && { channels: { chat: options.channel } }),
     ...(options.hooks !== undefined && { hooks: options.hooks }),
     tools: Object.fromEntries(
       options.tools.map((tool) => [
@@ -423,7 +427,7 @@ async function withSession(
       ]),
     ),
   });
-  const continuationToken = `http:${name}`;
+  const continuationToken = options.channel !== undefined ? `channel:chat:${name}` : `http:${name}`;
   const events: SessionStreamEvent[] = [];
 
   const sessionId = await runtime.run(async () => {
@@ -434,7 +438,12 @@ async function withSession(
       serializedContext: {
         ...buildSerializedContext({
           auth: ALICE,
-          channelKind: options.parent === undefined ? "http" : "subagent",
+          channelKind:
+            options.parent !== undefined
+              ? "subagent"
+              : options.channel !== undefined
+                ? "channel:chat"
+                : "http",
           channelState:
             options.parent === undefined
               ? undefined
@@ -2147,6 +2156,14 @@ describe("work delegated to a child session", () => {
       }),
     ]);
     expect(turnOutcomes(events)).toEqual(["turn_0:completed", "turn_1:completed"]);
+    const admittedIndex = events.findIndex(
+      (event, index) => event.type === "delivery.admitted" && index > 1,
+    );
+    const withdrawnIndex = events.findIndex((event) => event.type === "interaction.settled");
+    const endedIndex = events.findIndex((event) => event.type === "task.ended");
+    expect(admittedIndex).toBeGreaterThan(0);
+    expect(admittedIndex).toBeLessThan(withdrawnIndex);
+    expect(withdrawnIndex).toBeLessThan(endedIndex);
     expect(
       seenPrompts.some((prompt) =>
         prompt.includes("went unanswered when the user sent a new message"),
@@ -2497,6 +2514,183 @@ describe("work delegated to a child session", () => {
 
     expect(ran).toEqual(["deploy"]);
     expect(ofType(events, "task.ended")).toEqual([]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
+  it("stops a multi-approval subagent when one approval was answered earlier and the rest are ignored on a later message", async () => {
+    const { events, ran } = await withSession(
+      "edge-supersede-multi-approval-subagent",
+      {
+        host: "workflow",
+        message: "Kick off the two-approval subagent.",
+        model: scriptedModel((_prompt, raw) => {
+          const prompt = JSON.stringify(raw);
+          const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+          if (first.includes("CHILD:")) {
+            return prompt.includes('"toolName":"deploy"')
+              ? "Child finished."
+              : [
+                  { toolName: "deploy", toolCallId: "call_child_deploy" },
+                  { toolName: "publish", toolCallId: "call_child_publish" },
+                ];
+          }
+          if (!prompt.includes('"toolName":"agent"')) {
+            return [
+              {
+                input: { message: "CHILD: deploy and publish." },
+                toolName: "agent",
+                toolCallId: "call_agent",
+              },
+            ];
+          }
+          if (prompt.includes("Next check.")) return "Next check done.";
+          if (prompt.includes("Skip the rest and check status.")) return "Status is green.";
+          return "Started the release check.";
+        }),
+        tools: [
+          { approval: true, name: "deploy" },
+          { approval: true, name: "publish" },
+        ],
+      },
+      async (session) => {
+        let opened = 0;
+        await session.until(
+          "both relayed approvals opened",
+          (event) => event.type === "interaction.opened" && ++opened >= 2,
+        );
+        const [firstApproval] = session.approvals();
+        await session.answer(firstApproval!, "approve", ALICE);
+        await session.until(
+          "first approval response admitted",
+          (event) => event.type === "response.admitted",
+        );
+        await session.send("Skip the rest and check status.", ALICE);
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+        await session.send("Next check.", ALICE);
+        await session.until(
+          "turn 1 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_1",
+        );
+      },
+    );
+
+    expect(ran).toEqual([]);
+    expect(ofType(events, "interaction.settled")).toHaveLength(2);
+    expect(
+      ofType(events, "interaction.settled").every(
+        (event) =>
+          event.data.outcome === "withdrawn" && event.data.reason === "superseded-by-message",
+      ),
+    ).toBe(true);
+    expect(ofType(events, "task.ended")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ outcome: "cancelled", reason: "superseded-by-message" }),
+      }),
+    ]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed", "turn_1:completed"]);
+  });
+
+  it("stops a subagent waiting on a relayed options-only question when the user moves on", async () => {
+    const { events } = await withSession(
+      "edge-supersede-relayed-question",
+      {
+        host: "workflow",
+        message: "Ask via subagent.",
+        model: scriptedModel((_prompt, raw) => {
+          const prompt = JSON.stringify(raw);
+          const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+          if (first.includes("CHILD:")) {
+            return prompt.includes('"toolName":"confirm_apply"')
+              ? "Child done."
+              : [{ input: { service: "web" }, toolName: "confirm_apply", toolCallId: "call_ask" }];
+          }
+          if (!prompt.includes('"toolName":"agent"')) {
+            return [
+              {
+                input: { message: "CHILD: ask to apply." },
+                toolName: "agent",
+                toolCallId: "call_agent",
+              },
+            ];
+          }
+          if (prompt.includes("Never mind, just say ok.")) return "OK.";
+          return "Started question subagent.";
+        }),
+        tools: [{ name: "confirm_apply", workflow: answerWithResponderWorkflow }],
+      },
+      async (session) => {
+        await session.until(
+          "relayed question opened",
+          (event) => event.type === "interaction.opened" && event.data.request.kind === "question",
+        );
+        await session.send("Never mind, just say ok.", ALICE);
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+      },
+    );
+
+    expect(ofType(events, "interaction.settled")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ outcome: "withdrawn", reason: "superseded-by-message" }),
+      }),
+    ]);
+    expect(ofType(events, "task.ended")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ outcome: "cancelled", reason: "superseded-by-message" }),
+      }),
+    ]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
+  it("does not stop a waiting subagent when channel deliver drops the message", async () => {
+    let sawIgnored = false;
+    const filteringChannel = defineChannel({
+      deliver(payload) {
+        if (payload.message === "IGNORE_ME") {
+          sawIgnored = true;
+          return {};
+        }
+        return undefined;
+      },
+      routes: [POST("/messages", async () => new Response(null, { status: 204 }))],
+    });
+    const { events, ran } = await withSession(
+      "edge-adapter-ignored-keeps-subagent",
+      {
+        channel: filteringChannel,
+        host: "workflow",
+        message: "Delegate the deploy.",
+        model: delegatedDeploy(),
+        tools: [{ approval: true, name: "deploy" }],
+      },
+      async (session) => {
+        await session.until(
+          "relayed approval opened",
+          (event) => event.type === "interaction.opened",
+        );
+        await session.send("IGNORE_ME", ALICE);
+        await vi.waitFor(() => expect(sawIgnored).toBe(true), { timeout: 10_000 });
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(ofType(session.events(), "task.ended")).toEqual([]);
+        expect(ofType(session.events(), "interaction.settled")).toEqual([]);
+        await session.answer(session.approvals()[0]!, "approve", ALICE);
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+      },
+    );
+
+    expect(ran).toEqual(["deploy"]);
+    expect(ofType(events, "task.ended")).toEqual([]);
+    expect(ofType(events, "interaction.settled").map((event) => event.data.outcome)).toEqual([
+      "accepted",
+    ]);
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
   });
 

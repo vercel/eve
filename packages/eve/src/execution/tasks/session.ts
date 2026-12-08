@@ -14,6 +14,7 @@ import {
   unsettledResponseInteractionIds,
   workingTasks,
   type TaskCancelReason,
+  type TaskRecord,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
@@ -49,19 +50,26 @@ export async function cancelWorkingTasks(
   await cursor.advance((state) => cancelTasksStep({ ...state, reason, taskIds, turnCalls }));
 }
 
-export async function supersedeWaitingTasks(
+export function canSupersedeWaitingTasks(
+  delivery: DeliverHookPayload,
+  serializedContext: Record<string, unknown>,
+  turn: SteeringTurn,
+): boolean {
+  if (!delivery.payloads.some((payload) => payload.message !== undefined)) return false;
+  return (
+    !hasDelegatedSessionContext(serializedContext) &&
+    !(delivery.deliveryMetadata ?? []).some((metadata) => metadata.hook !== undefined) &&
+    isSteeringDelivery(delivery, turn, { heldOnPerson: true })
+  );
+}
+
+export function shouldSupersedeWaitingTasks(
   cursor: SessionStateCursor,
   delivery: DeliverHookPayload,
   turn: SteeringTurn,
   options: { readonly introducedBefore?: number } = {},
-): Promise<string | undefined> {
-  if (!delivery.payloads.some((payload) => payload.message !== undefined)) return undefined;
-  if (
-    hasDelegatedSessionContext(cursor.serializedContext) ||
-    (delivery.deliveryMetadata ?? []).some((metadata) => metadata.hook !== undefined) ||
-    !isSteeringDelivery(delivery, turn, { heldOnPerson: true })
-  )
-    return undefined;
+): boolean {
+  if (!canSupersedeWaitingTasks(delivery, cursor.serializedContext, turn)) return false;
   const session = readDurableSession(cursor.sessionState);
   const view = storedProjection(session.state).view;
   const responded = unsettledResponseInteractionIds(view);
@@ -74,16 +82,19 @@ export async function supersedeWaitingTasks(
     }
     return true;
   });
-  if (!hasNonMatchingMessage) return undefined;
-  const waiting = tasksAwaitingPerson(view, readTaskTable(session.state), options);
-  if (waiting.length === 0) return undefined;
-  await cursor.advance((state) =>
-    cancelTasksStep({
-      ...state,
-      reason: "superseded-by-message",
-      taskIds: waiting.map((task) => task.id),
-    }),
+  if (!hasNonMatchingMessage) return false;
+  const excludeDeliveryIds = new Set(
+    (delivery.deliveryMetadata ?? []).map((metadata) => metadata.deliveryId),
   );
+  return (
+    tasksAwaitingPerson(view, readTaskTable(session.state), {
+      excludeDeliveryIds,
+      introducedBefore: options.introducedBefore,
+    }).length > 0
+  );
+}
+
+export function formatSupersededTasksContext(waiting: readonly TaskRecord[]): string {
   const list = waiting.map((task) => `${task.name} (${task.id})`).join(", ");
   return waiting.length === 1
     ? `Subagent task ${list} was stopped because its pending request went unanswered when the user sent a new message. If the new message still needs that work, start a new subagent task.`
