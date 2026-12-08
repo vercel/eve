@@ -13,8 +13,8 @@ const root = dirname(fileURLToPath(import.meta.url));
 
 const SLOW_FIRST = [
   "tui-connection-auth-user.ts",
+  "tui-init-handoff.ts",
   "tui-packed-install-model.ts",
-  "tui-subagents-weather.ts",
 ];
 
 const tests = (await readdir(root))

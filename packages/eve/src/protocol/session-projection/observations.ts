@@ -88,6 +88,8 @@ export interface DeliveryObservation extends ObservationTiming {
   readonly source?: DeliverySource;
   readonly principal?: Principal;
   readonly parts?: readonly UserPart[];
+  /** Set when the delivery is literal reply text from `Session.reply()`, posted without a model call. */
+  readonly reply?: true;
 }
 
 /** A background task started by a call, with whether it is still running and how it ended. */

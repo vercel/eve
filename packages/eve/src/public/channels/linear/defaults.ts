@@ -18,6 +18,7 @@ import type {
   LinearInboundResult,
   LinearSessionContext,
 } from "#public/channels/linear/linearChannel.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 /** Default Linear auth projection for Agent Session webhook actors. */
 export function defaultLinearAuth(event: LinearAgentSessionEvent): SessionAuthContext {
@@ -77,8 +78,9 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
   const prompts = promptQueue(showPrompt);
 
   return {
-    async "turn.started"(_event, { channel }) {
+    async "turn.started"(event, { channel, view }) {
       channel.state.pendingToolCallMessage = null;
+      if (startsReplyTurn(event, view)) return;
       await postActivity(
         channel,
         options,

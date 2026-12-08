@@ -81,21 +81,16 @@ describe("buildAgentInfoResponse", () => {
   it("reports a memory", async () => {
     const { manifest } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineMemory({
-              description: "Caller profile.",
-              provider: {
-                recall: { "turn.started": async () => null },
-                tools: async () => ({}),
-              },
-              scope: "user_1",
-            }),
-          }),
-          logicalPath: "memory/profile.ts",
-        },
-      ],
+      memory: {
+        profile: defineMemory({
+          description: "Caller profile.",
+          provider: {
+            recall: { "turn.started": async () => null },
+            tools: async () => ({}),
+          },
+          scope: "user_1",
+        }),
+      },
     });
     const response = buildAgentInfoResponse(
       { manifest, schedules: [] },
@@ -136,12 +131,9 @@ describe("buildAgentInfoResponse", () => {
   it("reports an authored webSearch sentinel as a prepared provider effect", async () => {
     const { manifest } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({ default: webSearch({ provider: "parallel" }) }),
-          logicalPath: "tools/web_search.ts",
-        },
-      ],
+      tools: {
+        web_search: webSearch({ provider: "parallel" }),
+      },
     });
     const response = buildAgentInfoResponse(
       { manifest, schedules: [] },

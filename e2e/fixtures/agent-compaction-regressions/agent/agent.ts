@@ -19,7 +19,7 @@ const TEST_CONTEXT_WINDOW_TOKENS = 32_000;
 // The request envelope includes instructions, the task block, and 10 advertised
 // tools; nothing is deferred. Keep room for the review/handoff checkpoint while
 // forcing the raw 2000x2000 file exchange (~5k history tokens) to compact. When instructions or tools change,
-// re-measure `estimateRequestEnvelope` (packages/eve/src/harness/request-envelope.ts)
+// re-measure `estimateRequestEnvelope` (packages/eve/src/execution/model-port/request-envelope.ts)
 // while `EVE_E2E_MODEL=mock pnpm exec eve eval --strict content-output-file-stub`
 // runs in this fixture. The allowance is below the actual envelope, so the
 // effective history budget is slightly less than 5,000 tokens.

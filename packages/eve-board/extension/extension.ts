@@ -1,7 +1,7 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import type { BoardAuthorize } from "./lib/authorize.ts";
+import type { BoardAuthorize, BoardClaimAuthorize } from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_ID_PATTERN,
@@ -40,6 +40,7 @@ const watchChannel = z
   .refine((channel) => !channel.endsWith("/"), "one channel, not a subtree");
 
 const authorize = fn<BoardAuthorize>();
+const authorizeClaim = fn<BoardClaimAuthorize>();
 
 const removedConfigurers = z.unknown().optional();
 const CONFIGURERS_REMOVED =
@@ -69,8 +70,10 @@ const boardEntry = z.object({
   can: can.optional(),
   /** Channel that keeps watch instructions on this board. Defaults to top-level `watchChannel` or `"eve-config/watches"`. */
   watchChannel: watchChannel.optional(),
-  /** Authorizes watch creation, listing, and removal, and `claim_task`, on this board. Defaults to top-level `authorize`. */
+  /** Authorizes watch creation, updates, listing, and removal on this board. Defaults to top-level `authorize`. */
   authorize: authorize.optional(),
+  /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`) on this board. Defaults to top-level `authorizeClaim`. */
+  authorizeClaim: authorizeClaim.optional(),
   configurers: removedConfigurers,
 });
 
@@ -101,8 +104,10 @@ export default defineExtension({
       can: can.optional(),
       /** The channel that keeps watch instructions, outside every watched channel. Defaults to `"eve-config/watches"`. */
       watchChannel: watchChannel.optional(),
-      /** Authorizes watch creation, listing, and removal, and `claim_task`. Defaults to signed-in callers except non-person board actors (plus agent schedules for `claim_task`). */
+      /** Authorizes watch creation, updates, listing, and removal. Defaults to signed-in callers except non-person board actors. */
       authorize: authorize.optional(),
+      /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
+      authorizeClaim: authorizeClaim.optional(),
       configurers: removedConfigurers,
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z

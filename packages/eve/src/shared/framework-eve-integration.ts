@@ -26,6 +26,19 @@ import { findClosestLinkedVercelDirectory } from "#shared/vercel-output-director
 
 const EVE_BASE_URL_ENV = "EVE_BASE_URL";
 
+const VITE_DEFAULT_FS_DENY = [
+  ".env",
+  ".env.*",
+  "*.{crt,pem,key,p12,pfx,cer,der}",
+  ".npmrc",
+  ".yarnrc.yml",
+  "**/.git/**",
+];
+
+export function eveStateFsDeny(configured: readonly string[] | undefined): string[] {
+  return [...(configured === undefined ? VITE_DEFAULT_FS_DENY : []), "**/.eve/**"];
+}
+
 export function readEveBaseUrlOrigin(): string | undefined {
   const configuredEveBaseUrl = process.env[EVE_BASE_URL_ENV]?.trim();
   if (configuredEveBaseUrl === undefined || configuredEveBaseUrl.length === 0) {

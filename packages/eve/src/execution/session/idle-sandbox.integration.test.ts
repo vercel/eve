@@ -89,23 +89,16 @@ function scriptedAgent(script: (prompt: string, firstUser: string) => StreamResu
   };
 }
 
-function hookModule(slug: string, hook: HookDefinition) {
-  return { logicalPath: `hooks/${slug}.ts`, loadNamespace: async () => ({ default: hook }) };
-}
-
-function sandboxOnTurns(opens: (turn: number) => boolean = () => true) {
+function sandboxOnTurns(opens: (turn: number) => boolean = () => true): HookDefinition {
   let turn = 0;
-  return hookModule(
-    "sandbox",
-    defineHook({
-      events: {
-        async "turn.started"(_event, ctx) {
-          turn += 1;
-          if (opens(turn)) await ctx.getSandbox();
-        },
+  return defineHook({
+    events: {
+      async "turn.started"(_event, ctx) {
+        turn += 1;
+        if (opens(turn)) await ctx.getSandbox();
       },
-    }),
-  );
+    },
+  });
 }
 
 async function stopStepCount(
@@ -124,7 +117,8 @@ async function withSession(
     readonly beforeSandboxStart?: TestAppDescriptor["beforeSandboxStart"];
     readonly name: string;
     readonly input: { readonly message?: string };
-    readonly modules: TestAppDescriptor["modules"];
+    readonly hooks?: TestAppDescriptor["hooks"];
+    readonly tools?: TestAppDescriptor["tools"];
     readonly sandboxIdle: TestAppDescriptor["sandboxIdle"];
     readonly stepFaults?: StepFaults;
   },
@@ -141,7 +135,8 @@ async function withSession(
   const runtime = await createTestRuntime({
     agent: { ...options.agent, name: options.name },
     beforeSandboxStart: options.beforeSandboxStart,
-    modules: options.modules,
+    ...(options.hooks !== undefined && { hooks: options.hooks }),
+    ...(options.tools !== undefined && { tools: options.tools }),
     sandboxIdle: options.sandboxIdle,
   });
   await runtime.run(async () => {
@@ -205,7 +200,7 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns()],
+        hooks: { sandbox: sandboxOnTurns() },
         name: `idle-stop-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -227,7 +222,6 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: {},
-        modules: [],
         name: `idle-untouched-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -248,20 +242,17 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: { message: "Alice starts the weekly report." },
-        modules: [
-          sandboxOnTurns(),
-          hookModule(
-            "continue",
-            defineHook({
-              events: {
-                "turn.settled"(_event, ctx) {
-                  settled += 1;
-                  if (settled === 1) ctx.continue("Keep going with the report.");
-                },
+        hooks: {
+          continue: defineHook({
+            events: {
+              "turn.settled"(_event, ctx) {
+                settled += 1;
+                if (settled === 1) ctx.continue("Keep going with the report.");
               },
-            }),
-          ),
-        ],
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
         name: `idle-continue-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -280,19 +271,16 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: { message: "Alice finishes the job." },
-        modules: [
-          sandboxOnTurns(),
-          hookModule(
-            "finish-job",
-            defineHook({
-              events: {
-                "turn.settled"(event, ctx) {
-                  if (event.data.outcome === "completed") ctx.end("Job completed.");
-                },
+        hooks: {
+          "finish-job": defineHook({
+            events: {
+              "turn.settled"(event, ctx) {
+                if (event.data.outcome === "completed") ctx.end("Job completed.");
               },
-            }),
-          ),
-        ],
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
         name: `idle-end-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -309,7 +297,7 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns((turn) => turn === 1)],
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
         name: `idle-failed-stop-${host}`,
         sandboxIdle: {
           idleTimeoutMs: 0,
@@ -358,19 +346,16 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
           }),
         },
         input: { message: "Alice starts a long data export." },
-        modules: [
-          hookModule(
-            "sandbox",
-            defineHook({
-              events: {
-                async "model.started"(_event, ctx) {
-                  await ctx.getSandbox();
-                  opened.resolve();
-                },
+        hooks: {
+          sandbox: defineHook({
+            events: {
+              async "model.started"(_event, ctx) {
+                await ctx.getSandbox();
+                opened.resolve();
               },
-            }),
-          ),
-        ],
+            },
+          }),
+        },
         name: `idle-cancelled-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -398,7 +383,7 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
         host,
         {
           input: { message: "Alice opens the project notes." },
-          modules: [sandboxOnTurns((turn) => turn === 1)],
+          hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
           name: `idle-recovered-${host}`,
           sandboxIdle: { idleTimeoutMs: 0 },
           stepFaults: {
@@ -423,7 +408,6 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: {},
-        modules: [],
         name: `idle-prewarmed-${host}`,
         sandboxIdle: { idleTimeoutMs: 200 },
       },
@@ -442,7 +426,6 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       {
         beforeSandboxStart: () => started.promise,
         input: {},
-        modules: [],
         name: `idle-prewarm-race-${host}`,
         sandboxIdle: { idleTimeoutMs: 200 },
       },
@@ -479,18 +462,13 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
                 ]),
           ),
           input: { message: "Alice asks to prepare the api service." },
-          modules: [
-            {
-              logicalPath: "tools/prepare.ts",
-              loadNamespace: async () => ({
-                default: defineWorkflowTool({
-                  description: "Prepare a service in the sandbox.",
-                  execute: sandboxPrepareWorkflow,
-                  inputSchema: {},
-                }),
-              }),
-            },
-          ],
+          tools: {
+            prepare: defineWorkflowTool({
+              description: "Prepare a service in the sandbox.",
+              execute: sandboxPrepareWorkflow,
+              inputSchema: {},
+            }),
+          },
           name: `idle-workflow-tool-${host}`,
           sandboxIdle: { idleTimeoutMs: 0 },
         },
@@ -525,18 +503,15 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
           return textStreamResult("The report is ready.");
         }),
         input: { message: "Alice asks for the report export." },
-        modules: [
-          hookModule(
-            "child-sandbox",
-            defineHook({
-              events: {
-                async "turn.started"(_event, ctx) {
-                  if (ctx.session.parent !== undefined) await ctx.getSandbox();
-                },
+        hooks: {
+          "child-sandbox": defineHook({
+            events: {
+              async "turn.started"(_event, ctx) {
+                if (ctx.session.parent !== undefined) await ctx.getSandbox();
               },
-            }),
-          ),
-        ],
+            },
+          }),
+        },
         name: `idle-shared-child-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -556,7 +531,7 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
       host,
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns((turn) => turn === 1)],
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
         name: `idle-window-reset-${host}`,
         sandboxIdle: { idleTimeoutMs: windowMs },
       },
@@ -588,20 +563,15 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
               ]),
         ),
         input: { message: "Alice asks to deploy the api service." },
-        modules: [
-          sandboxOnTurns(),
-          {
-            logicalPath: "tools/deploy.ts",
-            loadNamespace: async () => ({
-              default: defineTool({
-                approval: { request: always() },
-                description: "Deploy the service.",
-                execute: async () => ({ deployed: true }),
-                inputSchema: z.object({}).passthrough(),
-              }),
-            }),
-          },
-        ],
+        hooks: { sandbox: sandboxOnTurns() },
+        tools: {
+          deploy: defineTool({
+            approval: { request: always() },
+            description: "Deploy the service.",
+            execute: async () => ({ deployed: true }),
+            inputSchema: z.object({}).passthrough(),
+          }),
+        },
         name: `idle-approval-${host}`,
         sandboxIdle: { idleTimeoutMs: 0 },
       },
@@ -667,7 +637,7 @@ describe("idle sandbox stop step", () => {
       "in-process",
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns((turn) => turn === 1)],
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
         name: "idle-stop-rejected",
         sandboxIdle: { idleTimeoutMs: 0 },
       },

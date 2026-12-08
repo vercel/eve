@@ -1,4 +1,4 @@
-import type { BoardAuthorize } from "./authorize.ts";
+import type { BoardAuthorize, BoardClaimAuthorize } from "./authorize.ts";
 import {
   BOARD_ID_PATTERN,
   getCached,
@@ -33,6 +33,7 @@ export interface ResolvedBoardConfig {
   readonly can?: BoardCan;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
+  readonly authorizeClaim?: BoardClaimAuthorize;
   readonly routeBase: string;
   readonly registrationRouteBase: string;
 }
@@ -43,6 +44,7 @@ export interface ResolvedBoardFallback {
   readonly can?: BoardCan;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
+  readonly authorizeClaim?: BoardClaimAuthorize;
 }
 
 export interface ResolvedBoardSet {
@@ -308,6 +310,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
   ) {
     return singleBoardSet(routeBase, {
       authorize: settings.authorize,
+      authorizeClaim: settings.authorizeClaim,
       can: settings.can,
       ...(settings.id !== undefined && { id: settings.id }),
       ...(settings.name !== undefined && { name: settings.name }),
@@ -332,6 +335,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     const effectiveName = keyDerivedName ? key : entry.name;
     byKey.set(key, {
       authorize: entry.authorize ?? settings.authorize,
+      authorizeClaim: entry.authorizeClaim ?? settings.authorizeClaim,
       can: entry.can ?? settings.can,
       ...(keyDerivedName && { ensure: false }),
       ...(entry.id !== undefined && { id: entry.id }),
@@ -348,30 +352,25 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     keys.push(key);
   }
 
+  const defaults: ResolvedBoardFallback = {
+    authorize: wildcardObj?.authorize ?? settings.authorize,
+    authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
+    can: wildcardObj?.can ?? settings.can,
+    profile: wildcardObj?.profile ?? settings.profile,
+    team: wildcardObj?.team ?? settings.team,
+    watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
+  };
+
   if (!discover && keys.length === 0) {
     if (pinnedByEnv && wildcard !== false) {
-      return singleBoardSet(routeBase, {
-        authorize: wildcardObj?.authorize ?? settings.authorize,
-        can: wildcardObj?.can ?? settings.can,
-        profile: wildcardObj?.profile ?? settings.profile,
-        team: wildcardObj?.team ?? settings.team,
-        watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
-      });
+      return singleBoardSet(routeBase, defaults);
     }
     throw new Error(
       'Board extension `boards` with `"*": false` must configure at least one board.',
     );
   }
 
-  const fallback: ResolvedBoardFallback | undefined = discover
-    ? {
-        authorize: wildcardObj?.authorize ?? settings.authorize,
-        can: wildcardObj?.can ?? settings.can,
-        profile: wildcardObj?.profile ?? settings.profile,
-        team: wildcardObj?.team ?? settings.team,
-        watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
-      }
-    : undefined;
+  const fallback = discover ? defaults : undefined;
 
   return {
     byKey,

@@ -16,6 +16,52 @@ import {
 } from "#runtime/resolve-helpers.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
+export function hydrateResolvedChannel(
+  definition: CompiledChannelDefinition,
+  channelDefinition: ReturnType<typeof normalizeChannelDefinition>,
+): ResolvedChannelDefinition {
+  const sourceRef = createResolvedModuleSourceRef({
+    exportName: definition.exportName,
+    logicalPath: definition.logicalPath,
+    sourceId: definition.sourceId,
+  });
+
+  const matchedRoute = channelDefinition.routes.find(
+    (route) =>
+      route.method.toUpperCase() === definition.method.toUpperCase() &&
+      route.path === definition.urlPath,
+  );
+
+  const channelKind = `channel:${definition.name}`;
+  setChannelInstrumentationKind(channelDefinition, channelKind);
+
+  const adapter = channelDefinition.adapter;
+  if (adapter && adapter.kind !== HTTP_ADAPTER_KIND) {
+    (adapter as { kind: string }).kind = channelKind;
+  }
+
+  const httpRoute = resolveHttpRoute(definition, matchedRoute);
+  const websocketRoute = resolveWebSocketRoute(definition, matchedRoute);
+
+  return {
+    name: definition.name,
+    method: definition.method,
+    urlPath: definition.urlPath,
+    cors: definition.cors,
+    fetch: async (req: Request, ctx: any) => {
+      if (httpRoute) return httpRoute.handler(req, ctx);
+      return Response.json({ error: "No matching route handler.", ok: false }, { status: 404 });
+    },
+    handler: httpRoute?.handler,
+    websocket: websocketRoute?.handler,
+    receive: channelDefinition.receive,
+    definition: channelDefinition,
+    adapter,
+    turnPolicy: channelDefinition.turnPolicy,
+    ...sourceRef,
+  };
+}
+
 export async function resolveChannelDefinition(
   definition: CompiledChannelDefinition,
   moduleMap: CompiledModuleMap,
@@ -32,47 +78,7 @@ export async function resolveChannelDefinition(
       resolvedExportValue,
       `Expected the channel export "${definition.exportName ?? "default"}" from "${definition.logicalPath}" to match the public eve shape.`,
     );
-
-    const sourceRef = createResolvedModuleSourceRef({
-      exportName: definition.exportName,
-      logicalPath: definition.logicalPath,
-      sourceId: definition.sourceId,
-    });
-
-    const matchedRoute = channelDefinition.routes.find(
-      (route) =>
-        route.method.toUpperCase() === definition.method.toUpperCase() &&
-        route.path === definition.urlPath,
-    );
-
-    const channelKind = `channel:${definition.name}`;
-    setChannelInstrumentationKind(channelDefinition, channelKind);
-
-    const adapter = channelDefinition.adapter;
-    if (adapter && adapter.kind !== HTTP_ADAPTER_KIND) {
-      (adapter as { kind: string }).kind = channelKind;
-    }
-
-    const httpRoute = resolveHttpRoute(definition, matchedRoute);
-    const websocketRoute = resolveWebSocketRoute(definition, matchedRoute);
-
-    return {
-      name: definition.name,
-      method: definition.method,
-      urlPath: definition.urlPath,
-      cors: definition.cors,
-      fetch: async (req: Request, ctx: any) => {
-        if (httpRoute) return httpRoute.handler(req, ctx);
-        return Response.json({ error: "No matching route handler.", ok: false }, { status: 404 });
-      },
-      handler: httpRoute?.handler,
-      websocket: websocketRoute?.handler,
-      receive: channelDefinition.receive,
-      definition: channelDefinition,
-      adapter,
-      turnPolicy: channelDefinition.turnPolicy,
-      ...sourceRef,
-    };
+    return hydrateResolvedChannel(definition, channelDefinition);
   } catch (error) {
     if (error instanceof ResolveAgentError) {
       throw error;

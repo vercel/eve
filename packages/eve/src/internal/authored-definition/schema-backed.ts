@@ -4,6 +4,7 @@ import {
   type WorkflowToolEntryPoint,
 } from "#tools/workflow-definition.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { randomUUID } from "node:crypto";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import { TASK_ID_INPUT, withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import { isObject } from "#shared/guards.js";
@@ -220,7 +221,7 @@ function readCompiledWorkflowEntry(
   const fn = entryPoint === undefined ? undefined : record[entryPoint];
   let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
   if (workflowId === undefined && typeof fn === "function" && isInProcessCompile()) {
-    workflowId = `in-process-workflow:${entryPoint}:${message}`;
+    workflowId = `in-process-workflow:${entryPoint}:${randomUUID()}`;
   }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(

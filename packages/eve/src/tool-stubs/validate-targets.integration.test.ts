@@ -11,20 +11,15 @@ import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 it("accepts provider tool stubs without evaluating a memory-only agent", async () => {
   const tools = vi.fn(async () => ({}));
   const runtime = await createTestRuntime({
-    modules: [
-      {
-        logicalPath: "memory/team.ts",
-        loadNamespace: async () => ({
-          default: defineMemory({
-            provider: defineMemoryProvider({
-              recall: { "turn.started": () => ({ messages: [] }) },
-              tools,
-            }),
-            scope: () => "team",
-          }),
+    memory: {
+      team: defineMemory({
+        provider: defineMemoryProvider({
+          recall: { "turn.started": () => ({ messages: [] }) },
+          tools,
         }),
-      },
-    ],
+        scope: () => "team",
+      }),
+    },
   });
   await runtime.run(async () => {
     const { graph } = await getCompiledRuntimeAgentBundle({
@@ -48,28 +43,16 @@ it.each([false, true])(
       execute: () => [],
     });
     const runtime = await createTestRuntime({
-      modules: [
-        { logicalPath: "tools/list_tasks.ts", loadNamespace: async () => ({ default: lookup }) },
-        {
-          logicalPath: "connections/tasks.ts",
-          loadNamespace: async () => ({
-            default: defineMcpClientConnection({
-              url: "https://tasks.invalid/mcp",
-              description: "Tasks.",
-            }),
-          }),
-        },
-        ...(dynamic
-          ? [
-              {
-                logicalPath: "tools/dynamic.ts",
-                loadNamespace: async () => ({
-                  default: defineDynamic(evaluate),
-                }),
-              },
-            ]
-          : []),
-      ],
+      connections: {
+        tasks: defineMcpClientConnection({
+          url: "https://tasks.invalid/mcp",
+          description: "Tasks.",
+        }),
+      },
+      tools: {
+        list_tasks: lookup,
+        ...(dynamic && { dynamic: defineDynamic(evaluate) }),
+      },
     });
     await runtime.run(async () => {
       const { graph } = await getCompiledRuntimeAgentBundle({

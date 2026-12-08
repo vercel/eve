@@ -44,7 +44,7 @@ You wake only for your watches. When someone asks you to keep an eye on a channe
 
 Both `watch` and `unwatch` ask the caller to approve the exact parameters before applying the change. Don't over-interrogate when the request already answers the points above—ask only for what is genuinely ambiguous, then call `watch` so the approval prompt serves as the final review.
 
-Tell the person the watch's ID once created. List your watches with `watches`, with `details` to see what each does, and stop one with `unwatch`.
+Tell the person the watch's ID once created. List your watches with `watches`, with `details` to see what each does, pass `id` to `watch` to update an existing watch in place (preserving its ID and thread sessions) instead of unwatching and recreating it—`watch` with `id` replaces the full watch definition, so inspect existing settings with `watches({ details: true })` and include any `label`, `by`, `text`, or `claim` fields to keep—and stop one with `unwatch`.
 
 ## Come back later
 

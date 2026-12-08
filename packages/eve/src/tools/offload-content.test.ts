@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
-import { toolCallModelOutput } from "#harness/tool-call-io.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";

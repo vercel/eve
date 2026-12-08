@@ -1,6 +1,10 @@
 ---
 title: "SvelteKit"
 description: "Run an eve agent and a SvelteKit app as one project with the eveSvelteKit Vite plugin."
+related:
+  - /docs/guides/frontend/use-eve-agent-svelte
+  - /docs/guides/auth-and-route-protection
+  - /docs/guides/deployment
 ---
 
 `eve/sveltekit` runs a SvelteKit frontend and an eve agent as one project. The `eveSvelteKit()` Vite plugin puts both on one dev server and one Vercel deploy. [`useEveAgent`](./use-eve-agent-svelte) finds the mounted routes on its own, so you configure no CORS or URL env vars.
@@ -149,9 +153,3 @@ Vercel doesn't route the `experimentalServices` field in `vercel.json`: both ser
 
 - **Generated (default).** Delete `vercel.json` (or its `experimentalServices` block) and set the project's Framework Preset to SvelteKit. The plugin generates the eve service and its routing on every Vercel build.
 - **Hand-maintained.** Replace `experimentalServices` with the `services` and `rewrites` shown above, and keep the Services Framework Preset.
-
-## What to read next
-
-- [`useEveAgent` (Svelte)](./use-eve-agent-svelte): the binding API
-- [Auth & route protection](../auth-and-route-protection)
-- [Deployment](/docs/guides/deployment)

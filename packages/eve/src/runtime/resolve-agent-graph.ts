@@ -10,27 +10,20 @@ import type { CompiledModuleMap } from "#compiler/module-map.js";
 import { validateCompiledModuleMap } from "#compiler/validate-artifact.js";
 import type { HeadersValue } from "#client/types.js";
 import { expectObjectRecord } from "#internal/authored-module.js";
-import { createResolvedRuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
-import { type ResolvedAgentGraphBundle, ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import {
+  assembleRuntimeAgentNode,
+  attachInheritedSandboxWorkspaceResources,
+  type ResolvedAgentGraphBundle,
+  ROOT_RUNTIME_AGENT_NODE_ID,
+} from "#runtime/graph.js";
 import { disabledToolNames, resolveAgent } from "#runtime/resolve-agent.js";
 import { resolveDynamicDefinition } from "#runtime/resolve-definition.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
-import { createRuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import { createRuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
-import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
 import type {
-  ResolvedDynamicSubagentDefinition,
   ResolvedRuntimeDelegationNode,
   ResolvedRuntimeRemoteAgentNode,
   ResolvedRuntimeSubagentNode,
 } from "#runtime/types.js";
-import type { AgentToolExposure } from "#shared/agent-definition.js";
-
-interface ResolveRuntimeAgentGraphInput {
-  manifest: CompiledAgentManifest;
-  moduleMap: CompiledModuleMap;
-}
 
 class ResolveRuntimeAgentGraphError extends Error {
   readonly logicalPath?: string;
@@ -39,40 +32,35 @@ class ResolveRuntimeAgentGraphError extends Error {
 
   constructor(
     message: string,
-    input: {
-      logicalPath?: string;
-      nodeId?: string;
-      sourceId?: string;
-    } = {},
+    input: { logicalPath?: string; nodeId?: string; sourceId?: string } = {},
   ) {
     super(message);
     this.name = "ResolveRuntimeAgentGraphError";
-
-    if (input.logicalPath !== undefined) {
-      this.logicalPath = input.logicalPath;
-    }
-
-    if (input.nodeId !== undefined) {
-      this.nodeId = input.nodeId;
-    }
-
-    if (input.sourceId !== undefined) {
-      this.sourceId = input.sourceId;
-    }
+    if (input.logicalPath !== undefined) this.logicalPath = input.logicalPath;
+    if (input.nodeId !== undefined) this.nodeId = input.nodeId;
+    if (input.sourceId !== undefined) this.sourceId = input.sourceId;
   }
 }
 
-export async function resolveRuntimeAgentGraph(
-  input: ResolveRuntimeAgentGraphInput,
-): Promise<ResolvedAgentGraphBundle> {
+export async function resolveRuntimeAgentGraph(input: {
+  inlineLiveModels?: boolean;
+  manifest: CompiledAgentManifest;
+  moduleMap: CompiledModuleMap;
+}): Promise<ResolvedAgentGraphBundle> {
   validateCompiledModuleMap(input.manifest, input.moduleMap);
   const nodesByNodeId = new Map<string, ResolvedAgentGraphBundle["root"]>();
-  const childNodeIdsByParentNodeId = createChildNodeIdsByParentNodeId(input.manifest);
-  const subagentNodesById = new Map(
-    input.manifest.subagents.map((subagentNode) => [subagentNode.nodeId, subagentNode]),
-  );
+  const childNodeIdsByParentNodeId = new Map<string, string[]>();
+  const subagentNodesById = new Map<string, CompiledSubagentNode>();
+  for (const subagent of input.manifest.subagents) {
+    subagentNodesById.set(subagent.nodeId, subagent);
+    const list = childNodeIdsByParentNodeId.get(subagent.parentNodeId);
+    if (list === undefined)
+      childNodeIdsByParentNodeId.set(subagent.parentNodeId, [subagent.nodeId]);
+    else list.push(subagent.nodeId);
+  }
   const root = await resolveRuntimeAgentNode({
     childNodeIdsByParentNodeId,
+    inlineLiveModels: input.inlineLiveModels,
     manifest: input.manifest,
     moduleMap: input.moduleMap,
     nodeId: ROOT_COMPILED_AGENT_NODE_ID,
@@ -80,181 +68,107 @@ export async function resolveRuntimeAgentGraph(
     subagentNodesById,
   });
   attachInheritedSandboxWorkspaceResources({
-    manifest: input.manifest,
     nodesByNodeId,
+    parentNodeIdByChildNodeId: new Map(
+      input.manifest.subagents.map((subagent) => [subagent.nodeId, subagent.parentNodeId]),
+    ),
+    toNodeId: toRuntimeNodeId,
+    wrapError: (message, nodeId) => new ResolveRuntimeAgentGraphError(message, { nodeId }),
   });
-
-  return {
-    nodesByNodeId,
-    root,
-  };
+  return { nodesByNodeId, root };
 }
 
-interface ResolveRuntimeAgentNodeInput {
+interface ResolveNodeContext {
   readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
-  readonly agentId?: string;
-  readonly manifest: CompiledAgentNodeManifest | CompiledAgentResources;
+  readonly inlineLiveModels?: boolean;
   readonly moduleMap: CompiledModuleMap;
-  readonly nodeId: string;
   readonly nodesByNodeId: Map<string, ResolvedAgentGraphBundle["root"]>;
-  readonly sourceId?: string;
   readonly subagentNodesById: ReadonlyMap<string, CompiledSubagentNode>;
 }
 
 async function resolveRuntimeAgentNode(
-  input: ResolveRuntimeAgentNodeInput,
+  input: ResolveNodeContext & {
+    readonly agentId?: string;
+    readonly manifest: CompiledAgentNodeManifest | CompiledAgentResources;
+    readonly nodeId: string;
+    readonly sourceId?: string;
+  },
 ): Promise<ResolvedAgentGraphBundle["root"]> {
   const nodeId = toRuntimeNodeId(input.nodeId);
-
   if (input.nodesByNodeId.has(nodeId)) {
     throw new ResolveRuntimeAgentGraphError(
       `Found multiple runtime agent nodes for node id "${nodeId}".`,
-      {
-        nodeId,
-        sourceId: input.sourceId,
-      },
+      { nodeId, sourceId: input.sourceId },
     );
   }
-
   const agent = await resolveAgent({
+    inlineLiveModels: input.inlineLiveModels,
     manifest: input.manifest,
     moduleMap: input.moduleMap,
     nodeId: input.nodeId,
   });
-  const toolRegistry = await createRuntimeToolRegistry(
-    { tools: agent.tools },
-    { deferSelfAgent: agent.config?.tool === "deferred", nodeId },
-  );
-
-  const sandboxRegistry = createRuntimeSandboxRegistry({
-    sandbox: agent.sandbox,
-    workspaceResourceRoot: agent.workspaceResourceRoot,
-  });
-  const subagentRegistry = createRuntimeSubagentRegistry({
-    disabledToolNames: disabledToolNames(input.manifest),
-    reservedToolNames: toolRegistry.preparedTools.map((tool) => tool.name),
-    subagents: await resolveRuntimeSubagents({
-      childNodeIdsByParentNodeId: input.childNodeIdsByParentNodeId,
-      manifest: input.manifest,
-      moduleMap: input.moduleMap,
-      nodesByNodeId: input.nodesByNodeId,
-      parentNodeId: input.nodeId,
-      subagentNodesById: input.subagentNodesById,
-    }),
-  });
-  const node: ResolvedAgentGraphBundle["root"] = {
-    agent,
-    channels: agent.channels,
-    nodeId,
-    sandboxRegistry,
-    sourceId: input.sourceId,
-    subagentRegistry,
-    toolRegistry,
-    turnAgent: createResolvedRuntimeTurnAgent({
-      agent,
-      id: input.agentId,
-      nodeId,
-      tools: [...toolRegistry.preparedTools, ...subagentRegistry.preparedTools],
-    }),
-  };
-
-  input.nodesByNodeId.set(nodeId, node);
-
-  return node;
-}
-
-async function resolveRuntimeSubagents(input: {
-  readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
-  readonly manifest: CompiledAgentNodeManifest | CompiledAgentResources;
-  readonly moduleMap: CompiledModuleMap;
-  readonly nodesByNodeId: Map<string, ResolvedAgentGraphBundle["root"]>;
-  readonly parentNodeId: string;
-  readonly subagentNodesById: ReadonlyMap<string, CompiledSubagentNode>;
-}): Promise<readonly ResolvedRuntimeDelegationNode[]> {
-  const resolvedSubagents: ResolvedRuntimeDelegationNode[] = [];
-  const childNodeIds = input.childNodeIdsByParentNodeId.get(input.parentNodeId) ?? [];
-
-  for (const childNodeId of childNodeIds) {
+  const subagents: ResolvedRuntimeDelegationNode[] = [];
+  for (const childNodeId of input.childNodeIdsByParentNodeId.get(input.nodeId) ?? []) {
     const sourceRef = input.subagentNodesById.get(childNodeId);
-
     if (sourceRef === undefined) {
       throw new ResolveRuntimeAgentGraphError(
         `Missing compiled subagent node "${childNodeId}" while resolving runtime subagents.`,
-        {
-          nodeId: toRuntimeNodeId(input.parentNodeId),
-          sourceId: childNodeId,
-        },
+        { nodeId, sourceId: childNodeId },
       );
     }
-
-    resolvedSubagents.push(
-      await resolveRuntimeSubagent({
-        childNodeIdsByParentNodeId: input.childNodeIdsByParentNodeId,
-        moduleMap: input.moduleMap,
-        nodesByNodeId: input.nodesByNodeId,
-        sourceRef,
-        subagentNodesById: input.subagentNodesById,
-      }),
-    );
+    subagents.push(await resolveRuntimeSubagent(input, sourceRef));
   }
-
   for (const remoteAgent of input.manifest.remoteAgents) {
-    resolvedSubagents.push(
+    subagents.push(
       await resolveRuntimeRemoteAgent({
         moduleMap: input.moduleMap,
-        nodeScopeId: input.parentNodeId,
+        nodeScopeId: input.nodeId,
         sourceRef: remoteAgent,
       }),
     );
   }
-
-  return resolvedSubagents;
+  const node = await assembleRuntimeAgentNode({
+    agent,
+    agentId: input.agentId,
+    disabledToolNames: disabledToolNames(input.manifest),
+    nodeId,
+    sourceId: input.sourceId,
+    subagents,
+  });
+  input.nodesByNodeId.set(nodeId, node);
+  return node;
 }
 
-async function resolveRuntimeSubagent(input: {
-  readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
-  readonly moduleMap: CompiledModuleMap;
-  readonly nodesByNodeId: Map<string, ResolvedAgentGraphBundle["root"]>;
-  readonly sourceRef: CompiledSubagentNode;
-  readonly subagentNodesById: ReadonlyMap<string, CompiledSubagentNode>;
-}): Promise<ResolvedRuntimeSubagentNode> {
-  const variant:
-    | { readonly description: string; readonly dynamic?: never; readonly tool?: AgentToolExposure }
-    | {
-        readonly description?: never;
-        readonly dynamic: ResolvedDynamicSubagentDefinition;
-        readonly tool?: never;
-      } =
-    input.sourceRef.configResolver === undefined
-      ? { description: input.sourceRef.description, tool: input.sourceRef.agent.config.tool }
+async function resolveRuntimeSubagent(
+  ctx: ResolveNodeContext,
+  sourceRef: CompiledSubagentNode,
+): Promise<ResolvedRuntimeSubagentNode> {
+  const variant =
+    sourceRef.configResolver === undefined
+      ? { description: sourceRef.description, tool: sourceRef.agent.config.tool }
       : {
-          dynamic: await resolveDynamicDefinition(input.sourceRef.configResolver, {
+          dynamic: await resolveDynamicDefinition(sourceRef.configResolver, {
             kindLabel: "dynamic subagent",
-            moduleMap: input.moduleMap,
-            nodeId: input.sourceRef.nodeId,
+            moduleMap: ctx.moduleMap,
+            nodeId: sourceRef.nodeId,
           }),
         };
-  const resolvedSubagent: ResolvedRuntimeSubagentNode = {
+  await resolveRuntimeAgentNode({
+    ...ctx,
+    agentId: sourceRef.name,
+    manifest: sourceRef.agent,
+    nodeId: sourceRef.nodeId,
+    sourceId: sourceRef.sourceId,
+  });
+  return {
     ...variant,
     kind: "subagent",
-    logicalPath: input.sourceRef.logicalPath,
-    name: input.sourceRef.name,
-    nodeId: toRuntimeNodeId(input.sourceRef.nodeId),
-    sourceId: input.sourceRef.sourceId,
+    logicalPath: sourceRef.logicalPath,
+    name: sourceRef.name,
+    nodeId: toRuntimeNodeId(sourceRef.nodeId),
+    sourceId: sourceRef.sourceId,
     sourceKind: "module",
   };
-  await resolveRuntimeAgentNode({
-    agentId: input.sourceRef.name,
-    childNodeIdsByParentNodeId: input.childNodeIdsByParentNodeId,
-    manifest: input.sourceRef.agent,
-    moduleMap: input.moduleMap,
-    nodeId: input.sourceRef.nodeId,
-    nodesByNodeId: input.nodesByNodeId,
-    sourceId: input.sourceRef.sourceId,
-    subagentNodesById: input.subagentNodesById,
-  });
-
-  return resolvedSubagent;
 }
 
 async function resolveRuntimeRemoteAgent(input: {
@@ -268,27 +182,23 @@ async function resolveRuntimeRemoteAgent(input: {
     moduleMap: input.moduleMap,
     nodeId: input.nodeScopeId,
   });
-  const resolvedRecord = expectObjectRecord(
+  const record = expectObjectRecord(
     resolvedExportValue,
     `Expected remote agent source "${input.sourceRef.logicalPath}" to export an object.`,
   );
-
-  const resolvedRemoteAgent: {
-    auth?: ResolvedRuntimeRemoteAgentNode["auth"];
-    description: string;
-    forwardPrincipal?: boolean;
-    headers?: HeadersValue;
-    kind: "remote";
-    logicalPath: string;
-    name: string;
-    nodeId: string;
-    path: string;
-    sourceId: string;
-    sourceKind: "module";
-    tool?: AgentToolExposure;
-    url: string;
-  } = {
+  const url = await resolveRemoteAgentUrl(
+    input.sourceRef.url,
+    input.sourceRef.logicalPath,
+    record.url,
+  );
+  const headers = resolveRemoteAgentHeaders(record.headers);
+  return {
+    ...(typeof record.auth === "function" && {
+      auth: record.auth as ResolvedRuntimeRemoteAgentNode["auth"],
+    }),
     description: input.sourceRef.description,
+    ...(record.forwardPrincipal === true && { forwardPrincipal: true }),
+    ...(headers !== undefined && { headers }),
     kind: "remote",
     logicalPath: input.sourceRef.logicalPath,
     name: input.sourceRef.name,
@@ -297,158 +207,39 @@ async function resolveRuntimeRemoteAgent(input: {
     sourceId: input.sourceRef.sourceId,
     sourceKind: "module",
     tool: input.sourceRef.tool,
-    url: await resolveRemoteAgentUrl({
-      bakedUrl: input.sourceRef.url,
-      logicalPath: input.sourceRef.logicalPath,
-      resolvedUrl: resolvedRecord.url,
-    }),
+    url,
   };
-
-  if (typeof resolvedRecord.auth === "function") {
-    resolvedRemoteAgent.auth = resolvedRecord.auth as ResolvedRuntimeRemoteAgentNode["auth"];
-  }
-
-  if (resolvedRecord.forwardPrincipal === true) {
-    resolvedRemoteAgent.forwardPrincipal = true;
-  }
-
-  const headers = resolveRemoteAgentHeaders(resolvedRecord.headers);
-
-  if (headers !== undefined) {
-    resolvedRemoteAgent.headers = headers;
-  }
-
-  return resolvedRemoteAgent;
 }
 
-async function resolveRemoteAgentUrl(input: {
-  readonly bakedUrl: string | undefined;
-  readonly logicalPath: string;
-  readonly resolvedUrl: unknown;
-}): Promise<string> {
-  if (typeof input.resolvedUrl === "function") {
-    const resolved = await (input.resolvedUrl as () => unknown)();
-    if (typeof resolved !== "string" || resolved.length === 0) {
-      throw new Error(
-        `Remote agent "${input.logicalPath}" url function must return a non-empty string.`,
+async function resolveRemoteAgentUrl(
+  bakedUrl: string | undefined,
+  logicalPath: string,
+  resolvedUrl: unknown,
+): Promise<string> {
+  if (typeof resolvedUrl === "function") {
+    const value = await (resolvedUrl as () => string | Promise<string>)();
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new ResolveRuntimeAgentGraphError(
+        `Remote agent "${logicalPath}" url() must return a non-empty string.`,
+        { logicalPath },
       );
     }
-    return resolved;
+    return value.trim();
   }
-
-  const url = input.bakedUrl ?? (typeof input.resolvedUrl === "string" ? input.resolvedUrl : "");
-  if (url.length === 0) {
-    throw new Error(`Remote agent "${input.logicalPath}" is missing a url.`);
-  }
-  return url;
+  if (typeof bakedUrl === "string" && bakedUrl.length > 0) return bakedUrl;
+  throw new ResolveRuntimeAgentGraphError(`Remote agent "${logicalPath}" has no url.`, {
+    logicalPath,
+  });
 }
 
 function resolveRemoteAgentHeaders(value: unknown): HeadersValue | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  if (typeof value === "function") {
-    return value as HeadersValue;
-  }
-
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-
+  if (typeof value === "function") return value as HeadersValue;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const headers: Record<string, string> = {};
-
-  for (const [headerName, headerValue] of Object.entries(value)) {
-    if (typeof headerValue === "string") {
-      headers[headerName] = headerValue;
-    }
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") headers[k] = v;
   }
-
   return headers;
-}
-
-function attachInheritedSandboxWorkspaceResources(input: {
-  readonly manifest: CompiledAgentManifest;
-  readonly nodesByNodeId: ReadonlyMap<string, ResolvedAgentGraphBundle["root"]>;
-}): void {
-  const parentNodeIdByChildNodeId = new Map(
-    input.manifest.subagents.map((subagent) => [subagent.nodeId, subagent.parentNodeId]),
-  );
-
-  for (const [nodeId, node] of input.nodesByNodeId) {
-    if (node.sandboxRegistry.sandbox.definition.kind !== "parent") continue;
-    if (node.agent.definitions.some(({ kind }) => kind === "skill")) {
-      throw new ResolveRuntimeAgentGraphError(
-        `Sandbox "${node.sandboxRegistry.sandbox.definition.logicalPath}" selects parent.sandbox but agent node "${nodeId}" defines dynamic skills. Remove the child dynamic skills or give the child its own sandbox.`,
-        { nodeId },
-      );
-    }
-
-    const parentNodeId = parentNodeIdByChildNodeId.get(nodeId);
-    if (parentNodeId === undefined) {
-      throw new ResolveRuntimeAgentGraphError(
-        `Sandbox "${node.sandboxRegistry.sandbox.definition.logicalPath}" selects parent.sandbox but agent node "${nodeId}" has no parent. ` +
-          "Only a declared subagent can share its parent's sandbox with defineParentSandbox(). Give this agent its own sandbox with defineSandbox() and an exported environment.",
-        { nodeId },
-      );
-    }
-    const owner = resolveSandboxOwnerNode({
-      nodeId: parentNodeId,
-      nodesByNodeId: input.nodesByNodeId,
-      parentNodeIdByChildNodeId,
-    });
-    (node.sandboxRegistry.sandbox as { inheritance?: unknown }).inheritance = {
-      definition: owner.sandboxRegistry.sandbox.definition,
-      nodeId: owner.nodeId,
-      workspaceResourceRoot: owner.sandboxRegistry.sandbox.workspaceResourceRoot,
-    };
-    (node.turnAgent as { workspaceSpec: WorkspaceRuntimeSpec }).workspaceSpec =
-      owner.agent.workspaceSpec;
-  }
-}
-
-function resolveSandboxOwnerNode(input: {
-  readonly nodeId: string;
-  readonly nodesByNodeId: ReadonlyMap<string, ResolvedAgentGraphBundle["root"]>;
-  readonly parentNodeIdByChildNodeId: ReadonlyMap<string, string>;
-}): ResolvedAgentGraphBundle["root"] {
-  const node = input.nodesByNodeId.get(toRuntimeNodeId(input.nodeId));
-  if (node === undefined) {
-    throw new ResolveRuntimeAgentGraphError(`Missing parent runtime node "${input.nodeId}".`, {
-      nodeId: input.nodeId,
-    });
-  }
-  if (node.sandboxRegistry.sandbox.definition.kind !== "parent") return node;
-
-  const parentNodeId = input.parentNodeIdByChildNodeId.get(input.nodeId);
-  if (parentNodeId === undefined) {
-    throw new ResolveRuntimeAgentGraphError(
-      `Inherited sandbox node "${input.nodeId}" has no parent.`,
-      {
-        nodeId: input.nodeId,
-      },
-    );
-  }
-  return resolveSandboxOwnerNode({ ...input, nodeId: parentNodeId });
-}
-
-function createChildNodeIdsByParentNodeId(
-  manifest: CompiledAgentManifest,
-): ReadonlyMap<string, readonly string[]> {
-  const childNodeIdsByParentNodeId = new Map<string, string[]>();
-
-  for (const subagent of manifest.subagents) {
-    const existing = childNodeIdsByParentNodeId.get(subagent.parentNodeId);
-
-    if (existing === undefined) {
-      childNodeIdsByParentNodeId.set(subagent.parentNodeId, [subagent.nodeId]);
-      continue;
-    }
-
-    existing.push(subagent.nodeId);
-  }
-
-  return childNodeIdsByParentNodeId;
 }
 
 function toRuntimeNodeId(nodeId: string): string {

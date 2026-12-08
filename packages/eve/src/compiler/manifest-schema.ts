@@ -1,18 +1,16 @@
-import { z } from "#compiled/zod/index.js";
-import { mountIdSchema } from "#shared/extension-mount.js";
-import { discoverDiagnosticsSummarySchema } from "#discover/diagnostics.js";
-import { compiledRemoteAgentNodeSchema } from "#compiler/remote-agent-node.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import { jsonObjectSchema } from "#shared/json-schemas.js";
-import type { ModuleSourceRef } from "#shared/source-ref.js";
-import { WEB_SEARCH_FALLBACK_PROVIDERS, WEB_SEARCH_PROVIDERS } from "#shared/web-search.js";
+import { z } from "#compiled/zod/index.js";
 import {
-  AGENT_WORKFLOW_RETENTION_VALUES,
-  ANTHROPIC_PROMPT_CACHE_TTLS,
-  type ModelRouting,
-} from "#shared/agent-definition.js";
-import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
-import type { CompiledToolBehavior } from "#tools/behavior.js";
+  COMPILED_AGENT_MANIFEST_KIND,
+  COMPILED_AGENT_MANIFEST_VERSION,
+  type CompiledAgentBuildDefinition,
+  type CompiledAgentCompactionDefinition,
+  type CompiledAgentDefinition,
+  type CompiledInstructionsDefinition,
+  type CompiledRuntimeModelReference,
+  type CompiledSkillDefinition,
+  type CompiledSubagentNode,
+} from "#compiler/manifest.js";
 import type {
   AgentModuleBacking,
   AgentSourceComposition,
@@ -20,23 +18,26 @@ import type {
   AgentSourceOwner,
   CompiledModuleBinding,
 } from "#compiler/source-graph.js";
+import { discoverDiagnosticsSummarySchema } from "#discover/diagnostics.js";
 import {
-  COMPILED_AGENT_MANIFEST_KIND,
-  COMPILED_AGENT_MANIFEST_VERSION,
-  type CompiledChannelPreflightDefinition,
-  type CompiledShadowedChannelRoute,
-  type CompiledChannelRoutePlan,
-  type CompiledRuntimeModelReference,
-  type CompiledDynamicModelDefinition,
-  type CompiledAgentDefinition,
-  type CompiledInstructionsDefinition,
-  type CompiledSkillDefinition,
-  type CompiledDefinition,
-  type CompiledSubagentNode,
-  type CompiledExtensionMount,
-  type CompiledAgentBuildDefinition,
-  type CompiledAgentCompactionDefinition,
-} from "#compiler/manifest.js";
+  AGENT_WORKFLOW_RETENTION_VALUES,
+  ANTHROPIC_PROMPT_CACHE_TTLS,
+  type ModelRouting,
+} from "#shared/agent-definition.js";
+import { mountIdSchema } from "#shared/extension-mount.js";
+import { jsonObjectSchema } from "#shared/json-schemas.js";
+import type { ModuleSourceRef } from "#shared/source-ref.js";
+import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
+import { WEB_SEARCH_FALLBACK_PROVIDERS, WEB_SEARCH_PROVIDERS } from "#shared/web-search.js";
+import type { CompiledToolBehavior } from "#tools/behavior.js";
+
+const moduleSourceRefFields = {
+  exportName: z.string().optional(),
+  logicalPath: z.string(),
+  sourceId: z.string(),
+  sourceKind: z.literal("module"),
+};
+
 export const agentSourceOwnerSchema: z.ZodType<AgentSourceOwner> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("application") }).strict(),
   z.object({ feature: z.string().min(1), kind: z.literal("framework") }).strict(),
@@ -51,20 +52,15 @@ export const agentSourceOwnerSchema: z.ZodType<AgentSourceOwner> = z.discriminat
 ]);
 
 export const moduleSourceRefSchema: z.ZodType<ModuleSourceRef> = z
-  .object({
-    exportName: z.string().optional(),
-    sourceKind: z.literal("module"),
-    logicalPath: z.string(),
-    sourceId: z.string(),
-  })
+  .object(moduleSourceRefFields)
   .strict();
 
 export const filesystemModuleBackingSchema = z
   .object({
-    externalDependencies: z.array(z.string()).readonly(),
     extensionScope: z.object({ namespace: z.string(), sourceRoot: z.string() }).strict().optional(),
-    mountId: z.string().optional(),
+    externalDependencies: z.array(z.string()).readonly(),
     kind: z.literal("filesystem"),
+    mountId: z.string().optional(),
     sourcePath: z.string(),
   })
   .strict();
@@ -72,8 +68,8 @@ export const filesystemModuleBackingSchema = z
 export const programmaticModuleBackingSchema = z
   .object({
     kind: z.literal("programmatic"),
-    mountId: z.string().optional(),
     moduleId: z.string(),
+    mountId: z.string().optional(),
     registryId: z.string(),
     revision: z.string(),
     semanticRevision: z.string().optional(),
@@ -94,12 +90,7 @@ export const compiledModuleBindingSchema: z.ZodType<CompiledModuleBinding> = z
     backing: agentModuleBackingSchema,
     logicalPath: z.string(),
     owner: agentSourceOwnerSchema,
-    usage: z
-      .object({
-        compile: z.boolean(),
-        runtimeEntry: z.boolean(),
-      })
-      .strict(),
+    usage: z.object({ compile: z.boolean(), runtimeEntry: z.boolean() }).strict(),
   })
   .strict();
 
@@ -130,54 +121,40 @@ export const agentSourceCompositionSchema: z.ZodType<AgentSourceComposition> = z
               winnerSourceId: z.string(),
             })
             .strict(),
-          z
-            .object({
-              kind: z.literal("disabled"),
-              source: agentSourceDescriptorSchema,
-            })
-            .strict(),
+          z.object({ kind: z.literal("disabled"), source: agentSourceDescriptorSchema }).strict(),
         ]),
       )
       .readonly(),
   })
   .strict();
 
-export const compiledDynamicModelDefinitionSchema: z.ZodType<CompiledDynamicModelDefinition> = z
-  .object({
-    exportName: z.string().optional(),
-    sourceKind: z.literal("module"),
-    logicalPath: z.string(),
-    sourceId: z.string(),
-  })
-  .strict();
+export const compiledDynamicModelDefinitionSchema = moduleSourceRefSchema;
 
-export const channelMethodSchema = z.union([
-  z.literal("GET"),
-  z.literal("HEAD"),
-  z.literal("POST"),
-  z.literal("PUT"),
-  z.literal("PATCH"),
-  z.literal("DELETE"),
-  z.literal("OPTIONS"),
-  z.literal("WEBSOCKET"),
+export const channelMethodSchema = z.enum([
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+  "WEBSOCKET",
 ]);
 
-export const compiledChannelCorsSchema = z
+export const compiledChannelCorsSchema: z.ZodType<NormalizedChannelCorsOptions> = z
   .object({
-    origin: z.union([z.literal("*"), z.literal("null"), z.array(z.string())]).optional(),
-    methods: z.union([z.literal("*"), z.array(z.string())]).optional(),
     allowHeaders: z.union([z.literal("*"), z.array(z.string())]).optional(),
-    exposeHeaders: z.union([z.literal("*"), z.array(z.string())]).optional(),
     credentials: z.boolean().optional(),
+    exposeHeaders: z.union([z.literal("*"), z.array(z.string())]).optional(),
     maxAge: z.union([z.string(), z.literal(false)]).optional(),
+    methods: z.union([z.literal("*"), z.array(z.string())]).optional(),
+    origin: z.union([z.literal("*"), z.literal("null"), z.array(z.string())]).optional(),
     preflight: z
-      .object({
-        statusCode: z.number().int().min(100).max(599).optional(),
-      })
+      .object({ statusCode: z.number().int().min(100).max(599).optional() })
       .strict()
       .optional(),
   })
-  .strict() satisfies z.ZodType<NormalizedChannelCorsOptions>;
+  .strict();
 
 export const compiledVercelConnectMetadataSchema = z
   .object({
@@ -196,32 +173,28 @@ export const compiledVercelConnectMetadataSchema = z
 
 export const compiledChannelDefinitionSchema = z
   .object({
-    kind: z.literal("channel"),
-    name: z.string(),
-    logicalPath: z.string(),
-    method: channelMethodSchema,
-    urlPath: z.string(),
-    sourceId: z.string(),
-    sourceKind: z.literal("module"),
-    exportName: z.string().optional(),
+    ...moduleSourceRefFields,
     adapterKind: z.string().optional(),
     cors: compiledChannelCorsSchema.optional(),
+    kind: z.literal("channel"),
     manifest: jsonObjectSchema.optional(),
+    method: channelMethodSchema,
+    name: z.string(),
+    urlPath: z.string(),
     vercelConnect: compiledVercelConnectMetadataSchema.optional(),
   })
   .strict();
 
-export const compiledChannelPreflightDefinitionSchema: z.ZodType<CompiledChannelPreflightDefinition> =
-  z
-    .object({
-      cors: compiledChannelCorsSchema,
-      method: z.literal("OPTIONS"),
-      sourceIds: z.array(z.string()).readonly(),
-      urlPath: z.string(),
-    })
-    .strict();
+export const compiledChannelPreflightDefinitionSchema = z
+  .object({
+    cors: compiledChannelCorsSchema,
+    method: z.literal("OPTIONS"),
+    sourceIds: z.array(z.string()).readonly(),
+    urlPath: z.string(),
+  })
+  .strict();
 
-export const compiledShadowedChannelRouteSchema: z.ZodType<CompiledShadowedChannelRoute> = z
+export const compiledShadowedChannelRouteSchema = z
   .object({
     method: channelMethodSchema,
     source: agentSourceDescriptorSchema,
@@ -230,7 +203,7 @@ export const compiledShadowedChannelRouteSchema: z.ZodType<CompiledShadowedChann
   })
   .strict();
 
-export const compiledChannelRoutePlanSchema: z.ZodType<CompiledChannelRoutePlan> = z
+export const compiledChannelRoutePlanSchema = z
   .object({
     effective: z.array(compiledChannelDefinitionSchema).readonly(),
     preflight: z.array(compiledChannelPreflightDefinitionSchema).readonly(),
@@ -240,27 +213,16 @@ export const compiledChannelRoutePlanSchema: z.ZodType<CompiledChannelRoutePlan>
 
 export const modelRoutingSchema = z.union([
   z
-    .object({
-      kind: z.literal("gateway"),
-      target: z.string(),
-      byok: z.string().optional(),
-    })
+    .object({ byok: z.string().optional(), kind: z.literal("gateway"), target: z.string() })
     .strict(),
-  z
-    .object({
-      kind: z.literal("external"),
-      provider: z.string(),
-    })
-    .strict(),
+  z.object({ kind: z.literal("external"), provider: z.string() }).strict(),
 ]) satisfies z.ZodType<ModelRouting>;
 
 export const compiledRuntimeModelReferenceSchema: z.ZodType<CompiledRuntimeModelReference> = z
   .object({
     contextWindowTokens: z.number().int().positive().optional(),
-    maxOutputTokens: z.number().int().positive().optional(),
     id: z.string(),
-    source: moduleSourceRefSchema.optional(),
-    sourceField: z.literal("compaction.model").optional(),
+    maxOutputTokens: z.number().int().positive().optional(),
     promptCache: z
       .object({
         anthropic: z
@@ -272,13 +234,13 @@ export const compiledRuntimeModelReferenceSchema: z.ZodType<CompiledRuntimeModel
       .optional(),
     providerOptions: z.record(z.string(), jsonObjectSchema).optional(),
     routing: modelRoutingSchema,
+    source: moduleSourceRefSchema.optional(),
+    sourceField: z.literal("compaction.model").optional(),
   })
   .strict();
 
 export const compiledAgentBuildDefinitionSchema: z.ZodType<CompiledAgentBuildDefinition> = z
-  .object({
-    externalDependencies: z.array(z.string()).optional(),
-  })
+  .object({ externalDependencies: z.array(z.string()).optional() })
   .strict();
 
 export const compiledAgentWorkflowWorldDefinitionSchema = z.string();
@@ -321,21 +283,18 @@ export const compiledAgentConfigBaseFields = {
     })
     .strict()
     .optional(),
+  limits: compiledAgentLimitsDefinitionSchema.optional(),
   name: z.string(),
   reasoning: z
     .enum(["provider-default", "none", "minimal", "low", "medium", "high", "xhigh"])
     .optional(),
   source: moduleSourceRefSchema,
   tool: z.union([z.boolean(), z.literal("deferred")]).optional(),
-  limits: compiledAgentLimitsDefinitionSchema.optional(),
 };
 
 export const compiledAgentConfigSchema: z.ZodType<CompiledAgentDefinition> = z.union([
   z
-    .object({
-      ...compiledAgentConfigBaseFields,
-      model: compiledRuntimeModelReferenceSchema,
-    })
+    .object({ ...compiledAgentConfigBaseFields, model: compiledRuntimeModelReferenceSchema })
     .strict(),
   z
     .object({
@@ -347,8 +306,8 @@ export const compiledAgentConfigSchema: z.ZodType<CompiledAgentDefinition> = z.u
 
 export const compiledInstructionsBaseFields = {
   content: z.string(),
-  name: z.string(),
   logicalPath: z.string(),
+  name: z.string(),
   role: z.enum(["system", "user"]),
   sourceId: z.string(),
 };
@@ -362,23 +321,18 @@ export const compiledInstructionsSchema: z.ZodType<CompiledInstructionsDefinitio
         sourceKind: z.literal("markdown"),
       })
       .strict(),
-    z
-      .object({
-        ...compiledInstructionsBaseFields,
-        sourceKind: z.literal("module"),
-      })
-      .strict(),
+    z.object({ ...compiledInstructionsBaseFields, sourceKind: z.literal("module") }).strict(),
   ]);
 
 export const compiledSkillBaseFields = {
-  name: z.string(),
+  content: z.string(),
   deferred: z.boolean().optional(),
   description: z.string(),
   license: z.string().optional(),
-  content: z.string(),
-  metadata: z.record(z.string(), z.string()).optional(),
-  sourceId: z.string(),
   logicalPath: z.string(),
+  metadata: z.record(z.string(), z.string()).optional(),
+  name: z.string(),
+  sourceId: z.string(),
 };
 
 export const compiledSkillSourceSchema: z.ZodType<CompiledSkillDefinition> = z.discriminatedUnion(
@@ -394,21 +348,21 @@ export const compiledSkillSourceSchema: z.ZodType<CompiledSkillDefinition> = z.d
     z
       .object({
         ...compiledSkillBaseFields,
-        sourceKind: z.literal("module"),
         exportName: z.string().optional(),
+        sourceKind: z.literal("module"),
       })
       .strict(),
     z
       .object({
         ...compiledSkillBaseFields,
-        owner: agentSourceOwnerSchema,
-        sourceKind: z.literal("skill-package"),
-        skillId: z.string(),
-        skillFilePath: z.string(),
-        rootPath: z.string(),
         assetsPath: z.string().optional(),
+        owner: agentSourceOwnerSchema,
         referencesPath: z.string().optional(),
+        rootPath: z.string(),
         scriptsPath: z.string().optional(),
+        skillFilePath: z.string(),
+        skillId: z.string(),
+        sourceKind: z.literal("skill-package"),
       })
       .strict(),
   ],
@@ -416,12 +370,12 @@ export const compiledSkillSourceSchema: z.ZodType<CompiledSkillDefinition> = z.d
 
 export const compiledScheduleBaseFields = {
   cron: z.string(),
-  timezone: z.string().optional(),
   hasRun: z.boolean(),
-  name: z.string(),
   logicalPath: z.string(),
   markdown: z.string().optional(),
+  name: z.string(),
   sourceId: z.string(),
+  timezone: z.string().optional(),
 };
 
 export const compiledScheduleDefinitionSchema = z.discriminatedUnion("sourceKind", [
@@ -432,12 +386,7 @@ export const compiledScheduleDefinitionSchema = z.discriminatedUnion("sourceKind
       sourceKind: z.literal("markdown"),
     })
     .strict(),
-  z
-    .object({
-      ...compiledScheduleBaseFields,
-      sourceKind: z.literal("module"),
-    })
-    .strict(),
+  z.object({ ...compiledScheduleBaseFields, sourceKind: z.literal("module") }).strict(),
 ]);
 
 export const compiledScheduleCollectionDefinitionSchema = z
@@ -446,24 +395,21 @@ export const compiledScheduleCollectionDefinitionSchema = z
     description: z.string().optional(),
     logicalPath: z.string(),
     name: z.string(),
+    namedScope: z.object({ definition: z.string(), name: z.string() }).strict().optional(),
     providerKind: z.string(),
     sourceId: z.string(),
     sourceKind: z.literal("module"),
-    namedScope: z.object({ definition: z.string(), name: z.string() }).strict().optional(),
     tools: z.union([z.boolean(), z.literal("deferred")]).optional(),
   })
   .strict();
 
 export const compiledSandboxDefinitionSchema = z
   .object({
-    providerName: z.string().optional(),
+    ...moduleSourceRefFields,
     environmentExportName: z.string().optional(),
     inheritsParent: z.boolean().optional(),
-    exportName: z.string().optional(),
-    logicalPath: z.string(),
+    providerName: z.string().optional(),
     revisionHash: z.string(),
-    sourceId: z.string(),
-    sourceKind: z.literal("module"),
   })
   .strict();
 
@@ -486,14 +432,11 @@ export const compiledWorkspaceResourceRootSchema = z
 
 export const compiledConnectionDefinitionSchema = z
   .object({
-    experimental_events: z.literal(true).optional(),
+    ...moduleSourceRefFields,
     connectionName: z.string(),
     description: z.string(),
-    exportName: z.string().optional(),
-    logicalPath: z.string(),
+    experimental_events: z.literal(true).optional(),
     protocol: z.enum(["mcp", "openapi"]).default("mcp"),
-    sourceId: z.string(),
-    sourceKind: z.literal("module"),
     url: z.string(),
     vercelConnect: compiledVercelConnectMetadataSchema.optional(),
   })
@@ -504,12 +447,7 @@ export const compiledToolBehaviorSchema: z.ZodType<CompiledToolBehavior> = z
     availability: z.array(z.literal("root-session")).readonly(),
     handling: z
       .discriminatedUnion("kind", [
-        z
-          .object({
-            action: z.literal("self-agent"),
-            kind: z.literal("dispatch"),
-          })
-          .strict(),
+        z.object({ action: z.literal("self-agent"), kind: z.literal("dispatch") }).strict(),
         z
           .object({
             fallback: z.enum(WEB_SEARCH_FALLBACK_PROVIDERS).optional(),
@@ -527,9 +465,7 @@ export const compiledToolBehaviorSchema: z.ZodType<CompiledToolBehavior> = z
       ])
       .optional(),
     shape: z
-      .object({
-        suspend: z.enum(["none", "workflow"]),
-      })
+      .object({ suspend: z.enum(["none", "workflow"]) })
       .strict()
       .optional(),
   })
@@ -537,64 +473,73 @@ export const compiledToolBehaviorSchema: z.ZodType<CompiledToolBehavior> = z
 
 export const compiledToolDefinitionSchema = z
   .object({
+    ...moduleSourceRefFields,
     availableInSubagents: z.boolean().optional(),
     behavior: compiledToolBehaviorSchema.optional(),
     deferred: z.boolean().optional(),
     description: z.string(),
-    exportName: z.string().optional(),
     hasExecute: z.boolean(),
     hasModelOutputProjection: z.boolean(),
     inputSchema: jsonObjectSchema.nullable(),
-    logicalPath: z.string(),
     modelInputSchema: jsonObjectSchema.optional(),
     name: z.string(),
     outputSchema: jsonObjectSchema.optional(),
     requiresApproval: z.boolean(),
-    sourceId: z.string(),
-    sourceKind: z.literal("module"),
     workflowProgram: z
-      .object({
-        maxSubagents: z.number().int().positive(),
-        tools: z.literal(true).optional(),
-      })
+      .object({ maxSubagents: z.number().int().positive(), tools: z.literal(true).optional() })
       .strict()
       .optional(),
   })
   .strict();
 
-export const compiledDefinitionSchema: z.ZodType<CompiledDefinition> = z
+export const compiledDefinitionSchema = z
   .object({
+    ...moduleSourceRefFields,
     description: z.string().optional(),
     eventNames: z.array(z.string()).readonly().optional(),
-    exportName: z.string().optional(),
     extensionNamespace: z.string().optional(),
     kind: z.enum(["connection", "hook", "instructions", "memory", "skill", "tool"]),
-    logicalPath: z.string(),
     slug: z.string(),
-    sourceId: z.string(),
-    sourceKind: z.literal("module"),
   })
   .strict();
 
-export const compiledExtensionMountSchema: z.ZodType<CompiledExtensionMount> = z
+export const compiledExtensionMountSchema = z
   .object({
     externalDependencies: z.array(z.string()).readonly(),
-    namespace: z.string(),
-    packageName: z.string(),
-    specifier: z.string(),
     mountId: mountIdSchema,
-    sourceRoot: z.string(),
+    mountLogicalPath: z.string(),
     mountSourceId: z.string(),
     mountSourcePath: z.string(),
-    mountLogicalPath: z.string(),
+    namespace: z.string(),
+    packageName: z.string(),
     programmaticImport: z
-      .object({
-        specifier: z.string(),
-        entryPath: z.string(),
-        config: jsonObjectSchema,
-      })
+      .object({ config: jsonObjectSchema, entryPath: z.string(), specifier: z.string() })
       .strict()
       .optional(),
+    sourceRoot: z.string(),
+    specifier: z.string(),
+  })
+  .strict();
+
+export const compiledSubagentNodeBaseFields = {
+  ...moduleSourceRefFields,
+  backing: resourceSourceBackingSchema,
+  entryPath: z.string(),
+  name: z.string(),
+  nodeId: z.string(),
+  owner: agentSourceOwnerSchema,
+  parentNodeId: z.string(),
+  rootPath: z.string(),
+};
+
+export const compiledRemoteAgentNodeSchema = z
+  .object({
+    ...compiledSubagentNodeBaseFields,
+    binding: compiledModuleBindingSchema,
+    description: z.string(),
+    path: z.string(),
+    tool: z.union([z.boolean(), z.literal("deferred")]).optional(),
+    url: z.string().optional(),
   })
   .strict();
 
@@ -606,15 +551,15 @@ export const compiledAgentResourceFields = {
   connections: z.array(compiledConnectionDefinitionSchema),
   definitions: z.array(compiledDefinitionSchema),
   diagnosticsSummary: discoverDiagnosticsSummarySchema,
-  sourceComposition: agentSourceCompositionSchema,
   extensionMounts: z.array(compiledExtensionMountSchema).default([]),
+  instructions: z.array(compiledInstructionsSchema).readonly().default([]),
+  remoteAgents: z.array(compiledRemoteAgentNodeSchema),
   sandbox: compiledSandboxDefinitionSchema,
   sandboxWorkspaces: z.array(compiledSandboxWorkspaceSchema),
-  schedules: z.array(compiledScheduleDefinitionSchema),
   scheduleCollections: z.array(compiledScheduleCollectionDefinitionSchema).default([]),
-  remoteAgents: z.array(compiledRemoteAgentNodeSchema),
+  schedules: z.array(compiledScheduleDefinitionSchema),
   skills: z.array(compiledSkillSourceSchema).readonly(),
-  instructions: z.array(compiledInstructionsSchema).readonly().default([]),
+  sourceComposition: agentSourceCompositionSchema,
   tools: z.array(compiledToolDefinitionSchema),
   workspaceResourceRoot: compiledWorkspaceResourceRootSchema,
 };
@@ -622,33 +567,11 @@ export const compiledAgentResourceFields = {
 export const compiledAgentResourcesSchema = z.object(compiledAgentResourceFields).strict();
 
 export const compiledAgentNodeManifestSchema = z
-  .object({
-    ...compiledAgentResourceFields,
-    config: compiledAgentConfigSchema,
-  })
+  .object({ ...compiledAgentResourceFields, config: compiledAgentConfigSchema })
   .strict();
 
-export const compiledSubagentNodeBaseFields = {
-  backing: resourceSourceBackingSchema,
-  entryPath: z.string(),
-  logicalPath: z.string(),
-  name: z.string(),
-  nodeId: z.string(),
-  owner: agentSourceOwnerSchema,
-  parentNodeId: z.string(),
-  rootPath: z.string(),
-  sourceId: z.string(),
-  sourceKind: z.literal("module"),
-  exportName: z.string().optional(),
-};
-export const compiledDynamicSubagentDefinitionSchema = z
-  .object({
-    exportName: z.string().optional(),
-    logicalPath: z.string(),
-    sourceId: z.string(),
-    sourceKind: z.literal("module"),
-  })
-  .strict();
+export const compiledDynamicSubagentDefinitionSchema = moduleSourceRefSchema;
+
 export const compiledSubagentNodeSchema: z.ZodType<CompiledSubagentNode> = z.union([
   z
     .object({

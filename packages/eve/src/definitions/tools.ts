@@ -2,7 +2,11 @@ import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#discover/grammar.js";
-import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
+import {
+  createToolExecuteWithAuth,
+  createToolPrewarmWithAuth,
+  readToolPrewarm,
+} from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { randomUUID } from "node:crypto";
 
@@ -272,6 +276,7 @@ function liveTool(
       workflowId,
     });
   }
+  const prewarm = readToolPrewarm(entry);
   return {
     ...common,
     ...(isPromotesToTask(entry.execute) && { promotesToTask: true }),
@@ -279,19 +284,23 @@ function liveTool(
       execute: (input, context) => entry.execute(input as never, context),
       scope: name,
     }),
+    ...(prewarm !== undefined && {
+      prewarm: createToolPrewarmWithAuth({ prewarm, scope: name }),
+    }),
   };
 }
 
 function declaration(tool: HarnessToolDefinition): JsonObject {
-  return {
+  const result: Record<string, JsonObject[string]> = {
     description: tool.description,
     inputSchema: serializeInputSchema(tool.inputSchema as ToolSchemaSource),
     name: tool.name,
-    ...(tool.outputSchema === undefined
-      ? {}
-      : { outputSchema: serializeOutputSchema(tool.outputSchema as ToolSchemaSource) }),
-    ...(tool.deferred === true && { deferred: true }),
-    ...(tool.endsTurn === true && { endsTurn: true }),
-    ...(tool.availableInSubagents === false && { availableInSubagents: false }),
   };
+  if (tool.outputSchema !== undefined) {
+    result.outputSchema = serializeOutputSchema(tool.outputSchema as ToolSchemaSource);
+  }
+  if (tool.deferred === true) result.deferred = true;
+  if (tool.endsTurn === true) result.endsTurn = true;
+  if (tool.availableInSubagents === false) result.availableInSubagents = false;
+  return result;
 }

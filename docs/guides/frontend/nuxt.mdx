@@ -1,6 +1,10 @@
 ---
 title: "Nuxt"
 description: "Run an eve agent and a Nuxt app as one project with the eve/nuxt module."
+related:
+  - /docs/guides/frontend/use-eve-agent-vue
+  - /docs/guides/auth-and-route-protection
+  - /docs/guides/deployment
 ---
 
 The `eve/nuxt` module runs a Nuxt frontend and an eve agent as one project, with one dev server and one Vercel deploy. The auto-imported [`useEveAgent`](./use-eve-agent-vue) composable finds the mounted routes on its own, so you configure no CORS or URL env vars.
@@ -130,9 +134,3 @@ Vercel doesn't route the `experimentalServices` field in `vercel.json`: both ser
 
 - **Generated (default).** Delete `vercel.json` (or its `experimentalServices` block) and set the project's Framework Preset to Nuxt.js. The module generates the eve service and its routing on every Vercel build.
 - **Hand-maintained.** Replace `experimentalServices` with the `services` and `rewrites` shown above, and keep the "Services" Framework Preset.
-
-## What to read next
-
-- [`useEveAgent` (Vue)](./use-eve-agent-vue): the composable API
-- [Auth & route protection](../auth-and-route-protection)
-- [Deployment](/docs/guides/deployment)

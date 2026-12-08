@@ -1,35 +1,27 @@
-import type { ConnectionSourceRef } from "#discover/manifest.js";
-import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import {
-  normalizeMcpClientConnectionDefinition,
-  normalizeOpenApiConnectionDefinition,
-} from "#internal/authored-definition/connection.js";
 import type { CompiledConnectionDefinition, CompiledDefinition } from "#compiler/manifest.js";
 import {
   dynamicDefinition,
   loadModuleBackedDefinition,
   type ModuleBackedDefinitionLoadOptions,
 } from "#compiler/normalize-helpers.js";
+import type { ConnectionSourceRef } from "#discover/manifest.js";
+import {
+  normalizeMcpClientConnectionDefinition,
+  normalizeOpenApiConnectionDefinition,
+} from "#internal/authored-definition/connection.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 
-type CompiledConnectionEntry =
+export type CompiledConnectionEntry =
   | { readonly kind: "connection"; readonly definition: CompiledConnectionDefinition }
   | { readonly kind: "dynamic"; readonly definition: CompiledDefinition };
 
-export async function compileConnectionDefinition(
-  _agentRoot: string,
+export function compileConnectionValue(
   source: ConnectionSourceRef,
-  options: ModuleBackedDefinitionLoadOptions,
-): Promise<CompiledConnectionEntry> {
-  const loaded = await loadModuleBackedDefinition({
-    binding: options.binding,
-    kind: "connection",
-    loadNamespace: options.loadNamespace,
-    source,
-  });
+  loaded: unknown,
+): CompiledConnectionEntry {
   const message = `Expected the connection export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`;
-
   const dynamic = dynamicDefinition("connection", source, loaded, source.connectionName);
   if (dynamic !== undefined) return { definition: dynamic, kind: "dynamic" };
 
@@ -39,7 +31,6 @@ export async function compileConnectionDefinition(
       `Connection "${source.logicalPath}" uses the reserved name "${source.connectionName}". Rename its path; ${reservation}.`,
     );
   }
-
   const protocol = readStampedConnectionProtocol(loaded);
   if (protocol === undefined) {
     throw new Error(
@@ -52,12 +43,10 @@ export async function compileConnectionDefinition(
     exportName: source.exportName,
     logicalPath: source.logicalPath,
     sourceId: source.sourceId,
-    sourceKind: "module",
-  } as const;
-
+    sourceKind: "module" as const,
+  };
   let compiled: CompiledConnectionDefinition;
   let auth: unknown;
-
   if (protocol === "openapi") {
     const normalized = normalizeOpenApiConnectionDefinition(loaded, message);
     compiled = {
@@ -72,10 +61,8 @@ export async function compileConnectionDefinition(
     compiled = {
       ...shared,
       description: normalized.description,
+      ...(normalized.experimental?.events !== undefined && { experimental_events: true as const }),
       protocol: "mcp",
-      ...(normalized.experimental?.events === undefined
-        ? {}
-        : { experimental_events: true as const }),
       url: normalized.url,
     };
     auth = normalized.auth;
@@ -86,9 +73,22 @@ export async function compileConnectionDefinition(
       ? undefined
       : (auth as { readonly vercelConnect?: unknown }).vercelConnect,
   );
-  if (vercelConnect !== undefined) {
-    compiled.vercelConnect = vercelConnect;
-  }
-
+  if (vercelConnect !== undefined) compiled.vercelConnect = vercelConnect;
   return { definition: compiled, kind: "connection" };
+}
+
+export async function compileConnectionDefinition(
+  _agentRoot: string,
+  source: ConnectionSourceRef,
+  options: ModuleBackedDefinitionLoadOptions,
+): Promise<CompiledConnectionEntry> {
+  return compileConnectionValue(
+    source,
+    await loadModuleBackedDefinition({
+      binding: options.binding,
+      kind: "connection",
+      loadNamespace: options.loadNamespace,
+      source,
+    }),
+  );
 }

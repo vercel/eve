@@ -224,13 +224,14 @@ class DatadogReporter implements EvalReporter {
       const nextRecord = this.#composeDatasetRecord(result);
       const index = recordIndexes.get(recordKey);
       if (index === undefined) {
-        newRecords.push({
+        const recordInput: DatadogDatasetRecordInput = {
           inputData: nextRecord.input,
           metadata: nextRecord.metadata,
-          ...(nextRecord.expectedOutput === null
-            ? {}
-            : { expectedOutput: nextRecord.expectedOutput }),
-        });
+        };
+        if (nextRecord.expectedOutput !== null) {
+          recordInput.expectedOutput = nextRecord.expectedOutput;
+        }
+        newRecords.push(recordInput);
         continue;
       }
       const record = dataset.records()[index];

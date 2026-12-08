@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { localGatewayModel } from "#internal/model-auth/transport.js";
 import type { LanguageModel } from "ai";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
@@ -33,6 +34,8 @@ import {
   type PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import type { EveLanguageModel } from "#shared/agent-definition.js";
 import {
   lookupCatalogModelByProviderModelId,
   lookupCatalogModelBySlug,
@@ -50,11 +53,31 @@ export class InvalidRuntimeModelSelectionError extends Error {
 }
 
 export interface RuntimeModelResolutionScope {
-  readonly moduleMap: CompiledModuleMap;
+  readonly moduleMap?: CompiledModuleMap;
   readonly nodeId: string | undefined;
 }
 
 export type RuntimeModel = LanguageModel | DefinedModel;
+
+const liveRuntimeModels = eveGlobal(
+  "eve.runtime.live-models",
+  () => new Map<string, EveLanguageModel | DefinedModel>(),
+);
+
+const liveModelFinalizers = new FinalizationRegistry<readonly string[]>((ids) => {
+  for (const id of ids) liveRuntimeModels.delete(id);
+});
+
+export function bindLiveRuntimeModelsToOwner(owner: object, ids: readonly string[]): void {
+  if (ids.length === 0) return;
+  liveModelFinalizers.register(owner, ids);
+}
+
+export function registerLiveRuntimeModel(model: EveLanguageModel | DefinedModel): string {
+  const id = `live-model:${randomUUID()}`;
+  liveRuntimeModels.set(id, model);
+  return id;
+}
 
 export interface ResolvedRuntimeModelSelection {
   readonly model?: RuntimeModel;
@@ -65,6 +88,16 @@ export async function resolveRuntimeModelReference(
   reference: RuntimeModelReference,
   scope?: RuntimeModelResolutionScope,
 ): Promise<RuntimeModel> {
+  if (reference.liveModelId !== undefined) {
+    const live = liveRuntimeModels.get(reference.liveModelId);
+    if (live === undefined) {
+      throw new Error(
+        `Live runtime model "${reference.id}" (${reference.liveModelId}) is no longer registered in this process.`,
+      );
+    }
+    return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
+  }
+
   const bootstrapModel = resolveBootstrapRuntimeModel(reference);
 
   if (bootstrapModel !== null) {
@@ -96,7 +129,7 @@ async function loadSourceBackedRuntimeModelReference(
   },
   scope: RuntimeModelResolutionScope | undefined,
 ): Promise<RuntimeModel> {
-  if (scope === undefined) {
+  if (scope?.moduleMap === undefined) {
     throw new Error(
       `Expected a compiled module-map scope to resolve the authored runtime model "${reference.id}".`,
     );
@@ -165,8 +198,16 @@ function isSourceBackedRuntimeModelReference(
 
 export async function loadDynamicRuntimeModelDefinition(input: {
   readonly dynamicModel: RuntimeDynamicModelReference;
-  readonly scope: RuntimeModelResolutionScope;
+  readonly scope?: RuntimeModelResolutionScope;
 }): Promise<PublicAgentDynamicModelDefinition> {
+  if (input.dynamicModel.definition !== undefined) {
+    return input.dynamicModel.definition;
+  }
+  if (input.scope?.moduleMap === undefined) {
+    throw new Error(
+      `Expected a compiled module-map scope to resolve dynamic runtime model "${input.dynamicModel.logicalPath}".`,
+    );
+  }
   const definition = await loadResolvedModuleExport({
     definition: input.dynamicModel,
     kindLabel: "dynamic runtime model",

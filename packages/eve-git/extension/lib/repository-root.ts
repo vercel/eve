@@ -6,7 +6,9 @@ type RootSandbox = Pick<SandboxSession, "resolvePath" | "run">;
 
 const MAX_ERROR_DETAIL_CHARS = 2_000;
 
-export type RepositoryRoot = { readonly root: string } | { readonly refused: string };
+export type RepositoryRoot =
+  | { readonly root: string }
+  | { readonly refused: string; readonly outsideWorkTree?: boolean };
 
 export async function validateRepositoryRoot(
   sandbox: RootSandbox,
@@ -19,7 +21,7 @@ export async function validateRepositoryRoot(
     `r=$(realpath -e -- ${shellQuote(root)} 2>&1) || { printf '%s' "$r" >&2; exit 22; }`,
     `printf '%s\\0%s\\0' "$w" "$r"`,
     `case "$r" in "$w"|"$w"/*) ;; *) [ "$w" = "/" ] || exit 23 ;; esac`,
-    `git -C "$r" rev-parse --show-toplevel || exit 24`,
+    `LC_ALL=C git -C "$r" rev-parse --show-toplevel || exit 24`,
   ].join("\n");
   const result = await sandbox.run({ command });
   const detail = (result.stderr.trim() || result.stdout.trim() || "no command output").slice(
@@ -46,7 +48,10 @@ export async function validateRepositoryRoot(
     return { refused: `root resolves outside the workspace ${workspace}: ${resolved}` };
   }
   if (result.exitCode !== 0 || topRaw.trim() !== resolved) {
-    return { refused: `root is not a git work tree root: ${root}` };
+    return {
+      refused: `root is not a git work tree root: ${root}`,
+      outsideWorkTree: result.exitCode === 24 && /not a git repository/u.test(result.stderr),
+    };
   }
   return { root: resolved };
 }
