@@ -1,4 +1,3 @@
-import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import { owned, steeredByOthers, type Config } from "./config.js";
 import { ensurePseudonymKey, pseudonym } from "./observe.js";
@@ -18,7 +17,7 @@ export function authorizedPrincipal(
 ): boolean {
   const caller = auth.current;
   if (steeredByOthers(auth)) return false;
-  if (isScheduleAuth(caller) || owned(c, caller)) return true;
+  if (owned(c, caller)) return true;
   return Boolean(
     caller && experiment?.requester && experiment.requester === requesterKey(c, caller),
   );
