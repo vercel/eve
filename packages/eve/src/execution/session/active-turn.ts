@@ -15,6 +15,7 @@ import {
 } from "#kernel/admission.js";
 import { routeSelectedDelivery } from "#execution/session/route-selected-delivery.js";
 import type { SessionExecutionInput } from "#execution/session/turn.js";
+import { canSupersedeWaitingTasks, shouldSupersedeWaitingTasks } from "#execution/tasks/session.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { decodeSessionInboxPayload } from "#execution/session-inbox/protocol.js";
@@ -45,9 +46,11 @@ export type RuntimeEvent =
   | "cancelled";
 
 interface TrackedDelivery {
+  admittedAtPosition: number;
   routedToChildren: boolean;
   mappedForHeldRequest: boolean;
   reportedSteering: boolean;
+  supersededWaiting: boolean;
 }
 
 export class ActiveTurn {
@@ -148,11 +151,36 @@ export class ActiveTurn {
     for (const payload of pending) await this.admit(payload, settled);
   }
 
-  async takeSteering(options?: SteeringOptions): Promise<DeliverHookPayload | undefined> {
+  async takeSteering(options?: SteeringOptions): Promise<
+    | {
+        readonly delivery: DeliverHookPayload;
+        readonly supersedeWaitingTasksBefore?: number;
+      }
+    | undefined
+  > {
     const steering: DeliverHookPayload[] = [];
+    let supersedeWaitingTasksBefore: number | undefined;
     while (true) {
+      const heldOnPersonSequences = new Set(
+        [...this.tracked].flatMap(([sequence, flags]) =>
+          flags.supersededWaiting ? [sequence] : [],
+        ),
+      );
+      const messageEntriesBySequence = new Map(
+        [...this.tracked].flatMap(([sequence, flags]) => {
+          const delivery = this.input.queue.delivery(sequence);
+          if (delivery === undefined || !delivery.payloads.some((p) => p.message !== undefined)) {
+            return [];
+          }
+          const deliveryIds = (delivery.deliveryMetadata ?? [])
+            .filter((metadata) => delivery.payloads[metadata.payloadIndex]?.message !== undefined)
+            .map((metadata) => metadata.deliveryId);
+          return [[sequence, { deliveryIds, position: flags.admittedAtPosition }] as const];
+        }),
+      );
       const selection = this.input.queue.takeSteering(new Set(this.tracked.keys()), this.identity, {
         ...options,
+        heldOnPersonSequences,
         paused: this.awaitsPerson,
       });
       if (selection === undefined) break;
@@ -163,6 +191,37 @@ export class ActiveTurn {
         break;
       }
       if (routed.kind === "turn") {
+        if (
+          canSupersedeWaitingTasks(
+            routed.delivery,
+            this.input.cursor.serializedContext,
+            this.identity,
+          )
+        ) {
+          const remainingMessageDeliveryIds = new Set(
+            (routed.delivery.deliveryMetadata ?? [])
+              .filter(
+                (metadata) =>
+                  routed.delivery.payloads[metadata.payloadIndex]?.message !== undefined,
+              )
+              .map((metadata) => metadata.deliveryId),
+          );
+          const messagePositions = selection.sequences.flatMap((sequence) => {
+            const entry = messageEntriesBySequence.get(sequence);
+            if (entry === undefined) return [];
+            if (
+              remainingMessageDeliveryIds.size > 0 &&
+              entry.deliveryIds.length > 0 &&
+              !entry.deliveryIds.some((id) => remainingMessageDeliveryIds.has(id))
+            ) {
+              return [];
+            }
+            return [entry.position];
+          });
+          if (messagePositions.length > 0) {
+            supersedeWaitingTasksBefore = Math.max(...messagePositions);
+          }
+        }
         steering.push(routed.delivery);
         break;
       }
@@ -176,7 +235,10 @@ export class ActiveTurn {
     if (steering.length === 0) return undefined;
     const delivery = steering.length === 1 ? steering[0]! : coalesceDeliveries(steering);
     if (delivery.caller !== undefined) this.caller = delivery.caller;
-    return delivery;
+    return {
+      delivery,
+      ...(supersedeWaitingTasksBefore !== undefined && { supersedeWaitingTasksBefore }),
+    };
   }
 
   takeBoundaryMessages(
@@ -236,7 +298,13 @@ export class ActiveTurn {
     }
   }
 
-  async takeAnswers(requestIds: ReadonlySet<string>): Promise<DeliverHookPayload | undefined> {
+  async takeAnswers(requestIds: ReadonlySet<string>): Promise<
+    | {
+        readonly delivery: DeliverHookPayload;
+        readonly supersedeWaitingTasksBefore?: number;
+      }
+    | undefined
+  > {
     for (const [sequence, flags] of this.tracked) {
       let delivery = this.input.queue.delivery(sequence);
       if (delivery === undefined) continue;
@@ -252,12 +320,22 @@ export class ActiveTurn {
         if (mapped.delivery === undefined) continue;
         delivery = mapped.delivery;
       }
+      const admittedAtPosition = flags.admittedAtPosition;
       this.forget(sequence);
       const split = isSteeringDelivery(delivery, this.identity, { heldOnPerson: true })
         ? undefined
         : splitAnswers(delivery);
       this.input.queue.replaceDelivery(sequence, split?.rest);
-      return split?.answers ?? delivery;
+      const chosen = split?.answers ?? delivery;
+      const supersedeWaitingTasksBefore =
+        split === undefined &&
+        canSupersedeWaitingTasks(chosen, this.input.cursor.serializedContext, this.identity)
+          ? admittedAtPosition
+          : undefined;
+      return {
+        delivery: chosen,
+        ...(supersedeWaitingTasksBefore !== undefined && { supersedeWaitingTasksBefore }),
+      };
     }
     return undefined;
   }
@@ -282,9 +360,13 @@ export class ActiveTurn {
     switch (admitted.kind) {
       case "delivery":
         this.tracked.set(admitted.admission.sequence, {
+          admittedAtPosition: storedProjection(
+            readDurableSession(this.input.cursor.sessionState).state,
+          ).view.position,
           mappedForHeldRequest: false,
           reportedSteering: false,
           routedToChildren: false,
+          supersededWaiting: false,
         });
         return true;
       case "runtime-action-result":
@@ -350,8 +432,16 @@ export class ActiveTurn {
           this.forget(sequence);
           continue;
         }
+        if (
+          shouldSupersedeWaitingTasks(this.input.cursor, routed.remainder, this.identity, {
+            introducedBefore: flags.admittedAtPosition,
+          })
+        ) {
+          flags.supersededWaiting = true;
+        }
       }
-      if (flags.reportedSteering || !this.steersNow(sequence)) continue;
+      if (flags.reportedSteering || (!flags.supersededWaiting && !this.steersNow(sequence)))
+        continue;
       flags.reportedSteering = true;
       steered = true;
     }
