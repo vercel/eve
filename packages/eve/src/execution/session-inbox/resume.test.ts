@@ -5,7 +5,10 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import { StrandedSessionOwnerError } from "#execution/session-inbox/owner.js";
+import {
+  DIRECT_REPLY_UNSUPPORTED_MESSAGE,
+  StrandedSessionOwnerError,
+} from "#execution/session-inbox/owner.js";
 import {
   AcceptedSessionIdentityError,
   resolveSessionInbox,
@@ -525,6 +528,137 @@ describe("remembering a continuation's owner", () => {
     resumeHookMock.mockResolvedValueOnce(routableHook("owner-2", token, "session-2"));
     await resumeSessionInbox("slack:resolved-then-ended", send);
     expect(resumeHookMock).toHaveBeenCalledWith(token, send);
+  });
+});
+
+describe("direct reply owner capability checks", () => {
+  const replyCommand = {
+    kind: "send",
+    payload: { message: "Bob here: your refund went out today." },
+    reply: true,
+    turnPolicy: "queue",
+  } as const;
+
+  it("rejects a reply when a multi-deployment owner lacks direct-reply support", async () => {
+    const world = {
+      ...vercelWorld,
+      runs: {
+        get: vi.fn(async (runId: string) => ({
+          attributes: { "$eve.version": "1.9.0" },
+          runId,
+        })),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+
+    await expect(
+      resumeSessionInbox({ sessionId: "session-old-owner" }, replyCommand),
+    ).rejects.toThrow(DIRECT_REPLY_UNSUPPORTED_MESSAGE);
+    expect(resumeHookMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts and caches a multi-deployment owner that supports direct replies", async () => {
+    const token = sessionCommandHookToken("session-direct-ok");
+    const hook = sessionHook("owner-direct-ok", token, { sessionId: "session-direct-ok" });
+    const world = {
+      ...vercelWorld,
+      runs: {
+        get: vi.fn(async (runId: string) => ({
+          attributes: { "$eve.direct_reply": "1" },
+          runId,
+        })),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+    getHookByTokenMock.mockResolvedValue(hook);
+    resumeHookMock.mockResolvedValue(hook);
+
+    await resumeSessionInbox({ sessionId: "session-direct-ok" }, replyCommand);
+    await resumeSessionInbox({ sessionId: "session-direct-ok" }, replyCommand);
+
+    expect(world.runs.get).toHaveBeenCalledOnce();
+    expect(resumeHookMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks the live holder when a remembered owner lacks direct-reply support", async () => {
+    const guardedWorld = {
+      capabilities: { deploymentAffinity: true, resolvedHookResume: true },
+      runs: {
+        get: vi.fn(async (runId: string) => ({
+          attributes: runId === "owner-upgraded" ? { "$eve.direct_reply": "1" } : {},
+          runId,
+        })),
+      },
+    };
+    getWorldMock.mockResolvedValue(guardedWorld);
+    const token = sessionInboxHookToken(sessionCommandHookToken("session-handoff-reply"));
+    const oldHook = {
+      createdAt: new Date("2026-11-01T00:00:00Z"),
+      environment: "preview",
+      hookId: "hook-old",
+      metadata: Promise.resolve({ sessionId: "session-handoff-reply" }),
+      ownerId: "team_test",
+      projectId: "prj_test",
+      resumeContext: {
+        deploymentId: "dpl_old",
+        encryptionPublicKey: "public-key",
+        workflowName: "session",
+      },
+      runId: "owner-pre-reply",
+      token,
+    };
+    const upgradedHook = sessionHook("owner-upgraded", token, {
+      sessionId: "session-handoff-reply",
+    });
+
+    resumeHookMock.mockResolvedValueOnce(oldHook);
+    await (
+      await resumeSessionInbox(
+        { sessionId: "session-handoff-reply" },
+        { kind: "send", payload: { message: "hello" } },
+      )
+    ).sessionId;
+
+    getHookByTokenMock.mockResolvedValueOnce(upgradedHook);
+    resumeHookMock.mockResolvedValueOnce(upgradedHook);
+    const receipt = await resumeSessionInbox({ sessionId: "session-handoff-reply" }, replyCommand);
+    expect(receipt.ownerRunId).toBe("owner-upgraded");
+    expect(resumeHookMock).toHaveBeenNthCalledWith(2, token, replyCommand);
+  });
+
+  it("rejects a reply on a start-hook-only session whose owner lacks direct-reply support", async () => {
+    const startToken = sessionInboxHookToken("channel:start-only-old");
+    const world = {
+      ...vercelWorld,
+      hooks: {
+        get: vi.fn().mockResolvedValue({
+          hookId: "start-hook-old",
+          runId: "wrun_start_old",
+          token: startToken,
+        }),
+      },
+      runs: {
+        get: vi.fn().mockResolvedValue({ attributes: {}, runId: "wrun_start_old" }),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+    getHookByTokenMock.mockRejectedValueOnce(
+      new HookNotFoundError(sessionInboxHookToken(sessionCommandHookToken("wrun_start_old"))),
+    );
+
+    await expect(resumeSessionInbox({ sessionId: "wrun_start_old" }, replyCommand)).rejects.toThrow(
+      DIRECT_REPLY_UNSUPPORTED_MESSAGE,
+    );
+    expect(resumeHookMock).not.toHaveBeenCalled();
+  });
+
+  it("still reports StrandedSessionOwnerError for a retired single-deployment owner on reply", async () => {
+    getWorldMock.mockResolvedValue(singleDeploymentWorld("0.0.1"));
+
+    await expect(
+      resumeSessionInbox({ sessionId: "session-retired-reply" }, replyCommand),
+    ).rejects.toBeInstanceOf(StrandedSessionOwnerError);
+    expect(resumeHookMock).not.toHaveBeenCalled();
   });
 });
 

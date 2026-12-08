@@ -229,7 +229,8 @@ export function nextPrompt(view: SessionView): Interaction | undefined {
 export function delivery(view: SessionView, deliveryId: string): DeliveryObservation | undefined {
   const row = sessionTables(view).deliveries[deliveryId];
   if (row === undefined) return undefined;
-  const { status, turnId, outcome, reason, source, principal, parts, startedAt, endedAt } = row;
+  const { status, turnId, outcome, reason, source, principal, parts, reply, startedAt, endedAt } =
+    row;
   return frozen({
     deliveryId,
     status,
@@ -239,6 +240,7 @@ export function delivery(view: SessionView, deliveryId: string): DeliveryObserva
     source,
     principal,
     parts,
+    reply,
     startedAt,
     endedAt,
   });

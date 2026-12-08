@@ -19,4 +19,9 @@ const authenticate: EveAuthFn = (request) => {
   };
 };
 
-export default eveChannel({ auth: authenticate });
+export default eveChannel({
+  auth: authenticate,
+  // Fixture users are teammates who answer each other's approvals; response policies decide
+  // which answers settle them.
+  sessionAccess: (caller) => caller.authenticator === "e2e-fixture",
+});

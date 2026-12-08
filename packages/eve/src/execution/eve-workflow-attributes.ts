@@ -21,6 +21,8 @@ import { resolveForwardedTraceSeed } from "#shared/forwarded-trace-policy.js";
 
 export const EVE_PREWARM_ATTRIBUTE = "$eve.prewarm";
 
+export const EVE_DIRECT_REPLY_ATTRIBUTE = "$eve.direct_reply";
+
 export const EVE_VERSION_ATTRIBUTE = "$eve.version";
 
 export const EVE_STREAM_VERSION_ATTRIBUTE = "$eve.stream_version";

@@ -166,3 +166,23 @@ test("rejects broken JSX href links outside fenced code blocks", () => {
     },
   );
 });
+
+test("validates related and prerequisites frontmatter paths", () => {
+  withFixture(
+    {
+      "meta.json": JSON.stringify({ pages: ["tools", "skills"] }),
+      "skills.mdx": page("Skills", "Skill docs."),
+      "tools.mdx": page(
+        "Tools",
+        "Tool docs.",
+        "related:\n  - /docs/skills\n  - /docs/missing\nprerequisites: [/docs/skills, /docs/nope]\n",
+      ),
+    },
+    (dir) => {
+      const { failures } = validateDocs(dir, { checkChannelHub: false, checkReadme: false });
+      assert.equal(failures.length, 2);
+      assert.ok(failures.some((f) => f.file === "tools.mdx" && f.issue.includes("/docs/missing")));
+      assert.ok(failures.some((f) => f.file === "tools.mdx" && f.issue.includes("/docs/nope")));
+    },
+  );
+});

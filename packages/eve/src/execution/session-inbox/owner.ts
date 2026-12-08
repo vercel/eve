@@ -6,10 +6,30 @@ import { isSessionInboxHookToken } from "#execution/session-inbox/address.js";
 import {
   findRetiredOwnerRun,
   routesToOwnerDeployment,
+  supportsDirectReplyOwner,
   type OwnerRun,
 } from "#execution/session-inbox/runnable-owner.js";
 import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
 import { getHookByToken, getWorld, resumeHook, type Hook } from "#internal/workflow/runtime.js";
+import { isObject } from "#shared/guards.js";
+
+export const DIRECT_REPLY_UNSUPPORTED_MESSAGE =
+  "This session predates Session.reply() and can't post a direct reply.";
+
+export function isDirectReplyPayload(payload: unknown): boolean {
+  return (
+    isObject(payload) &&
+    (payload.kind === "send" || payload.kind === "deliver") &&
+    payload.reply === true
+  );
+}
+
+export async function assertDirectReplyOwner(runId: string): Promise<void> {
+  const world = await getWorld();
+  if (!(await supportsDirectReplyOwner(world, runId))) {
+    throw new Error(DIRECT_REPLY_UNSUPPORTED_MESSAGE);
+  }
+}
 
 export class StrandedSessionOwnerError extends Error {
   readonly hook: Hook | undefined;
@@ -37,6 +57,7 @@ export async function resumeRunnableHook(
   inbox?: string,
   remembered?: InboxHook,
 ): Promise<Awaited<ReturnType<typeof resumeHook>>> {
+  const directReply = isDirectReplyPayload(payload);
   const world = inbox !== undefined || remembered !== undefined ? await getWorld() : undefined;
   if (
     world !== undefined &&
@@ -50,14 +71,33 @@ export async function resumeRunnableHook(
     const cached =
       parsed?.token === token ? parsed : remembered?.token === token ? remembered : undefined;
     if (cached !== undefined) {
-      try {
-        return await resumeHook(cached, payload);
-      } catch (error) {
-        if (!HookNotFoundError.is(error)) throw error;
+      let supported = !directReply;
+      if (directReply) {
+        try {
+          supported = await supportsDirectReplyOwner(world, cached.runId);
+        } catch {
+          supported = false;
+        }
+      }
+      if (supported) {
+        try {
+          return await resumeHook(cached, payload);
+        } catch (error) {
+          if (!HookNotFoundError.is(error)) throw error;
+        }
       }
     }
   }
-  if (isSessionInboxHookToken(token)) await assertRunnableSessionInbox(token);
+  if (isSessionInboxHookToken(token)) {
+    if (directReply) {
+      const holder = await findSessionHookHolder(token);
+      if (holder === undefined) throw new HookNotFoundError(token);
+      await assertRunnableSessionOwner(holder);
+      await assertDirectReplyOwner(holder.runId);
+    } else {
+      await assertRunnableSessionInbox(token);
+    }
+  }
   return await resumeHook(token, payload);
 }
 

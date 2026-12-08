@@ -11,6 +11,8 @@ import type { OrphanedLine } from "#execution/publish-session-events.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
+import { formatSupersededTasksContext } from "#execution/tasks/session.js";
+import { reconcileInterruptedTasks } from "#execution/tasks/steps.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
 import {
   createImportedHistoryMessages,
@@ -149,7 +151,12 @@ export async function recoverInterruptedStep(input: {
   | { readonly session: HarnessSession; readonly stepInput: HarnessStepInput | undefined }
 > {
   const { attempt, ctx } = input;
-  let session = input.session;
+  const reconciled = await reconcileInterruptedTasks({
+    projection: currentProjection(ctx),
+    session: input.session,
+    since: attempt.since,
+  });
+  let session = reconciled.session;
   const publish = async (publication: SessionPublication) => {
     session = await input.publish(publication, session);
   };
@@ -308,10 +315,20 @@ export async function recoverInterruptedStep(input: {
   if (note !== undefined) session = changeHistory(session, { append: [note] });
   const stopped = input.failed?.stopped === true;
   if (stopped || (input.failed === undefined && interruptions <= MAX_TURN_INTERRUPTIONS)) {
+    const recoveredInput =
+      !stopped && reconciled.superseded.length > 0 && stepInput?.message !== undefined
+        ? {
+            ...stepInput,
+            context: [
+              ...(stepInput.context ?? []),
+              formatSupersededTasksContext(reconciled.superseded),
+            ],
+          }
+        : stepInput;
     return {
       session:
         turnId === undefined ? session : withTurnInterruptions(session, turnId, interruptions),
-      stepInput,
+      stepInput: recoveredInput,
     };
   }
 

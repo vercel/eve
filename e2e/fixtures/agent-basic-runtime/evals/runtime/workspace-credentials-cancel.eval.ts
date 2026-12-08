@@ -5,12 +5,11 @@ export default [
     description:
       "A workspace member whose credential grant was revoked has the turn cancelled before the model runs.",
     async test(t) {
-      const session = await t.session();
+      const headers = { authorization: "Bearer workspace-bob" };
+      const session = await t.session({ headers });
       const turn = await session.send(
         "Bob asks for a one-sentence status update. Reply without calling tools.",
-        {
-          headers: { authorization: "Bearer workspace-bob" },
-        },
+        { headers },
       );
       turn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
       turn.eventOrder([
@@ -25,12 +24,11 @@ export default [
   defineEval({
     description: "A workspace member whose credentials load runs the turn normally.",
     async test(t) {
-      const session = await t.session();
+      const headers = { authorization: "Bearer workspace-alice" };
+      const session = await t.session({ headers });
       const turn = await session.send(
         "Alice asks for a one-sentence status update. Reply without calling tools.",
-        {
-          headers: { authorization: "Bearer workspace-alice" },
-        },
+        { headers },
       );
       turn.expectOk();
       turn.event("model.started");

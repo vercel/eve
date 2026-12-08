@@ -178,7 +178,9 @@ export class SessionInputQueue {
         entry.kind === "delivery" &&
         admitted.has(entry.sequence) &&
         isSteeringDelivery(entry.delivery, turn, {
-          heldOnPerson: options?.heldSince !== undefined && entry.sequence >= options.heldSince,
+          heldOnPerson:
+            (options?.heldSince !== undefined && entry.sequence >= options.heldSince) ||
+            options?.heldOnPersonSequences?.has(entry.sequence) === true,
           paused: options?.paused,
         }),
     );
@@ -224,6 +226,7 @@ export class SessionInputQueue {
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
     const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
+    if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];

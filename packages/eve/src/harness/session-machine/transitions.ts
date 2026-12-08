@@ -446,16 +446,21 @@ export function settleTask(
 ): Transition {
   const { outcome } = input;
   const output = outcome.status === "completed" ? outcome.output : undefined;
+  const calls = input.calls.filter(
+    ({ callId }) => view.projection.view.calls[callId]?.status !== "settled",
+  );
   const first = input.calls[0]?.callId;
-  const settled = input.calls.map(({ callId }, index) =>
+  const settled = calls.map(({ callId }) =>
     fact("call.settled", {
       callId,
       error:
         outcome.status === "failed" ? { code: "TASK_FAILED", message: outcome.error } : undefined,
       outcome: outcome.status === "cancelled" ? "interrupted" : outcome.status,
-      output: index === 0 ? output : undefined,
+      output: callId === first ? output : undefined,
       outputOf:
-        index > 0 && output !== undefined && first !== undefined ? { callId: first } : undefined,
+        callId !== first && output !== undefined && first !== undefined
+          ? { callId: first }
+          : undefined,
       reason: outcome.status === "cancelled" ? (outcome.reason ?? "task-cancelled") : undefined,
     }),
   );
@@ -486,7 +491,11 @@ export function endTask(
 
 export function finishRun(
   view: SessionView,
-  run: { readonly taskId?: string; readonly requestIds?: Iterable<string> },
+  run: {
+    readonly reason?: string;
+    readonly taskId?: string;
+    readonly requestIds?: Iterable<string>;
+  },
 ): Transition {
   const ids = new Set(run.requestIds);
   const tables = view.projection.view;
@@ -498,7 +507,7 @@ export function finishRun(
   );
   return unchanged(
     view,
-    withdrawn.map((row) => withdrawInteraction(row.interactionId, "asker-ended")),
+    withdrawn.map((row) => withdrawInteraction(row.interactionId, run.reason ?? "asker-ended")),
   );
 }
 

@@ -294,6 +294,14 @@ The release workflow classifies from the immutable commit that introduced the ch
 
 The published packages contain only their own release notes in `CHANGELOG.md`, with a link to the full changelog at that release's tag. Packing fails if the package version has no changelog entry. Git preview builds use the base version's notes, identify them as such, and link to the source commit when it contains that version's newest notes. Use `pnpm pack` in the package directory; the build stages the package without modifying the repository changelog.
 
+### Crediting contributors
+
+When a change builds on an external contributor's issue, reproduction, prompt, implementation plan, or closed outside pull request, credit them by GitHub handle:
+
+- Thank them in the changeset body (for example, `Thanks @octocat for the original implementation in #1234.` or `Thanks @octocat for reporting this in #1234.`). If the change needs no changeset, put the thanks in the PR description.
+- When they wrote code or an implementation plan that the change follows, add a `Co-authored-by: Name <email>` trailer to the commit and keep it in the squash-merge message. Use their GitHub noreply address (`<id>+<login>@users.noreply.github.com`) when they have no public email.
+- Link their issue or pull request from the PR description.
+
 ## Developer Certificate of Origin (DCO)
 
 We do not require a CLA. Instead, all contributions are made under the

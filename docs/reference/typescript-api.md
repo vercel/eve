@@ -1,6 +1,10 @@
 ---
 title: "TypeScript API Reference"
 description: "The define* helpers, the runtime ctx, and where each one is imported from."
+related:
+  - /docs/agent-config
+  - /docs/tools
+  - /docs/reference/agent-files
 ---
 
 The `eve` package's public surface is the `define*` helpers you author with, the `ctx` they receive at runtime, and the import path for each. The package's export map defines the full contract; anything not reachable through an exported subpath is internal.
@@ -142,9 +146,3 @@ Values eve passes into code you implement can also gain members in a minor relea
 `eve/channels/chat-sdk`, `eve/channels/linq`, and `eve/channels/photon` expose types from the `chat` package (Chat SDK v4) as part of their contract. A future breaking `chat` major can require a matching eve major release.
 
 [Direct Provider and ChatGPT Subscription Models](./_parts/typescript-api/provider-models.md "eve:include")
-
-## What to read next
-
-- [`agent.ts`](../agent-config): the agent config these helpers configure
-- [Tools](../tools): `defineTool`, the most-used helper
-- [Agent Files](/docs/reference/agent-files): where each define\* lives on disk

@@ -28,8 +28,10 @@ import {
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
 import {
+  assertDirectReplyOwner,
   assertRunnableSessionOwner,
   findSessionHookHolder,
+  isDirectReplyPayload,
   resumeRunnableHook,
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
@@ -209,6 +211,7 @@ export async function resumeSessionStartHook(
   const address = logicalSessionInboxToken(hook.token);
   if (hook.runId !== sessionId || address === undefined) return undefined;
   await assertRunnableSessionOwner(hook.runId);
+  if (isDirectReplyPayload(payload)) await assertDirectReplyOwner(hook.runId);
   const { metadata: _metadata, ...resumable } = hook;
   const isReset = isObject(payload) && payload.kind === "reset";
   try {

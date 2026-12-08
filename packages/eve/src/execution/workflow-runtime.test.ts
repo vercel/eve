@@ -605,9 +605,11 @@ describe("createWorkflowRuntime#createSession", () => {
       {
         allowReservedAttributes: true,
         attributes: {
+          "$eve.direct_reply": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
+          "$eve.session_readers": "-",
           "$eve.stream_version": "27",
           "$eve.title": "hello",
           "$eve.trigger": "http",
@@ -850,9 +852,11 @@ describe("createWorkflowRuntime#createSession", () => {
         allowReservedAttributes: true,
         attributes: {
           "$eve.channel_request_id": "req_run",
+          "$eve.direct_reply": "1",
           "$eve.is_otel_trace_enabled": "false",
           "$eve.is_trace_content_visible": "false",
           "$eve.prewarm": "1",
+          "$eve.session_readers": "-",
           "$eve.stream_version": "27",
           "$eve.title": "hello",
           "$eve.trigger": "http",
@@ -900,11 +904,13 @@ describe("createWorkflowRuntime#createSession", () => {
     expect(startMock).toHaveBeenCalledWith(workflowEntryReference, expect.any(Array), {
       allowReservedAttributes: true,
       attributes: {
+        "$eve.direct_reply": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.parent": "parent-session",
         "$eve.parent_call": "call-1",
         "$eve.parent_turn": "turn-1",
         "$eve.prewarm": "1",
+        "$eve.session_readers": "-",
         "$eve.root": "root-session",
         "$eve.stream_version": "27",
         "$eve.subagent": "researcher",
@@ -938,9 +944,11 @@ describe("createWorkflowRuntime#createSession", () => {
     expect(startMock).toHaveBeenCalledWith(workflowEntryReference, expect.any(Array), {
       allowReservedAttributes: true,
       attributes: {
+        "$eve.direct_reply": "1",
         "$eve.is_otel_trace_enabled": "false",
         "$eve.is_trace_content_visible": "false",
         "$eve.prewarm": "1",
+        "$eve.session_readers": "-",
         "$eve.stream_version": "27",
         "$eve.title": "hello",
         "$eve.trigger": "http",
