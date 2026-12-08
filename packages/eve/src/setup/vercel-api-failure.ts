@@ -49,3 +49,18 @@ export function isForbiddenApiFailure(failure: VercelCaptureFailure): boolean {
     apiFailureText(failure),
   );
 }
+
+export function isRetryableVercelApiFailure(failure: VercelCaptureFailure): boolean {
+  if (
+    failure.errno === "ABORT_ERR" ||
+    failure.errno === "ENOENT" ||
+    isNotFoundApiFailure(failure) ||
+    isForbiddenApiFailure(failure)
+  ) {
+    return false;
+  }
+  const text = `${apiFailureText(failure)} ${failure.message.toLowerCase()}`;
+  return /(^|\W)(429|rate_limit(?:ed)?|too_many_requests|500|502|503|504|bad_gateway|service_unavailable|gateway_timeout|etimedout|econnreset|eai_again|enotfound)(\W|$)|too many requests|rate limit|timed out/.test(
+    text,
+  );
+}

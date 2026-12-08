@@ -461,4 +461,61 @@ describe("remote eval project verification", () => {
     expect(captureVercel).not.toHaveBeenCalled();
     expect(resolveDevelopmentOidcToken).not.toHaveBeenCalled();
   });
+
+  it("warns with remediation when Vercel deployment verification fails or is forbidden", async () => {
+    const warnings: string[] = [];
+
+    await createEvalClient(
+      { kind: "remote", url: "https://preview.vercel.app" },
+      {
+        workspaceRoot: "/workspace",
+        onWarning: (message) => warnings.push(message),
+        deps: {
+          resolveVercelDeployment: async () => ({
+            kind: "failed",
+            failure: {
+              cause: "vercel",
+              failure: {
+                code: 1,
+                stdout: "",
+                stderr: "HTTP 429 Too Many Requests",
+                message: "vercel api timed out.",
+              },
+            },
+          }),
+          resolveDevelopmentOidcToken,
+        },
+      },
+    );
+
+    await createEvalClient(
+      { kind: "remote", url: "https://preview.vercel.app" },
+      {
+        workspaceRoot: "/workspace",
+        onWarning: (message) => warnings.push(message),
+        deps: {
+          resolveVercelDeployment: async () => ({ kind: "forbidden" }),
+          resolveDevelopmentOidcToken,
+        },
+      },
+    );
+
+    await createEvalClient(
+      { kind: "remote", url: "https://custom.example.com" },
+      {
+        workspaceRoot: "/workspace",
+        onWarning: (message) => warnings.push(message),
+        deps: {
+          resolveVercelDeployment: async () => ({ kind: "not-found" }),
+          resolveDevelopmentOidcToken,
+        },
+      },
+    );
+
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain("vercel api timed out.");
+    expect(warnings[0]).toContain("EVE_EVAL_OIDC_TOKEN");
+    expect(warnings[1]).toContain("was forbidden");
+    expect(warnings[1]).toContain("EVE_EVAL_OIDC_TOKEN");
+  });
 });

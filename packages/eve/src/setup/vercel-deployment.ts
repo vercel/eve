@@ -5,6 +5,7 @@ import { z } from "#compiled/zod/index.js";
 import {
   isForbiddenApiFailure,
   isNotFoundApiFailure,
+  isRetryableVercelApiFailure,
   normalizeVercelApiResult,
 } from "./vercel-api-failure.js";
 
@@ -70,6 +71,22 @@ type VercelDeploymentLookupScope =
 
 const defaultDeps: VercelDeploymentResolutionDeps = { captureVercel };
 const DEPLOYMENT_LOOKUP_TIMEOUT_MS = 10_000;
+const DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS = [500, 1_500] as const;
+
+function waitForRetry(delayMs: number, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal?.aborted === true) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function environmentForDeployment(deployment: z.infer<typeof VercelDeploymentSchema>): string {
   if (deployment.customEnvironment !== null && deployment.customEnvironment !== undefined) {
@@ -89,23 +106,40 @@ export async function resolveVercelDeployment(
   const deps = { ...defaultDeps, ...input.deps };
   const source = input.source;
   const scope = input.scope ?? source?.orgId;
+  const args = [
+    "api",
+    `/v13/deployments/${encodeURIComponent(input.host)}`,
+    ...(scope !== undefined ? ["--scope", scope] : []),
+    "--raw",
+  ];
 
-  const result = normalizeVercelApiResult(
-    await deps.captureVercel(
-      [
-        "api",
-        `/v13/deployments/${encodeURIComponent(input.host)}`,
-        ...(scope !== undefined ? ["--scope", scope] : []),
-        "--raw",
-      ],
-      {
+  let result = normalizeVercelApiResult(
+    await deps.captureVercel(args, {
+      cwd: input.workspaceRoot,
+      nonInteractive: true,
+      signal: input.signal,
+      timeoutMs: DEPLOYMENT_LOOKUP_TIMEOUT_MS,
+    }),
+  );
+
+  for (const delayMs of DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS) {
+    if (result.ok) break;
+    if (input.signal?.aborted === true || result.failure.errno === "ABORT_ERR") {
+      return { kind: "cancelled" };
+    }
+    if (!isRetryableVercelApiFailure(result.failure)) break;
+    const waited = await waitForRetry(delayMs, input.signal);
+    if (!waited) return { kind: "cancelled" };
+    result = normalizeVercelApiResult(
+      await deps.captureVercel(args, {
         cwd: input.workspaceRoot,
         nonInteractive: true,
         signal: input.signal,
         timeoutMs: DEPLOYMENT_LOOKUP_TIMEOUT_MS,
-      },
-    ),
-  );
+      }),
+    );
+  }
+
   if (!result.ok) {
     if (input.signal?.aborted === true || result.failure.errno === "ABORT_ERR") {
       return { kind: "cancelled" };

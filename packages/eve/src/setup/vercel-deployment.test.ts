@@ -7,7 +7,10 @@ import {
   type VercelDeploymentResolutionDeps,
 } from "./vercel-deployment.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const STANDARD = {
   ownerId: "team_a",
@@ -166,7 +169,7 @@ describe("resolveVercelDeployment", () => {
       },
       {
         ok: false,
-        failure: { code: null, stdout: "", stderr: "", message: "vercel api timed out." },
+        failure: { code: 1, stdout: "", stderr: "", message: "vercel api exited with code 1." },
       },
       { ok: true, stdout: "not json" },
       { ok: true, stdout: JSON.stringify({ projectId: "prj_target" }) },
@@ -186,7 +189,7 @@ describe("resolveVercelDeployment", () => {
     await expect(resolveVercelDeployment(input)).resolves.toEqual({ kind: "not-found" });
     await expect(resolveVercelDeployment(input)).resolves.toMatchObject({
       kind: "failed",
-      failure: { cause: "vercel", failure: { message: "vercel api timed out." } },
+      failure: { cause: "vercel", failure: { message: "vercel api exited with code 1." } },
     });
     await expect(resolveVercelDeployment(input)).resolves.toEqual({
       kind: "failed",
@@ -226,5 +229,122 @@ describe("resolveVercelDeployment", () => {
       kind: "failed",
       failure: { cause: "vercel" },
     });
+  });
+
+  it("retries transient rate-limit, server, and timeout failures before resolving", async () => {
+    vi.useFakeTimers();
+    const captureVercel = vi
+      .fn<VercelDeploymentResolutionDeps["captureVercel"]>()
+      .mockResolvedValueOnce({
+        ok: true,
+        stdout: JSON.stringify({ error: { code: "rate_limited", message: "Too Many Requests" } }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        failure: { code: null, stdout: "", stderr: "", message: "vercel api timed out after 10s." },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        stdout: JSON.stringify(STANDARD),
+      });
+
+    const pending = resolveVercelDeployment({
+      workspaceRoot: "/repo",
+      host: "inbound.example.com",
+      source: { orgId: "team_a", projectId: "prj_target" },
+      deps: { captureVercel },
+    });
+    await vi.runAllTimersAsync();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "resolved",
+      target: { deployment: { ownerId: "team_a", projectId: "prj_target" } },
+    });
+    expect(captureVercel).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns failed after exhausting retries on persistent transient errors", async () => {
+    vi.useFakeTimers();
+    const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(async () => ({
+      ok: false,
+      failure: {
+        code: 1,
+        stdout: "",
+        stderr: "HTTP 503 Service Unavailable",
+        message: "vercel api exited with code 1.",
+      },
+    }));
+
+    const pending = resolveVercelDeployment({
+      workspaceRoot: "/repo",
+      host: "inbound.example.com",
+      source: { orgId: "team_a", projectId: "prj_target" },
+      deps: { captureVercel },
+    });
+    await vi.runAllTimersAsync();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "failed",
+      failure: { cause: "vercel", failure: { stderr: "HTTP 503 Service Unavailable" } },
+    });
+    expect(captureVercel).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops retrying immediately when aborted during retry backoff", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(async () => ({
+      ok: false,
+      failure: { code: null, stdout: "", stderr: "", message: "vercel api timed out." },
+    }));
+
+    const pending = resolveVercelDeployment({
+      workspaceRoot: "/repo",
+      host: "inbound.example.com",
+      signal: controller.signal,
+      deps: { captureVercel },
+    });
+    await Promise.resolve();
+    controller.abort();
+
+    await expect(pending).resolves.toEqual({ kind: "cancelled" });
+    expect(captureVercel).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry permanent lookup errors or missing Vercel CLI", async () => {
+    for (const response of [
+      {
+        ok: true as const,
+        stdout: JSON.stringify({ error: { code: "not_found", message: "missing" } }),
+      },
+      {
+        ok: false as const,
+        failure: {
+          code: 1,
+          stdout: JSON.stringify({ error: { code: "forbidden", message: "SSO required" } }),
+          stderr: "",
+          message: "vercel api exited with code 1.",
+        },
+      },
+      {
+        ok: false as const,
+        failure: {
+          errno: "ENOENT",
+          stdout: "",
+          stderr: "",
+          message: "Vercel CLI not found.",
+        },
+      },
+    ]) {
+      const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(
+        async () => response,
+      );
+      await resolveVercelDeployment({
+        workspaceRoot: "/repo",
+        host: "inbound.example.com",
+        deps: { captureVercel },
+      });
+      expect(captureVercel).toHaveBeenCalledTimes(1);
+    }
   });
 });

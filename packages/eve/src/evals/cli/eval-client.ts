@@ -6,6 +6,7 @@ import {
   resolveVerifiedRemoteDevelopmentClient,
   type VerifiedRemoteDevelopmentClientDeps,
 } from "#setup/verified-remote-client.js";
+import type { VercelDeploymentResolution } from "#setup/vercel-deployment.js";
 
 import { runUntilAborted } from "#evals/abort.js";
 import { validateEvalTargetAuth } from "#evals/define-eval-config.js";
@@ -137,14 +138,41 @@ export async function createEvalClient(
   const projectSource =
     orgId && projectId ? { orgId, projectId } : await readVercelProjectLink(options.workspaceRoot);
 
-  const { options: verified } = await resolveVerifiedRemoteDevelopmentClient({
+  const { options: verified, deploymentResolution } = await resolveVerifiedRemoteDevelopmentClient({
     projectSource,
     serverUrl: target.url,
     workspaceRoot: options.workspaceRoot,
     deps: options.deps,
   });
+  if (deploymentResolution !== undefined) {
+    const warning = formatDeploymentResolutionWarning(target.url, deploymentResolution);
+    if (warning !== undefined) options.onWarning?.(warning);
+  }
   return new Client({
     ...base,
     ...verified,
   });
+}
+
+function formatDeploymentResolutionWarning(
+  url: string,
+  resolution: VercelDeploymentResolution,
+): string | undefined {
+  if (resolution.kind === "forbidden") {
+    return (
+      `Warning: Vercel deployment verification for ${url} was forbidden; continuing without ambient Vercel credentials. ` +
+      "Run `vercel login` or set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly."
+    );
+  }
+  if (resolution.kind === "failed") {
+    const detail =
+      resolution.failure.cause === "vercel"
+        ? resolution.failure.failure.message
+        : resolution.failure.message;
+    return (
+      `Warning: Could not verify Vercel deployment for ${url} (${detail}); continuing without ambient Vercel credentials. ` +
+      "Set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly."
+    );
+  }
+  return undefined;
 }
