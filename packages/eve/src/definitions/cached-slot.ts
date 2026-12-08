@@ -41,7 +41,13 @@ import { bindOpeningCancel, settleHookCommands } from "./hooks.js";
 import { staticUserInstructions } from "./instructions.js";
 import { reportEffectFailure } from "./intents.js";
 import { digestOf, MEMOS_CAP, memoBytes } from "./memo-version.js";
-import { openMemos } from "./memos.js";
+import {
+  openMemos,
+  parseSharedMemoRef,
+  SHARED_MEMO_PREFIX,
+  sharedMemoRef,
+  type SharedMemoStore,
+} from "./memos.js";
 
 export { digestOf, MEMOS_CAP, memoBytes };
 
@@ -64,6 +70,7 @@ export type PendingIntent = {
 export type DefinitionsState = {
   readonly slots: Readonly<Record<string, Slot>>;
   readonly memos?: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
+  readonly sharedMemoRefs?: Readonly<Record<string, readonly string[]>>;
   readonly discarded?: readonly string[];
   readonly latest: Readonly<Record<string, number>>;
   readonly at?: string;
@@ -103,6 +110,8 @@ const liveSessions = new Map<
   Map<string, { readonly digest: string; readonly live: unknown }>
 >();
 const stepSlotMemo = new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>();
+const stepSharedInFlight = new WeakMap<StepWhere, Map<string, Promise<JsonValue>>>();
+const stepSharedResolved = new WeakMap<StepWhere, Map<string, JsonValue>>();
 
 export const readDefinitionsState = (ctx: Reader): DefinitionsState =>
   ctx.get(DefinitionsStateKey) ?? EMPTY_STATE;
@@ -154,6 +163,124 @@ export function mergeMemos(
     writeDefinitionsState(ctx, { ...state, memos: { ...state.memos, [scope]: merged } });
 }
 
+export function sharedMemoStoreOf(ctx: AlsContext & Reader, where?: StepWhere): SharedMemoStore {
+  let inFlight: Map<string, Promise<JsonValue>> | undefined;
+  let resolved: Map<string, JsonValue> | undefined;
+  if (where !== undefined) {
+    inFlight = stepSharedInFlight.get(where);
+    if (inFlight === undefined) stepSharedInFlight.set(where, (inFlight = new Map()));
+    resolved = stepSharedResolved.get(where);
+    if (resolved === undefined) stepSharedResolved.set(where, (resolved = new Map()));
+  }
+  return {
+    afterDeployment: (scope) => discardedByDeployment(ctx, scope),
+    ...(inFlight !== undefined && { inFlight }),
+    read: (scope, digest) => {
+      const ref = sharedMemoRef(scope, digest);
+      const cached = resolved?.get(ref);
+      if (cached !== undefined) return cached;
+      return readDefinitionsState(ctx).memos?.[scope]?.[digest];
+    },
+    write: (scope, digest, value) => {
+      const ref = sharedMemoRef(scope, digest);
+      resolved?.set(ref, value);
+      const state = readDefinitionsState(ctx);
+      const merged = { ...state.memos?.[scope], [digest]: value };
+      const size = memoBytes(merged);
+      if (size > MEMOS_CAP) {
+        const name = scope.slice(SHARED_MEMO_PREFIX.length);
+        throw new Error(
+          `Shared memo "${name}" (key ${digest}) brought its cached memos to ${Math.ceil(size / 1024)} KB of JSON; a shared memo keeps at most 4 MB, and every step of the session carries it. Memo once per collection rather than once per row or user-supplied value, and keep IDs rather than whole records.`,
+        );
+      }
+      const discarded = state.discarded?.filter((id) => id !== scope);
+      const { discarded: _old, ...base } = state;
+      writeDefinitionsState(ctx, {
+        ...base,
+        ...(discarded !== undefined && discarded.length > 0 && { discarded }),
+        memos: { ...state.memos, [scope]: merged },
+      });
+    },
+  };
+}
+
+function pruneSharedMemos(
+  memos: Record<string, Readonly<Record<string, JsonValue>>>,
+  refs: Readonly<Record<string, readonly string[]>>,
+): void {
+  const referenced = new Set<string>();
+  for (const list of Object.values(refs)) {
+    for (const ref of list) referenced.add(ref);
+  }
+  for (const scope of Object.keys(memos)) {
+    if (!scope.startsWith(SHARED_MEMO_PREFIX)) continue;
+    const entries = memos[scope]!;
+    const kept: Record<string, JsonValue> = {};
+    let count = 0;
+    for (const [digest, value] of Object.entries(entries)) {
+      if (referenced.has(sharedMemoRef(scope, digest))) {
+        kept[digest] = value;
+        count += 1;
+      }
+    }
+    if (count === 0) delete memos[scope];
+    else memos[scope] = kept;
+  }
+}
+
+export function keepSharedMemoRefs(
+  ctx: AlsContext & Reader,
+  consumerScope: string,
+  sharedUsed: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>,
+): void {
+  const state = readDefinitionsState(ctx);
+  const refs: string[] = [];
+  for (const [scope, entries] of Object.entries(sharedUsed)) {
+    for (const digest of Object.keys(entries)) refs.push(sharedMemoRef(scope, digest));
+  }
+  const hadRefs = state.sharedMemoRefs?.[consumerScope] !== undefined;
+  if (!hadRefs && refs.length === 0) return;
+  const nextRefs = { ...state.sharedMemoRefs };
+  if (refs.length === 0) delete nextRefs[consumerScope];
+  else nextRefs[consumerScope] = refs;
+  const nextMemos: Record<string, Readonly<Record<string, JsonValue>>> = { ...state.memos };
+  for (const [scope, entries] of Object.entries(sharedUsed)) {
+    nextMemos[scope] = { ...nextMemos[scope], ...entries };
+  }
+  pruneSharedMemos(nextMemos, nextRefs);
+  const { sharedMemoRefs: _oldRefs, memos: _oldMemos, ...base } = state;
+  writeDefinitionsState(ctx, {
+    ...base,
+    ...(Object.keys(nextMemos).length > 0 && { memos: nextMemos }),
+    ...(Object.keys(nextRefs).length > 0 && { sharedMemoRefs: nextRefs }),
+  });
+}
+
+export function mergeSharedMemoRefs(
+  ctx: AlsContext & Reader,
+  consumerScope: string,
+  sharedUsed: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>,
+): void {
+  const addedRefs: string[] = [];
+  for (const [scope, entries] of Object.entries(sharedUsed)) {
+    for (const digest of Object.keys(entries)) addedRefs.push(sharedMemoRef(scope, digest));
+  }
+  if (addedRefs.length === 0) return;
+  const state = readDefinitionsState(ctx);
+  const existing = state.sharedMemoRefs?.[consumerScope] ?? [];
+  const mergedRefs = [...new Set([...existing, ...addedRefs])];
+  const nextMemos: Record<string, Readonly<Record<string, JsonValue>>> = { ...state.memos };
+  for (const [scope, entries] of Object.entries(sharedUsed)) {
+    const merged = { ...nextMemos[scope], ...entries };
+    if (memoBytes(merged) <= MEMOS_CAP) nextMemos[scope] = merged;
+  }
+  writeDefinitionsState(ctx, {
+    ...state,
+    memos: nextMemos,
+    sharedMemoRefs: { ...state.sharedMemoRefs, [consumerScope]: mergedRefs },
+  });
+}
+
 export function sessionIdOf(ctx: Reader): string {
   const id = ctx.get(SessionIdKey);
   if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
@@ -199,7 +326,19 @@ export const slotsOf = (ctx: Reader, kind: string) =>
     });
 
 export const entryVersions = (ctx: Reader, id: string) => {
-  const memos = digestOf(readDefinitionsState(ctx).memos?.[id] ?? {});
+  const state = readDefinitionsState(ctx);
+  const shared: Record<string, JsonValue> = {};
+  for (const ref of state.sharedMemoRefs?.[id] ?? []) {
+    const parsed = parseSharedMemoRef(ref);
+    if (parsed === undefined) continue;
+    const value = state.memos?.[parsed.scope]?.[parsed.digest];
+    if (value !== undefined) shared[ref] = value;
+  }
+  const memos = digestOf(
+    Object.keys(shared).length === 0
+      ? (state.memos?.[id] ?? {})
+      : { own: state.memos?.[id] ?? {}, shared },
+  );
   return (offered: JsonValue) => digestOf({ memos, offered });
 };
 
@@ -340,6 +479,7 @@ export function cachedSlot(
       label: spec.label,
       scope: spec.id,
       sessionId: sessionIdOf(ctx),
+      shared: sharedMemoStoreOf(ctx, run.where),
     });
     const evalCtx = Object.defineProperties(
       {
@@ -384,6 +524,7 @@ export function cachedSlot(
       result = (await fn(evalCtx, previous?.value)) ?? { value: null };
     } catch (error) {
       mergeMemos(ctx, spec.id, memos.used());
+      mergeSharedMemoRefs(ctx, spec.id, memos.sharedUsed());
       if (mode === "evaluate") {
         log.error(`Dynamic value "${spec.label}" failed; the turn fails.`, {
           error: toErrorMessage(error),
@@ -398,6 +539,7 @@ export function cachedSlot(
       memos.close();
     }
     keepMemos(ctx, spec.id, memos.used());
+    keepSharedMemoRefs(ctx, spec.id, memos.sharedUsed());
     const value = parseJsonValue(result.value ?? null);
     const digest = digestOf(value);
     let changed = false;
@@ -480,7 +622,7 @@ export async function restoreStack(
   if (input.revision !== undefined && input.revision !== before.revision) {
     const moved = before.revision !== undefined && before.memos !== undefined;
     if (moved) log.info("The session moved to another deployment; its memos run again.");
-    const { memos, ...rest } = before;
+    const { memos, sharedMemoRefs: _sharedMemoRefs, ...rest } = before;
     writeDefinitionsState(ctx, {
       ...(moved ? { ...rest, discarded: Object.keys(memos ?? {}) } : before),
       revision: input.revision,
@@ -542,8 +684,13 @@ function dropRemovedSlots(ctx: ContextContainer, stack: HarnessStack): void {
     stack.layers.flatMap((l) => [...(l.id === undefined ? [] : [l.id]), ...(l.slotIds ?? [])]),
   );
   const removed = Object.keys(state.slots).filter((id) => !ids.has(id));
-  const removedMemos = Object.keys(state.memos ?? {}).filter((s) => !ids.has(s.split("#")[0]!));
-  if (removed.length === 0 && removedMemos.length === 0) return;
+  const removedMemos = Object.keys(state.memos ?? {}).filter(
+    (s) => !s.startsWith(SHARED_MEMO_PREFIX) && !ids.has(s.split("#")[0]!),
+  );
+  const removedRefs = Object.keys(state.sharedMemoRefs ?? {}).filter(
+    (s) => !ids.has(s.split("#")[0]!),
+  );
+  if (removed.length === 0 && removedMemos.length === 0 && removedRefs.length === 0) return;
   const slots = { ...state.slots };
   for (const id of removed) {
     delete slots[id];
@@ -551,7 +698,16 @@ function dropRemovedSlots(ctx: ContextContainer, stack: HarnessStack): void {
   }
   const memos = { ...state.memos };
   for (const scope of removedMemos) delete memos[scope];
-  writeDefinitionsState(ctx, { ...state, memos, slots });
+  const sharedMemoRefs = { ...state.sharedMemoRefs };
+  for (const consumer of removedRefs) delete sharedMemoRefs[consumer];
+  if (removedRefs.length > 0) pruneSharedMemos(memos, sharedMemoRefs);
+  const { sharedMemoRefs: _oldRefs, memos: _oldMemos, ...base } = state;
+  writeDefinitionsState(ctx, {
+    ...base,
+    ...(Object.keys(memos).length > 0 && { memos }),
+    ...(Object.keys(sharedMemoRefs).length > 0 && { sharedMemoRefs }),
+    slots,
+  });
 }
 
 function withLatest(state: DefinitionsState, written: readonly WrittenEvent[]): DefinitionsState {

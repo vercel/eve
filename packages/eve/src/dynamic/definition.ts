@@ -33,15 +33,83 @@ export type DynamicKey = unknown;
  * latest successful evaluation used stay kept, and a deployment change discards them: a key used
  * again after either runs `fn` again.
  *
+ * Pass a {@link DefinedMemo} created with {@link defineMemo} as the first argument to share a
+ * memoized result across separate dynamic files and hooks in the same session, and to coalesce
+ * concurrent calls to the same `(memo, key)`.
+ *
  * Code outside a memo runs again at every evaluation, which is every model call. Put every
  * network request, database query, API call, and sandbox read inside a memo. The key sets how
  * long the result stays fixed: `ctx.turn?.id ?? null` for once per turn, `ctx.session.id` for once
  * per session, or a tenant or channel ID to keep it until that ID changes.
  */
-export type Memo = <T>(
-  key: DynamicKey,
-  fn: (occurrence: Occurrence) => T | Promise<T>,
-) => Promise<T>;
+export type Memo = {
+  <T>(key: DynamicKey, fn: (occurrence: Occurrence) => T | Promise<T>): Promise<T>;
+  <TKey extends DynamicKey, TResult>(memo: DefinedMemo<TKey, TResult>, key: TKey): Promise<TResult>;
+};
+
+const MEMO_SENTINEL: unique symbol = Symbol.for("eve.memo");
+const RESERVED_MEMO_NAME_PREFIXES = ["eve.", "eve:"] as const;
+
+/** An opaque shared memo created by {@link defineMemo}. Pass it to `ctx.memo(memo, key)`. */
+export interface DefinedMemo<TKey extends DynamicKey = DynamicKey, TResult = unknown> {
+  readonly [MEMO_SENTINEL]: {
+    readonly name: string;
+    readonly fn: (key: TKey, occurrence: Occurrence) => TResult | Promise<TResult>;
+  };
+}
+
+/**
+ * Defines a named, session-shared memo that can be imported into multiple dynamic files and hooks
+ * and called via `ctx.memo(memo, key)`.
+ *
+ * Unlike inline `ctx.memo(key, fn)` (which is isolated per mounted file), calls to the same
+ * `defineMemo` handle with the same key share one cached JSON result across definitions in the
+ * session and coalesce concurrent in-flight calls into a single execution of `fn`.
+ *
+ * Names starting with `"eve."` or `"eve:"` are reserved for framework internals.
+ *
+ * ```ts
+ * import { defineMemo } from "eve";
+ *
+ * export const workspaceMemo = defineMemo("workspace", (tenantId: string) =>
+ *   db.getWorkspace(tenantId),
+ * );
+ *
+ * // In agent/tools/crm.ts and agent/instructions/tenant.ts:
+ * const workspace = await ctx.memo(workspaceMemo, tenantId);
+ * ```
+ */
+export function defineMemo<TKey extends DynamicKey, TResult>(
+  name: string,
+  fn: (key: TKey, occurrence: Occurrence) => TResult | Promise<TResult>,
+): DefinedMemo<TKey, TResult> {
+  if (typeof name !== "string" || name.length === 0) {
+    throw new Error("defineMemo() requires a non-empty string name.");
+  }
+  const reserved = RESERVED_MEMO_NAME_PREFIXES.find((prefix) => name.startsWith(prefix));
+  if (reserved !== undefined) {
+    throw new Error(
+      `defineMemo() name "${name}" uses the reserved "${reserved}" prefix. Use an application-owned namespace instead.`,
+    );
+  }
+  if (typeof fn !== "function") {
+    throw new Error("defineMemo() requires a function as its second argument.");
+  }
+  return { [MEMO_SENTINEL]: { fn, name } };
+}
+
+export function isDefinedMemo(value: unknown): value is DefinedMemo {
+  return typeof value === "object" && value !== null && MEMO_SENTINEL in value;
+}
+
+export function definedMemoOf<TKey extends DynamicKey, TResult>(
+  memo: DefinedMemo<TKey, TResult>,
+): {
+  readonly name: string;
+  readonly fn: (key: TKey, occurrence: Occurrence) => TResult | Promise<TResult>;
+} {
+  return memo[MEMO_SENTINEL];
+}
 
 /** What a dynamic agent `model` reads. The model isn't chosen yet, so there's no `ctx.model`. */
 export interface DynamicModelContext extends SessionFrame {

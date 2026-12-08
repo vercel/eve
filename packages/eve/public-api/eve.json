@@ -18,6 +18,7 @@
   "ApprovalStatus",
   "ConnectionToolAnnotations",
   "DefinedAgent",
+  "DefinedMemo",
   "DynamicContext",
   "DynamicKey",
   "DynamicLocalSubagentDefinition",
@@ -38,5 +39,6 @@
   "TokenUsage",
   "defineAgent",
   "defineDynamic",
+  "defineMemo",
   "defineRemoteAgent"
 ]

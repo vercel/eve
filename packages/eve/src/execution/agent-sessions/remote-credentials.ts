@@ -34,6 +34,12 @@ export async function remoteAgentCredentials(input: {
       "a remote agent's credentials are built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
     scope: `subagent:${input.nodeId}`,
     sessionId: binding.session.id,
+    ...(binding.sharedMemos !== undefined && {
+      shared: {
+        read: (scope, digest) => binding.sharedMemos?.[scope]?.[digest],
+        write: () => {},
+      },
+    }),
   });
   const frame: SessionFrame = {
     channel: binding.channel,

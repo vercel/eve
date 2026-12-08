@@ -7,7 +7,13 @@ import { defineAgent, defineDynamic as defineDynamicAgent } from "#public/defini
 import { defineHook } from "#public/definitions/hook.js";
 import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
-import { assertDynamicSentinelKeys, dynamicEvaluate, isDynamicSentinel } from "./definition.js";
+import {
+  assertDynamicSentinelKeys,
+  defineMemo,
+  dynamicEvaluate,
+  isDefinedMemo,
+  isDynamicSentinel,
+} from "./definition.js";
 
 const tool = defineTool({ description: "Echo.", execute: async () => null, inputSchema: {} });
 
@@ -81,5 +87,31 @@ describe("defineHook", () => {
       // @ts-expect-error: a hook acts from an event handler.
       defineHook({ events: {}, select: () => null }),
     ).toThrow("defineHook() takes only events handlers; unknown key(s): select.");
+  });
+});
+
+describe("defineMemo", () => {
+  it("validates name, reserved prefixes, and callback, and types ctx.memo(memo, key)", () => {
+    const workspace = defineMemo("workspace", (tenantId: string) => ({
+      id: tenantId,
+      plan: "pro",
+    }));
+    expect(isDefinedMemo(workspace)).toBe(true);
+    expect(isDefinedMemo({ name: "workspace" })).toBe(false);
+
+    expect(() => defineMemo("", () => null)).toThrow("non-empty string name");
+    expect(() => defineMemo("eve.internal", () => null)).toThrow('reserved "eve." prefix');
+    expect(() => defineMemo("eve:mount", () => null)).toThrow('reserved "eve:" prefix');
+    expect(() => defineMemo("workspace", "not-a-fn" as never)).toThrow(
+      "requires a function as its second argument",
+    );
+
+    defineDynamicTools(async (ctx) => {
+      const value = await ctx.memo(workspace, "t1");
+      expectTypeOf(value).toEqualTypeOf<{ id: string; plan: string }>();
+      // @ts-expect-error: key type must match defineMemo's TKey.
+      await ctx.memo(workspace, 123);
+      return null;
+    });
   });
 });

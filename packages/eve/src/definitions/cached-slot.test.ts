@@ -18,7 +18,7 @@ import type { ApprovalDecision } from "#approval/status.js";
 import { session as publicSession } from "#protocol/session-projection/public-view.js";
 import { once } from "#tools/approval/policies.js";
 import { z } from "#compiled/zod/index.js";
-import type { DynamicContext } from "#dynamic/definition.js";
+import { defineMemo, type DynamicContext } from "#dynamic/definition.js";
 import {
   enterSessionProjection,
   enterSessionProjectionAt,
@@ -959,6 +959,138 @@ describe("runEffects", () => {
       await commit(ignored, { written: written(2) });
       expect(readDefinitionsState(ignored).sessionEnd).toBeUndefined();
       expect(takeTurnFailure(ignored)).toContain("boom");
+    });
+  });
+
+  describe("defineMemo", () => {
+    it("shares one result across multiple dynamic files and coalesces concurrent calls", async () => {
+      let runs = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const workspace = defineMemo("workspace", async (tenantId: string) => {
+        runs += 1;
+        await gate;
+        return { id: tenantId, plan: "enterprise" };
+      });
+
+      const seen: string[] = [];
+      const ctx = session(
+        async (evalCtx) => {
+          const [a, b] = await Promise.all([
+            evalCtx.memo(workspace, "acme"),
+            evalCtx.memo(workspace, "acme"),
+          ]);
+          seen.push(`tools:${a.id}:${b.plan}`);
+          return null;
+        },
+        [],
+        [
+          async (evalCtx) => {
+            const ws = await evalCtx.memo(workspace, "acme");
+            seen.push(`brief-0:${ws.id}`);
+            return defineInstructions({ content: `Tenant ${ws.id}` });
+          },
+          async (evalCtx) => {
+            const ws = await evalCtx.memo(workspace, "acme");
+            seen.push(`brief-1:${ws.plan}`);
+            return defineInstructions({ content: `Plan ${ws.plan}` });
+          },
+        ],
+      );
+
+      const evaluating = evaluateValues(ctx, { conversation: [] });
+      release();
+      await evaluating;
+
+      expect(runs).toBe(1);
+      expect(seen).toEqual(["tools:acme:enterprise", "brief-0:acme", "brief-1:enterprise"]);
+
+      const state = readDefinitionsState(ctx);
+      expect(Object.keys(state.memos ?? {})).toEqual(["memo:workspace"]);
+      expect(Object.keys(state.sharedMemoRefs ?? {})).toHaveLength(3);
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(1);
+    });
+
+    it("prunes shared keys only when every consumer stops using them and discards on deployment change", async () => {
+      let runs = 0;
+      let tenant = "t1";
+      let secondUsesShared = true;
+      const lookup = defineMemo("lookup", (id: string) => {
+        runs += 1;
+        return { id, run: runs };
+      });
+
+      const ctx = session(
+        async (evalCtx) => {
+          await evalCtx.memo(lookup, tenant);
+          return null;
+        },
+        [],
+        [
+          async (evalCtx) => {
+            if (!secondUsesShared) return null;
+            const value = await evalCtx.memo(lookup, "t1");
+            return defineInstructions({ content: `v:${value.id}` });
+          },
+        ],
+      );
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(1);
+      expect(Object.keys(readDefinitionsState(ctx).memos?.["memo:lookup"] ?? {})).toHaveLength(1);
+
+      tenant = "t2";
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(2);
+      expect(Object.keys(readDefinitionsState(ctx).memos?.["memo:lookup"] ?? {})).toHaveLength(2);
+
+      secondUsesShared = false;
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(2);
+      expect(Object.keys(readDefinitionsState(ctx).memos?.["memo:lookup"] ?? {})).toHaveLength(1);
+
+      await restoreDefinitions(ctx, { revision: "rev-1" });
+      await restoreDefinitions(ctx, { revision: "rev-2" });
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(3);
+    });
+
+    it("shares memoized results between dynamic definitions and hooks", async () => {
+      let runs = 0;
+      let hookSaw = "";
+      const profile = defineMemo("profile", (id: string) => {
+        runs += 1;
+        return { id, tier: "gold" };
+      });
+
+      const ctx = session(
+        async (evalCtx) => {
+          await evalCtx.memo(profile, "u1");
+          return null;
+        },
+        [
+          {
+            events: {
+              "turn.started": async (_event: unknown, hookCtx: HookContext<"turn.started">) => {
+                const value = await hookCtx.memo(profile, "u1");
+                hookSaw = `${value.id}:${value.tier}`;
+              },
+            },
+            slug: "audit",
+          },
+        ],
+      );
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(1);
+
+      await contextStorage.run(ctx, () => runEffects(ctx, { written: written(1) }));
+      expect(runs).toBe(1);
+      expect(hookSaw).toBe("u1:gold");
     });
   });
 });

@@ -35,8 +35,11 @@ import { openMemos } from "#definitions/memos.js";
 import {
   discardedByDeployment,
   keepMemos,
+  keepSharedMemoRefs,
   mergeMemos,
+  mergeSharedMemoRefs,
   readDefinitionsState,
+  sharedMemoStoreOf,
   type DefinitionsState,
   type LayerRegistryEntry,
   writeDefinitionsState,
@@ -110,6 +113,7 @@ async function runHandler(call: {
     label,
     scope: memoScope,
     sessionId,
+    shared: sharedMemoStoreOf(ctx),
   });
   const requested: Command[] = [];
   const assertOpen = (method: string): void => {
@@ -193,6 +197,7 @@ async function runHandler(call: {
   try {
     await call.handler(call.event, hookContext);
     keepMemos(ctx, memoScope, memos.used());
+    keepSharedMemoRefs(ctx, memoScope, memos.sharedUsed());
     settled = true;
     const beforeTurn =
       (call.event.type === "delivery.admitted" || call.event.type === "session.started") &&
@@ -230,6 +235,7 @@ async function runHandler(call: {
     }
   } catch (error) {
     mergeMemos(ctx, memoScope, memos.used());
+    mergeSharedMemoRefs(ctx, memoScope, memos.sharedUsed());
     reportEffectFailure(ctx, call.definition, error, idempotencyKey);
   } finally {
     settled = true;
