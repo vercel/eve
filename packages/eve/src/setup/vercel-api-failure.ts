@@ -59,8 +59,10 @@ export function isRetryableVercelApiFailure(failure: VercelCaptureFailure): bool
   ) {
     return false;
   }
-  const text = `${apiFailureText(failure)} ${failure.message.toLowerCase()}`;
+  if (failure.code === null && /timed out/i.test(failure.message)) {
+    return true;
+  }
   return /(^|\W)(429|rate_limit(?:ed)?|too_many_requests|500|502|503|504|bad_gateway|service_unavailable|gateway_timeout|etimedout|econnreset|eai_again|enotfound)(\W|$)|too many requests|rate limit|timed out/.test(
-    text,
+    apiFailureText(failure),
   );
 }

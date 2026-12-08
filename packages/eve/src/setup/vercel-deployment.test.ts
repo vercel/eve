@@ -335,6 +335,15 @@ describe("resolveVercelDeployment", () => {
           message: "Vercel CLI not found.",
         },
       },
+      {
+        ok: false as const,
+        failure: {
+          code: 1,
+          stdout: JSON.stringify({ error: { code: "bad_request", message: "invalid host" } }),
+          stderr: "",
+          message: "vercel api /v13/deployments/checkout-503.example.com exited with code 1.",
+        },
+      },
     ]) {
       const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(
         async () => response,

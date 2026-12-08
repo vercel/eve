@@ -512,6 +512,29 @@ describe("remote eval project verification", () => {
       },
     );
 
+    await createEvalClient(
+      { kind: "remote", url: "https://self-hosted.example.com" },
+      {
+        workspaceRoot: "/workspace",
+        onWarning: (message) => warnings.push(message),
+        deps: {
+          resolveVercelDeployment: async () => ({
+            kind: "failed",
+            failure: {
+              cause: "vercel",
+              failure: {
+                errno: "ENOENT",
+                stdout: "",
+                stderr: "",
+                message: "Vercel CLI not found.",
+              },
+            },
+          }),
+          resolveDevelopmentOidcToken,
+        },
+      },
+    );
+
     expect(warnings).toHaveLength(2);
     expect(warnings[0]).toContain("vercel api timed out.");
     expect(warnings[0]).toContain("EVE_EVAL_OIDC_TOKEN");

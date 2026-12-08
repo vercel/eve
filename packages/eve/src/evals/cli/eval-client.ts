@@ -165,6 +165,9 @@ function formatDeploymentResolutionWarning(
     );
   }
   if (resolution.kind === "failed") {
+    if (resolution.failure.cause === "vercel" && resolution.failure.failure.errno === "ENOENT") {
+      return undefined;
+    }
     const detail =
       resolution.failure.cause === "vercel"
         ? resolution.failure.failure.message
