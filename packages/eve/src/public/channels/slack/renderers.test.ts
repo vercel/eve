@@ -42,6 +42,27 @@ describe("composeSlackRenderers", () => {
     ).toThrow("interaction.opened");
   });
 
+  it.each(["turn.setled", "session.started", "toString"])(
+    "rejects unknown or unsupported event key %s in factories and directly supplied renderers",
+    (unknownKey) => {
+      const renderer = {
+        events: {
+          "turn.settled": () => {},
+          [unknownKey]: () => {},
+        },
+      };
+      const expected = `A Slack renderer handles unknown event "${unknownKey}".`;
+      expect(() => defineSlackRenderer(renderer as never)).toThrow(expected);
+      expect(() =>
+        composeSlackRenderers([renderer as never], {
+          events: {},
+          received: async () => undefined,
+          taskCard: () => null,
+        }),
+      ).toThrow(expected);
+    },
+  );
+
   it("runs each renderer around the default with the event and its context", async () => {
     const calls: string[] = [];
     const fallback = vi.fn(async (event: ChannelEventOf<"content.completed">) => {

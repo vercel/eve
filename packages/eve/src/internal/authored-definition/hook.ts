@@ -1,8 +1,11 @@
+import { authoringEventTypes } from "#protocol/session-events/authoring.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { assertHookForm, type StreamEventHook } from "#public/definitions/hook.js";
-import { removedEventKeyMessage } from "#public/definitions/removed-event-keys.js";
+import { assertKnownEventKey } from "#public/definitions/removed-event-keys.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import { expectFunction, expectObjectRecord } from "#internal/authored-module.js";
+
+const HOOK_EVENT_KEYS: ReadonlySet<string> = new Set([...authoringEventTypes, "*"]);
 
 export function normalizeHookHandlers(
   value: unknown,
@@ -20,9 +23,8 @@ export function normalizeHookHandlers(
       : expectObjectRecord(record.events, `Expected ${subject} to expose \`events\` as an object.`);
   const handlers: Record<string, StreamEventHook<SessionEvent>> = {};
   for (const [key, handler] of Object.entries(events)) {
+    assertKnownEventKey(key, HOOK_EVENT_KEYS, `Hook "${source.logicalPath}"`);
     if (handler === undefined) continue;
-    const removed = removedEventKeyMessage(key);
-    if (removed !== undefined) throw new Error(`Hook "${source.logicalPath}" handles ${removed}`);
     handlers[key] = expectFunction(
       handler,
       `Expected ${subject} to provide a function for "events.${key}".`,

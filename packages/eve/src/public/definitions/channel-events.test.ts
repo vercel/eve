@@ -227,6 +227,35 @@ describe("defineChannel events", () => {
       expect.objectContaining({ eventType: "turn.settled" }),
     );
   });
+
+  it.each(["turn.setled", "made.up.name", "*", "toString"])(
+    "rejects unknown event key %s while preserving valid and removed-key handling",
+    (unknownKey) => {
+      const events = {
+        "session.started": () => {},
+        [unknownKey]: () => {},
+      };
+      expect(() => defineChannel({ routes: [], events: events as never })).toThrow(
+        `A channel handles unknown event "${unknownKey}".`,
+      );
+    },
+  );
+
+  it("keeps the removed-key migration message and accepts committed", () => {
+    expect(() =>
+      defineChannel({ routes: [], events: { "message.completed": () => {} } as never }),
+    ).toThrow("Key on `content.completed`");
+
+    expect(() =>
+      defineChannel({
+        routes: [],
+        events: {
+          committed: () => {},
+          "turn.settled": () => {},
+        },
+      }),
+    ).not.toThrow();
+  });
 });
 
 describe("defineChannel subscriptions", () => {

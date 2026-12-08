@@ -79,6 +79,41 @@ describe("resolveDefinition for a hook", () => {
     );
   });
 
+  it.each(["turn.setled", "made.up.name", "committed", "toString"])(
+    "rejects unknown event key %s alongside valid handlers",
+    async (unknownKey) => {
+      const definition = buildDefinition({ slug: "audit" });
+      const moduleMap = buildModuleMap(definition.sourceId, {
+        default: {
+          events: {
+            "session.started": () => undefined,
+            [unknownKey]: () => undefined,
+          },
+        },
+      });
+
+      await expect(resolveHookDefinition(definition, moduleMap)).rejects.toThrow(
+        `Hook "agent/hooks/audit.ts" handles unknown event "${unknownKey}".`,
+      );
+    },
+  );
+
+  it("rejects an unknown event key even when its handler is undefined", async () => {
+    const definition = buildDefinition({ slug: "audit" });
+    const moduleMap = buildModuleMap(definition.sourceId, {
+      default: {
+        events: {
+          "session.started": undefined,
+          "turn.setled": undefined,
+        },
+      },
+    });
+
+    await expect(resolveHookDefinition(definition, moduleMap)).rejects.toThrow(
+      'Hook "agent/hooks/audit.ts" handles unknown event "turn.setled".',
+    );
+  });
+
   it("rejects a hook without events", async () => {
     const definition = buildDefinition({ slug: "noop" });
     const moduleMap = buildModuleMap(definition.sourceId, {

@@ -47,7 +47,7 @@ import type { SessionContext } from "#public/definitions/callback-context.js";
 import type { FactPosition } from "#protocol/session-events/envelope.js";
 import { snapshotOf, type SessionView } from "#protocol/session-projection/session-view.js";
 import { currentView } from "#harness/session-machine/current.js";
-import { removedEventKeyMessage } from "#public/definitions/removed-event-keys.js";
+import { assertKnownEventKey } from "#public/definitions/removed-event-keys.js";
 import type { GenericChannelDefinition, GenericReceiveInput } from "#shared/channel-definition.js";
 
 declare const CHANNEL_METADATA_TYPE: unique symbol;
@@ -324,6 +324,7 @@ export function defineChannel<
 }
 
 const eventTypes = [...authoringEventTypes, "committed"] as const;
+const CHANNEL_EVENT_KEYS: ReadonlySet<string> = new Set(eventTypes);
 
 function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<string, unknown>>(
   definition: ChannelDefinition<TState, TCtx, TReceiveTarget, TMetadata>,
@@ -349,8 +350,7 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
 
   const events = definition.events;
   for (const key of Object.keys(events ?? {})) {
-    const removed = removedEventKeyMessage(key);
-    if (removed !== undefined) throw new Error(`A channel handles ${removed}`);
+    assertKnownEventKey(key, CHANNEL_EVENT_KEYS, "A channel");
   }
   for (const eventType of eventTypes) {
     const userHandler = events?.[eventType];
