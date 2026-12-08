@@ -15,30 +15,22 @@ import {
 
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
-import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
-import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
-import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
-import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
-import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
+import type { Runtime } from "#channel/types.js";
+import type { InProcessRuntime } from "#execution/in-process/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
-import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
+import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#internal/model-auth/development-broker-protocol.js";
 import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
 } from "#internal/nitro/dev-client-address.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
-import {
-  dispatchChannelRequest,
-  dispatchChannelWebSocketRequest,
-} from "#internal/nitro/routes/channel-dispatch.js";
-import { handleConnectionEventRequest } from "#internal/nitro/routes/connection-events.js";
-import { handleDevScheduleDispatchRequest } from "#internal/nitro/routes/dev-schedule-dispatch.js";
-import { handleDevSessionCreateRequest } from "#internal/nitro/routes/dev-session-create.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import {
+  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
+  WORKFLOW_WEBHOOK_ROUTE_PATTERN,
+} from "#protocol/routes.js";
 import { localDev, routeAuth } from "#public/channels/auth.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export interface InProcessHttpServerOptions {
@@ -52,14 +44,14 @@ export interface InProcessHttpServerOptions {
   readonly onResume?: () => Promise<void>;
   readonly port?: number;
   readonly readRevision?: () => Promise<string>;
-  readonly runtime?: InProcessRuntime;
+  readonly runtime?: Runtime;
   readonly server?: Server;
   readonly serverId?: string;
 }
 
 export interface InProcessHttpServerHandle {
   readonly port: number;
-  readonly runtime: InProcessRuntime;
+  readonly runtime: Runtime;
   readonly url: string;
   handleRequest(req: IncomingMessage, res: ServerResponse): void;
   handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void;
@@ -159,12 +151,12 @@ export async function startInProcessHttpServer(
     process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = randomUUID();
   }
 
-  const ownsRuntime = options.runtime === undefined;
   let release: (() => void) | undefined;
-  let runtime: InProcessRuntime | undefined = options.runtime;
+  let runtime: Runtime | undefined = options.runtime;
+  let ownedRuntime: InProcessRuntime | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
-  let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
+  let subscriptions: { close(): void } | undefined;
   let server: Server | undefined;
   let wsAdapterPromise: Promise<CrosswsNodeAdapter> | undefined;
   let wsAdapter: CrosswsNodeAdapter | undefined;
@@ -185,9 +177,7 @@ export async function startInProcessHttpServer(
         server!.close(() => resolveClose());
       });
     }
-    if (ownsRuntime) {
-      await runtime?.dispose().catch(() => {});
-    }
+    await ownedRuntime?.dispose().catch(() => {});
     release?.();
   };
 
@@ -226,13 +216,26 @@ export async function startInProcessHttpServer(
     });
     release = agent.reference.kind === "runtime" ? holdSessionAgent(agent) : () => {};
     if (runtime === undefined) {
-      runtime = createInProcessRuntime(
+      const [
+        { registerInProcessRuntime, registerInProcessSubscriptions },
+        { createInProcessRuntime },
+        { passThroughBoundary },
+        { createInProcessSubscriptionOwners },
+      ] = await Promise.all([
+        import("#execution/hosts.js"),
+        import("#execution/in-process/runtime.js"),
+        import("#execution/in-process/step-boundary.js"),
+        import("#execution/in-process/subscriptions.js"),
+      ]);
+      ownedRuntime = createInProcessRuntime(
         { agent: liveAgent },
         { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
       );
-      unregisterRuntime = registerInProcessRuntime(runtime);
-      subscriptions = createInProcessSubscriptionOwners();
-      unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+      runtime = ownedRuntime;
+      unregisterRuntime = registerInProcessRuntime(ownedRuntime);
+      const subs = createInProcessSubscriptionOwners();
+      subscriptions = subs;
+      unregisterSubscriptions = registerInProcessSubscriptions(subs.owners);
     }
 
     const resolveAppRoot = (): string => {
@@ -266,7 +269,9 @@ export async function startInProcessHttpServer(
       const manifest =
         source.kind === "memory"
           ? source.manifest
-          : await loadCompiledManifest({
+          : await (
+              await import("#runtime/loaders/manifest.js")
+            ).loadCompiledManifest({
               compiledArtifactsSource: source,
             });
       const artifactsConfig = resolveArtifactsConfig();
@@ -283,7 +288,13 @@ export async function startInProcessHttpServer(
 
       httpApp.use(async (event) => {
         const devSecret = process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
-        if (options.appRoot !== undefined && devSecret !== undefined) {
+        if (
+          options.appRoot !== undefined &&
+          devSecret !== undefined &&
+          new URL(event.req.url).pathname === DEVELOPMENT_MODEL_CREDENTIAL_ROUTE
+        ) {
+          const { handleDevelopmentModelCredentialRequest } =
+            await import("#internal/model-auth/development-broker-server.js");
           const credentialResponse = await handleDevelopmentModelCredentialRequest(event.req, {
             appRoot: options.appRoot,
             secret: devSecret,
@@ -293,9 +304,11 @@ export async function startInProcessHttpServer(
         return undefined;
       });
 
-      httpApp.all("/.well-known/workflow/v1/webhook/:token", async (event) => {
+      httpApp.all(WORKFLOW_WEBHOOK_ROUTE_PATTERN, async (event) => {
         const { token } = getRouterParams(event, { decode: true });
         if (typeof token === "string") {
+          const { dispatchInProcessWebhook } =
+            await import("#execution/in-process/workflow-shim.js");
           const response = await dispatchInProcessWebhook(token, event.req);
           if (response !== undefined) return response;
         }
@@ -346,6 +359,8 @@ export async function startInProcessHttpServer(
           const routeKey = `${route.method.toUpperCase()} ${route.path}`;
           if (route.method === "WEBSOCKET") {
             wsApp.get(route.path, async (event) => {
+              const { dispatchChannelWebSocketRequest } =
+                await import("#internal/nitro/routes/channel-dispatch.js");
               resolvedWsHooks.set(
                 event.req,
                 await dispatchChannelWebSocketRequest(event, routeKey, artifactsConfig),
@@ -370,6 +385,8 @@ export async function startInProcessHttpServer(
                 status: 405,
               });
             }
+            const { dispatchChannelRequest } =
+              await import("#internal/nitro/routes/channel-dispatch.js");
             return await dispatchChannelRequest(event, routeKey, artifactsConfig);
           });
           continue;
@@ -384,6 +401,8 @@ export async function startInProcessHttpServer(
         }
         if (route.kind === "connection-event") {
           httpApp.post(route.path, async (event) => {
+            const { handleConnectionEventRequest } =
+              await import("#internal/nitro/routes/connection-events.js");
             return await handleConnectionEventRequest(
               { artifactsConfig, connectionName: route.connectionName },
               event.req,
@@ -393,6 +412,8 @@ export async function startInProcessHttpServer(
         }
         if (route.kind === "development-session") {
           httpApp.post(route.path, async (event) => {
+            const { handleDevSessionCreateRequest } =
+              await import("#internal/nitro/routes/dev-session-create.js");
             return await handleDevSessionCreateRequest(artifactsConfig, event.req);
           });
           continue;
@@ -404,6 +425,8 @@ export async function startInProcessHttpServer(
               "Dev schedule dispatch is only available to local development callers.",
             );
             if (denied !== undefined) return denied;
+            const { handleDevScheduleDispatchRequest } =
+              await import("#internal/nitro/routes/dev-schedule-dispatch.js");
             return await handleDevScheduleDispatchRequest(artifactsConfig, event.req);
           });
         }
