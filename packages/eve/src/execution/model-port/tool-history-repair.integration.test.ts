@@ -252,6 +252,19 @@ describe("saved tool history", () => {
       { role: "tool", content: [{ ...unknownResult, toolCallId: search.toolCallId }] },
       user,
     ]);
+    expect(
+      repairToolHistory({
+        endsRequest: true,
+        messages: [user, { role: "assistant", content: [call, search] }],
+      }).messages,
+    ).toEqual([
+      user,
+      { role: "assistant", content: [call, { ...search, providerExecuted: false }] },
+      {
+        role: "tool",
+        content: [unknownResult, { ...unknownResult, toolCallId: search.toolCallId }],
+      },
+    ]);
   });
 
   it("closes a dangling provider call across split assistant messages without splicing between them", () => {

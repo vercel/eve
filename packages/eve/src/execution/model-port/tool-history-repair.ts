@@ -65,6 +65,7 @@ function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: bool
   );
   let tail = messages.length;
   while (endsRequest && tail > 0 && messages[tail - 1]?.role === "assistant") tail -= 1;
+  if (messages.slice(tail).some(hasLocalCall)) tail = messages.length;
   return messages.map((message, index): ModelMessage => {
     if (index >= tail || message.role !== "assistant" || !Array.isArray(message.content))
       return message;
@@ -84,6 +85,13 @@ function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: bool
       ),
     };
   });
+}
+
+function hasLocalCall(message: ModelMessage): boolean {
+  return (
+    Array.isArray(message.content) &&
+    message.content.some((part) => part.type === "tool-call" && part.providerExecuted !== true)
+  );
 }
 
 function anthropicCaller(options: ToolCallPart["providerOptions"]): string | undefined {
