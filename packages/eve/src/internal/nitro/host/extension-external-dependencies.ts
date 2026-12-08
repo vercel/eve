@@ -5,30 +5,6 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canonicalizePath } from "#internal/bundler/extension-mount-plugin.js";
 import { readNonEmptyString } from "#shared/guards.js";
 
-interface ExtensionExternalDependencyMount {
-  readonly externalDependencies: readonly string[];
-  readonly sourceRoot: string;
-}
-
-export function resolveExtensionExternalDependencyPaths(
-  mounts: readonly ExtensionExternalDependencyMount[],
-  options?: { readonly appRoot?: string },
-): Record<string, string> {
-  const resolvedPaths: Record<string, string> = {};
-  for (const [dependency, sourceRoots] of collectDependencySourceRoots(mounts)) {
-    const searchRoots =
-      options?.appRoot === undefined ? sourceRoots : [...sourceRoots, options.appRoot];
-    const resolved = tryResolveExtensionExternalDependency(dependency, searchRoots);
-    if (resolved === undefined) {
-      throw new Error(
-        `Cannot resolve extension external dependency "${dependency}" from its mounted extension package.`,
-      );
-    }
-    resolvedPaths[dependency] = resolved;
-  }
-  return resolvedPaths;
-}
-
 export function tryResolveExtensionExternalDependency(
   dependency: string,
   searchRoots: readonly string[],
@@ -104,18 +80,4 @@ function resolveImportExport(exports: unknown): string | undefined {
     }
   }
   return undefined;
-}
-
-function collectDependencySourceRoots(
-  mounts: readonly ExtensionExternalDependencyMount[],
-): Map<string, string[]> {
-  const dependencySourceRoots = new Map<string, string[]>();
-  for (const mount of mounts) {
-    for (const dependency of mount.externalDependencies) {
-      const sourceRoots = dependencySourceRoots.get(dependency) ?? [];
-      sourceRoots.push(mount.sourceRoot);
-      dependencySourceRoots.set(dependency, sourceRoots);
-    }
-  }
-  return dependencySourceRoots;
 }

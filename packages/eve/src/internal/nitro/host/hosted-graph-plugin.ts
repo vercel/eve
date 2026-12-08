@@ -93,14 +93,14 @@ function stripQuery(id: string): string {
   return id.split(/[?#]/u, 1)[0] ?? id;
 }
 
-export function resolveCanonicalAbsolutePath(id: string): string | undefined {
+function resolveCanonicalAbsolutePath(id: string): string | undefined {
   if (id.startsWith("\0")) return undefined;
   const raw = stripQuery(id);
   const path = raw.startsWith("file://") ? fileURLToPath(raw) : raw;
   return isAbsolute(path) ? canonicalizePath(path) : undefined;
 }
 
-export function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): boolean {
+function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): boolean {
   return (
     isPathInsideOrEqual(canonicalPath, packageRoot) &&
     !relative(packageRoot, canonicalPath).split(/[\\/]/u).includes("node_modules")
@@ -112,32 +112,23 @@ export function createHostedGraphPlugin(input: {
   readonly externals: ExternalsPolicy;
 }): HostedGraphPlugin {
   const { externals } = input;
-  const pruneDevelopment = externals.pruneDevelopmentRuntime;
   const pruneSandbox = externals.pruneSandboxProviders;
   const untracedExternals = new Set(externals.untracedExternals);
-  const evePackageRoot = pruneDevelopment ? canonicalizePath(resolvePackageRoot()) : undefined;
+  const evePackageRoot = canonicalizePath(resolvePackageRoot());
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
-    ...(pruneDevelopment
-      ? [
-          DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
-          OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
-          ROLLDOWN_RE,
-          EVE_PACKAGE_SPECIFIER_RE,
-        ]
-      : []),
+    DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
+    OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
+    ROLLDOWN_RE,
+    EVE_PACKAGE_SPECIFIER_RE,
     ...(pruneSandbox ? [LOCAL_SANDBOX_SOURCE_FILTER] : []),
     ...[...untracedExternals].map((packageName) => exactRegex(packageName)),
   ];
   const loadFilter = [
-    ...(pruneDevelopment
-      ? [
-          exactRegex(PRUNED_DEVELOPMENT_LAZY_PREWARM_ID),
-          exactRegex(PRUNED_OPTIONAL_ENGINE_INSTALL_ID),
-          OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
-          exactRegex(PRUNED_ROLLDOWN_ID),
-        ]
-      : []),
+    exactRegex(PRUNED_DEVELOPMENT_LAZY_PREWARM_ID),
+    exactRegex(PRUNED_OPTIONAL_ENGINE_INSTALL_ID),
+    OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
+    exactRegex(PRUNED_ROLLDOWN_ID),
     ...(pruneSandbox
       ? [
           exactRegex(PRUNED_LOCAL_SANDBOX_ID),
@@ -158,14 +149,13 @@ export function createHostedGraphPlugin(input: {
           );
         }
         if (untracedExternals.has(source)) return { external: true, id: source };
-        if (pruneDevelopment && DEVELOPMENT_LAZY_PREWARM_SOURCE_RE.test(source)) {
+        if (DEVELOPMENT_LAZY_PREWARM_SOURCE_RE.test(source)) {
           return PRUNED_DEVELOPMENT_LAZY_PREWARM_ID;
         }
-        if (pruneDevelopment && OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(source)) {
+        if (OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(source)) {
           return PRUNED_OPTIONAL_ENGINE_INSTALL_ID;
         }
         if (
-          evePackageRoot !== undefined &&
           ROLLDOWN_RE.test(source) &&
           importer !== undefined &&
           isPathInsideOrEqual(stripQuery(importer), evePackageRoot)
@@ -178,7 +168,7 @@ export function createHostedGraphPlugin(input: {
         if (pruneSandbox && LOCAL_BINDING_SOURCE_RE.test(stripQuery(source))) {
           return PRUNED_LOCAL_SANDBOX_ID;
         }
-        if (evePackageRoot !== undefined && EVE_PACKAGE_SPECIFIER_RE.test(source)) {
+        if (EVE_PACKAGE_SPECIFIER_RE.test(source)) {
           const resolved = await this.resolve?.(source, importer, { skipSelf: true });
           if (resolved !== undefined && resolved !== null && !resolved.external) {
             return null;
@@ -188,20 +178,18 @@ export function createHostedGraphPlugin(input: {
         return null;
       },
     },
-  };
-  if (loadFilter.length > 0) {
-    plugin.load = {
+    load: {
       filter: { id: loadFilter },
       handler(id) {
-        if (pruneDevelopment && id === PRUNED_DEVELOPMENT_LAZY_PREWARM_ID) {
+        if (id === PRUNED_DEVELOPMENT_LAZY_PREWARM_ID) {
           return PRUNED_DEVELOPMENT_LAZY_PREWARM_SOURCE;
         }
-        if (pruneDevelopment && id === PRUNED_ROLLDOWN_ID) {
+        if (id === PRUNED_ROLLDOWN_ID) {
           return PRUNED_ROLLDOWN_SOURCE;
         }
         if (
-          pruneDevelopment &&
-          (id === PRUNED_OPTIONAL_ENGINE_INSTALL_ID || OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(id))
+          id === PRUNED_OPTIONAL_ENGINE_INSTALL_ID ||
+          OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(id)
         ) {
           return PRUNED_OPTIONAL_ENGINE_INSTALL_SOURCE;
         }
@@ -219,13 +207,11 @@ export function createHostedGraphPlugin(input: {
         }
         return null;
       },
-    };
-  }
-  if (evePackageRoot !== undefined) {
-    plugin.generateBundle = (_outputOptions, bundle) => {
+    },
+    generateBundle(_outputOptions, bundle) {
       assertNoExternalEvePackageImports(bundle, evePackageRoot);
-    };
-  }
+    },
+  };
   if (externals.checkedExternals.length > 0) {
     plugin.writeBundle = async (outputOptions, bundle) => {
       await checkExternalDependencyOutput({

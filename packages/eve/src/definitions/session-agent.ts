@@ -1,5 +1,5 @@
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import type {
   SessionAgent,
   SessionAgentReference,
@@ -21,7 +21,7 @@ export interface SessionAgentInput {
   readonly roster: SessionAgent["roster"];
   readonly sandbox: SessionAgent["sandbox"];
   readonly connections: SessionAgent["connections"];
-  readonly compiled?: CompiledRuntimeAgentBundle;
+  readonly compiled?: AgentNodeBundle;
 }
 
 export function createSessionAgent(input: SessionAgentInput): SessionAgent {

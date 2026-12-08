@@ -859,34 +859,55 @@ describe("a session's spans, from its committed lines", () => {
     expect(model?.attributes["gen_ai.generation.id"]).toBe("gen_oslo");
   });
 
-  it("fails the step a failed turn's end cuts short", async () => {
-    const { commit, spans } = session();
-    await commit(...opening);
-    await commit(
-      turnSettled({
-        error: { code: "MODEL_CALL_FAILED", message: "Overloaded" },
-        outcome: "failed",
-      }),
-    );
+  const failure = { code: "MODEL_CALL_FAILED", message: "Private provider error" };
+  const metadataOnly = () => ({ emit: true, recordInputs: false, recordOutputs: false });
 
-    expect(tree(await spans())).toEqual(["invoke_agent weather failed !", "  agent.step !"]);
+  it("keeps the failed turn's error code on the turn and the step and tool it interrupts", async () => {
+    const { commit, spans } = session(metadataOnly);
+    await commit(...opening);
+    await commit(requested("call_weather", "weather"));
+    await commit(turnSettled({ error: failure, outcome: "failed" }));
+
+    const exported = await spans();
+    expect(tree(exported)).toEqual([
+      "invoke_agent weather failed !",
+      "  agent.step !",
+      "    execute_tool weather cancelled !",
+    ]);
+    for (const span of exported) {
+      expect(span.attributes["error.type"]).toBe(failure.code);
+      expect(JSON.stringify([span.status, span.events])).not.toContain(failure.message);
+    }
   });
 
-  it("fails the turn a failed session ends, with the session's error", async () => {
-    const { commit, spans } = session();
+  it("keeps the failed session's error code on the turn it ends", async () => {
+    const { commit, spans } = session(metadataOnly);
     await commit(...opening);
     await commit({
-      data: {
-        cause: { turnId: "turn_0" },
-        error: { code: "MODEL_CALL_FAILED", message: "Invalid API key" },
-        outcome: "failed",
-      },
+      data: { cause: turn, error: failure, outcome: "failed" },
       type: "session.ended",
-    } as SessionEvent);
+    });
 
-    const [invocation] = (await spans()).filter((span) => span.name === "invoke_agent weather");
-    expect(invocation?.attributes["agent.turn.outcome"]).toBe("failed");
+    const invocation = (await spans()).find((span) => span.name === "invoke_agent weather");
+    expect(invocation?.attributes).toMatchObject({
+      "agent.turn.outcome": "failed",
+      "error.type": failure.code,
+    });
     expect(invocation?.status).toMatchObject({ code: 2 });
+    expect(JSON.stringify([invocation?.status, invocation?.events])).not.toContain(failure.message);
+  });
+
+  it.each([
+    { type: "model.retried", data: { runId: "run_0", attempt: 0, error: failure } },
+    { type: "model.settled", data: { runId: "run_0", outcome: "failed", error: failure } },
+  ] as const)("keeps the attempt's error code after $type", async (event) => {
+    const { commit, spans } = session(metadataOnly);
+    await commit(...opening);
+    await commit({ ...event, scope: run });
+
+    const step = (await spans()).find((span) => span.name === "agent.step");
+    expect(step?.attributes["error.type"]).toBe(failure.code);
+    expect(JSON.stringify([step?.status, step?.events])).not.toContain(failure.message);
   });
 
   it.each(["production", "preview"] as const)(

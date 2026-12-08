@@ -163,7 +163,7 @@ async function resolvedResponse(
   return await waitWithSignal(pending, signal);
 }
 
-function unavailable(code = "descendant_unavailable", status = 404): Response {
+export function unavailable(code = "descendant_unavailable", status = 404): Response {
   return Response.json(
     { ok: false, code, error: "Descendant history is unavailable." },
     { status },

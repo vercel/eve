@@ -7,58 +7,9 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, test } from "node:test";
 
 import { GH_SIGNED_COMMIT_SOURCE } from "../../extension/lib/signed-commit.ts";
+import { ENV, FAKE_GITHUB, git } from "./fake-github.ts";
 
 const execFileAsync = promisify(execFile);
-const ENV = {
-  ...process.env,
-  GIT_AUTHOR_NAME: "eve-git test",
-  GIT_AUTHOR_EMAIL: "eve-git@example.test",
-  GIT_COMMITTER_NAME: "eve-git test",
-  GIT_COMMITTER_EMAIL: "eve-git@example.test",
-  GIT_CONFIG_COUNT: "2",
-  GIT_CONFIG_KEY_0: "commit.gpgsign",
-  GIT_CONFIG_VALUE_0: "false",
-  GIT_CONFIG_KEY_1: "core.hooksPath",
-  GIT_CONFIG_VALUE_1: "/dev/null",
-};
-
-const FAKE_GITHUB = String.raw`
-const { execFileSync } = require("node:child_process");
-const fs = require("node:fs");
-const path = require("node:path");
-const remote = process.env.FAKE_REMOTE;
-const git = (args, options = {}) => execFileSync("git", ["--git-dir", remote, ...args], { encoding: "utf8", ...options }).trim();
-globalThis.fetch = async (url, init = {}) => {
-  fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ url, method: init.method ?? "GET" }) + "\n");
-  const pathname = new URL(url).pathname;
-  if (pathname === "/repos/owner/repo") return Response.json({ default_branch: "main" });
-  if (pathname.includes("/git/ref/")) {
-    const ref = decodeURIComponent(pathname.split("/git/ref/")[1]);
-    try { return Response.json({ object: { sha: git(["rev-parse", "--verify", "refs/" + ref], { stdio: ["ignore", "pipe", "ignore"] }) } }); }
-    catch { return Response.json({}, { status: 404 }); }
-  }
-  if (pathname.endsWith("/git/refs")) {
-    const { ref, sha } = JSON.parse(init.body);
-    git(["update-ref", ref, sha, ""]);
-    return Response.json({ object: { sha } }, { status: 201 });
-  }
-  if (pathname === "/graphql") {
-    const { input } = JSON.parse(init.body).variables;
-    const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "api-index") };
-    git(["read-tree", input.expectedHeadOid], { env });
-    for (const { path: file } of input.fileChanges.deletions) git(["update-index", "-z", "--index-info"], { env, input: "0 " + "0".repeat(40) + "\t" + file + "\0" });
-    for (const { path: file, contents } of input.fileChanges.additions) {
-      const blob = git(["hash-object", "-w", "--stdin"], { input: Buffer.from(contents, "base64") });
-      const mode = git(["--literal-pathspecs", "ls-files", "--stage", "--", file], { env }).split(" ")[0] || "100644";
-      git(["update-index", "--add", "--cacheinfo", mode + "," + blob + "," + file], { env });
-    }
-    const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", input.message.headline]);
-    git(["update-ref", "refs/heads/" + input.branch.branchName, oid, input.expectedHeadOid]);
-    return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
-  }
-  throw new Error("Unexpected request: " + url);
-};
-`;
 
 let dir: string;
 let remote: string;
@@ -213,10 +164,6 @@ for (const kind of [
     assert.equal(await readFile(join(work, "untracked.txt"), "utf8"), "preserve me\n");
     await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
   });
-}
-
-async function git(cwd: string, ...args: string[]) {
-  return (await execFileAsync("git", args, { cwd, env: ENV })).stdout.trim();
 }
 
 async function publish() {

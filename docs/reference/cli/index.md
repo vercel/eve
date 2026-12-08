@@ -167,7 +167,7 @@ Runs the given evals, or all discovered evals when you omit ids. Ids match exact
 | `1`       | An eval failed: a failed check, an execution error, or a `--strict` miss |
 | `2`       | Configuration error                                                      |
 
-Without `--url`, `eve eval` starts its own local server on a free port with state under `.eve/eval-servers/<run id>/`, removed after the run unless you pass `--keep-state`. A kept directory, including Workflow data in `.workflow-data/`, stays until a later `eve eval` in the same app cleans it up. The server runs beside an `eve dev` session for the same agent without touching it.
+Without `--url`, `eve eval` starts its own local server on a free port with state under `.eve/eval-servers/<run id>/`, removed after the run unless you pass `--keep-state`. A kept directory stays until a later `eve eval` in the same app cleans it up. The server runs beside an `eve dev` session for the same agent without touching it.
 
 | Flag                     | Type   | Default | Description                                                    |
 | ------------------------ | ------ | ------- | -------------------------------------------------------------- |

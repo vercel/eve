@@ -802,42 +802,36 @@ async function createApp(
       }),
       name,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Get the weather for a city.",
-            async execute(input, ctx) {
-              if (options.parentAsks === "first" && input.city !== "Lisbon parent")
-                await childrenAsk;
-              if (
-                options.lateChild === true &&
-                input.city === `Lisbon ${(options.children ?? CHILDREN) - 1}`
-              )
-                await lateJoins;
-              const porto = input.city.startsWith("Porto");
-              if (porto && !revoked) {
-                revoked = true;
-                granted = false;
-              }
-              const token = await ctx.getToken(weatherAuth, {
-                authKey: porto ? "weather-porto" : "weather",
-                displayName: "Weather",
-              });
-              if (options.holdFirst === true && !holding) {
-                holding = true;
-                await held;
-              }
-              executions.push(input.city);
-              if (holding && executions.length === (options.children ?? CHILDREN) - 1) othersRan();
-              return { city: input.city, summary: `authorized with ${token.token}` };
-            },
-            inputSchema: z.object({ city: z.string() }),
-          }),
-        }),
-        logicalPath: "tools/get_weather.ts",
-      },
-    ],
+    tools: {
+      get_weather: defineTool({
+        description: "Get the weather for a city.",
+        async execute(input, ctx) {
+          if (options.parentAsks === "first" && input.city !== "Lisbon parent") await childrenAsk;
+          if (
+            options.lateChild === true &&
+            input.city === `Lisbon ${(options.children ?? CHILDREN) - 1}`
+          )
+            await lateJoins;
+          const porto = input.city.startsWith("Porto");
+          if (porto && !revoked) {
+            revoked = true;
+            granted = false;
+          }
+          const token = await ctx.getToken(weatherAuth, {
+            authKey: porto ? "weather-porto" : "weather",
+            displayName: "Weather",
+          });
+          if (options.holdFirst === true && !holding) {
+            holding = true;
+            await held;
+          }
+          executions.push(input.city);
+          if (holding && executions.length === (options.children ?? CHILDREN) - 1) othersRan();
+          return { city: input.city, summary: `authorized with ${token.token}` };
+        },
+        inputSchema: z.object({ city: z.string() }),
+      }),
+    },
   });
   return {
     callbacks: () => callbacks,

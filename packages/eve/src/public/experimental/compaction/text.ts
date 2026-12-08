@@ -32,6 +32,15 @@ const log = createLogger("harness.compaction");
 
 const RECENT_WINDOW_SIZE = 10;
 
+function emptySummaryError(finishReason: string): Error {
+  const stopped = `The compaction model returned an empty summary (finish reason: ${finishReason}).`;
+  return new Error(
+    finishReason === "length"
+      ? `${stopped} It used its whole output token budget before writing any text, usually on reasoning. Use a compaction model that doesn't reason by default, or turn its reasoning off.`
+      : stopped,
+  );
+}
+
 function thresholdClearingTrigger(threshold: number): number {
   return Math.max(1, threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS);
 }
@@ -102,7 +111,7 @@ export function textCompaction(
         threshold: thresholdClearingTrigger(fitted.threshold),
       },
       async (prompt) => {
-        const { text } = await ctx.call({
+        const { finishReason, text } = await ctx.call({
           messages: prompt.messages as StoredHistoryMessage[],
           model: options.model,
           system:
@@ -110,9 +119,7 @@ export function textCompaction(
               ? prompt.system
               : `${prompt.system}\n\n${options.instructions}`,
         });
-        if (text.trim().length === 0) {
-          throw new Error("The compaction model returned an empty summary.");
-        }
+        if (text.trim().length === 0) throw emptySummaryError(finishReason);
         return text;
       },
       ctx.requested || ctx.overflow,

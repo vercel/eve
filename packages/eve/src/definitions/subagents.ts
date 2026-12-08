@@ -1,3 +1,4 @@
+import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
 import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
@@ -100,7 +101,7 @@ async function selectionOf(
     sourceId: resolver.sourceId,
     sourceKind: resolver.sourceKind,
   };
-  if ((result as { readonly kind?: unknown }).kind === "remote") {
+  if (isRemoteAgentDefinition(result)) {
     const { config: configured, credentials } = await normalizeDynamicRemoteAgent({
       name: resolver.name,
       value: result,

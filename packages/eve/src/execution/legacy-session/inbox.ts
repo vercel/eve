@@ -9,11 +9,7 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import {
-  assertRunnableSessionOwner,
-  lookupSessionOwnerHook,
-  resumeRunnableHook,
-} from "#execution/session-inbox/owner.js";
+import { assertRunnableSessionOwner, resumeRunnableHook } from "#execution/session-inbox/owner.js";
 import { getHookByToken } from "#internal/workflow/runtime.js";
 import { isObject } from "#shared/guards.js";
 
@@ -33,16 +29,14 @@ const MAX_LEGACY_WIRE_VERSION = 7;
 export async function resolveLegacyInbox(
   token: string,
 ): Promise<{ hook: Hook; sessionId: string; current: boolean }> {
-  const legacy = await lookupSessionOwnerHook(token);
+  const legacy = await getHookByToken(token);
   const metadata = await legacy.metadata;
   const sessionId =
     isObject(metadata) && typeof metadata.sessionId === "string"
       ? metadata.sessionId
       : legacy.runId;
   try {
-    const hook = await lookupSessionOwnerHook(
-      sessionInboxHookToken(sessionCommandHookToken(sessionId)),
-    );
+    const hook = await getHookByToken(sessionInboxHookToken(sessionCommandHookToken(sessionId)));
     return { hook, sessionId, current: true };
   } catch (error) {
     if (!HookNotFoundError.is(error)) throw error;
@@ -59,7 +53,7 @@ export async function resumeLegacyInbox(token: string, command: Command) {
       command,
       isObject(metadata) ? metadata.sessionInboxWireVersion : undefined,
     );
-    await assertRunnableSessionOwner({ runId: target.hook.runId, hook: target.hook });
+    await assertRunnableSessionOwner(target.hook);
   }
   const hook = await resumeRunnableHook(target.hook.token, payload);
   return { ownerRunId: hook.runId, sessionId: Promise.resolve(target.sessionId) };

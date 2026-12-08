@@ -24,6 +24,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { callableJsonSchema } from "#internal/testing/callable-schema.js";
 import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
 import { slackChannel } from "#public/channels/slack/index.js";
 import { defineAgent } from "#public/definitions/agent.js";
@@ -39,7 +40,7 @@ import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-age
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { once } from "#tools/approval/policies.js";
 import { evaluateApproval } from "#approval/evaluation.js";
-import { serializeInputSchema } from "#tools/schema.js";
+import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { ScheduleOccurrenceEvent, ScheduleRecord } from "#public/schedules/subscription.js";
 
@@ -103,12 +104,9 @@ describe("schedule creation and invocation", () => {
       run: dispatched,
     });
     const app = await createTestRuntime({
-      modules: [
-        {
-          logicalPath: "schedules/requests.ts",
-          loadNamespace: async () => ({ default: subscription }),
-        },
-      ],
+      schedules: {
+        requests: subscription,
+      },
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
@@ -250,9 +248,15 @@ describe("schedule creation and invocation", () => {
     const provider = inMemoryScheduleProvider();
     const created = vi.spyOn(provider, "create");
     const ran: string[] = [];
+    const payloadSchema = {
+      type: "object",
+      properties: { task: { type: "string" } },
+      required: ["task"],
+      additionalProperties: false,
+    };
     const workflows = defineDynamicSchedules({
       description: "Schedule a task that runs unattended.",
-      inputSchema: z.object({ task: z.string() }).strict(),
+      inputSchema: callableJsonSchema<{ task: string }>(payloadSchema),
       provider,
       preparePayload: (input, context) => ({ task: input.task, target: context.scopeName }),
       scopes: {
@@ -288,12 +292,9 @@ describe("schedule creation and invocation", () => {
       },
     });
     const app = await createTestRuntime({
-      modules: [
-        {
-          logicalPath: "schedules/workflows.ts",
-          loadNamespace: async () => ({ default: workflows }),
-        },
-      ],
+      schedules: {
+        workflows: workflows,
+      },
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
@@ -330,6 +331,7 @@ describe("schedule creation and invocation", () => {
         type: "object",
         required: ["scope", "name", "expression", "payload"],
         properties: {
+          payload: payloadSchema,
           scope: {
             enum: ["personal", "channel"],
             description:
@@ -348,6 +350,21 @@ describe("schedule creation and invocation", () => {
         expression: { type: "delay" as const, minutes: 1 },
         payload: { task: `Send the ${scope} digest` },
       });
+      const update = tools.schedule__workflows__update!;
+      expect(serializeInputSchema(update.inputSchema)).toMatchObject({
+        required: ["scope", "name"],
+        properties: { payload: payloadSchema },
+      });
+      await expect(
+        toInputSchema(create.inputSchema)!["~standard"].validate({
+          ...input("personal"),
+          payload: { task: 1 },
+        }),
+      ).resolves.toMatchObject({ issues: [{ path: ["payload", "task"] }] });
+      const { payload: _payload, ...timingOnly } = input("personal");
+      await expect(
+        toInputSchema(update.inputSchema)!["~standard"].validate(timingOnly),
+      ).resolves.toEqual({ value: timingOnly });
       const request = resolveApprovalPolicy(create.approval!);
       const policyContext = (callId: string, toolInput: unknown) =>
         ({ callId, toolInput, toolName: "schedule__workflows__create" }) as never;
@@ -508,12 +525,9 @@ describe("schedule creation and invocation", () => {
       },
     });
     const app = await createTestRuntime({
-      modules: [
-        {
-          logicalPath: "schedules/prepared.ts",
-          loadNamespace: async () => ({ default: subscription }),
-        },
-      ],
+      schedules: {
+        prepared: subscription,
+      },
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
@@ -659,16 +673,12 @@ describe("schedule creation and invocation", () => {
         }),
         name: "scheduled-slack-follow",
       },
-      modules: [
-        {
-          logicalPath: "channels/slack.ts",
-          loadNamespace: async () => ({ default: slack }),
-        },
-        {
-          logicalPath: "schedules/workflows.ts",
-          loadNamespace: async () => ({ default: workflows }),
-        },
-      ],
+      channels: {
+        slack: slack,
+      },
+      schedules: {
+        workflows: workflows,
+      },
     });
 
     await app.run(async () => {

@@ -22,10 +22,6 @@ import type {
   WorkflowStepContext,
   WorkflowStepSandbox,
 } from "#execution/tools/workflow/step-context.js";
-import {
-  getDevelopmentWorkflowGeneration,
-  withDevelopmentWorkflowGeneration,
-} from "#runtime/development-generation.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { SandboxState } from "#sandbox/state.js";
@@ -138,8 +134,7 @@ async function withStepSandbox<T>(
   session: BashJobStepSession,
   work: (sandbox: SandboxSession) => Promise<T>,
 ): Promise<T> {
-  const generation = getDevelopmentWorkflowGeneration();
-  const run = async (): Promise<T> => {
+  return await contextStorage.run(new ContextContainer(), async () => {
     const store = contextStorage.getStore();
     if (store !== undefined) populateStepContext(store, session);
     const agent = await resolveSessionAgent(ownerReference(sandboxRef));
@@ -147,9 +142,5 @@ async function withStepSandbox<T>(
       { agent, sandboxSessionId: sandboxRef.sessionId, sandboxState: sandboxRef.state },
       work,
     );
-  };
-  if (generation !== undefined) {
-    return await withDevelopmentWorkflowGeneration(generation, run);
-  }
-  return await contextStorage.run(new ContextContainer(), run);
+  });
 }

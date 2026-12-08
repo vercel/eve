@@ -3,7 +3,7 @@ import type { OfferedCatalogTools } from "#context/keys.js";
 import type { Route, RouteMiss, ToolEntry } from "#definitions/definition.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { programCallKind } from "#harness/program-calls.js";
+import { programCallKind } from "#execution/code-mode/program-calls.js";
 import {
   CALL_TOOL_NAME,
   SEARCH_TOOL_NAME,

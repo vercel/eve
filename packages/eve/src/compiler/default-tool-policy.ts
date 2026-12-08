@@ -5,7 +5,7 @@ import type {
 import type {
   FinalizedNodeSourceState,
   PhaseOneNodeSourceState,
-} from "#compiler/node-source-state.js";
+} from "#compiler/normalize-manifest-types.js";
 import { deriveMemorySlot } from "#compiler/normalize-definitions.js";
 import { canonicalSourceSlot, composeAgentModuleCandidates } from "#compiler/source-graph.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";

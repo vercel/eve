@@ -62,6 +62,47 @@ export async function resolveDefinition(
   });
 }
 
+export function hydrateScheduleCollection(
+  collection: CompiledScheduleCollectionDefinition,
+  value: unknown,
+  toolFiles: ReadonlySet<string>,
+): ResolvedScheduleCollection & { readonly kind: "schedules" } {
+  const authored = normalizeScheduleCollectionDefinition(
+    value,
+    `Expected the schedule collection export from "${collection.logicalPath}" to be created with defineDynamicSchedules().`,
+  ) as DynamicSchedulesDefinition<unknown>;
+  const definition =
+    collection.namedScope === undefined
+      ? authored
+      : namedScopeDefinition(authored, collection.namedScope.name);
+  stampScheduleCollectionSource(definition, {
+    application: collection.application,
+    collection: collection.name,
+    logicalPath: collection.logicalPath,
+    sourceId: collection.sourceId,
+  });
+  const namedScope = collection.namedScope;
+  const scopeEntry = namedScope === undefined ? undefined : authored.scopes?.[namedScope.name];
+  const scopeDescription = typeof scopeEntry === "object" ? scopeEntry.description : undefined;
+  const offersTools =
+    definition.tool !== false && !toolFiles.has(scheduleCollectionToolSlot(collection));
+  return {
+    definition,
+    kind: "schedules",
+    logicalPath: collection.logicalPath,
+    name: collection.name,
+    ...(namedScope !== undefined && {
+      namedScope: {
+        ...namedScope,
+        ...(scopeDescription !== undefined && { description: scopeDescription }),
+      },
+    }),
+    ...(offersTools && { offersTools: true as const }),
+    sourceId: collection.sourceId,
+    sourceKind: "module",
+  };
+}
+
 export async function resolveScheduleCollection(
   collection: CompiledScheduleCollectionDefinition,
   scope: Scope,
@@ -72,40 +113,7 @@ export async function resolveScheduleCollection(
       definition: collection,
       kindLabel: "schedule collection",
     });
-    const authored = normalizeScheduleCollectionDefinition(
-      value,
-      `Expected the schedule collection export from "${collection.logicalPath}" to be created with defineDynamicSchedules().`,
-    ) as DynamicSchedulesDefinition<unknown>;
-    const definition =
-      collection.namedScope === undefined
-        ? authored
-        : namedScopeDefinition(authored, collection.namedScope.name);
-    stampScheduleCollectionSource(definition, {
-      application: collection.application,
-      collection: collection.name,
-      logicalPath: collection.logicalPath,
-      sourceId: collection.sourceId,
-    });
-    const namedScope = collection.namedScope;
-    const scopeEntry = namedScope === undefined ? undefined : authored.scopes?.[namedScope.name];
-    const scopeDescription = typeof scopeEntry === "object" ? scopeEntry.description : undefined;
-    const offersTools =
-      definition.tool !== false && !scope.toolFiles.has(scheduleCollectionToolSlot(collection));
-    return {
-      definition,
-      kind: "schedules",
-      logicalPath: collection.logicalPath,
-      name: collection.name,
-      ...(namedScope !== undefined && {
-        namedScope: {
-          ...namedScope,
-          ...(scopeDescription !== undefined && { description: scopeDescription }),
-        },
-      }),
-      ...(offersTools && { offersTools: true as const }),
-      sourceId: collection.sourceId,
-      sourceKind: "module",
-    };
+    return hydrateScheduleCollection(collection, value, scope.toolFiles);
   });
 }
 

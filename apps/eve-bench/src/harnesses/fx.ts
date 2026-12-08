@@ -72,18 +72,21 @@ export function createFxHarness(options: FxHarnessOptions): Harness {
     name: "fx",
     prepare: (ctx) => prepare(version, options.reasoning, ctx),
     command: (ctx) => `sh ${ctx.installDir}/run.sh`,
-    env: (ctx: HarnessRunContext) => ({
-      // Not FX_*: fx reads that namespace (FX_MODEL, FX_PROVIDER, ...) itself.
-      EVE_BENCH_FX_INSTRUCTION_PATH: ctx.instructionPath,
-      EVE_BENCH_FX_LOGS_DIR: ctx.logsDir,
-      EVE_BENCH_FX_MODEL: mapFxModel(ctx.model),
-      EVE_BENCH_FX_REASONING: options.reasoning,
-      EVE_BENCH_FX_TASK_WORKDIR: ctx.taskWorkdir,
-      ...(ctx.mcpServers.length > 0
-        ? { EVE_BENCH_FX_MCP_SERVERS: JSON.stringify(ctx.mcpServers) }
-        : {}),
-      ...agentBudgetEnv(ctx),
-    }),
+    env: (ctx: HarnessRunContext) => {
+      const env: Record<string, string> = {
+        // Not FX_*: fx reads that namespace (FX_MODEL, FX_PROVIDER, ...) itself.
+        EVE_BENCH_FX_INSTRUCTION_PATH: ctx.instructionPath,
+        EVE_BENCH_FX_LOGS_DIR: ctx.logsDir,
+        EVE_BENCH_FX_MODEL: mapFxModel(ctx.model),
+        EVE_BENCH_FX_REASONING: options.reasoning,
+        EVE_BENCH_FX_TASK_WORKDIR: ctx.taskWorkdir,
+        ...agentBudgetEnv(ctx),
+      };
+      if (ctx.mcpServers.length > 0) {
+        env.EVE_BENCH_FX_MCP_SERVERS = JSON.stringify(ctx.mcpServers);
+      }
+      return env;
+    },
   };
 }
 

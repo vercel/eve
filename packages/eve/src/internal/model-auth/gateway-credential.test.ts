@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { classifyModelCallError } from "#harness/model-call/errors.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { classifyModelCallError } from "#execution/model-port/call/errors.js";
+import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 
 const mocks = vi.hoisted(() => ({
   oidc: vi.fn(),

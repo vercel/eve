@@ -120,20 +120,16 @@ const model = markMockModel(
   }),
 );
 
-const approvedTool = (name: string, ran: string[]) => ({
-  loadNamespace: async () => ({
-    default: defineTool({
-      approval: always(),
-      description: `Run ${name}.`,
-      execute: async () => {
-        ran.push(name);
-        return { ran: name };
-      },
-      inputSchema: {},
-    }),
-  }),
-  logicalPath: `tools/${name}.ts`,
-});
+const approvedTool = (name: string, ran: string[]) =>
+  defineTool({
+    approval: always(),
+    description: `Run ${name}.`,
+    execute: async () => {
+      ran.push(name);
+      return { ran: name };
+    },
+    inputSchema: {},
+  });
 
 async function approveAndDeny(runtime: Runtime, token: string) {
   const alice = address(runtime, token);
@@ -164,7 +160,10 @@ describe("the in-process runtime", () => {
         }),
         name: "in-process-approvals",
       },
-      modules: [approvedTool("deploy_change", ran), approvedTool("publish_change", ran)],
+      tools: {
+        deploy_change: approvedTool("deploy_change", ran),
+        publish_change: approvedTool("publish_change", ran),
+      },
     });
     await test.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
@@ -338,7 +337,10 @@ describe("the in-process runtime", () => {
         }),
         name: "in-process-cancel",
       },
-      modules: [approvedTool("deploy_change", ran), approvedTool("publish_change", ran)],
+      tools: {
+        deploy_change: approvedTool("deploy_change", ran),
+        publish_change: approvedTool("publish_change", ran),
+      },
     });
     await test.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
@@ -529,18 +531,13 @@ async function answerBudgetPromptBackToBack<T>(
       }),
       name: `in-process-budget-${deliveries}`,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Look up notes.",
-            execute: async () => ({ notes: "Ship on Friday." }),
-            inputSchema: {},
-          }),
-        }),
-        logicalPath: "tools/look_up_notes.ts",
-      },
-    ],
+    tools: {
+      look_up_notes: defineTool({
+        description: "Look up notes.",
+        execute: async () => ({ notes: "Ship on Friday." }),
+        inputSchema: {},
+      }),
+    },
   });
   return await test.run(async () => {
     const runtime: InProcessRuntime = createTestInProcessRuntime(

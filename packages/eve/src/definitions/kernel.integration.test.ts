@@ -135,88 +135,69 @@ describe("reactions", () => {
         }),
         name: "reactions",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineMemory({
-              provider: {
-                capture: {
-                  "compaction.requested": ({ compaction, messages, turn }) => {
-                    log.push("capture:compaction");
-                    log.push(`capture:compaction:turn:${String(turn?.id)}`);
-                    log.push(`capture:compaction:model:${compaction.modelId}`);
-                    log.push(`capture:compaction:history:${JSON.stringify(messages.map(textOf))}`);
-                  },
-                  "turn.completed": ({ turn }) => {
-                    log.push("capture:turn");
-                    log.push(`capture:input:${JSON.stringify(turn.input.map(textOf))}`);
-                  },
-                },
-                recall: {
-                  "turn.started": ({ turn }) => {
-                    log.push("resolve:recall");
-                    log.push(`recall:input:${JSON.stringify(turn.input.map(textOf))}`);
-                    const content = `${RECALLED} (turn ${turn.sequence + 1})`;
-                    return { messages: [{ content, id: "preference" }] };
-                  },
-                },
+      memory: {
+        notes: defineMemory({
+          provider: {
+            capture: {
+              "compaction.requested": ({ compaction, messages, turn }) => {
+                log.push("capture:compaction");
+                log.push(`capture:compaction:turn:${String(turn?.id)}`);
+                log.push(`capture:compaction:model:${compaction.modelId}`);
+                log.push(`capture:compaction:history:${JSON.stringify(messages.map(textOf))}`);
               },
-              scope: "test",
-            }),
-          }),
-          logicalPath: "memory/notes.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamic(() => {
-              log.push("evaluate:tools");
-              return {
-                lookup: defineTool({
-                  description: "Look something up.",
-                  execute: async () => ({ found: log.length > 0 }),
-                  inputSchema: {},
-                }),
-              };
-            }),
-          }),
-          logicalPath: "tools/lookup.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamic(() => {
-              log.push("evaluate:instructions");
-              return defineInstructions({ content: POLICY });
-            }),
-          }),
-          logicalPath: "instructions/policy.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started": (_fact, ctx) => {
-                  log.push("hook:turn");
-                  const text = JSON.stringify(deliveries(ctx.view));
-                  if (text.includes("[cancel]")) ctx.cancel("Asked to stop.");
-                },
+              "turn.completed": ({ turn }) => {
+                log.push("capture:turn");
+                log.push(`capture:input:${JSON.stringify(turn.input.map(textOf))}`);
               },
-            }),
-          }),
-          logicalPath: "hooks/gate.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "context.settled": (fact) => {
-                  log.push(`context:${fact.data.kind}:${fact.data.outcome}`);
-                },
+            },
+            recall: {
+              "turn.started": ({ turn }) => {
+                log.push("resolve:recall");
+                log.push(`recall:input:${JSON.stringify(turn.input.map(textOf))}`);
+                const content = `${RECALLED} (turn ${turn.sequence + 1})`;
+                return { messages: [{ content, id: "preference" }] };
               },
+            },
+          },
+          scope: "test",
+        }),
+      },
+      tools: {
+        lookup: defineDynamic(() => {
+          log.push("evaluate:tools");
+          return {
+            lookup: defineTool({
+              description: "Look something up.",
+              execute: async () => ({ found: log.length > 0 }),
+              inputSchema: {},
             }),
-          }),
-          logicalPath: "hooks/compactor.ts",
-        },
-      ],
+          };
+        }),
+      },
+      instructions: {
+        policy: defineDynamic(() => {
+          log.push("evaluate:instructions");
+          return defineInstructions({ content: POLICY });
+        }),
+      },
+      hooks: {
+        gate: defineHook({
+          events: {
+            "turn.started": (_fact, ctx) => {
+              log.push("hook:turn");
+              const text = JSON.stringify(deliveries(ctx.view));
+              if (text.includes("[cancel]")) ctx.cancel("Asked to stop.");
+            },
+          },
+        }),
+        compactor: defineHook({
+          events: {
+            "context.settled": (fact) => {
+              log.push(`context:${fact.data.kind}:${fact.data.outcome}`);
+            },
+          },
+        }),
+      },
     });
     const continuationToken = "http:reactions";
 
@@ -309,52 +290,41 @@ describe("reactions", () => {
         definition: defineAgent({ model, modelContextWindowTokens: 200_000 } as never),
         name: "capture-fails",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineMemory({
-              provider: {
-                capture: {
-                  "compaction.requested": () => {
-                    log.push("capture:compaction");
-                    throw new Error("The store is down.");
-                  },
-                },
-                recall: { "turn.started": () => null },
+      memory: {
+        notes: defineMemory({
+          provider: {
+            capture: {
+              "compaction.requested": () => {
+                log.push("capture:compaction");
+                throw new Error("The store is down.");
               },
-              scope: "test",
-            }),
+            },
+            recall: { "turn.started": () => null },
+          },
+          scope: "test",
+        }),
+      },
+      tools: {
+        lookup: defineDynamic(() => ({
+          lookup: defineTool({
+            description: "Look something up.",
+            execute: async () => ({ found: true }),
+            inputSchema: {},
           }),
-          logicalPath: "memory/notes.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamic(() => ({
-              lookup: defineTool({
-                description: "Look something up.",
-                execute: async () => ({ found: true }),
-                inputSchema: {},
-              }),
-            })),
-          }),
-          logicalPath: "tools/lookup.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "context.settled": (fact) => {
-                  log.push(`context:${fact.data.kind}:${fact.data.outcome}`);
-                },
-                "turn.settled": (fact) => {
-                  log.push(`turn:${fact.data.outcome}`);
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+        })),
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "context.settled": (fact) => {
+              log.push(`context:${fact.data.kind}:${fact.data.outcome}`);
+            },
+            "turn.settled": (fact) => {
+              log.push(`turn:${fact.data.outcome}`);
+            },
+          },
+        }),
+      },
     });
     const continuationToken = "http:capture-fails";
 
@@ -397,55 +367,44 @@ describe("reactions", () => {
         definition: defineAgent({ model, modelContextWindowTokens: 200_000 } as never),
         name: "cancel-during-compaction",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineMemory({
-              provider: {
-                capture: {
-                  "compaction.requested": async () => {
-                    log.push("capture:compaction");
-                    await released;
-                  },
-                },
-                recall: { "turn.started": () => null },
+      memory: {
+        notes: defineMemory({
+          provider: {
+            capture: {
+              "compaction.requested": async () => {
+                log.push("capture:compaction");
+                await released;
               },
-              scope: "test",
-            }),
+            },
+            recall: { "turn.started": () => null },
+          },
+          scope: "test",
+        }),
+      },
+      tools: {
+        lookup: defineDynamic(() => ({
+          lookup: defineTool({
+            description: "Look something up.",
+            execute: async () => ({ found: true }),
+            inputSchema: {},
           }),
-          logicalPath: "memory/notes.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamic(() => ({
-              lookup: defineTool({
-                description: "Look something up.",
-                execute: async () => ({ found: true }),
-                inputSchema: {},
-              }),
-            })),
-          }),
-          logicalPath: "tools/lookup.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "context.settled": (fact) => {
-                  log.push(`context:${fact.data.kind}:${fact.data.outcome}`);
-                },
-                "delivery.settled": (fact) => {
-                  log.push(`settled:${fact.data.deliveryId}:${fact.data.outcome}`);
-                },
-                "turn.settled": (fact) => {
-                  log.push(`turn:${fact.data.outcome}`);
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+        })),
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "context.settled": (fact) => {
+              log.push(`context:${fact.data.kind}:${fact.data.outcome}`);
+            },
+            "delivery.settled": (fact) => {
+              log.push(`settled:${fact.data.deliveryId}:${fact.data.outcome}`);
+            },
+            "turn.settled": (fact) => {
+              log.push(`turn:${fact.data.outcome}`);
+            },
+          },
+        }),
+      },
     });
     const continuationToken = "http:cancel-during-compaction";
 
@@ -489,46 +448,38 @@ describe("reactions", () => {
         definition: defineAgent({ model, modelContextWindowTokens: 200_000 } as never),
         name: "memory-scope",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineMemory({
-              provider: {
-                recall: {
-                  "turn.started": ({ memory }) => {
-                    log.push(`recall:${JSON.stringify(memory.scope)}`);
-                    return null;
-                  },
-                },
-                tools: async ({ memory }) => {
-                  log.push(`tools:${JSON.stringify(memory.scope)}`);
-                  return {
-                    lookup: defineTool({
-                      description: "Look something up.",
-                      execute: async () => ({ found: true }),
-                      inputSchema: {},
-                    }),
-                  };
-                },
+      memory: {
+        notes: defineMemory({
+          provider: {
+            recall: {
+              "turn.started": ({ memory }) => {
+                log.push(`recall:${JSON.stringify(memory.scope)}`);
+                return null;
               },
-              scope: () => thread,
-            }),
-          }),
-          logicalPath: "memory/notes.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.settled": () => {
-                  log.push("turn:settled");
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+            },
+            tools: async ({ memory }) => {
+              log.push(`tools:${JSON.stringify(memory.scope)}`);
+              return {
+                lookup: defineTool({
+                  description: "Look something up.",
+                  execute: async () => ({ found: true }),
+                  inputSchema: {},
+                }),
+              };
+            },
+          },
+          scope: () => thread,
+        }),
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "turn.settled": () => {
+              log.push("turn:settled");
+            },
+          },
+        }),
+      },
     });
     const continuationToken = "http:memory-scope";
 
@@ -589,23 +540,18 @@ describe("reactions", () => {
         } as never),
         name: "overridden",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "model.started": (event: { readonly data: { readonly modelId: string } }) => {
-                  started.push(event.data.modelId);
-                },
-                "turn.settled": () => {
-                  log.push("turn:settled");
-                },
-              },
-            } as never),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+      hooks: {
+        observe: defineHook({
+          events: {
+            "model.started": (event: { readonly data: { readonly modelId: string } }) => {
+              started.push(event.data.modelId);
+            },
+            "turn.settled": () => {
+              log.push("turn:settled");
+            },
+          },
+        } as never),
+      },
     });
 
     await runtime.run(async () => {
@@ -654,23 +600,18 @@ describe("reactions", () => {
         definition: defineAgent({ model: defineDynamicModel(() => model) } as never),
         name: "build-metadata",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "model.started": (event: { readonly data: { readonly modelId: string } }) => {
-                  started.push(event.data.modelId);
-                },
-                "turn.settled": () => {
-                  log.push("turn:settled");
-                },
-              },
-            } as never),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+      hooks: {
+        observe: defineHook({
+          events: {
+            "model.started": (event: { readonly data: { readonly modelId: string } }) => {
+              started.push(event.data.modelId);
+            },
+            "turn.settled": () => {
+              log.push("turn:settled");
+            },
+          },
+        } as never),
+      },
     });
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
@@ -728,50 +669,39 @@ describe("reactions", () => {
         }),
         name: "repo-guidelines",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Check out the repository.",
-              execute: async (_input, ctx) => {
-                const sandbox = await ctx.getSandbox();
-                await sandbox.writeTextFile({ content: "Run pnpm test.", path: "AGENTS.md" });
-                return { checkedOut: true };
-              },
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/checkout.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamic(async (ctx) => {
-              const checkout = calls(ctx.view, { name: "checkout" })
-                .filter((call) => call.state === "completed")
-                .at(-1);
-              if (checkout === undefined) return null;
-              const text = await ctx.memo(["agents-md", checkout.callId], async () => {
-                log.push("read:AGENTS.md");
-                return (await ctx.getSandbox()).readTextFile({ path: "AGENTS.md" });
-              });
-              return text === null ? null : defineInstructions({ content: text, role: "user" });
-            }),
-          }),
-          logicalPath: "instructions/guidelines.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.settled": () => {
-                  log.push("turn:settled");
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+      tools: {
+        checkout: defineTool({
+          description: "Check out the repository.",
+          execute: async (_input, ctx) => {
+            const sandbox = await ctx.getSandbox();
+            await sandbox.writeTextFile({ content: "Run pnpm test.", path: "AGENTS.md" });
+            return { checkedOut: true };
+          },
+          inputSchema: {},
+        }),
+      },
+      instructions: {
+        guidelines: defineDynamic(async (ctx) => {
+          const checkout = calls(ctx.view, { name: "checkout" })
+            .filter((call) => call.state === "completed")
+            .at(-1);
+          if (checkout === undefined) return null;
+          const text = await ctx.memo(["agents-md", checkout.callId], async () => {
+            log.push("read:AGENTS.md");
+            return (await ctx.getSandbox()).readTextFile({ path: "AGENTS.md" });
+          });
+          return text === null ? null : defineInstructions({ content: text, role: "user" });
+        }),
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "turn.settled": () => {
+              log.push("turn:settled");
+            },
+          },
+        }),
+      },
     });
 
     const continuationToken = "http:repo-guidelines";
@@ -828,26 +758,18 @@ describe("reactions", () => {
         }),
         name: "client-context-order",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineInstructions({ content: POLICY, role: "user" }),
-          }),
-          logicalPath: "instructions/policy.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.settled": () => {
-                  log.push("turn:settled");
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/observe.ts",
-        },
-      ],
+      instructions: {
+        policy: defineInstructions({ content: POLICY, role: "user" }),
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "turn.settled": () => {
+              log.push("turn:settled");
+            },
+          },
+        }),
+      },
     });
 
     await runtime.run(async () => {
@@ -892,44 +814,33 @@ describe("reactions", () => {
           definition: defineAgent({ model, modelContextWindowTokens: 200_000 } as never),
           name: "deployments",
         },
-        modules: [
-          {
-            loadNamespace: async () => ({
-              default: defineDynamic(async (ctx) => {
-                const content = await ctx.memo(ctx.session.id, () => {
-                  log.push(`memo:policy:${process.env.VERCEL_DEPLOYMENT_ID}`);
-                  return POLICY;
-                });
-                return defineInstructions({ content });
-              }),
+        instructions: {
+          policy: defineDynamic(async (ctx) => {
+            const content = await ctx.memo(ctx.session.id, () => {
+              log.push(`memo:policy:${process.env.VERCEL_DEPLOYMENT_ID}`);
+              return POLICY;
+            });
+            return defineInstructions({ content });
+          }),
+        },
+        tools: {
+          lookup: defineDynamic(() => ({
+            lookup: defineTool({
+              description: "Look something up.",
+              execute: async () => ({ found: true }),
+              inputSchema: {},
             }),
-            logicalPath: "instructions/policy.ts",
-          },
-          {
-            loadNamespace: async () => ({
-              default: defineDynamic(() => ({
-                lookup: defineTool({
-                  description: "Look something up.",
-                  execute: async () => ({ found: true }),
-                  inputSchema: {},
-                }),
-              })),
-            }),
-            logicalPath: "tools/lookup.ts",
-          },
-          {
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "turn.settled": () => {
-                    log.push("turn:settled");
-                  },
-                },
-              }),
-            }),
-            logicalPath: "hooks/observe.ts",
-          },
-        ],
+          })),
+        },
+        hooks: {
+          observe: defineHook({
+            events: {
+              "turn.settled": () => {
+                log.push("turn:settled");
+              },
+            },
+          }),
+        },
       });
       const continuationToken = "http:deployments";
 
@@ -998,23 +909,18 @@ describe("reactions", () => {
           }),
           name: options.name,
         },
-        modules: [
-          {
-            loadNamespace: async () => ({
-              default: defineDynamic((ctx) => {
-                const tool = defineTool({
-                  ...(options.approval !== undefined && { approval: options.approval }),
-                  description: "Look something up.",
-                  execute: async () => ({ found: true, session: ctx.session.id }),
-                  inputSchema: {},
-                });
-                built = new WeakRef(tool);
-                return tool;
-              }),
-            }),
-            logicalPath: "tools/lookup.ts",
-          },
-        ],
+        tools: {
+          lookup: defineDynamic((ctx) => {
+            const tool = defineTool({
+              ...(options.approval !== undefined && { approval: options.approval }),
+              description: "Look something up.",
+              execute: async () => ({ found: true, session: ctx.session.id }),
+              inputSchema: {},
+            });
+            built = new WeakRef(tool);
+            return tool;
+          }),
+        },
       });
       const continuationToken = `http:${options.name}`;
       await runtime.run(async () => {

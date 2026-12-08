@@ -38,9 +38,11 @@ export function readJsonSchemaEmitter(
 }
 
 export function getStandardSchemaProperties(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || !("~standard" in value)) return undefined;
+  if (typeof value !== "function" && (typeof value !== "object" || value === null))
+    return undefined;
+  if (!("~standard" in value)) return undefined;
 
-  const standard = (value as Record<string, unknown>)["~standard"];
+  const standard = value["~standard"];
   return typeof standard === "object" && standard !== null
     ? (standard as Record<string, unknown>)
     : undefined;

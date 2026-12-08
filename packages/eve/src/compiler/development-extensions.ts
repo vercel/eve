@@ -1,78 +1,49 @@
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
+import type { AgentModuleCandidate, ProgrammaticModuleNamespace } from "#compiler/source-graph.js";
 import {
-  createBundledExtensionMount,
+  discoverBundledExtension,
   type BundledExtensionDescriptor,
-  type BundledExtensionMount,
-} from "#compiler/bundled-extension.js";
-import {
-  createAgentSourceRegistry,
-  createProgrammaticModuleCandidates,
-  type AgentModuleCandidate,
-  type AgentSourceRegistry,
-  type ProgrammaticAgentSource,
-} from "#compiler/source-graph.js";
-import type { AgentSourceManifest } from "#discover/manifest.js";
-import { discoverBundledExtension } from "#discover/bundled-extension.js";
+} from "#discover/bundled-extension.js";
 import { mountRefNamespace } from "#discover/extensions.js";
+import type { AgentSourceManifest } from "#discover/manifest.js";
 import {
+  resolveInstalledPackageInfo,
   resolvePackageSourceDirectoryPath,
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
 
-const SELF_MODIFICATION_CONFIG = { local: { enabled: true } };
-
 const DEVELOPMENT_EXTENSION_IDS = ["self"] as const;
-
 export type DevelopmentExtensionId = (typeof DEVELOPMENT_EXTENSION_IDS)[number];
 
 export interface DevelopmentExtensionSelection {
   readonly enabled: readonly DevelopmentExtensionId[];
 }
 
-let bundledExtensionById: ReadonlyMap<string, BundledExtensionMount> | undefined;
-let developmentSourceRegistry: AgentSourceRegistry | undefined;
+const DEV_EXTENSION_REVISION = `eve@${resolveInstalledPackageInfo().version}:development-extensions-v1`;
 
-function getBundledExtensionById(): ReadonlyMap<string, BundledExtensionMount> {
-  if (bundledExtensionById === undefined) {
-    bundledExtensionById = new Map(
-      (
-        [
-          {
-            namespace: "self",
-            importSpecifier: "eve/extensions/self-modification/local",
-            entryPath: resolvePackageSourceFilePath("src/self-modification/extension/extension.ts"),
-            config: SELF_MODIFICATION_CONFIG,
-            sourceDirectory: resolvePackageSourceDirectoryPath("src/self-modification/extension"),
-          },
-        ] as const satisfies readonly BundledExtensionDescriptor[]
-      )
-        .map(createBundledExtensionMount)
-        .map((extension) => [extension.namespace, extension]),
-    );
-  }
-  return bundledExtensionById;
+let descriptorsById: ReadonlyMap<string, BundledExtensionDescriptor> | undefined;
+
+function getDescriptorsById(): ReadonlyMap<string, BundledExtensionDescriptor> {
+  descriptorsById ??= new Map([
+    [
+      "self",
+      {
+        config: { local: { enabled: true } },
+        entryPath: resolvePackageSourceFilePath("src/self-modification/extension/extension.ts"),
+        importSpecifier: "eve/extensions/self-modification/local",
+        namespace: "self",
+        sourceDirectory: resolvePackageSourceDirectoryPath("src/self-modification/extension"),
+      },
+    ],
+  ]);
+  return descriptorsById;
 }
 
-export function getDevelopmentExtensionSourceRegistry(): AgentSourceRegistry {
-  developmentSourceRegistry ??= createAgentSourceRegistry([], {
-    extensionDeclarations: [...getBundledExtensionById().values()].map(
-      (extension): ProgrammaticAgentSource => extension.declaration,
-    ),
-  });
-  return developmentSourceRegistry;
-}
+export const defaultDevelopmentExtensions = (): DevelopmentExtensionSelection => ({
+  enabled: DEVELOPMENT_EXTENSION_IDS,
+});
 
-const DEFAULT_DEVELOPMENT_EXTENSION_IDS: readonly DevelopmentExtensionId[] =
-  DEVELOPMENT_EXTENSION_IDS;
-const NO_DEVELOPMENT_EXTENSION_IDS: readonly DevelopmentExtensionId[] = [];
-
-export function defaultDevelopmentExtensions(): DevelopmentExtensionSelection {
-  return { enabled: DEFAULT_DEVELOPMENT_EXTENSION_IDS };
-}
-
-export function noDevelopmentExtensions(): DevelopmentExtensionSelection {
-  return { enabled: NO_DEVELOPMENT_EXTENSION_IDS };
-}
+export const noDevelopmentExtensions = (): DevelopmentExtensionSelection => ({ enabled: [] });
 
 export async function prepareDevelopmentExtensions(input: {
   readonly diagnostics: CompilerDiagnostic[];
@@ -81,66 +52,57 @@ export async function prepareDevelopmentExtensions(input: {
   readonly selection: DevelopmentExtensionSelection;
 }): Promise<{
   readonly candidates: readonly AgentModuleCandidate[];
+  readonly liveLoaders: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
   readonly manifest: AgentSourceManifest;
 }> {
   const existingNamespaces = new Set([
-    ...input.manifest.extensions.map((extension) => mountRefNamespace(extension.logicalPath)),
-    ...input.manifest.resolvedExtensions.map((extension) => extension.namespace),
+    ...input.manifest.extensions.map((ext) => mountRefNamespace(ext.logicalPath)),
+    ...input.manifest.resolvedExtensions.map((ext) => ext.namespace),
   ]);
-  const existingSpecifiers = new Set(
-    input.manifest.resolvedExtensions.map((extension) => extension.specifier),
-  );
-  const selected = new Map<string, BundledExtensionMount>();
-  const extensionsById =
-    input.selection.enabled.length === 0 ? undefined : getBundledExtensionById();
+  const existingSpecifiers = new Set(input.manifest.resolvedExtensions.map((ext) => ext.specifier));
+  const selected = new Map<string, BundledExtensionDescriptor>();
+  const byId = input.selection.enabled.length === 0 ? undefined : getDescriptorsById();
 
   for (const id of new Set(input.selection.enabled)) {
-    const extension = extensionsById?.get(id);
-    if (extension === undefined) throw new Error(`Unknown development extension "${id}".`);
-    const existing = selected.get(extension.namespace);
-    if (existing !== undefined && existing !== extension) {
-      throw new Error(
-        `Development extensions use namespace "${extension.namespace}" more than once.`,
-      );
-    }
-    if (
-      existingNamespaces.has(extension.namespace) ||
-      existingSpecifiers.has(extension.importSpecifier)
-    ) {
+    const ext = byId?.get(id);
+    if (ext === undefined) throw new Error(`Unknown development extension "${id}".`);
+    if (existingNamespaces.has(ext.namespace) || existingSpecifiers.has(ext.importSpecifier)) {
       continue;
     }
-    existingNamespaces.add(extension.namespace);
-    selected.set(extension.namespace, extension);
+    existingNamespaces.add(ext.namespace);
+    selected.set(ext.namespace, ext);
   }
 
   const resolvedExtensions = [...input.manifest.resolvedExtensions];
   const candidates: AgentModuleCandidate[] = [];
-  for (const extension of selected.values()) {
-    const discovered = await discoverBundledExtension({ mount: extension });
+  const liveLoaders = new Map<string, () => Promise<ProgrammaticModuleNamespace>>();
+  for (const descriptor of selected.values()) {
+    const discovered = await discoverBundledExtension({ descriptor });
     input.diagnostics.push(
-      ...discovered.diagnostics.map((diagnostic) =>
-        projectDiscoverDiagnostic(diagnostic, input.nodeId),
-      ),
+      ...discovered.diagnostics.map((d) => projectDiscoverDiagnostic(d, input.nodeId)),
     );
     resolvedExtensions.push(discovered.mount);
+    const decl = discovered.mount.programmaticDeclaration!;
     candidates.push(
-      ...createProgrammaticModuleCandidates({
-        layer: "framework-default",
+      Object.freeze({
+        backing: Object.freeze({
+          kind: "programmatic" as const,
+          moduleId: decl.logicalPath,
+          registryId: `eve:development-extension:${descriptor.namespace}`,
+          revision: DEV_EXTENSION_REVISION,
+        }),
+        form: "direct" as const,
+        layer: "application" as const,
+        logicalPath: decl.logicalPath,
         nodeId: input.nodeId,
-        owner: { feature: extension.declaration.id, kind: "framework" },
-        registration: { applyTo: "root", source: extension.declaration },
-      }).map((candidate) => ({
-        ...candidate,
-        backing: { ...candidate.backing, mountId: `extensions/${extension.namespace}` },
-      })),
+        owner: { kind: "application" as const },
+        sourceId: decl.sourceId,
+      }),
     );
+    liveLoaders.set(decl.sourceId, async () => {
+      const { default: extension } = await import(descriptor.importSpecifier);
+      return { default: extension(descriptor.config) };
+    });
   }
-
-  return {
-    candidates,
-    manifest: {
-      ...input.manifest,
-      resolvedExtensions,
-    },
-  };
+  return { candidates, liveLoaders, manifest: { ...input.manifest, resolvedExtensions } };
 }

@@ -115,6 +115,8 @@ Return `{ emit: false }` to skip the trace for this file, or `{ emit: true, reco
 
 Inputs include model prompts, tool arguments, call labels (which can contain input-derived text), channel input, and user responses. Outputs include model responses, tool results, requests for user input, model provider metadata, and error details. Content that isn't recorded is absent from the event.
 
+Failure codes such as `MODEL_CALL_FAILED` are metadata, not content. When known, they remain available as `errorCode` on `session.ended`, `turn.settled`, `model.retried`, `model.settled`, and `call.settled`, even when error details are redacted. OpenTelemetry records these codes as `error.type` on failed spans.
+
 The channel sets the audience once, when it creates the session. The audience controls content capture, not access. See [Audience](/docs/channels#audience) for how the channel picks `public`, `private`, or `unknown`.
 
 ### AI SDK telemetry integrations
