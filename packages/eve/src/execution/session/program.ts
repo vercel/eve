@@ -422,7 +422,8 @@ async function runSessionLoop(
     const transfer = await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
     if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
-    return { action: await runTurn({ delivery: next.delivery }), kind: "action" };
+    const payload = next.context === undefined ? {} : { context: next.context };
+    return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
   };
   const settleCancelledTurn = async (reportUsage: boolean, control?: ControlDelivery) => {
     const settled = await cursor.advanceWithHistory((state) =>
