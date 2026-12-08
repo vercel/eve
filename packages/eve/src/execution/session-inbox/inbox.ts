@@ -142,7 +142,6 @@ export function createSessionInbox<Hook extends InboxHook>(
   const takenOverTokens = new Set<string>();
   const blockedWaiters = new Set<() => void>();
   const arrivalWaiters = new Set<() => void>();
-  let takenOver = false;
   let stopped = false;
 
   const notify = (): void => {
@@ -253,7 +252,8 @@ export function createSessionInbox<Hook extends InboxHook>(
         const index = sources.indexOf(source);
         if (index >= 0) sources.splice(index, 1);
         takenOverTokens.add(source.token);
-        takenOver = true;
+        for (const resolve of arrivalWaiters) resolve();
+        arrivalWaiters.clear();
       } else {
         failure = { error };
       }
@@ -268,7 +268,6 @@ export function createSessionInbox<Hook extends InboxHook>(
     handover = undefined;
     lateParts.clear();
     takenOverTokens.clear();
-    takenOver = false;
     stopped = true;
     for (const source of released) source.stopping = true;
     notify();
@@ -307,7 +306,6 @@ export function createSessionInbox<Hook extends InboxHook>(
       source.registered = options.confirmAfter?.then(confirm, confirm) ?? confirm();
       await source.registered;
       takenOverTokens.delete(token);
-      takenOver = false;
       void pump(source);
     } catch (error) {
       if (existing === undefined || existing.closed) {
@@ -353,7 +351,7 @@ export function createSessionInbox<Hook extends InboxHook>(
       return new Promise((resolve) => arrivalWaiters.add(resolve));
     },
     get takenOver() {
-      return takenOver && sources.length === 0;
+      return takenOverTokens.size > 0 && sources.length === 0;
     },
     claimSessionHook,
     async claimSessionHooks(tokens, options = {}) {
@@ -371,7 +369,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     },
     async whenTakenOver(signal) {
       signal?.addEventListener("abort", notify, { once: true });
-      while (sources.length > 0 || !takenOver) {
+      while (sources.length > 0 || takenOverTokens.size === 0) {
         throwIfFailed();
         if (stopped) throw new Error("The session inbox was disposed before a takeover.");
         if (signal?.aborted === true) throw signal.reason;

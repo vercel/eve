@@ -15,7 +15,7 @@ import {
   waitForParkedTurnStep,
 } from "#internal/testing/session-test-helpers.js";
 import { workflowEntry } from "#execution/session/entry.js";
-import { getWorld, resumeHook } from "#internal/workflow/runtime.js";
+import { getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -579,21 +579,11 @@ describe("prewarm handoff channel address ordering", () => {
       ]);
       const stream = captureTurnEvents(anchor);
       const world = await getWorld();
-      const stableToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
-      const successorClaimOrder: string[] = [];
-      const createEvent = world.events.create.bind(world.events);
-      const spy = vi.spyOn(world.events, "create").mockImplementation(async (...args) => {
-        const [runId] = args;
-        const event = args[1] as AnyEventRequest;
-        if (
-          runId !== anchor.runId &&
-          event.eventType === "hook_created" &&
-          (event.eventData.token === aliasToken || event.eventData.token === stableToken)
-        ) {
-          successorClaimOrder.push(event.eventData.token);
-        }
-        return await createEvent(...args);
+      const workflowRuntime = createWorkflowRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
+      const stableToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
+      let successorId: string | undefined;
       try {
         await stream.nextTurn();
         await waitForParkedTurnStep(anchor.runId);
@@ -604,15 +594,38 @@ describe("prewarm handoff channel address ordering", () => {
           targetDeploymentId: "dpl_b",
         });
         await vi.waitFor(async () => {
-          expect((await waitForHookOwner(stableToken)).runId).not.toBe(anchor.runId);
-          expect((await waitForHookOwner(aliasToken)).runId).toBe(
-            (await waitForHookOwner(stableToken)).runId,
-          );
+          const stableOwner = await waitForHookOwner(stableToken);
+          const aliasOwner = await waitForHookOwner(aliasToken);
+          expect(stableOwner.runId).not.toBe(anchor.runId);
+          expect(aliasOwner.runId).toBe(stableOwner.runId);
+          successorId = stableOwner.runId;
         });
+        const events = (
+          await world.events.list({
+            pagination: { limit: 1000 },
+            resolveData: "all",
+            runId: successorId!,
+          })
+        ).data;
+        const successorClaimOrder = events.flatMap((event) =>
+          event.eventType === "hook_created" &&
+          (event.eventData.token === aliasToken || event.eventData.token === stableToken)
+            ? [event.eventData.token]
+            : [],
+        );
         expect(successorClaimOrder).toEqual([aliasToken, stableToken]);
+        await workflowRuntime.dispatchSession({
+          command: { deliveryId: "reset-delivery", kind: "reset" },
+          sessionId: anchor.runId,
+        });
+        await anchor.returnValue;
       } finally {
-        spy.mockRestore();
         stream.dispose();
+        if (successorId !== undefined && (await world.runs.get(successorId)).status === "running") {
+          await getRun(successorId)
+            .cancel()
+            .catch(() => {});
+        }
         if ((await world.runs.get(anchor.runId)).status === "running") await anchor.cancel();
       }
     });

@@ -19,7 +19,6 @@ import {
   type SessionInboxHandle,
   type SessionInboxPayload,
 } from "#execution/session-inbox/inbox.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import { createSessionTimeoutControl } from "#execution/session/timeout-control.js";
 import { settleContinuationConflictStep } from "#execution/continuation-conflict-step.js";
 import {
@@ -33,6 +32,7 @@ import { migrateSessionCheckpoint } from "#execution/session/checkpoint-migratio
 import { preV27Projection, withProjection } from "#execution/session/pre-v27-checkpoint.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
 import {
+  claimHandoffHooks,
   claimHandoffLease,
   sendSessionHandover,
   sessionAnchorToken,
@@ -196,25 +196,6 @@ async function bootHandoffOwner(
   if (prepared.retiredTaskRuns !== undefined && prepared.retiredTaskRuns.length > 0)
     await endRetiredTaskRunsStep({ runs: prepared.retiredTaskRuns, sessionId });
   return await startSuccessor(input, inbox, prepared);
-}
-
-async function claimHandoffHooks(
-  inbox: SessionInboxHandle,
-  input: {
-    readonly attemptKey: string;
-    readonly hookTokens: readonly string[];
-    readonly sessionId: string;
-  },
-): Promise<void> {
-  const stableToken = sessionCommandHookToken(input.sessionId);
-  const uniqueTokens = [...new Set(input.hookTokens)];
-  const aliases = uniqueTokens.filter((token) => token !== stableToken);
-  if (aliases.length === 0 || aliases.length === uniqueTokens.length) {
-    await inbox.claimSessionHooks(uniqueTokens, { force: true, handover: input.attemptKey });
-    return;
-  }
-  await inbox.claimSessionHooks(aliases, { force: true, handover: input.attemptKey });
-  await inbox.claimSessionHooks([stableToken], { force: true });
 }
 
 async function handBack(

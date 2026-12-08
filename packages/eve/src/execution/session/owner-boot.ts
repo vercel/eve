@@ -93,13 +93,6 @@ async function prepareInitialOwner(
     if (isHookConflictError(aliasClaim.reason)) return { kind: "alias-conflict" };
     throw aliasClaim.reason;
   }
-  if (
-    input.continuationToken !== "" &&
-    !inbox.claimedTokens.includes(input.continuationToken) &&
-    !inbox.hasPending()
-  ) {
-    return { kind: "alias-conflict" };
-  }
   return owner;
 }
 
@@ -155,7 +148,12 @@ export async function bootInitialOwner<Hook extends InboxHook>(
     if (callerResult.status === "rejected") throw callerResult.reason;
     const prepared = preparedResult.value;
     const caller = callerResult.value;
-    if (prepared.kind === "alias-conflict") {
+    if (
+      prepared.kind === "alias-conflict" ||
+      (continuationToken !== "" &&
+        !inbox.claimedTokens.includes(continuationToken) &&
+        !inbox.hasPending())
+    ) {
       if (input.continuationConflictCommand !== undefined) {
         const conflict = { command: input.continuationConflictCommand, continuationToken };
         await ports.settleContinuationConflict(conflict);

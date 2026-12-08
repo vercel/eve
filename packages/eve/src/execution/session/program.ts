@@ -246,6 +246,7 @@ async function runSessionLoop(
   });
   const sessionTimeout = boot.sessionTimeoutControl;
   let timerFailure: Promise<never> | undefined;
+  let timerError: { readonly error: unknown } | undefined;
   let prewarming: Promise<void> = Promise.resolve();
   let prewarmSettled = true;
   let awaitingFirstInput = false;
@@ -326,6 +327,7 @@ async function runSessionLoop(
     | { readonly kind: "transferred" }
   > => {
     while (true) {
+      if (timerError !== undefined) throw timerError.error;
       const delivery = nextTurnDelivery({
         cursor,
         hasWorkingTasks: () => workingTasks(sessionTaskTable(cursor)).length > 0,
@@ -335,7 +337,7 @@ async function runSessionLoop(
         whileWaiting: stopSandboxOnceIdle,
       });
       const next =
-        timerFailure === undefined ? await delivery : await Promise.race([delivery, timerFailure]);
+        timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
@@ -502,29 +504,29 @@ async function runSessionLoop(
     }
   };
 
-  try {
-    const defersTimer = boot.start.kind === "turn";
-    const [actionResult, timerResult] = await Promise.allSettled([
-      runInitialAction(),
-      defersTimer ? Promise.resolve() : sessionTimeout?.start(),
-    ]);
-    if (timerResult.status === "rejected") throw timerResult.reason;
-    if (actionResult.status === "rejected") throw actionResult.reason;
-    const initial = actionResult.value;
-    if (initial.kind !== "action") return initial;
-    let action = initial.action;
-    let timerStarted = !defersTimer;
-
-    const armTimer = (): void => {
-      if (timerStarted || sessionTimeout === undefined) return;
-      timerStarted = true;
-      const failure = sessionTimeout.start().then(() => {
+  let timerStarted = false;
+  const armTimer = (): void => {
+    if (timerStarted || sessionTimeout === undefined) return;
+    timerStarted = true;
+    const failure = sessionTimeout.start().then(
+      () => {
         if (timerFailure === failure) timerFailure = undefined;
         return new Promise<never>(() => {});
-      });
-      failure.catch(() => undefined);
-      timerFailure = failure;
-    };
+      },
+      (error: unknown) => {
+        if (timerFailure === failure) timerError = { error };
+        throw error;
+      },
+    );
+    failure.catch(() => undefined);
+    timerFailure = failure;
+  };
+
+  try {
+    if (boot.start.kind !== "turn") armTimer();
+    const initial = await runInitialAction();
+    if (initial.kind !== "action") return initial;
+    let action = initial.action;
 
     while (true) {
       if (action.kind === "done") {

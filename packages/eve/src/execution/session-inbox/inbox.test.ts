@@ -761,8 +761,10 @@ describe("createSessionInbox", () => {
     const inbox = createSessionInbox(workflowInboxTransport("session-1"));
 
     await inbox.claimSessionHooks(["stable", "channel"]);
+    const arrived = inbox.whenArrival();
     channelTakeover.reject(forceClaimed("wrun_successor"));
     await vi.waitFor(() => expect(inbox.claimedTokens).toEqual(["stable"]));
+    await arrived;
 
     await inbox.claimSessionHooks(["stable", "channel"]);
     expect(createHookMock).toHaveBeenCalledTimes(2);

@@ -273,7 +273,7 @@ describe("bootInitialOwner", () => {
       const { createSessionInbox: realCreateSessionInbox } = await vi.importActual<
         typeof import("#execution/session-inbox/inbox.js")
       >("../session-inbox/inbox.js");
-      vi.mocked(createSessionInbox).mockImplementation((transport) =>
+      vi.mocked(createSessionInbox).mockImplementationOnce((transport) =>
         realCreateSessionInbox(transport),
       );
       const stableConfirm = deferred<void>();
