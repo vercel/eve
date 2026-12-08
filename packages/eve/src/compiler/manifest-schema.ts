@@ -440,6 +440,7 @@ export const compiledConnectionDefinitionSchema = z
       .object({
         hasSubscriptions: z.literal(true).optional(),
         methods: z.array(z.enum(["POST", "GET"])).min(1),
+        trigger: z.literal("connect").optional(),
       })
       .strict()
       .optional(),

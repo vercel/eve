@@ -88,11 +88,17 @@ export function compileConnectionValue(
 function compileConnectionWebhooks(webhooks: {
   readonly methods?: readonly ("POST" | "GET")[];
   readonly subscriptions?: unknown;
+  readonly trigger?: "connect";
 }): NonNullable<CompiledConnectionDefinition["experimental_webhooks"]> {
-  const compiled: { hasSubscriptions?: true; methods: ("POST" | "GET")[] } = {
+  const compiled: {
+    hasSubscriptions?: true;
+    methods: ("POST" | "GET")[];
+    trigger?: "connect";
+  } = {
     methods: [...(webhooks.methods ?? ["POST"])],
   };
   if (webhooks.subscriptions !== undefined) compiled.hasSubscriptions = true;
+  if (webhooks.trigger === "connect") compiled.trigger = "connect";
   return compiled;
 }
 

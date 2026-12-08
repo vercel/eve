@@ -2,7 +2,7 @@ import type {
   ConnectionEvents,
   ConnectionWebhooks,
 } from "#public/definitions/connections/events.js";
-import type { WebhookMethod } from "#shared/webhook-events.js";
+import type { WebhookMethod, WebhookVerifyFn } from "#shared/webhook-events.js";
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
@@ -95,7 +95,7 @@ export interface ResolvedConnectionEvents {
 
 export interface ResolvedConnectionWebhooks {
   readonly methods: readonly WebhookMethod[];
-  readonly verify: ConnectionWebhooks["verify"];
+  readonly verify: WebhookVerifyFn;
   readonly handle: ConnectionWebhooks["handle"];
   readonly subscriptions?: ConnectionWebhooks["subscriptions"];
 }
