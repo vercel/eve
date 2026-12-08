@@ -178,7 +178,9 @@ export class SessionInputQueue {
         entry.kind === "delivery" &&
         admitted.has(entry.sequence) &&
         isSteeringDelivery(entry.delivery, turn, {
-          heldOnPerson: options?.heldSince !== undefined && entry.sequence >= options.heldSince,
+          heldOnPerson:
+            (options?.heldSince !== undefined && entry.sequence >= options.heldSince) ||
+            options?.heldOnPersonSequences?.has(entry.sequence) === true,
           paused: options?.paused,
         }),
     );

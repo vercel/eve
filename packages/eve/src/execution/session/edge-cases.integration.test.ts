@@ -340,7 +340,11 @@ interface Session {
     label: string,
     matches: (event: SessionStreamEvent) => boolean,
   ) => Promise<Stage>;
-  readonly send: (message: string, auth?: SessionAuthContext) => Promise<void>;
+  readonly send: (
+    message: string,
+    auth?: SessionAuthContext,
+    extra?: Record<string, unknown>,
+  ) => Promise<void>;
   readonly forward: (callId: string, message: string) => Promise<void>;
   readonly answer: (
     interactionId: string | readonly string[],
@@ -535,12 +539,13 @@ async function withSession(
           });
         },
         next: (label) => read(label, stream.nextTurn()),
-        async send(message, auth = ALICE) {
+        async send(message, auth = ALICE, extra: Record<string, unknown> = {}) {
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
             kind: "send",
             delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
             payload: { message },
+            ...extra,
           });
         },
         until: (label, matches) => read(label, stream.nextUntil(matches)),
@@ -2265,6 +2270,233 @@ describe("work delegated to a child session", () => {
     expect(
       ofType(events, "call.settled").find((event) => event.data.callId === "call_agent")?.data,
     ).toMatchObject({ outcome: "completed", output: "Child deployed." });
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
+  it("stops a waiting subagent and delivers the context note even when the follow-up message uses turnPolicy queue", async () => {
+    const seenPrompts: string[] = [];
+    const { events, ran } = await withSession(
+      "edge-supersede-queue-policy",
+      {
+        host: "workflow",
+        message: "Delegate the deploy.",
+        model: scriptedModel((_prompt, raw) => {
+          const prompt = JSON.stringify(raw);
+          const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+          if (first.includes("CHILD:")) {
+            return prompt.includes('"toolName":"deploy"')
+              ? "Child deployed."
+              : [{ toolName: "deploy", toolCallId: "call_child_deploy" }];
+          }
+          seenPrompts.push(prompt);
+          if (prompt.includes("Skip the deploy and say hello.")) return "Hello!";
+          if (!prompt.includes('"toolName":"agent"')) {
+            return [
+              {
+                input: { message: "CHILD: deploy it." },
+                toolName: "agent",
+                toolCallId: "call_agent",
+              },
+            ];
+          }
+          if (!prompt.includes('"toolName":"eve__task_wait"')) {
+            return [{ input: {}, toolName: "eve__task_wait", toolCallId: "call_wait" }];
+          }
+          return "Waiting.";
+        }),
+        tools: [{ approval: true, name: "deploy" }],
+      },
+      async (session) => {
+        await session.until(
+          "relayed approval opened",
+          (event) => event.type === "interaction.opened",
+        );
+        await session.send("Skip the deploy and say hello.", ALICE, { turnPolicy: "queue" });
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+      },
+    );
+
+    expect(ran).toEqual([]);
+    expect(ofType(events, "task.ended")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ outcome: "cancelled", reason: "superseded-by-message" }),
+      }),
+    ]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+    expect(
+      seenPrompts.some((prompt) =>
+        prompt.includes("went unanswered when the user sent a new message"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not stop a subagent waiting on its own approval when a typed reply answers an older parent approval", async () => {
+    const childGate = gate();
+    const { events, ran } = await withSession(
+      "edge-parent-older-prompt-typed-approve",
+      {
+        host: "workflow",
+        message: "Start child and run parent gated tool.",
+        model: scriptedModel((_prompt, raw) => {
+          const prompt = JSON.stringify(raw);
+          const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+          if (first.includes("CHILD:")) {
+            if (prompt.includes('"toolName":"child_deploy"')) return "Child deployed.";
+            return {
+              stream: new ReadableStream({
+                async start(controller) {
+                  await childGate.wait;
+                  controller.enqueue({ type: "stream-start", warnings: [] });
+                  controller.enqueue({
+                    input: "{}",
+                    toolCallId: "call_child_deploy",
+                    toolName: "child_deploy",
+                    type: "tool-call",
+                  });
+                  controller.enqueue({
+                    finishReason: { raw: undefined, unified: "tool-calls" },
+                    type: "finish",
+                    usage,
+                  });
+                  controller.close();
+                },
+              }) as StreamResult["stream"],
+            };
+          }
+          if (!prompt.includes('"toolName":"agent"')) {
+            return [
+              {
+                input: { message: "CHILD: wait then deploy." },
+                toolName: "agent",
+                toolCallId: "call_agent",
+              },
+            ];
+          }
+          if (!prompt.includes('"toolName":"parent_deploy"')) {
+            return [{ input: {}, toolName: "parent_deploy", toolCallId: "call_parent_deploy" }];
+          }
+          return "Both deployed.";
+        }),
+        tools: [
+          { approval: true, name: "parent_deploy" },
+          { approval: true, name: "child_deploy" },
+        ],
+      },
+      async (session) => {
+        await session.until(
+          "parent approval opened",
+          (event) =>
+            event.type === "interaction.opened" &&
+            event.data.origin === undefined &&
+            event.data.request.kind === "approval",
+        );
+        childGate.open();
+        await session.until(
+          "child approval opened",
+          (event) =>
+            event.type === "interaction.opened" && event.data.origin?.call?.name === "child_deploy",
+        );
+        await session.send("approve", ALICE);
+        await session.until(
+          "parent approval accepted",
+          (event) => event.type === "interaction.settled" && event.data.outcome === "accepted",
+        );
+        expect(ofType(session.events(), "task.ended")).toEqual([]);
+        const childApproval = ofType(session.events(), "interaction.opened").find(
+          (event) => event.data.origin?.call?.name === "child_deploy",
+        )!.data.interactionId;
+        await session.answer(childApproval, "approve", ALICE);
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+      },
+    );
+
+    expect(ran).toEqual(["parent_deploy", "child_deploy"]);
+    expect(ofType(events, "task.ended")).toEqual([]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
+  it("does not stop a subagent whose approval opens at the step boundary after the user's steering message arrived", async () => {
+    const parentStreaming = gate();
+    const releaseParent = gate();
+    const childGate = gate();
+    const { events, ran } = await withSession(
+      "edge-message-before-relayed-prompt",
+      {
+        host: "workflow",
+        message: "Start child and stream a reply.",
+        model: scriptedModel((_prompt, raw) => {
+          const prompt = JSON.stringify(raw);
+          const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+          if (first.includes("CHILD:")) {
+            if (prompt.includes('"toolName":"deploy"')) return "Child deployed.";
+            return {
+              stream: new ReadableStream({
+                async start(controller) {
+                  await childGate.wait;
+                  controller.enqueue({ type: "stream-start", warnings: [] });
+                  controller.enqueue({
+                    input: "{}",
+                    toolCallId: "call_child_deploy",
+                    toolName: "deploy",
+                    type: "tool-call",
+                  });
+                  controller.enqueue({
+                    finishReason: { raw: undefined, unified: "tool-calls" },
+                    type: "finish",
+                    usage,
+                  });
+                  controller.close();
+                },
+              }) as StreamResult["stream"],
+            };
+          }
+          if (!prompt.includes('"toolName":"agent"')) {
+            return [
+              {
+                input: { message: "CHILD: deploy when ready." },
+                toolName: "agent",
+                toolCallId: "call_agent",
+              },
+            ];
+          }
+          if (prompt.includes("Child deployed.")) return "All done.";
+          if (prompt.includes("Also note X")) return "Noted X.";
+          parentStreaming.open();
+          return heldReply("Streaming parent update.", releaseParent.wait, "Working...");
+        }),
+        tools: [{ approval: true, name: "deploy" }],
+      },
+      async (session) => {
+        await waitForOwnerGate(parentStreaming.wait, "parent streaming", session.events);
+        await session.send("Also note X", ALICE);
+        childGate.open();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        releaseParent.open();
+        await session.until(
+          "child approval opened",
+          (event) => event.type === "interaction.opened",
+        );
+        await session.until(
+          "parent replied to steering note",
+          (event) => event.type === "content.completed" && event.data.value === "Noted X.",
+        );
+        expect(ofType(session.events(), "task.ended")).toEqual([]);
+        await session.answer(session.approvals()[0]!, "approve", ALICE);
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+      },
+    );
+
+    expect(ran).toEqual(["deploy"]);
+    expect(ofType(events, "task.ended")).toEqual([]);
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
   });
 

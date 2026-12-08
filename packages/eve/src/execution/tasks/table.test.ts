@@ -226,4 +226,67 @@ describe("tasksAwaitingPerson", () => {
     });
     expect(tasksAwaitingPerson(view, workingTable()).map((task) => task.id)).toEqual(["task_a"]);
   });
+
+  it("excludes child sign-ins waiting on an open parent sign-in card", () => {
+    const view = baseView({
+      interactions: {
+        int_parent_sign_in: {
+          interactionId: "int_parent_sign_in",
+          introducedAt: 4,
+          request: { kind: "sign-in", prompt: "Sign in to Weather" },
+          startedAt: T0,
+          status: "open",
+          subject: { turnId: "turn_0" },
+        },
+        int_child_waits_on_parent: {
+          interactionId: "int_child_waits_on_parent",
+          introducedAt: 5,
+          request: {
+            kind: "sign-in",
+            prompt: "Sign in to Weather",
+            signIn: { name: "weather", waitsOn: "int_parent_sign_in" },
+          },
+          startedAt: T0,
+          status: "open",
+          subject: { taskId: "task_a" },
+        },
+        int_child_own_sign_in: {
+          interactionId: "int_child_own_sign_in",
+          introducedAt: 6,
+          request: { kind: "sign-in", prompt: "Sign in to Linear" },
+          startedAt: T0,
+          status: "open",
+          subject: { taskId: "task_b" },
+        },
+      },
+    });
+    expect(tasksAwaitingPerson(view, workingTable()).map((task) => task.id)).toEqual(["task_b"]);
+  });
+
+  it("excludes tasks whose open interaction was introduced at or after introducedBefore", () => {
+    const view = baseView({
+      interactions: {
+        int_older: {
+          interactionId: "int_older",
+          introducedAt: 4,
+          request: { kind: "approval", prompt: "Approve older?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_agent_a" },
+        },
+        int_newer: {
+          interactionId: "int_newer",
+          introducedAt: 7,
+          request: { kind: "approval", prompt: "Approve newer?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_agent_b" },
+        },
+      },
+    });
+    expect(
+      tasksAwaitingPerson(view, workingTable(), { introducedBefore: 7 }).map((task) => task.id),
+    ).toEqual(["task_a"]);
+    expect(tasksAwaitingPerson(view, workingTable(), { introducedBefore: 4 })).toEqual([]);
+  });
 });

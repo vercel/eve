@@ -46,9 +46,11 @@ export type RuntimeEvent =
   | "cancelled";
 
 interface TrackedDelivery {
+  admittedAtPosition: number;
   routedToChildren: boolean;
   mappedForHeldRequest: boolean;
   reportedSteering: boolean;
+  supersededWaiting: boolean;
 }
 
 export class ActiveTurn {
@@ -153,11 +155,22 @@ export class ActiveTurn {
   async takeSteering(options?: SteeringOptions): Promise<DeliverHookPayload | undefined> {
     const steering: DeliverHookPayload[] = [];
     while (true) {
+      const heldOnPersonSequences = new Set(
+        [...this.tracked].flatMap(([sequence, flags]) =>
+          flags.supersededWaiting ? [sequence] : [],
+        ),
+      );
       const selection = this.input.queue.takeSteering(new Set(this.tracked.keys()), this.identity, {
         ...options,
+        heldOnPersonSequences,
         paused: this.awaitsPerson,
       });
       if (selection === undefined) break;
+      const introducedBefore = Math.max(
+        ...selection.sequences.map(
+          (sequence) => this.tracked.get(sequence)?.admittedAtPosition ?? Infinity,
+        ),
+      );
       for (const sequence of selection.sequences) this.forget(sequence);
       const routed = await routeSelectedDelivery(selection, this.input.cursor);
       if (routed.kind === "cancel-turn") {
@@ -165,7 +178,12 @@ export class ActiveTurn {
         break;
       }
       if (routed.kind === "turn") {
-        const note = await supersedeWaitingTasks(this.input.cursor, routed.delivery, this.identity);
+        const note = await supersedeWaitingTasks(
+          this.input.cursor,
+          routed.delivery,
+          this.identity,
+          { introducedBefore },
+        );
         if (note !== undefined) this.steeringContext.push(note);
         steering.push(routed.delivery);
         break;
@@ -221,7 +239,7 @@ export class ActiveTurn {
 
   async nextRuntimeEvent(timers: readonly Promise<string>[]): Promise<RuntimeEvent> {
     while (true) {
-      const { steered, superseded } = await this.routeAdmittedToChildren();
+      const steered = await this.routeAdmittedToChildren();
       if (
         this.signal.aborted ||
         pendingSessionEnd(this.input.cursor.serializedContext) !== undefined
@@ -230,7 +248,6 @@ export class ActiveTurn {
         return "cancelled";
       }
       if (steered) return { kind: "steering" };
-      if (superseded) return { kind: "input" };
       const event = this.runtimeResults.shift();
       if (event !== undefined) return event;
       const elapsed = await this.waitForInboxOrTimer(timers);
@@ -292,9 +309,13 @@ export class ActiveTurn {
     switch (admitted.kind) {
       case "delivery":
         this.tracked.set(admitted.admission.sequence, {
+          admittedAtPosition: storedProjection(
+            readDurableSession(this.input.cursor.sessionState).state,
+          ).view.position,
           mappedForHeldRequest: false,
           reportedSteering: false,
           routedToChildren: false,
+          supersededWaiting: false,
         });
         return true;
       case "runtime-action-result":
@@ -336,12 +357,8 @@ export class ActiveTurn {
     }
   }
 
-  private async routeAdmittedToChildren(): Promise<{
-    readonly steered: boolean;
-    readonly superseded: boolean;
-  }> {
+  private async routeAdmittedToChildren(): Promise<boolean> {
     let steered = false;
-    let superseded = false;
     for (const [sequence, flags] of this.tracked) {
       const delivery = this.input.queue.delivery(sequence);
       if (delivery === undefined) {
@@ -357,7 +374,7 @@ export class ActiveTurn {
           this.input.queue.replaceDelivery(sequence, undefined);
           this.forget(sequence);
           this.abort();
-          return { steered: false, superseded: false };
+          return false;
         }
         this.input.queue.replaceDelivery(sequence, routed.remainder);
         if (routed.remainder === undefined) {
@@ -368,17 +385,19 @@ export class ActiveTurn {
           this.input.cursor,
           routed.remainder,
           this.identity,
+          { introducedBefore: flags.admittedAtPosition },
         );
         if (note !== undefined) {
-          superseded = true;
+          flags.supersededWaiting = true;
           this.steeringContext.push(note);
         }
       }
-      if (flags.reportedSteering || !this.steersNow(sequence)) continue;
+      if (flags.reportedSteering || (!flags.supersededWaiting && !this.steersNow(sequence)))
+        continue;
       flags.reportedSteering = true;
       steered = true;
     }
-    return { steered, superseded };
+    return steered;
   }
 
   get cancelledBy(): ControlOrigin | undefined {

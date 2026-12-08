@@ -218,10 +218,10 @@ with `status: "awaiting-input"`. Answer through `respond()`; see
 
 A steering message sent with `turnPolicy: "steer"` (the default) ends `eve__task_wait` and aborts
 the `abortSignal` of `execute` calls the turn waits on. Working tasks keep running, except a
-non-matching message from the turn's person stops subagent tasks waiting on unanswered prompts
-(`superseded-by-message`) so the turn can settle. The model decides whether to keep, follow up by
-`taskId`, or cancel remaining tasks with `eve__task_cancel`. A `"queue"` message, or a message from
-another caller under `principal: "match"`, waits for the turn to end.
+non-matching message from the turn's person steers and stops subagent tasks waiting on unanswered
+prompts (`superseded-by-message`), even with `turnPolicy: "queue"`. The model decides whether to
+keep, follow up by `taskId`, or cancel remaining tasks with `eve__task_cancel`. Otherwise a `"queue"`
+message, or a message from another caller under `principal: "match"`, waits for the turn to end.
 
 ## Cancel a task
 

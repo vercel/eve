@@ -1,3 +1,4 @@
+import { answerFromText } from "#channel/resolve-text.js";
 import type { DeliverHookPayload } from "#channel/types.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
@@ -10,13 +11,16 @@ import {
   readTaskTable,
   taskCancelResult,
   tasksAwaitingPerson,
+  unsettledResponseInteractionIds,
   workingTasks,
   type TaskCancelReason,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { readAnswerText } from "#internal/input-text.js";
 import { isSteeringDelivery, type SteeringTurn } from "#kernel/admission.js";
+import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import { TASK_CANCEL_TOOL_NAME, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 
@@ -49,6 +53,7 @@ export async function supersedeWaitingTasks(
   cursor: SessionStateCursor,
   delivery: DeliverHookPayload,
   turn: SteeringTurn,
+  options: { readonly introducedBefore?: number } = {},
 ): Promise<string | undefined> {
   if (!delivery.payloads.some((payload) => payload.message !== undefined)) return undefined;
   if (
@@ -59,7 +64,18 @@ export async function supersedeWaitingTasks(
     return undefined;
   const session = readDurableSession(cursor.sessionState);
   const view = storedProjection(session.state).view;
-  const waiting = tasksAwaitingPerson(view, readTaskTable(session.state));
+  const responded = unsettledResponseInteractionIds(view);
+  const head = promptQueueHead(view, (id) => responded.has(id));
+  const hasNonMatchingMessage = delivery.payloads.some((payload) => {
+    if (payload.message === undefined) return false;
+    if ((payload.answers?.length ?? 0) === 0 && head !== undefined) {
+      const text = readAnswerText(payload);
+      if (text !== undefined && answerFromText(text, head) !== undefined) return false;
+    }
+    return true;
+  });
+  if (!hasNonMatchingMessage) return undefined;
+  const waiting = tasksAwaitingPerson(view, readTaskTable(session.state), options);
   if (waiting.length === 0) return undefined;
   await cursor.advance((state) =>
     cancelTasksStep({

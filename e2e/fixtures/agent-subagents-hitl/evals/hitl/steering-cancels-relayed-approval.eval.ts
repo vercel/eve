@@ -1,6 +1,6 @@
 import { defineEval } from "eve/evals";
 
-import { next, waitForRelayed } from "./helpers";
+import { waitForRelayed } from "./helpers";
 
 /**
  * Alice asks for a stock quote from a subagent whose tool requires approval,
@@ -19,9 +19,8 @@ export default defineEval({
     );
     const { request, session } = await waitForRelayed(t, started.session, "get_stock_price");
 
-    const following = next(t, session);
-    await session.send("Actually skip the stock check and just say hello.");
-    const settled = await following;
+    const settled = await session.send("Actually skip the stock check and just say hello.");
+    settled.expectOk();
     settled.event("interaction.settled", {
       count: 1,
       data: {

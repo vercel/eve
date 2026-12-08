@@ -3,8 +3,8 @@ import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js"
 import type { SessionStateMap } from "#harness/types.js";
 import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
-import { openInteractions } from "#protocol/session-projection/selectors.js";
-import type { SessionView } from "#protocol/session-projection/tables.js";
+import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
+import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -112,16 +112,39 @@ export function workingTasks(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter(isTaskWorking);
 }
 
-export function tasksAwaitingPerson(view: SessionView, table: TaskTable): readonly TaskRecord[] {
-  const responded = new Set(
+export function unsettledResponseInteractionIds(view: SessionView): ReadonlySet<string> {
+  return new Set(
     Object.values(view.responses)
       .filter((response) => response.status !== "settled")
       .map((response) => response.interactionId),
   );
+}
+
+function waitsOnParentInteraction(view: SessionView, row: InteractionRow): boolean {
+  const waitedId = row.request.signIn?.waitsOn;
+  if (waitedId === undefined) return false;
+  const waited = view.interactions[waitedId];
+  return (
+    waited !== undefined &&
+    waited.status === "open" &&
+    interactionOwner(view, waited).taskId === undefined
+  );
+}
+
+export function tasksAwaitingPerson(
+  view: SessionView,
+  table: TaskTable,
+  options: { readonly introducedBefore?: number } = {},
+): readonly TaskRecord[] {
+  const responded = unsettledResponseInteractionIds(view);
   return workingTasks(table).filter((record) => {
     if (record.kind !== "agent") return false;
-    const open = openInteractions(view, { about: { taskId: record.id } });
-    return open.length > 0 && !open.some((row) => responded.has(row.interactionId));
+    const open = openInteractions(view, { about: { taskId: record.id } }).filter(
+      (row) => !waitsOnParentInteraction(view, row),
+    );
+    if (open.length === 0 || open.some((row) => responded.has(row.interactionId))) return false;
+    const before = options.introducedBefore;
+    return before === undefined || open.some((row) => row.introducedAt < before);
   });
 }
 

@@ -209,8 +209,8 @@ if (answer === undefined) return { deployed: false, reason: "timed out" };
 - A response carries only the option `id`, so choose ids that read well on their own, such as
   `approve`. If a person answers after the question ended, for example from an old Slack menu, the
   agent receives the `id` as a new message.
-- A response never steers. A non-matching message follows `turnPolicy`: steering withdraws `execute`
-  call questions and stops subagent tasks waiting on unanswered prompts (not tool tasks); see [Stop early for a new message](#stop-early-for-a-new-message).
+- A response never steers. A non-matching message from the turn's person stops subagent tasks
+  waiting on unanswered prompts (even with `turnPolicy: "queue"`), while steering also withdraws `execute` call questions (not tool tasks); see [Stop early for a new message](#stop-early-for-a-new-message).
 - An aborted `signal` asks the session to withdraw the question. If a person's answer reached the
   session first, the ask resolves as `answered` and the channel shows it answered. Branch on
   `status`, not on the signal.

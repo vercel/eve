@@ -267,7 +267,7 @@ export class SessionExecution {
     input: Omit<TurnStepPayload, "context" | "delivery">,
   ): Promise<TurnStepPayload | undefined> {
     const delivery = await turn.takeSteering();
-    const context = delivery === undefined ? undefined : turn.takeSteeringContext();
+    const context = turn.takeSteeringContext();
     if (delivery === undefined && input.runtimeResults === undefined) return undefined;
     return {
       ...input,

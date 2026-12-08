@@ -13,6 +13,7 @@ export interface SteeringTurn {
 }
 
 export interface SteeringOptions {
+  readonly heldOnPersonSequences?: ReadonlySet<number>;
   readonly heldSince?: number;
   readonly paused?: boolean;
 }
