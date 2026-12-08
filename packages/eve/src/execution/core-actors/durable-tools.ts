@@ -60,6 +60,7 @@ interface DurableContinuationState {
   readonly input: JsonValue;
   readonly sleepWakeAtByIndex: Readonly<Record<string, number>>;
   readonly toolName: string;
+  readonly turnId?: string;
 }
 
 export function createBuiltinDurableDriver(
@@ -70,9 +71,10 @@ export function createBuiltinDurableDriver(
 
   function readState(entry: ToolContinuation): DurableContinuationState | undefined {
     if (!isObject(entry.state)) return undefined;
-    const { answers, completedSteps, input, sleepWakeAtByIndex, toolName } = entry.state;
+    const { answers, completedSteps, input, sleepWakeAtByIndex, toolName, turnId } = entry.state;
     if (
       typeof toolName !== "string" ||
+      (turnId !== undefined && typeof turnId !== "string") ||
       !isObject(completedSteps) ||
       !isObject(sleepWakeAtByIndex)
     ) {
@@ -84,6 +86,7 @@ export function createBuiltinDurableDriver(
       input: (input ?? null) as JsonValue,
       sleepWakeAtByIndex: sleepWakeAtByIndex as Readonly<Record<string, number>>,
       toolName,
+      ...(turnId !== undefined && { turnId }),
     };
   }
 
@@ -173,6 +176,7 @@ export function createBuiltinDurableDriver(
               input: state.input,
               sleepWakeAtByIndex: { ...sleepWakeAtByIndex },
               toolName: state.toolName,
+              ...(state.turnId !== undefined && { turnId: state.turnId }),
             },
             ...(waiting !== undefined && { waiting }),
           };
@@ -189,7 +193,10 @@ export function createBuiltinDurableDriver(
           const index = String(askCounter++);
           const recorded = answers[index];
           if (recorded !== undefined) return recorded;
-          const interactionId = `${callId}:ask:${index}`;
+          const interactionId =
+            state.turnId !== undefined
+              ? `${state.turnId}:${callId}:ask:${index}`
+              : `${callId}:ask:${index}`;
           const answer = standingAnswer(store, interactionId);
           if (answer !== undefined) {
             answers[index] = answerOf(answer);
@@ -337,6 +344,7 @@ export function createBuiltinDurableDriver(
         input: (input.input ?? null) as JsonValue,
         sleepWakeAtByIndex: {},
         toolName: input.toolName,
+        turnId: input.event.turnId,
       };
       return {
         callId: input.callId,

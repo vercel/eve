@@ -248,7 +248,7 @@ describe("FencedActor with node:sqlite persistence", () => {
       expect(ran).toBe(1);
       const [question] = await second.pending();
       expect(question).toMatchObject({
-        interactionId: "relay-sub-1~pick-1:ask:0",
+        interactionId: "relay-sub-1~turn_0:pick-1:ask:0",
         request: { kind: "question", prompt: "Which region?" },
       });
       second.close();

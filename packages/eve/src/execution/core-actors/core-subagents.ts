@@ -411,6 +411,7 @@ export function createCoreActorRuntime(
     const found: {
       readonly child: CoreActorRuntime;
       readonly childSessionId: string;
+      readonly ownerId: string;
       readonly taskId: string;
     }[] = [];
     for (const key of keys) {
@@ -426,6 +427,7 @@ export function createCoreActorRuntime(
           found.push({
             child,
             childSessionId: task.childSessionId ?? childIdOf(ownerId, id),
+            ownerId,
             taskId: id,
           });
         }
@@ -442,7 +444,11 @@ export function createCoreActorRuntime(
       const adopted = new Set<string>();
       const seen = new Set<string>();
       const found: CorePendingRequest[] = [];
-      for (const { child, childSessionId, taskId } of await tasksOf(sessionId)) {
+      for (const { child, childSessionId, ownerId, taskId } of await tasksOf(sessionId)) {
+        const ownerPrefix =
+          ownerId === sessionId
+            ? ""
+            : `${ownerId.slice(sessionId.length + SUBAGENT_SESSION_MARKER.length)}~`;
         const childRecord = await child.getRecord(childSessionId);
         const childView = childRecord?.state ? storedProjection(childRecord.state).view : undefined;
         for (const entry of await child.pending(childSessionId)) {
@@ -466,7 +472,7 @@ export function createCoreActorRuntime(
           if (mirror !== undefined) adopted.add(mirror.interactionId);
           const row = {
             ...entry.row,
-            interactionId: `${taskId}~${entry.row.interactionId}`,
+            interactionId: `${ownerPrefix}${taskId}~${entry.row.interactionId}`,
             origin,
           };
           found.push(
@@ -668,6 +674,14 @@ export function createCoreSubagentDriver(
           );
         };
         if (await isParentStopped()) return await done(err(CANCELLED));
+        const earlier = (await readTasks(options.storage, parentId)).tasks[taskId];
+        if (
+          (earlier !== undefined && earlier.deliveryId !== promptDeliveryId) ||
+          childSessionId !== childIdOf(parentId, taskId)
+        ) {
+          taskId = `${turnTag}:${callId}`;
+          childSessionId = childIdOf(parentId, taskId);
+        }
         const storedTask: CoreTask = {
           childSessionId,
           deliveryId: promptDeliveryId,

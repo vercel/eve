@@ -685,7 +685,7 @@ describe("durable core subagents", () => {
     expect((await session.send("Pick a region")).status).toBe("parked");
     const [question] = await session.pending();
     expect(question).toMatchObject({
-      interactionId: "sub-ask~pick-1:ask:0",
+      interactionId: "sub-ask~turn_0:pick-1:ask:0",
       request: { allowFreeform: true, kind: "question", prompt: "Which region?" },
     });
     const finished = await session.answer(question!.interactionId, { text: "eu-west" });
@@ -1344,8 +1344,8 @@ describe("durable core subagents", () => {
       storage: memory(),
     });
     const expected = {
-      "Question from A?": "bg-a~same-call-id:ask:0",
-      "Question from B?": "bg-b~same-call-id:ask:0",
+      "Question from A?": "bg-a~turn_0:same-call-id:ask:0",
+      "Question from B?": "bg-b~turn_0:same-call-id:ask:0",
     };
 
     await session.send("Launch both");
@@ -1395,14 +1395,118 @@ describe("durable core subagents", () => {
         status,
       ]),
     ).toEqual([
-      ["w1~same-call-id:ask:0", "settled"],
-      ["w2~same-call-id:ask:0", "open"],
+      ["w1~turn_0:same-call-id:ask:0", "settled"],
+      ["w2~turn_0:same-call-id:ask:0", "open"],
     ]);
-    expect(idsByAsker(await session.pending())["Question from A?"]).toBe("bg-a~same-call-id:ask:0");
+    expect(idsByAsker(await session.pending())["Question from A?"]).toBe(
+      "bg-a~turn_0:same-call-id:ask:0",
+    );
 
-    const finished = await session.answer("bg-a~same-call-id:ask:0", { text: "secret-for-A" });
+    const finished = await session.answer("bg-a~turn_0:same-call-id:ask:0", {
+      text: "secret-for-A",
+    });
     expect(finished.settledTurn?.output).toBe("Parent final.");
     expect(answersByChild.get("A")).toBe("secret-for-A");
+  });
+
+  it("namespaces same-id background questions launched by distinct foreground children", async () => {
+    const answersByChild = new Map<string, string>();
+    const lead = (label: string) => ({
+      description: `Lead ${label}.`,
+      model: createScriptedModel([
+        {
+          toolCall: {
+            id: "bg-0",
+            input: { background: true, prompt: "Ask", target: "worker" },
+            name: "agent",
+          },
+        },
+        `Lead ${label} launched.`,
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      subagents: { worker: askingWorker(label, answersByChild) },
+    });
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          {
+            toolCalls: [
+              { id: "fg-a", input: { prompt: "Lead", target: "leadA" }, name: "agent" },
+              { id: "fg-b", input: { prompt: "Lead", target: "leadB" }, name: "agent" },
+            ],
+          },
+          "Both leads returned.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: { leadA: lead("A"), leadB: lead("B") },
+      },
+      sessionId: "fg-bg-collision",
+      storage: memory(),
+    });
+
+    expect((await session.send("Go")).settledTurn?.output).toBe("Both leads returned.");
+    await expect.poll(async () => (await session.pending()).length).toBe(2);
+    expect(idsByAsker(await session.pending())).toEqual({
+      "Question from A?": "fg-a~bg-0~turn_0:same-call-id:ask:0",
+      "Question from B?": "fg-b~bg-0~turn_0:same-call-id:ask:0",
+    });
+
+    const answeredB = await session.answer("fg-b~bg-0~turn_0:same-call-id:ask:0", {
+      text: "secret-for-B",
+    });
+    expect(answeredB.sessionId).toBe("fg-bg-collision::sub::fg-b::sub::bg-0");
+    expect(Object.fromEntries(answersByChild)).toEqual({ B: "secret-for-B" });
+    const answeredA = await session.answer("fg-a~bg-0~turn_0:same-call-id:ask:0", {
+      text: "secret-for-A",
+    });
+    expect(answeredA.sessionId).toBe("fg-bg-collision::sub::fg-a::sub::bg-0");
+    expect(Object.fromEntries(answersByChild)).toEqual({ A: "secret-for-A", B: "secret-for-B" });
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("keeps an earlier background task when a later turn launches another with the same call id", async () => {
+    const answersByChild = new Map<string, string>();
+    const launch = (target: string) => ({
+      toolCall: {
+        id: "call_0",
+        input: { background: true, prompt: `Ask ${target}`, target },
+        name: "agent",
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          launch("workerA"),
+          "Launched A.",
+          launch("workerB"),
+          "Launched B.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          workerA: askingWorker("A", answersByChild),
+          workerB: askingWorker("B", answersByChild),
+        },
+      },
+      sessionId: "bg-reused-call",
+      storage: memory(),
+    });
+
+    expect((await session.send("Launch A")).settledTurn?.output).toBe("Launched A.");
+    await expect.poll(async () => (await session.pending()).length).toBe(1);
+    await session.clear();
+    expect((await session.send("Launch B")).settledTurn?.output).toBe("Launched B.");
+    await expect.poll(async () => (await session.pending()).length).toBe(2);
+
+    const asks = idsByAsker(await session.pending());
+    expect(new Set(Object.values(asks)).size).toBe(2);
+    const answeredB = await session.answer(asks["Question from B?"]!, { text: "secret-for-B" });
+    const answeredA = await session.answer(asks["Question from A?"]!, { text: "secret-for-A" });
+    expect(answeredA.sessionId).toBe("bg-reused-call::sub::call_0");
+    expect(answeredB.sessionId).not.toBe(answeredA.sessionId);
+    expect(answeredA.settledTurn?.output).toBe("A finished.");
+    expect(answeredB.settledTurn?.output).toBe("B finished.");
+    expect(Object.fromEntries(answersByChild)).toEqual({ A: "secret-for-A", B: "secret-for-B" });
+    expect(await session.pending()).toEqual([]);
   });
 
   it("returns a background child's runtime failure from task_wait without re-running the child", async () => {
@@ -1630,7 +1734,7 @@ describe("durable core subagents", () => {
     const attemptedEnd = await sessionB.end("stop");
     expect(attemptedEnd.status).toBe("running");
     expect(attemptedEnd.exit).toBeUndefined();
-    expect(attemptedEnd.openInteractionIds).toEqual(["confirm-1:ask:0"]);
+    expect(attemptedEnd.openInteractionIds).toEqual(["turn_0:confirm-1:ask:0"]);
 
     const childRec = await sessionB.runtime.getRecord("remote-end-parent::sub::bg-remote-1");
     expect(childRec?.cancelRequested).toBe(true);

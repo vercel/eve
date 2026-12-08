@@ -298,7 +298,7 @@ it("asks through ctx.ask(), parks until answer(), and memoizes the answer across
   expect(parked.status).toBe("parked");
   const [question] = await session.pending();
   expect(question).toMatchObject({
-    interactionId: "deploy-1:ask:0",
+    interactionId: "turn_0:deploy-1:ask:0",
     request: { kind: "question", prompt: "Where should api go?" },
   });
   expect(asks).toBe(1);
@@ -312,4 +312,50 @@ it("asks through ctx.ask(), parks until answer(), and memoizes the answer across
   expect(asks).toBe(2);
   expect(deploys).toBe(1);
   expect(JSON.stringify(model.calls[1]?.prompt)).toContain('{"deployedTo":"staging"}');
+});
+
+it("opens a fresh ctx.ask() question when a later turn reuses the same tool call id", async () => {
+  let calls = 0;
+  const model = createScriptedModel(() =>
+    calls++ % 2 === 0
+      ? { toolCall: { id: "call_0", input: {}, name: "confirm" } }
+      : `Confirmed ${calls / 2}.`,
+  );
+  const session = createCoreSession({
+    agent: {
+      model: model.model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        confirm: defineBuiltinDurableTool({
+          description: "Ask for a free-form confirmation.",
+          inputSchema: z.object({}),
+          run: async (_input, ctx) => ({
+            said: (await ctx.ask({ prompt: "Confirm?" })).text ?? "",
+          }),
+        }),
+      },
+    },
+    sessionId: "ask-reused-call-id",
+  });
+
+  expect((await session.send("Confirm first")).status).toBe("parked");
+  const [first] = await session.pending();
+  expect((await session.answer(first!.interactionId, { text: "first" })).status).toBe("idle");
+  await session.clear();
+
+  expect((await session.send("Confirm second")).status).toBe("parked");
+  const [second] = await session.pending();
+  expect(second!.interactionId).not.toBe(first!.interactionId);
+  expect(
+    (await session.answer(first!.interactionId, { text: "stale" })).openInteractionIds,
+  ).toEqual([second!.interactionId]);
+  expect((await session.pending()).map((row) => row.interactionId)).toEqual([
+    second!.interactionId,
+  ]);
+  const done = await session.answer(second!.interactionId, { text: "second" });
+  expect(done.status).toBe("idle");
+  expect(model.calls).toHaveLength(4);
+  expect(JSON.stringify(model.calls[3]?.prompt)).toContain('"toolCallId":"call_0"');
+  expect(JSON.stringify(model.calls[3]?.prompt)).toContain('{"said":"second"}');
+  expect(JSON.stringify(model.calls[3]?.prompt)).not.toContain('{"said":"stale"}');
 });
