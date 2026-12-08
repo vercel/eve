@@ -1,9 +1,20 @@
+import type { FilePart, UserContent } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { isCompiledChannel } from "#channel/compiled-channel.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SandboxKey } from "#context/keys.js";
+import { stageAttachmentsToSandbox } from "#harness/attachment-staging.js";
+import { pngBytes } from "#internal/testing/media-fixtures.js";
+import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { teamsChannel } from "#public/channels/teams/index.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 
 import {
   collectTeamsFileParts,
   createTeamsFetchFile,
   normalizeTeamsFilesPolicy,
+  type TeamsFilesConfig,
 } from "./attachments.js";
 
 describe("createTeamsFetchFile", () => {
@@ -198,6 +209,15 @@ describe("createTeamsFetchFile", () => {
 });
 
 describe("collectTeamsFileParts", () => {
+  const sharePointUpload = (name: string, fileType: string) => ({
+    content: {
+      downloadUrl: `https://contoso.sharepoint.com/personal/ada/${name}`,
+      fileType,
+    },
+    contentType: "application/vnd.microsoft.teams.file.download.info",
+    name,
+  });
+
   const upload = {
     content: {
       downloadUrl: "https://contoso.sharepoint.com/personal/ada/report.pdf?tempauth=signed",
@@ -228,9 +248,156 @@ describe("collectTeamsFileParts", () => {
     ]);
   });
 
-  it("drops every attachment when files are disabled", () => {
-    expect(collectTeamsFileParts([upload], normalizeTeamsFilesPolicy({ enabled: false }))).toEqual(
-      [],
+  it("maps Office file types and normalizes pasted image/* attachments under exact allowedMediaTypes", () => {
+    const policy = normalizeTeamsFilesPolicy({
+      uploadPolicy: {
+        allowedMediaTypes: [
+          "image/png",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ],
+      },
+    });
+    const parts = collectTeamsFileParts(
+      [
+        sharePointUpload("report.docx", "docx"),
+        sharePointUpload("budget.xlsx", "xlsx"),
+        sharePointUpload("deck.pptx", "pptx"),
+        sharePointUpload("legacy.doc", "doc"),
+        sharePointUpload("legacy.xls", "xls"),
+        sharePointUpload("legacy.ppt", "ppt"),
+        {
+          contentType: "image/*",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/A2/views/original",
+        },
+      ],
+      policy,
     );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      {
+        filename: "report.docx",
+        mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+      {
+        filename: "budget.xlsx",
+        mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      },
+      {
+        filename: "deck.pptx",
+        mediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      },
+      { filename: "legacy.doc", mediaType: "application/msword" },
+      { filename: "legacy.xls", mediaType: "application/vnd.ms-excel" },
+      { filename: "legacy.ppt", mediaType: "application/vnd.ms-powerpoint" },
+      { filename: "teams-attachment-6", mediaType: "application/octet-stream" },
+    ]);
+  });
+
+  it.each<[string, TeamsFilesConfig]>([
+    ["enabled: false", { enabled: false }],
+    ["uploadPolicy: disabled", { uploadPolicy: "disabled" }],
+    ["empty allowedMediaTypes", { uploadPolicy: { allowedMediaTypes: [] } }],
+    ["maxBytes: 0", { uploadPolicy: { maxBytes: 0 } }],
+  ])("drops every attachment when uploads are disabled (%s)", (_label, config) => {
+    expect(collectTeamsFileParts([upload], normalizeTeamsFilesPolicy(config))).toEqual([]);
+  });
+
+  it("enforces exact allowedMediaTypes at staging for Office uploads, pasted images, and refused files", async () => {
+    const docxUrl = "https://contoso.sharepoint.com/personal/ada/report.docx";
+    const xlsxUrl = "https://contoso.sharepoint.com/personal/ada/budget.xlsx";
+    const pptxUrl = "https://contoso.sharepoint.com/personal/ada/deck.pptx";
+    const pngUrl = "https://smba.trafficmanager.net/amer/v3/attachments/PNG1/views/original";
+    const gifUrl = "https://smba.trafficmanager.net/amer/v3/attachments/GIF1/views/original";
+    const pdfUrl = "https://contoso.sharepoint.com/personal/ada/notes.pdf";
+    const ooxmlBytes = Buffer.from("PK\x03\x04ooxml", "latin1");
+    const gifBytes = Buffer.from("GIF89a\x01\x00\x01\x00", "latin1");
+    const pdfBytes = Buffer.from("%PDF-1.7\n", "latin1");
+
+    const apiFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === docxUrl) {
+        return new Response(ooxmlBytes, {
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      if (url === xlsxUrl) {
+        return new Response(ooxmlBytes, {
+          headers: {
+            "content-type":
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; charset=utf-8",
+          },
+        });
+      }
+      if (url === pptxUrl) {
+        return new Response(ooxmlBytes);
+      }
+      if (url === pngUrl) {
+        return new Response(pngBytes(1, 1));
+      }
+      if (url === gifUrl) {
+        return new Response(gifBytes, { headers: { "content-type": "image/*" } });
+      }
+      if (url === pdfUrl) {
+        return new Response(pdfBytes, { headers: { "content-type": "application/pdf" } });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const filesConfig: TeamsFilesConfig = {
+      uploadPolicy: {
+        allowedMediaTypes: [
+          "image/png",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ],
+      },
+    };
+    const channel = teamsChannel({
+      api: { fetch: apiFetch },
+      credentials: { tokenProvider: () => "connector-token", webhookVerifier: () => true },
+      files: filesConfig,
+    });
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+
+    const parts = collectTeamsFileParts(
+      [
+        sharePointUpload("report.docx", "docx"),
+        sharePointUpload("budget.xlsx", "xlsx"),
+        sharePointUpload("deck.pptx", "pptx"),
+        { contentType: "image/*", contentUrl: pngUrl },
+        { contentType: "image/*", contentUrl: gifUrl },
+        sharePointUpload("notes.pdf", "pdf"),
+      ],
+      normalizeTeamsFilesPolicy(filesConfig),
+    );
+
+    const sandbox = mockSandbox({ id: "sbx_teams_policy" });
+    const ctx = new ContextContainer();
+    ctx.set(SandboxKey, sandbox.access);
+    ctx.set(ChannelKey, channel.adapter);
+    const staged = (await contextStorage.run(ctx, () =>
+      stageAttachmentsToSandbox(parts as UserContent),
+    )) as Exclude<UserContent, string>;
+
+    expect(staged.slice(0, 4).map((part) => (part as FilePart).mediaType)).toEqual([
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "image/png",
+    ]);
+    expect(staged.slice(4)).toEqual([
+      {
+        text: "Attachment teams-attachment-4 was not accepted: this channel doesn't accept image/gif files.",
+        type: "text",
+      },
+      {
+        text: "Attachment notes.pdf was not accepted: this channel doesn't accept application/pdf files.",
+        type: "text",
+      },
+    ]);
+    expect(sandbox.writes).toHaveLength(4);
   });
 });
