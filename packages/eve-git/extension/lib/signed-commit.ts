@@ -2,6 +2,7 @@ export const GH_SIGNED_COMMIT_VERSION = "8";
 
 export const GH_SIGNED_COMMIT_SOURCE = String.raw`#!/usr/bin/env node
 const { execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 
 const args = process.argv.slice(2);
@@ -276,7 +277,7 @@ async function publishLocalMerge(mergeHead) {
 }
 
 async function publishWithTempBranch(seedHead, branchExists, produceOid, preservedNote) {
-  const temp = "gh-signed-commit/" + seedHead.slice(0, 12) + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  const temp = "gh-signed-commit/" + seedHead.slice(0, 12) + "-" + Date.now().toString(36) + "-" + crypto.randomBytes(4).toString("hex");
   let created = false;
   let oid = null;
   try {
