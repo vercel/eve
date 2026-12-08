@@ -19,8 +19,8 @@ export interface DevelopmentCliOptions {
   logs?: LogDisplayMode;
   name?: string;
   port?: number;
+  session?: string;
   showReasoning?: TerminalPartDisplayMode;
-  resume?: boolean;
   showSubagents?: SubagentDisplayMode;
   showTools?: TerminalPartDisplayMode;
   ui?: boolean;

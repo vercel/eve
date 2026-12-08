@@ -144,6 +144,12 @@ export const connectionSource: SubscriptionSourceRuntime = {
         requestTraceContext: event.requestTraceContext,
       },
       async (reference) => {
+        const runtime = installedInProcessRuntime();
+        if (runtime === undefined && bundle.compiledArtifactsSource.kind === "memory") {
+          throw new Error(
+            `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
+          );
+        }
         const common = {
           auth: binding.auth,
           deliveryId: delivery.deliveryId,
@@ -153,7 +159,7 @@ export const connectionSource: SubscriptionSourceRuntime = {
             subscriptionId: delivery.subscriptionId,
           },
           attachSession: createAttachSessionFn(
-            installedInProcessRuntime() ??
+            runtime ??
               createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
             {
               turnPolicy: "queue",

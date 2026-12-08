@@ -35,18 +35,18 @@ describe("buildVercelAgentSummary", () => {
       },
     };
     const { manifest } = await compileFromMemory({
-      model: "openai/gpt-5.4",
-      modules: ["issues", "read-only"].map((name) => ({
-        logicalPath: `connections/${name}.ts`,
-        loadNamespace: async () => ({
-          default: defineMcpClientConnection({
+      connections: Object.fromEntries(
+        ["issues", "read-only"].map((name) => [
+          name,
+          defineMcpClientConnection({
             url: "https://issues.example/mcp",
             description: "Issues",
             auth,
             experimental: name === "issues" ? { events: { onEvent() {} } } : undefined,
           }),
-        }),
-      })),
+        ]),
+      ),
+      model: "openai/gpt-5.4",
     });
     const summary = buildVercelAgentSummary({ manifest, publicRoutePrefix });
     expect(summary.connections.find((entry) => entry.name === "issues")).toEqual({
@@ -66,28 +66,17 @@ describe("buildVercelAgentSummary", () => {
   it("projects the effective compiled graph into the public summary", async () => {
     const { manifest } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineInstructions({ content: "Resolved instructions.", role: "user" }),
-          }),
-          logicalPath: "instructions/summary.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineChannel({
-              routes: [POST("/custom", async () => new Response("ok"))],
-            }),
-          }),
-          logicalPath: "channels/custom.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
-          }),
-          logicalPath: "schedules/digest.ts",
-        },
-      ],
+      instructions: {
+        summary: defineInstructions({ content: "Resolved instructions.", role: "user" }),
+      },
+      channels: {
+        custom: defineChannel({
+          routes: [POST("/custom", async () => new Response("ok"))],
+        }),
+      },
+      schedules: {
+        digest: defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
+      },
       name: "summary-agent",
       skills: [{ description: "Research skill.", name: "research" }],
       tools: [{ description: "Fetch weather.", name: "weather" }],

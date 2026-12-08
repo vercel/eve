@@ -314,7 +314,6 @@ async function buildApplicationInWorkspace(
   const spec = createHostSpec(
     preparedHost,
     {
-      kind: "production",
       preset: isVercelBuild ? "vercel" : undefined,
       publicRoutePrefix,
       vercelService,

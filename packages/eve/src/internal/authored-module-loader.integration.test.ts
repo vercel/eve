@@ -2649,10 +2649,6 @@ export async function run() { "use workflow"; return add(1); }
       directiveModules: [sharedModule("run.ts"), sharedModule("steps.ts")],
       workflowModules: [sharedModule("run.ts")],
     });
-    expect(generation.sourceModules).toEqual(
-      expect.arrayContaining([sharedModule("run.ts"), sharedModule("steps.ts")]),
-    );
-    expect(generation.sourceModules.some((id) => id.includes("/packages/shared/"))).toBe(false);
   });
 });
 

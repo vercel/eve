@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { estimateTokens } from "#harness/token-estimate.js";
+import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import {
   type CompactionCallRequest,
@@ -33,6 +33,7 @@ function context(options: {
   readonly window?: number;
 }) {
   const call = vi.fn(async (_request: CompactionCallRequest) => ({
+    finishReason: "stop",
     messages: [answer(options.summary ?? "SUMMARY")],
     text: options.summary ?? "SUMMARY",
   }));

@@ -1,6 +1,10 @@
 ---
 title: "Assertions"
 description: "Scoped methods, value assertions, the matcher mini-language, and gate vs soft severity."
+related:
+  - /docs/evals/judge
+  - /docs/evals/cases
+  - /docs/evals/running
 ---
 
 An assertion grades what an eval's `test(t)` function produced. Each assertion records a result instead of throwing, so one run reports every failing assertion, not only the first. Check what the agent did with scoped methods, grade a value with `t.check`, or record your own measurement with `t.score`. For grading by a model, see [Judge](./judge).
@@ -316,9 +320,3 @@ t.calledTool("get_weather").soft(); // record the tool call as a metric, don't g
 t.check(turn.reply, similarity("Sunny")).label("forecast wording").atLeast(0.8);
 t.check(turn.reply, includes("error")).soft(); // track without failing the build
 ```
-
-## What to read next
-
-- [Judge](./judge): LLM-graded assertions with thresholds
-- [Cases](./cases): where assertions attach
-- [Running evals](./running): how verdicts map to exit codes

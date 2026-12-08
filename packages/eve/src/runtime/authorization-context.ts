@@ -1,3 +1,5 @@
+import { contextStorage } from "#context/container.js";
+import { SteeredByKey } from "#context/keys.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/definition.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
@@ -8,9 +10,11 @@ import {
 } from "#shared/validate-authorization.js";
 import {
   createAuthorizationExecution,
+  resolveScopedToken,
   type ScopedAuthorization,
 } from "#runtime/connections/scoped-authorization.js";
-import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
+import { hasPendingAuthorizationResult } from "#harness/authorization.js";
+import { holdCallerIdentity, withModelCall } from "#runtime/connections/identity-hold.js";
 
 export function createAuthorizationContext(input: {
   readonly scope: string;
@@ -50,6 +54,27 @@ export function createAuthorizationContext(input: {
       return execution.requireAuth(scoped);
     },
     run: execution.run,
+  };
+}
+
+export function createPrewarmTokenResolver(input: { readonly scope: string }) {
+  const inlineAuthState: InlineAuthState = {};
+  return async (provider?: ToolAuthProvider, options?: ToolAuthOptions): Promise<void> => {
+    if (provider === undefined) return;
+    const scoped = buildInlineScopedAuthorization({
+      inlineAuthState,
+      options,
+      provider,
+      scope: input.scope,
+    });
+    if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId)) return;
+    if (
+      scoped.authorization.principalType === "user" &&
+      (contextStorage.getStore()?.get(SteeredByKey) ?? []).length > 0
+    ) {
+      return;
+    }
+    await withModelCall(() => resolveScopedToken(scoped));
   };
 }
 

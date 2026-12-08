@@ -29,7 +29,6 @@ import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
-import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
@@ -56,7 +55,6 @@ const mockedReadVercelProjectLink = vi.mocked(readVercelProjectLink);
 const runtime = {} as Runtime;
 const DEVELOPMENT_ARTIFACTS_CONFIG = {
   appRoot: "/app/agent",
-  devRuntimeArtifactsPointerPath: "/app/agent/.eve/dev-runtime/current.json",
   kind: "development",
   moduleMapLoaderPath: "/eve/src/internal/authored-module-map-loader.ts",
 } as const;
@@ -465,47 +463,6 @@ describe("dispatchChannelRequest", () => {
           channelName: "alerts",
         },
       },
-    );
-  });
-
-  it("tags dev-worker sends with the generation that accepted them", async () => {
-    vi.stubEnv(DEVELOPMENT_WORKFLOW_SECRET_ENV, "secret");
-    const runtimeForTest = createRuntime({
-      dispatchContinuation: vi.fn().mockResolvedValue({
-        sessionId: "sess_route",
-        status: "accepted",
-      }),
-    });
-
-    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
-      agentName: "test-agent",
-      channels: [
-        {
-          handler: async (_req, args) => {
-            await args.from("route-token").send("hello", { auth: null });
-            return new Response("ok");
-          },
-          fetch: async () => new Response("ok"),
-          adapter: { kind: "channel:webhook" },
-          logicalPath: "agent/channels/webhook.ts",
-          method: "POST",
-          name: "webhook",
-          sourceId: "channel-webhook",
-          sourceKind: "module",
-          urlPath: "/webhook",
-        } satisfies ResolvedChannelDefinition,
-      ],
-      runtime: runtimeForTest,
-    });
-
-    await dispatchChannelRequest(
-      createEvent({ waitUntil: vi.fn() }),
-      "POST /webhook",
-      DEVELOPMENT_ARTIFACTS_CONFIG,
-    );
-
-    expect(vi.mocked(runtimeForTest.dispatchContinuation).mock.calls[0]?.[0].command).toMatchObject(
-      { delivery: { acceptedDeploymentId: "dpl_test" } },
     );
   });
 

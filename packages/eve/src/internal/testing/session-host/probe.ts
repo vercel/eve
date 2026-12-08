@@ -37,7 +37,7 @@ export interface ProbeOptions {
   ) => StreamResult | Promise<StreamResult>;
   readonly tools?: readonly ProbeTool[];
   readonly events?: HookDefinition["events"];
-  readonly modules?: NonNullable<Parameters<typeof createTestRuntime>[0]>["modules"];
+  readonly memory?: unknown;
 }
 
 export interface Probe {
@@ -67,20 +67,15 @@ export async function probe(options: ProbeOptions): Promise<Probe> {
       }),
       name: options.name,
     },
-    modules: [
-      ...(options.events === undefined
-        ? []
-        : [
-            {
-              loadNamespace: async () => ({
-                default: defineHook({ events: options.events! } as never),
-              }),
-              logicalPath: "hooks/probe.ts",
-            },
-          ]),
-      ...(options.tools ?? []).map((tool) => ({
-        loadNamespace: async () => ({
-          default:
+    ...(options.events !== undefined && {
+      hooks: { probe: defineHook({ events: options.events } as never) },
+    }),
+    ...(options.memory !== undefined && { memory: options.memory }),
+    ...(options.tools !== undefined &&
+      options.tools.length > 0 && {
+        tools: Object.fromEntries(
+          options.tools.map((tool) => [
+            tool.name,
             tool.workflow !== undefined
               ? workflowTool(tool.name, tool.workflow, tool.task === true)
               : defineTool({
@@ -94,11 +89,9 @@ export async function probe(options: ProbeOptions): Promise<Probe> {
                   },
                   inputSchema: z.object({}).passthrough(),
                 }),
-        }),
-        logicalPath: `tools/${tool.name}.ts`,
-      })),
-      ...(options.modules ?? []),
-    ],
+          ]),
+        ),
+      }),
   });
   return { prompts, ran, test };
 }

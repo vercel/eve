@@ -1,6 +1,10 @@
 ---
 title: "TanStack Start"
 description: "Run an eve agent and a TanStack Start app as one project with the eveTanStack Vite plugin."
+related:
+  - /docs/guides/frontend
+  - /docs/guides/auth-and-route-protection
+  - /docs/guides/deployment
 ---
 
 `eve/tanstack` runs a TanStack Start frontend and an eve agent as one project. The `eveTanStack()` Vite plugin puts both on one dev server and one Vercel deploy. [`useEveAgent`](/docs/guides/frontend) from `eve/react` finds the mounted routes on its own, so you configure no CORS or URL env vars.
@@ -193,9 +197,3 @@ When `vercel.json` declares [`services`](https://vercel.com/docs/services), the 
   "rewrites": [{ "source": "/eve/v1/(.*)", "destination": { "service": "eve" } }]
 }
 ```
-
-## What to read next
-
-- [Frontend overview](/docs/guides/frontend): the `useEveAgent` API
-- [Auth & route protection](../auth-and-route-protection)
-- [Deployment](/docs/guides/deployment)

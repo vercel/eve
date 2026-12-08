@@ -21,11 +21,7 @@ import { defineSandbox } from "#public/definitions/sandbox.js";
 import { defineState } from "#public/definitions/state.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { withDevelopmentWorkflowGeneration } from "#runtime/development-generation.js";
-import {
-  createBundledRuntimeCompiledArtifactsSource,
-  createDiskRuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 
@@ -197,33 +193,6 @@ describe("workflow step authorization", () => {
     },
   );
 
-  it("resolves a development delivery's generation and starts the sandbox by key", async () => {
-    const { registry, starts } = upsertSandboxes();
-    bundle.registry = registry;
-    const owner = { ...context("user-1", "owner-session") };
-    const generation = {
-      generationId: "generation-1",
-      source: createDiskRuntimeCompiledArtifactsSource("/virtual/app"),
-    };
-    const plan = { path: "/workspace/plan.txt" };
-    await expect(
-      withDevelopmentWorkflowGeneration(generation, () =>
-        runStep(
-          async (ctx) => {
-            await (await ctx.getSandbox()).writeTextFile({ ...plan, content: "draft" });
-            return "written";
-          },
-          {
-            ...owner,
-            sandbox: { bundle: { source: { kind: "development" } }, sessionId: "owner-session" },
-          },
-        ),
-      ),
-    ).resolves.toMatchObject({ kind: "result", output: "written" });
-    expect(bundle.loadedFrom).toEqual([generation.source]);
-    expect(starts).toEqual(["owner-session"]);
-  });
-
   it("closes the step's connection and leaves the session's tracked for runtime shutdown", async () => {
     const { closed, connections, registry, stopped } = upsertSandboxes();
     bundle.registry = registry;
@@ -264,17 +233,6 @@ describe("workflow step authorization", () => {
     {
       called: "without ctx",
       run: async (step: () => unknown) => await withWorkflowStepScope(step)(),
-    },
-    {
-      called: "without ctx in development",
-      run: (step: () => unknown) =>
-        withDevelopmentWorkflowGeneration(
-          {
-            generationId: "generation-1",
-            source: createDiskRuntimeCompiledArtifactsSource("/app"),
-          },
-          async () => await withWorkflowStepScope(step)(),
-        ),
     },
   ])("fails defineState() reads and writes $called without retrying the step", async ({ run }) => {
     const notes = defineState("step-test.notes", () => ["initial"]);

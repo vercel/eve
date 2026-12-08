@@ -8,6 +8,7 @@ import {
   readInterruptedAttempt,
   recoverInterruptedStep,
 } from "#execution/session/interrupted-step.js";
+import { createTask, readTaskTable, workingTasks, writeTaskTable } from "#execution/tasks/table.js";
 import { askApprovals } from "#harness/hitl/approvals.js";
 import { typedResponseId } from "#harness/hitl/index.js";
 import { TOOL_RESULT_BOUNDARY } from "#harness/messages.js";
@@ -438,4 +439,95 @@ it("strips a settled typed approval message on retry and closes open non-preserv
       type: "call.settled",
     }),
   ]);
+});
+
+it("reconciles task table and preserves superseded context when an interrupted attempt already ended a waiting subagent", async () => {
+  const sessionId = "superseded-retry";
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, sessionId);
+  const runId = "test_turn-1_0";
+  const openedSession = withOpenTurn(
+    { compaction: {}, continuationToken: "test", history: [], sessionId },
+    { sequence: 1, stepIndex: 0, turnId: "turn-1" },
+  );
+  const created = createTask(readTaskTable(openedSession.state), {
+    callId: "call_agent",
+    kind: "agent",
+    name: "agent",
+    resumable: true,
+    turnId: "turn-1",
+  });
+  const withCall = withPublished(openedSession, [
+    {
+      data: {
+        callId: "call_agent",
+        capability: { kind: "tool", name: "agent" },
+        owner: { runId },
+      },
+      type: "call.requested",
+    },
+  ]);
+  const baseSession = writeTaskTable(
+    withPublished(withCall, [
+      {
+        data: {
+          kind: "agent",
+          name: "agent",
+          startedBy: { callId: "call_agent" },
+          taskId: created.taskId,
+        },
+        type: "task.started",
+      },
+      {
+        data: { callId: "call_agent", taskId: created.taskId },
+        type: "call.started",
+      },
+    ]),
+    created.table,
+  );
+  const since = storedProjection(baseSession.state).view.position;
+  const attemptFacts: SessionEvent[] = [
+    {
+      data: {
+        callId: "call_agent",
+        outcome: "interrupted",
+        reason: "superseded-by-message",
+      },
+      type: "call.settled",
+    },
+    {
+      data: {
+        outcome: "cancelled",
+        reason: "superseded-by-message",
+        taskId: created.taskId,
+      },
+      type: "task.ended",
+    },
+  ];
+  const recorded = withPublished(baseSession, attemptFacts);
+  enterSessionProjection(ctx, recorded.state);
+
+  const result = await recoverInterruptedStep({
+    admission: commitOf([]),
+    attempt: readInterruptedAttempt(since, [
+      { position: since, line: { at: "2026-10-21T00:00:00.000Z", facts: attemptFacts } },
+    ]),
+    ctx,
+    publish: async (_events, current) => current,
+    session: baseSession,
+    stepInput: {
+      deliveries: [{ deliveryId: "del-follow-up", parts: [] }],
+      message: "Move on to status.",
+    },
+  });
+
+  expect("session" in result).toBe(true);
+  if ("session" in result) {
+    const table = readTaskTable(result.session.state);
+    expect(workingTasks(table)).toEqual([]);
+    expect(table.tasks.find((task) => task.id === created.taskId)?.cancelled).toBe(true);
+    expect(result.stepInput?.context).toEqual([
+      expect.stringContaining(`agent (${created.taskId}) was stopped`),
+    ]);
+  }
 });

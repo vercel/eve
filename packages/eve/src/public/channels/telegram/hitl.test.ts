@@ -5,8 +5,11 @@ import {
   TELEGRAM_REPLY_RESPONSE_PREFIX,
   isTelegramSyntheticResponse,
   registerTelegramFreeformPrompt,
+  registerTelegramHitlPrompt,
   renderTelegramInteraction,
   resolveTelegramAnswers,
+  takeTelegramResolvedPrompt,
+  telegramCallbackAnswer,
   telegramReplyAnswer,
   type TelegramHitlState,
 } from "#public/channels/telegram/hitl.js";
@@ -14,24 +17,23 @@ import {
 describe("renderTelegramInteraction", () => {
   it("renders option requests as compact inline-keyboard callbacks", () => {
     const state: TelegramHitlState = {};
-    const rendered = renderTelegramInteraction(
-      {
-        call: { callId: "call_1", input: {}, name: "ask_question" },
-        request: {
-          kind: "question",
-          options: [
-            { id: "approve", label: "Approve" },
-            { id: "cancel", label: "Cancel" },
-          ],
-          prompt: "Approve?",
-        },
-        status: "open",
-        turnId: "turn_0",
-        stepIndex: 0,
-        interactionId: "very-long-request-id-that-would-not-fit-comfortably-in-callback-data",
+    const request = {
+      call: { callId: "call_1", input: {}, name: "ask_question" },
+      request: {
+        kind: "question",
+        options: [
+          { id: "approve", label: "Approve" },
+          { id: "cancel", label: "Cancel" },
+        ],
+        prompt: "Approve?",
       },
-      state,
-    );
+      status: "open",
+      turnId: "turn_0",
+      stepIndex: 0,
+      interactionId: "very-long-request-id-that-would-not-fit-comfortably-in-callback-data",
+    } as const;
+    const rendered = renderTelegramInteraction(request, state);
+    registerTelegramHitlPrompt(state, request, { messageId: "100", text: rendered.text });
 
     expect(rendered.replyMarkup).toEqual({
       inline_keyboard: [
@@ -41,8 +43,10 @@ describe("renderTelegramInteraction", () => {
         ],
       ],
     });
-    expect(Object.keys(state.hitlCallbacks ?? {})).toEqual(["eve:0", "eve:1"]);
-    expect("eve:0".length).toBeLessThanOrEqual(64);
+    expect(resolveTelegramAnswers(state, [telegramCallbackAnswer("eve:0", "100")])).toEqual([
+      { interactionId: request.interactionId, optionId: "approve" },
+    ]);
+    expect(resolveTelegramAnswers(state, [telegramCallbackAnswer("eve:0", "99")])).toEqual([]);
   });
 
   it("renders freeform requests as ForceReply prompts", () => {
@@ -91,5 +95,48 @@ describe("resolveTelegramAnswers", () => {
     expect(resolveTelegramAnswers({}, [staleCallback, staleReply, normal])).toEqual([normal]);
     expect(isTelegramSyntheticResponse(staleCallback)).toBe(true);
     expect(isTelegramSyntheticResponse(normal)).toBe(false);
+  });
+});
+
+describe("takeTelegramResolvedPrompt", () => {
+  it("keeps only the most recent settled prompts and their callbacks", () => {
+    const state: TelegramHitlState = {};
+    for (let index = 0; index < 51; index++) {
+      const request = {
+        call: { callId: `call_${index}`, input: {}, name: "ask_question" },
+        request: { kind: "question", options: [{ id: "yes", label: "Yes" }], prompt: "Ok?" },
+        status: "open",
+        turnId: "turn_0",
+        stepIndex: 0,
+        interactionId: `request_${index}`,
+      } as const;
+      const rendered = renderTelegramInteraction(request, state);
+      registerTelegramHitlPrompt(state, request, { messageId: `${index}`, text: rendered.text });
+      takeTelegramResolvedPrompt(state, {
+        interactionId: request.interactionId,
+        kind: "question",
+        outcome: "accepted",
+      });
+    }
+
+    expect(Object.keys(state.settledHitlMessageIds ?? {})).toHaveLength(50);
+    expect(state.settledHitlMessageIds?.request_0).toBeUndefined();
+    expect(Object.keys(state.hitlCallbacks ?? {})).toHaveLength(50);
+    expect(resolveTelegramAnswers(state, [telegramCallbackAnswer("eve:0", "0")])).toEqual([]);
+    expect(resolveTelegramAnswers(state, [telegramCallbackAnswer("eve:1", "1")])).toEqual([
+      { interactionId: "request_1", optionId: "yes" },
+    ]);
+  });
+
+  it("drops a pending ForceReply prompt once its request settles", () => {
+    const state: TelegramHitlState = {};
+    registerTelegramFreeformPrompt(state, { messageId: "99", requestId: "call_1" });
+    takeTelegramResolvedPrompt(state, {
+      interactionId: "call_1",
+      kind: "question",
+      outcome: "withdrawn",
+    });
+
+    expect(state.pendingFreeformReplies).toEqual({});
   });
 });

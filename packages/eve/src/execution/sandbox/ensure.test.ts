@@ -268,6 +268,45 @@ describe("ensureSandboxAccess", () => {
     expect(order).toEqual(["flaky", "broken", "broken", "later"]);
   });
 
+  it("retries once when get() joins a failing in-flight speculative open()", async () => {
+    let failFirst!: (error: Error) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const value = fixture();
+    value.start.mockImplementationOnce(() => {
+      markStarted();
+      return new Promise((_, reject) => {
+        failFirst = reject;
+      });
+    });
+
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      nodeId: "__root__",
+      registry: value.registry,
+      sessionId: "speculative-retry",
+      state: null,
+    });
+
+    const speculative = access.open();
+    speculative.catch(() => {});
+    await started;
+
+    const real1 = access.get();
+    const real2 = access.get();
+    failFirst(new Error("transient resume failure"));
+
+    await expect(speculative).rejects.toThrow("transient resume failure");
+    await expect(Promise.all([real1, real2])).resolves.toEqual([
+      expect.anything(),
+      expect.anything(),
+    ]);
+    expect(value.start).toHaveBeenCalledTimes(2);
+    await access.release();
+  });
+
   it("keeps missing production artifacts fatal without starting a sandbox", async () => {
     vi.mocked(loadSandboxPreparedArtifact).mockResolvedValueOnce(undefined);
     const value = fixture();
