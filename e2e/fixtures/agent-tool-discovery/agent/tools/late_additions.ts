@@ -10,7 +10,13 @@ import { CHARGER_UPTIME, LATE_TOOL } from "../lib/catalog";
  */
 export default defineDynamic(async (ctx) => {
   const messages = await ctx.messages();
-  if (!messages.some((message) => message.role === "assistant")) return null;
+  const firstAssistant = messages.findIndex((message) => message.role === "assistant");
+  if (
+    firstAssistant === -1 ||
+    !messages.slice(firstAssistant + 1).some((message) => message.role === "user")
+  ) {
+    return null;
+  }
   return {
     [LATE_TOOL]: defineTool({
       deferred: true,

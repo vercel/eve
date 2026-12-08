@@ -8,7 +8,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { approvals } from "./approvals.js";
 import { builtins } from "./builtins.js";
-import { catalog } from "./catalog.js";
+import { catalogDefinition } from "./catalog.js";
 import { connections as eveConnections } from "./connections.js";
 import type { Definition } from "./definition.js";
 import { instructions as eveInstructions, workspace } from "./instructions.js";
@@ -32,6 +32,10 @@ export interface AgentContents {
 
 export function agentDefinitionsOf(contents: AgentContents): readonly Definition[] {
   const { files } = contents;
+  const trackDynamicTools =
+    contents.tools.length > 0 ||
+    files.dynamicSubagents.length > 0 ||
+    files.scheduleTools.length > 0;
   return [
     ...files.hooks,
     ...contents.model,
@@ -49,7 +53,7 @@ export function agentDefinitionsOf(contents: AgentContents): readonly Definition
     eveSkills,
     approvals,
     builtins,
-    catalog,
+    catalogDefinition({ trackDynamicTools }),
     parentModel,
   ];
 }
