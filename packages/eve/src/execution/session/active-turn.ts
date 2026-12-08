@@ -166,14 +166,17 @@ export class ActiveTurn {
           flags.supersededWaiting ? [sequence] : [],
         ),
       );
-      const messagePositionBySequence = new Map(
-        [...this.tracked].flatMap(([sequence, flags]) =>
-          this.input.queue
-            .delivery(sequence)
-            ?.payloads.some((payload) => payload.message !== undefined)
-            ? [[sequence, flags.admittedAtPosition] as const]
-            : [],
-        ),
+      const messageEntriesBySequence = new Map(
+        [...this.tracked].flatMap(([sequence, flags]) => {
+          const delivery = this.input.queue.delivery(sequence);
+          if (delivery === undefined || !delivery.payloads.some((p) => p.message !== undefined)) {
+            return [];
+          }
+          const deliveryIds = (delivery.deliveryMetadata ?? [])
+            .filter((metadata) => delivery.payloads[metadata.payloadIndex]?.message !== undefined)
+            .map((metadata) => metadata.deliveryId);
+          return [[sequence, { deliveryIds, position: flags.admittedAtPosition }] as const];
+        }),
       );
       const selection = this.input.queue.takeSteering(new Set(this.tracked.keys()), this.identity, {
         ...options,
@@ -195,9 +198,25 @@ export class ActiveTurn {
             this.identity,
           )
         ) {
+          const remainingMessageDeliveryIds = new Set(
+            (routed.delivery.deliveryMetadata ?? [])
+              .filter(
+                (metadata) =>
+                  routed.delivery.payloads[metadata.payloadIndex]?.message !== undefined,
+              )
+              .map((metadata) => metadata.deliveryId),
+          );
           const messagePositions = selection.sequences.flatMap((sequence) => {
-            const position = messagePositionBySequence.get(sequence);
-            return position === undefined ? [] : [position];
+            const entry = messageEntriesBySequence.get(sequence);
+            if (entry === undefined) return [];
+            if (
+              remainingMessageDeliveryIds.size > 0 &&
+              entry.deliveryIds.length > 0 &&
+              !entry.deliveryIds.some((id) => remainingMessageDeliveryIds.has(id))
+            ) {
+              return [];
+            }
+            return [entry.position];
           });
           if (messagePositions.length > 0) {
             supersedeWaitingTasksBefore = Math.max(...messagePositions);

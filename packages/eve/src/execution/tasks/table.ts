@@ -137,6 +137,7 @@ export function tasksAwaitingPerson(
   options: {
     readonly excludeDeliveryIds?: ReadonlySet<string>;
     readonly introducedBefore?: number;
+    readonly supersededSince?: number;
   } = {},
 ): readonly TaskRecord[] {
   const responded = unsettledResponseInteractionIds(view);
@@ -150,8 +151,25 @@ export function tasksAwaitingPerson(
       if (taskId !== undefined) answeredTasks.add(taskId);
     }
   }
+  const partiallySupersededTasks = new Set<string>();
+  if (options.supersededSince !== undefined) {
+    for (const row of Object.values(view.interactions)) {
+      if (
+        row.status !== "settled" ||
+        row.outcome !== "withdrawn" ||
+        row.reason !== "superseded-by-message" ||
+        row.closedAt === undefined ||
+        row.closedAt < options.supersededSince
+      ) {
+        continue;
+      }
+      const taskId = interactionOwner(view, row).taskId;
+      if (taskId !== undefined) partiallySupersededTasks.add(taskId);
+    }
+  }
   return workingTasks(table).filter((record) => {
     if (record.kind !== "agent" || answeredTasks.has(record.id)) return false;
+    if (partiallySupersededTasks.has(record.id)) return true;
     const open = openInteractions(view, { about: { taskId: record.id } }).filter(
       (row) => !waitsOnParentInteraction(view, row),
     );

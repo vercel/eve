@@ -752,6 +752,7 @@ async function runSessionStepBody(
           const waiting = tasksAwaitingPerson(view, readTaskTable(initialSession.state), {
             excludeDeliveryIds,
             introducedBefore: supersedeBefore,
+            supersededSince: interrupted?.since,
           });
           if (waiting.length > 0) {
             const superseded = await withContextScope(

@@ -334,4 +334,37 @@ describe("tasksAwaitingPerson", () => {
       }),
     ).toEqual([]);
   });
+
+  it("includes a partially superseded agent task whose interaction was withdrawn in the interrupted attempt", () => {
+    const view = baseView({
+      interactions: {
+        int_partial: {
+          closedAt: 10,
+          interactionId: "int_partial",
+          introducedAt: 4,
+          outcome: "withdrawn",
+          reason: "superseded-by-message",
+          request: { kind: "approval", prompt: "Approve?" },
+          startedAt: T0,
+          status: "settled",
+          subject: { callId: "call_agent_a" },
+        },
+        int_older_withdrawn: {
+          closedAt: 8,
+          interactionId: "int_older_withdrawn",
+          introducedAt: 4,
+          outcome: "withdrawn",
+          reason: "superseded-by-message",
+          request: { kind: "approval", prompt: "Older?" },
+          startedAt: T0,
+          status: "settled",
+          subject: { callId: "call_agent_b" },
+        },
+      },
+    });
+    expect(
+      tasksAwaitingPerson(view, workingTable(), { supersededSince: 9 }).map((task) => task.id),
+    ).toEqual(["task_a"]);
+    expect(tasksAwaitingPerson(view, workingTable())).toEqual([]);
+  });
 });

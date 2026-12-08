@@ -446,16 +446,21 @@ export function settleTask(
 ): Transition {
   const { outcome } = input;
   const output = outcome.status === "completed" ? outcome.output : undefined;
+  const calls = input.calls.filter(
+    ({ callId }) => view.projection.view.calls[callId]?.status !== "settled",
+  );
   const first = input.calls[0]?.callId;
-  const settled = input.calls.map(({ callId }, index) =>
+  const settled = calls.map(({ callId }) =>
     fact("call.settled", {
       callId,
       error:
         outcome.status === "failed" ? { code: "TASK_FAILED", message: outcome.error } : undefined,
       outcome: outcome.status === "cancelled" ? "interrupted" : outcome.status,
-      output: index === 0 ? output : undefined,
+      output: callId === first ? output : undefined,
       outputOf:
-        index > 0 && output !== undefined && first !== undefined ? { callId: first } : undefined,
+        callId !== first && output !== undefined && first !== undefined
+          ? { callId: first }
+          : undefined,
       reason: outcome.status === "cancelled" ? (outcome.reason ?? "task-cancelled") : undefined,
     }),
   );

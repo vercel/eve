@@ -2694,6 +2694,95 @@ describe("work delegated to a child session", () => {
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
   });
 
+  it("settles the turn when a follow-up step retries after superseding a waiting subagent", async () => {
+    let sawTaskEnded = false;
+    let injectedRetry = false;
+    let retryPrompt = "";
+    const getWriter = WritableStream.prototype.getWriter;
+    const decoder = new TextDecoder();
+    const writerSpy = vi.spyOn(WritableStream.prototype, "getWriter").mockImplementation(function (
+      this: WritableStream<Uint8Array>,
+    ) {
+      const writer = getWriter.call(this);
+      const write = writer.write.bind(writer);
+      writer.write = async (chunk) => {
+        const text = chunk instanceof Uint8Array ? decoder.decode(chunk) : String(chunk);
+        if (sawTaskEnded && !injectedRetry && text.includes('"model.requested"')) {
+          injectedRetry = true;
+          throw new Error("Transient session stream write failure");
+        }
+        const written = await write(chunk);
+        if (text.includes('"task.ended"') && text.includes('"superseded-by-message"')) {
+          sawTaskEnded = true;
+        }
+        return written;
+      };
+      return writer;
+    });
+    try {
+      const { events, ran } = await withSession(
+        "edge-supersede-retry-reconciles-task-table",
+        {
+          host: "workflow",
+          message: "Delegate the deploy.",
+          model: scriptedModel((_prompt, raw) => {
+            const prompt = JSON.stringify(raw);
+            const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+            if (first.includes("CHILD:")) {
+              return prompt.includes('"toolName":"deploy"')
+                ? "Child deployed."
+                : [{ toolName: "deploy", toolCallId: "call_child_deploy" }];
+            }
+            if (!prompt.includes('"toolName":"agent"')) {
+              return [
+                {
+                  input: { message: "CHILD: run deploy." },
+                  toolName: "agent",
+                  toolCallId: "call_agent",
+                },
+              ];
+            }
+            if (prompt.includes("Next turn check.")) return "Next turn ok.";
+            if (prompt.includes("Skip deploy and check status.")) {
+              retryPrompt = prompt;
+              return "Status is green.";
+            }
+            return "Started the deploy subagent.";
+          }),
+          tools: [{ approval: true, name: "deploy" }],
+        },
+        async (session) => {
+          await session.until(
+            "relayed approval opened",
+            (event) => event.type === "interaction.opened",
+          );
+          await session.send("Skip deploy and check status.", ALICE);
+          await session.until(
+            "turn 0 settles after retry",
+            (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+          );
+          await session.send("Next turn check.", ALICE);
+          await session.until(
+            "turn 1 settles",
+            (event) => event.type === "turn.settled" && event.data.turnId === "turn_1",
+          );
+        },
+      );
+
+      expect(injectedRetry).toBe(true);
+      expect(retryPrompt).toContain("was stopped because its pending request went unanswered");
+      expect(ran).toEqual([]);
+      expect(ofType(events, "interaction.settled")).toHaveLength(1);
+      expect(ofType(events, "task.ended")).toHaveLength(1);
+      expect(
+        ofType(events, "call.settled").filter((event) => event.data.callId === "call_agent"),
+      ).toHaveLength(1);
+      expect(turnOutcomes(events)).toEqual(["turn_0:completed", "turn_1:completed"]);
+    } finally {
+      writerSpy.mockRestore();
+    }
+  });
+
   const twoDelegatedDeploys = () =>
     scriptedModel((_prompt, raw) => {
       const prompt = JSON.stringify(raw);
