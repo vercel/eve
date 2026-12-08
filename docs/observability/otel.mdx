@@ -1,6 +1,10 @@
 ---
 title: "OpenTelemetry"
 description: "Configure OpenTelemetry destinations, content capture, and third-party exports."
+related:
+  - /docs/observability/instrumentation
+  - /docs/observability/agent-runs
+  - /docs/guides/dev-tui
 ---
 
 eve emits OpenTelemetry traces for agent turns, and `eve dev` records them locally by default. Configure OpenTelemetry with files under `agent/instrumentation/`: `otel()` for process-wide settings, and `otelIntegration()` for each third-party destination.
@@ -232,9 +236,3 @@ When a session moves to a new workflow run, after a deployment change or [compac
 Join the two runs with `eve.session.id` and `eve.handoff.attempt_key`. `workflow.run.id` identifies the run that emitted the event, and submission events also include `eve.handoff.destination_run_id`. Counts and part indexes describe the transfer without message content. Step retries can repeat events, so tell them apart by step ID and `eve.handoff.step_attempt` instead of counting events.
 
 The new run records `eve.handoff.applied_at_ms` on Workflow's replay-stable clock (`eve.handoff.applied_at_clock: workflow`). That value is logical event time, not host time. The event's own timestamp is when the next turn step exports it, so the new run emits no event until a later turn step runs. An abandoned handover emits no success event.
-
-## What to read next
-
-- [Instrumentation](/docs/observability/instrumentation): handle eve lifecycle events.
-- [Agent Runs](./agent-runs): configure Vercel's built-in trace destination.
-- [Local development](../guides/dev-tui): inspect local traces in the TUI.

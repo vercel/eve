@@ -1,6 +1,11 @@
 ---
 title: "Hooks"
 description: "Subscribe to runtime stream events from agent/hooks/."
+related:
+  - /docs/tools
+  - /docs/concepts/context-control
+  - /docs/reference/typescript-api
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 A hook runs your code after the agent records an event on its session stream, such as a session starting or a turn ending. Each hook is a file under `agent/hooks/`. Use hooks for audit logs, metrics and alerts, or copying sessions and messages to your own database. A hook sees events from every channel; to handle one channel's events, see [Scope side effects to a channel](#scope-side-effects-to-a-channel).
@@ -224,10 +229,3 @@ While the parent's turn waits on that child, the relayed request makes it wait f
 | Subscribe to platform-specific events           | a channel handler                              |
 
 Hooks and channel event handlers have the same shape. When both handle an event, both run.
-
-## What to read next
-
-- [Tools](../tools)
-- [Context control](../concepts/context-control)
-- [Session context](../reference/typescript-api)
-- [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming)

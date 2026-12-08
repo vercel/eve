@@ -29,6 +29,7 @@ export const EMPTY_SNAPSHOT: KernelSnapshot = {
 const TERMINAL_KINDS: ReadonlySet<KernelEffect["kind"]> = new Set([
   "clear_context",
   "compact_history",
+  "direct_reply",
   "resume_continuation",
   "call_model",
   "settle_turn",
@@ -142,6 +143,7 @@ export function advance(
       expectEvent(current, event, "step_entered");
       if (current.mode === "clear_only") return finish(current, { kind: "clear_context" });
       if (current.mode === "compact_only") return finish(current, { kind: "compact_history" });
+      if (current.mode === "direct_reply") return finish(current, { kind: "direct_reply" });
       return stepTo(current, "awaiting_runtime", { kind: "settle_runtime_work" });
     }
     case "awaiting_runtime": {

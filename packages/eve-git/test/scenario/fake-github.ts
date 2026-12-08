@@ -104,6 +104,22 @@ globalThis.fetch = async (url, init = {}) => {
   }
 
   if (pathname === "/graphql") {
+    if (body.query && body.query.includes("query ResolveBranch")) {
+      const { branch, base } = body.variables;
+      const branchOid = exists(branch);
+      const baseOid = base ? exists(base) : null;
+      const defaultOid = exists("refs/heads/main");
+      return Response.json({
+        data: {
+          repository: {
+            branch: branchOid ? { target: { oid: branchOid } } : null,
+            ...(base
+              ? { base: baseOid ? { target: { oid: baseOid } } : null }
+              : { defaultBranchRef: defaultOid ? { name: "main", target: { oid: defaultOid } } : null }),
+          },
+        },
+      });
+    }
     const { input } = body.variables;
     if (process.env.FAKE_FAIL_RESOLVE && exists(input.expectedHeadOid + "^2")) {
       return Response.json({ errors: [{ message: "Something went wrong" }] });

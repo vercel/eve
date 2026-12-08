@@ -3,7 +3,12 @@ import { readStubFailure, readMatchedStubRules } from "#execution/tool-stubs/ste
 import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
-import { descendantStreamResponse } from "#eve-channel/descendant-stream.js";
+import {
+  descendantStreamResponse,
+  unavailable as descendantUnavailableResponse,
+} from "#eve-channel/descendant-stream.js";
+import { admitToSession } from "#eve-channel/session-access.js";
+import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
@@ -126,6 +131,25 @@ async function canReadAgentInfo(
   return localDevConfigured && Boolean(await localDevelopmentCaller(request));
 }
 
+function sessionNotFoundResponse(): Response {
+  return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
+}
+
+function subagentStreamNotFoundResponse(): Response {
+  return Response.json({ error: "Subagent stream not found.", ok: false }, { status: 404 });
+}
+
+function sessionNotActiveResponse(): Response {
+  return sessionCommandErrorResponse(new SessionNotActiveError())!;
+}
+
+function noActiveSessionResponse(): Response {
+  return Response.json(
+    { ok: true, status: "no_active_session" },
+    { headers: { "cache-control": "no-store" }, status: 200 },
+  );
+}
+
 function createdSessionBody(sessionId: string, body: ParsedCreateBody, deliveryId?: string) {
   const created: {
     ok: true;
@@ -150,6 +174,33 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
   const localDevConfigured = (Array.isArray(input.auth) ? input.auth : [input.auth]).some(
     isLocalDevAuth,
   );
+  const admit = (
+    request: Request,
+    sessionId: string,
+    caller: EveAuthResult,
+    unavailable: () => Response,
+    forwarded?: SessionAuthContext,
+  ) =>
+    admitToSession({
+      caller: sessionAuthFromResult(caller),
+      forwarded,
+      request,
+      sessionAccess: input.sessionAccess,
+      sessionId,
+      unavailable,
+    });
+  const openSession = async (
+    request: Request,
+    params: Readonly<Record<string, string>>,
+    unavailable: () => Response,
+  ) => {
+    const authResult = await routeAuth(request, input.auth);
+    if (authResult instanceof Response) return authResult;
+    const sessionId = requireSessionId(params);
+    if (sessionId instanceof Response) return sessionId;
+    const denied = await admit(request, sessionId, authResult, unavailable);
+    return denied ?? { authResult, sessionId };
+  };
 
   const channel = defineChannel<undefined, EveEventContext>({
     cors: input.cors,
@@ -457,6 +508,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const payload = await parseOptionalJsonRequest(req);
         if (payload instanceof Response) return payload;
         if (Object.keys(payload).length === 0) {
+          const denied = await admit(req, sessionId, authResult, noActiveSessionResponse);
+          if (denied !== undefined) return denied;
           try {
             const result = await attachSession(sessionId).prewarm();
             return Response.json(
@@ -480,6 +533,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           payload,
         });
         if (forwarded instanceof Response) return forwarded;
+        const denied = await admit(
+          req,
+          sessionId,
+          authResult,
+          sessionNotActiveResponse,
+          forwarded.accepted ? forwarded.auth : undefined,
+        );
+        if (denied !== undefined) return denied;
         const body = parseSessionMessageBody(payload);
         if (body instanceof Response) return body;
 
@@ -548,10 +609,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       POST(EVE_SESSION_CANCEL_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { authResult, sessionId } = opened;
         const body = await parseCancelTurnBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["cancel"]>>;
@@ -573,10 +633,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       POST(EVE_SESSION_COMPACT_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { authResult, sessionId } = opened;
         const body = await parseSessionControlBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["compact"]>>;
@@ -597,10 +656,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       POST(EVE_SESSION_CLEAR_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { authResult, sessionId } = opened;
         const body = await parseSessionControlBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["clear"]>>;
@@ -622,10 +680,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
 
       ...[EVE_SESSION_END_ROUTE_PATTERN, EVE_SESSION_RESET_ROUTE_PATTERN].map((path) =>
         POST(path, async (req, { attachSession, params }) => {
-          const authResult = await routeAuth(req, input.auth);
-          if (authResult instanceof Response) return authResult;
-          const sessionId = requireSessionId(params);
-          if (sessionId instanceof Response) return sessionId;
+          const opened = await openSession(req, params, sessionNotActiveResponse);
+          if (opened instanceof Response) return opened;
+          const { authResult, sessionId } = opened;
           const body = await parseResetBody(req);
           if (body instanceof Response) return body;
           let result: Awaited<ReturnType<Session["end"]>>;
@@ -658,9 +715,11 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         }
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
+        const denied = await admit(req, sessionId, authResult, sessionNotFoundResponse);
+        if (denied !== undefined) return denied;
         try {
           if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
-            return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
+            return sessionNotFoundResponse();
           }
           return Response.json(
             {
@@ -681,21 +740,17 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       GET(EVE_SESSION_STREAM_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(params);
-        if (sessionId instanceof Response) return sessionId;
-        return await createSessionStreamResponse(req, attachSession(sessionId));
+        const opened = await openSession(req, params, sessionNotFoundResponse);
+        if (opened instanceof Response) return opened;
+        return await createSessionStreamResponse(req, attachSession(opened.sessionId));
       }),
 
       GET(EVE_DESCENDANT_STREAM_ROUTE_PATTERN, async (req, args) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        const sessionId = requireSessionId(args.params);
-        if (sessionId instanceof Response) return sessionId;
+        const opened = await openSession(req, args.params, descendantUnavailableResponse);
+        if (opened instanceof Response) return opened;
         return descendantStreamResponse({
           request: req,
-          root: args.attachSession(sessionId),
+          root: args.attachSession(opened.sessionId),
           attachSession: args.attachSession,
           resolveHeaders: readRemoteAgentStreamHeadersResolver(args),
         });
@@ -714,6 +769,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             { status: 400 },
           );
         }
+
+        const denied = await admit(
+          req,
+          parentSessionId,
+          authResult,
+          subagentStreamNotFoundResponse,
+        );
+        if (denied !== undefined) return denied;
 
         const startIndex = parseStartIndex(req);
         if (startIndex instanceof Response) return startIndex;
@@ -738,7 +801,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           }
           binding = found;
         } catch {
-          return Response.json({ error: "Subagent stream not found.", ok: false }, { status: 404 });
+          return subagentStreamNotFoundResponse();
         }
         if (binding.earlierProtocol !== undefined) {
           return Response.json(
@@ -769,7 +832,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         try {
           headers = await resolveHeaders(binding);
         } catch {
-          return Response.json({ error: "Subagent stream not found.", ok: false }, { status: 404 });
+          return subagentStreamNotFoundResponse();
         }
 
         const upstreamUrl = new URL(

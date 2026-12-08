@@ -1,6 +1,10 @@
 ---
 title: "Messages"
 description: "Send text, full turn payloads, client context, attachments, and HITL responses with eve/client."
+related:
+  - /docs/guides/client/continuations
+  - /docs/guides/client/streaming
+  - /docs/tools
 ---
 
 A message is one turn of input to a session. Create a session with its first turn, then send follow-ups through the returned `ClientSession`, which targets that one session ID.
@@ -172,9 +176,3 @@ Pass `{ signal }` to `stream()` or `result()` to abort that read. An aborted or 
 consume the handle or cancel the work, so retry the same delivery instead of sending again. Use
 `session.cancel()` to cancel work. A signal passed to `send()` covers only submission, so pass it
 to the read too when a timeout must cover both.
-
-## What to read next
-
-- [Continuations](./continuations): how the session cursor advances
-- [Streaming](./streaming): handle events live instead of using `result()`
-- [Tools](../../tools): configure approvals and question prompts

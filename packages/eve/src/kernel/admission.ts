@@ -23,6 +23,7 @@ export interface AdmissionDelivery {
   readonly deliveryMetadata?: readonly { readonly channelKind: string }[];
   readonly payloads: readonly { readonly answers?: unknown; readonly message?: unknown }[];
   readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly reply?: true;
   readonly turnPolicy?: "steer" | "queue";
 }
 
@@ -38,6 +39,7 @@ export function isSteeringDelivery(
   if (delivery.deliveryMetadata?.some(({ channelKind }) => isEventChannelKind(channelKind))) {
     return false;
   }
+  if (delivery.reply === true) return false;
   const paused = options?.paused === true || options?.heldOnPerson === true;
   const joinsAnotherTurn =
     delivery.principalPolicy === "retain" &&
@@ -68,9 +70,10 @@ export function isSteeringMessage(
 export function canCoalesceFollowup(
   firstPrincipal: string,
   activeCallId: string | undefined,
-  next: Pick<AdmissionDelivery, "auth" | "caller">,
+  next: Pick<AdmissionDelivery, "auth" | "caller" | "reply">,
 ): boolean {
   if (firstPrincipal === ANONYMOUS_PRINCIPAL) return false;
+  if (next.reply === true) return false;
   if (principalOf(next.auth) !== firstPrincipal) return false;
   return (
     activeCallId === undefined || next.caller === undefined || next.caller.callId === activeCallId

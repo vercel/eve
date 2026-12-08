@@ -1,6 +1,8 @@
 ---
 title: "Subagents"
 description: "Delegate work to root-agent copies or declared specialists with their own tools and sandbox."
+related:
+  - /docs/guides/remote-agents
 ---
 
 A subagent is a specialist agent your agent can delegate work to. Each one lives under `agent/subagents/<name>/` with its own `agent.ts`. The parent model reads the subagent's `description` to decide when to delegate, sends it a message, and gets its reply back.
@@ -206,7 +208,3 @@ You can also export `disableTool()` from `agent/tools/agent.ts`, or author your 
 ## When to split
 
 Create a subagent when a task needs a different prompt or role, fewer tools, or its own sandbox. When the agent keeps its role and needs only an optional procedure, use a [skill](/docs/skills) instead.
-
-## What to read next
-
-- [Remote agents](/docs/guides/remote-agents): call another eve deployment as a subagent.

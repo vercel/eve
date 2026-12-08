@@ -1,6 +1,11 @@
 ---
 title: "Authentication"
 description: "Secure your agent's HTTP routes with an ordered auth walk, verifier helpers, and connection OAuth via Vercel Connect."
+related:
+  - /docs/concepts/security-model
+  - /docs/connections
+  - /docs/patterns/multi-tenant-auth
+  - /docs/guides/deployment
 ---
 
 eve has two independent auth systems:
@@ -20,6 +25,8 @@ The route-auth policy lives on `eveChannel()` in `agent/channels/eve.ts` and gua
 - `GET /eve/v1/session/:sessionId/stream`
 - `GET /eve/v1/session/:sessionId/descendants/stream`
 - `GET /eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`
+
+Routes that name a session also serve only that session's members; see [Session access](../channels/eve#session-access) for who they are and how `sessionAccess` admits others.
 
 eve fails closed: production traffic is rejected unless an authenticator accepts it, and anonymous access requires an explicit `none()`.
 
@@ -134,7 +141,7 @@ Accepts the request as a stand-in `local-dev` caller, but only on a local develo
 
 On a development server, `localDev()` refuses browser requests for another website. It refuses a request when its host or `Origin` is neither a loopback host nor one of this machine's addresses. A web page the developer opens can't call the local agent, even through DNS rebinding. A frontend on any loopback host and port, such as `http://localhost:3000` calling `http://127.0.0.1:2000`, still authenticates.
 
-On `eve dev`, `localDev()` also refuses connections from another machine, so LAN callers of `eve dev --host 0.0.0.0` aren't accepted as `local-dev`. A tunnel or reverse proxy on the same machine, such as ngrok or a local nginx, connects locally, so its callers still get `local-dev`.
+On `eve dev`, `localDev()` also refuses connections from another machine, so LAN callers of `eve dev --host 0.0.0.0`, or of the dev proxy of an eve framework integration, aren't accepted as `local-dev`. A tunnel or reverse proxy on the same machine, such as ngrok or a local nginx, connects locally, so its callers still get `local-dev`.
 
 `localDev()` is safe to leave in the walk. Still put a real authenticator ahead of it so production traffic has something to match.
 
@@ -280,10 +287,3 @@ You don't have to keep `vercelOidc()`. For a self-hosted app, an app-embedded fr
 Keep secret values (`ROUTE_AUTH_BASIC_PASSWORD`, signing keys) in environment variables. Route-auth secrets are never written into build output. eve reads them from your channel file when the server starts.
 
 [Forwarded Identity, Session Auth, Tool Replacement, and Connection Auth](./_parts/auth-and-route-protection/forwarded-identity-and-tool-auth.md "eve:include")
-
-## What to read next
-
-- [Security model](../concepts/security-model): trust boundaries and the pre-production checklist
-- [Connections](../connections): connection auth shapes (`connect()` vs static token)
-- [Multi-tenant outbound auth](../patterns/multi-tenant-auth): select tenant-scoped outbound credentials from the verified inbound identity
-- [Deployment](/docs/guides/deployment): where route-auth secrets live in production

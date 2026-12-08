@@ -1,6 +1,10 @@
 ---
 title: "Ambient Listening in Slack"
 description: "Let an eve agent monitor Slack messages and decide for itself when to speak using a decision model that filters out clearly unintended messages to save cost."
+related:
+  - /docs/channels/slack/reference
+  - /docs/guides/decide
+  - /docs/evals
 ---
 
 An ambient agent monitors channel messages and decides for itself when to speak. It determines when it can provide input, perform a task, or when it should stay quiet.
@@ -294,9 +298,3 @@ Keep `SKIP_BELOW` low: raising it saves turns but risks dropping messages the ag
 Use the `ambient.filter` logs to find skipped messages in Slack and review a sample, especially those just below the threshold.
 
 Optionally, when using Vercel AI Gateway, add `providerOptions: { gateway: { tags: ["ambient-filter"] } }` to `decide` to track filter spend separately.
-
-## Related guides
-
-- [Slack channel reference](../channels/slack/reference): message hooks, `guidance`, and `threadContext`.
-- [Automatic Model Selection](../guides/decide): `decide` options and supported decision models.
-- [Evals](../evals): check that the agent stays quiet when it should and answers when it should.

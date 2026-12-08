@@ -1,6 +1,10 @@
 ---
 title: "Execution Model and Durability"
 description: "How an eve session runs. Durable conversations, turns that checkpoint at steps, and parked work that resumes later."
+related:
+  - /docs/concepts/sessions-runs-and-streaming
+  - /docs/concepts/security-model
+  - /docs/concepts/state
 ---
 
 An eve session is a conversation that can run for days and survives process restarts and redeploys. You write the tools, instructions, and channels, and eve runs the loop.
@@ -131,9 +135,3 @@ A turn can hand work off to a [subagent](../subagents). Each subagent gets its o
 ## How eve orders session history
 
 Conversation history within a session is append-only. User-role instructions, static and dynamic, are added before a model call when their content changes, and again after a compaction or clear that removes them. Turns follow in order, and the tool calls inside a turn (plus their results) keep their order too.
-
-## What to read next
-
-- [Sessions and streaming](./sessions-runs-and-streaming): the handles you hold and the event stream you watch.
-- [Security model](./security-model): the trust boundaries the runtime enforces.
-- [State](./state): per-session values that survive restarts and redeploys.

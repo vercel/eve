@@ -813,12 +813,18 @@ describe("eve dev --input", () => {
         telemetry,
       );
 
-      await withInteractiveTerminal(async () => {
-        const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
-        await screen.opened();
-        screen.requestExit();
-        await run;
-      });
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      try {
+        await withInteractiveTerminal(async () => {
+          const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
+          await screen.opened();
+          screen.requestExit();
+          await run;
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 5_000 });
+      } finally {
+        exit.mockRestore();
+      }
 
       expect(screen.onboardingSignal()?.aborted).toBe(true);
       expect(telemetry.trackSetupTerminal).toHaveBeenCalledExactlyOnceWith({
