@@ -1,6 +1,10 @@
 ---
 title: "useEveAgent (Svelte)"
 description: "Use the eve Svelte binding and its Svelte-specific reactive interface."
+related:
+  - /docs/guides/frontend/sveltekit
+  - /docs/guides/frontend
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 `useEveAgent()` from `eve/svelte` exposes the shared eve frontend client through Svelte 5 reactive getters and methods. See the [frontend overview](/docs/guides/frontend) for session behavior, messages, human input, authorization, callbacks, and persistence.
@@ -117,9 +121,3 @@ Pass `onEvent`, `onError`, `onFinish`, or `onSessionChange` to react to events, 
 ## Derive your own state
 
 Use `agent.view` and selectors from `eve/events` for session state, and `agent.messages` for rendering. See [Session views & selectors](/docs/concepts/session-views-and-selectors) for the shared queries. In Svelte, read `agent.view` inside `$derived` to keep selector results reactive.
-
-## What to read next
-
-- [SvelteKit](./sveltekit): register the Vite plugin and mount the eve runtime.
-- [Frontend overview](/docs/guides/frontend): use the shared frontend API.
-- [Sessions, runs, and streaming](../../concepts/sessions-runs-and-streaming): understand the underlying session protocol.

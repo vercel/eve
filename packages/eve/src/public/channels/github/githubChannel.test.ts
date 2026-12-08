@@ -955,6 +955,7 @@ describe("githubChannel", () => {
     await callEvent(
       adapter,
       makeEvent("turn.started", {
+        cause: { policy: "system" },
         sequence: 0,
         turnId: "t1",
       }),
@@ -1006,6 +1007,7 @@ describe("githubChannel", () => {
     await callEvent(
       adapter,
       makeEvent("turn.started", {
+        cause: { policy: "system" },
         sequence: 0,
         turnId: "t1",
       }),
@@ -1064,7 +1066,7 @@ describe("githubChannel", () => {
     await (adapter.deliver ?? defaultDeliverResult)(payload, ctx);
     await callEvent(
       adapter,
-      makeEvent("turn.started", { sequence: 1, turnId: "t2" }),
+      makeEvent("turn.started", { cause: { policy: "system" }, sequence: 1, turnId: "t2" }),
       ctx,
       sandbox,
     );
@@ -1148,7 +1150,7 @@ describe("githubChannel", () => {
     );
     await callEvent(
       adapter,
-      makeEvent("turn.started", { sequence: 1, turnId: "t2" }),
+      makeEvent("turn.started", { cause: { policy: "system" }, sequence: 1, turnId: "t2" }),
       ctx,
       sandbox,
     );

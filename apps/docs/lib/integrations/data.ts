@@ -170,6 +170,22 @@ interface ConnectionPresentation extends Omit<Presentation, "badge">, Connection
 }
 
 const channelPresentations: Record<string, ChannelPresentation> = {
+  "assistant-ui": {
+    logo: "assistant-ui",
+    docsHref: "https://www.assistant-ui.com/docs/runtimes/eve/quickstart",
+    keywords: ["chat", "ui", "react", "components", "shadcn", "frontend", "hitl", "generative ui"],
+    install: `Create an assistant-ui app with the eve template:
+
+\`\`\`bash
+npx create-assistant-ui@latest -t eve my-app
+\`\`\`
+
+For an existing app, follow the maintained [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart). It owns the required eve agent, Next.js integration, UI components, and CSS setup.`,
+    quickStart: `The template configures the eve agent, mounts \`withEve(withAui(...))\` in \`next.config.ts\`, and creates the assistant-ui runtime page. For an existing app, use the [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart) before adding the runtime page so the eve server, UI components, and required styles are in place.`,
+    configure: `The adapter uses eve's native HTTP channel and its existing session routes; it does not add a server channel or its own authentication. Configure the eve channel to authenticate browser users before production. The default eve policy rejects production browser traffic until you replace it with your application's auth policy.
+
+If the app uses connections that can request authorization, mount the \`authorization\` data-part renderer described in the [assistant-ui eve runtime docs](https://www.assistant-ui.com/docs/runtimes/eve/overview#connector-authorization). The standard thread leaves unmatched authorization parts unrendered, so users cannot complete connector sign-in without it.`,
+  },
   slack: {
     logo: "slack",
     docsHref: "/docs/channels/slack",
@@ -2487,6 +2503,42 @@ const connectionPresentations: Record<string, ConnectionPresentation> = {
     configureNote:
       "Browser Use runs tasks in managed cloud browsers. Add approval gates or tool filters before allowing unattended browser actions.",
   },
+  dataforseo: {
+    logo: "dataforseo",
+    docsHref: "https://docs.dataforseo.com/v3/",
+    keywords: ["mcp", "seo", "serp", "keywords", "backlinks", "search", "rankings", "analytics"],
+    authModes: [],
+    quickStart: `Create \`agent/connections/dataforseo.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/dataforseo.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.dataforseo.com/v3/mcp",
+  description:
+    "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
+  headers: () => {
+    const login = process.env.DATAFORSEO_USERNAME!;
+    const password = process.env.DATAFORSEO_PASSWORD!;
+    const token = Buffer.from(\`\${login}:\${password}\`).toString("base64");
+    return {
+      Authorization: \`Basic \${token}\`,
+    };
+  },
+});
+\`\`\`
+
+Keep both credentials in server-side environment variables. eve builds the HTTP Basic \`Authorization\` header at request time and does not expose credentials to the model.`,
+    configure: `Find your API login and password in the [DataForSEO dashboard](https://app.dataforseo.com/api-access), then set them as server-side environment variables:
+
+\`\`\`bash
+DATAFORSEO_USERNAME=your_login
+DATAFORSEO_PASSWORD=your_password
+\`\`\`
+
+DataForSEO bills per API call. Add an \`approval\` callback or narrow \`tools\` before allowing unattended queries. See the [DataForSEO API docs](https://docs.dataforseo.com/v3/) and [Connections docs](/docs/connections).`,
+  },
   waydock: {
     logo: "waydock",
     docsHref: "https://waydock.ai/docs/quickstart",
@@ -3290,6 +3342,49 @@ The MCP method signs each user in to their own Tavily account. Tool calls use th
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "sql", "analytics", "pipes", "datasources", "queries", "connect"],
     authModes: ["app"],
+  },
+  tinyfish: {
+    logo: "tinyfish",
+    docsHref: "https://docs.tinyfish.ai/mcp-integration",
+    keywords: ["mcp", "web search", "content extraction", "browser automation", "oauth", "connect"],
+    authModes: ["user"],
+    quickStart: `Create \`agent/connections/tinyfish.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/tinyfish.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "batch_status",
+  "fetch_content",
+  "get_deep_research",
+  "get_monitor",
+  "get_run",
+  "get_search_usage",
+  "get_wallet",
+  "list_browser_sessions",
+  "list_fetch_usage",
+  "list_monitors",
+  "list_runs",
+  "search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://agent.tinyfish.ai/mcp",
+  description:
+    "TinyFish: search the web, fetch page content, and run browser automation and research.",
+  auth: connect("tinyfish"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+The connection does not require approval for documented read-only tools. It requires approval for every other tool, including unknown future tools.`,
+    configureNote:
+      "The registry connection requires approval for browser automation, deep research, monitors, browser sessions, wallet actions, cancellations, and unrecognized tools. Keep that fail-closed policy unless you have reviewed the tool's effects and TinyFish credit usage.",
   },
   todoist: {
     logo: "todoist",

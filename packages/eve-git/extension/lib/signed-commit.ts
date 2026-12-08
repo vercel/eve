@@ -1,4 +1,4 @@
-export const GH_SIGNED_COMMIT_VERSION = "6";
+export const GH_SIGNED_COMMIT_VERSION = "7";
 
 export const GH_SIGNED_COMMIT_SOURCE = String.raw`#!/usr/bin/env node
 const { execFileSync } = require("node:child_process");
@@ -44,16 +44,17 @@ async function main() {
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
     throw new Error("no staged changes; stage files with git add before running gh-signed-commit");
   }
-  let head = await branchHead(options.branch);
+  const resolved = await resolveBranchAndBase(options.branch, options.base);
+  let head = resolved.branchHead;
   if (head === null) {
-    const base = options.base || (await request("GET", "/repos/" + owner + "/" + repo)).default_branch;
-    const baseHead = await branchHead(base);
-    if (baseHead === null) throw new Error("base ref not found: " + base);
+    if (resolved.baseHead === null) {
+      throw new Error("base ref not found: " + (resolved.baseName || options.base || "default"));
+    }
     await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
       ref: "refs/heads/" + options.branch,
-      sha: baseHead,
+      sha: resolved.baseHead,
     });
-    head = baseHead;
+    head = resolved.baseHead;
   }
 
   const oid = await createCommitOnBranch(options.branch, head, commitMessage(options.message, options.body), changes);
@@ -100,8 +101,8 @@ async function publishServerMerge(inRepo) {
   }
   if (inRepo && localHead === head) {
     try {
-      const shallow = git("rev-parse", "--is-shallow-repository").toString().trim() === "true";
-      git("fetch", ...(shallow ? ["--depth", "2"] : []), "origin", options.branch);
+      const shallow = isShallowRepository();
+      git("fetch", "--no-tags", ...(shallow ? ["--depth", "2"] : []), "origin", options.branch);
       if (git("rev-parse", "FETCH_HEAD").toString().trim() === oid) {
         git("read-tree", "-m", "-u", "HEAD", "FETCH_HEAD");
         git("reset", "--soft", "FETCH_HEAD");
@@ -194,7 +195,7 @@ async function publishLocalMerge(mergeHead) {
 }
 
 function expectFetched(branch, oid, parent, tree, second) {
-  git("fetch", "--refmap=", "origin", branch);
+  git("fetch", "--no-tags", "--refmap=", "origin", branch);
   const [tip, first, fetchedTree] = git("rev-parse", "FETCH_HEAD", "FETCH_HEAD^1", "FETCH_HEAD^{tree}").toString().trim().split("\n");
   if (tip !== oid || first !== parent || fetchedTree !== tree || (second && tryRevParse("FETCH_HEAD^2") !== second)) {
     throw new Error("GitHub commit " + oid + " does not have the expected parent and tree");
@@ -239,11 +240,15 @@ function commitMessage(headline, body) {
 }
 
 function syncStagedCheckout(oid, expectedTree) {
-  git("fetch", "origin", options.branch);
+  git("fetch", "--no-tags", "origin", options.branch);
   if (git("rev-parse", "FETCH_HEAD^{tree}").toString().trim() !== expectedTree) {
     throw new Error("GitHub created commit " + oid + " on " + options.branch + ", but its tree differs from the staged tree, so the checkout was left unchanged. The local HEAD may not match the remote branch, or GitHub did not keep a file mode. Inspect git diff --cached FETCH_HEAD before you continue.");
   }
   git("reset", "--soft", "FETCH_HEAD");
+}
+
+function isShallowRepository() {
+  return git("rev-parse", "--is-shallow-repository").toString().trim() === "true";
 }
 
 function ensureNoUnstagedTrackedChanges() {
@@ -362,6 +367,33 @@ function readMergeHeadline() {
   const file = git("rev-parse", "--git-path", "MERGE_MSG").toString().trim();
   if (!fs.existsSync(file)) return "";
   return fs.readFileSync(file, "utf8").split(/\r?\n/).find((line) => line.trim() && !line.startsWith("#"))?.trim() || "";
+}
+
+async function resolveBranchAndBase(branchName, baseName) {
+  const query = baseName
+    ? "query ResolveBranch($owner: String!, $repo: String!, $branch: String!, $base: String!) { repository(owner: $owner, name: $repo) { branch: ref(qualifiedName: $branch) { target { oid } } base: ref(qualifiedName: $base) { target { oid } } } }"
+    : "query ResolveBranch($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { branch: ref(qualifiedName: $branch) { target { oid } } defaultBranchRef { name target { oid } } } }";
+  const variables = baseName
+    ? { owner, repo, branch: "refs/heads/" + branchName, base: "refs/heads/" + baseName }
+    : { owner, repo, branch: "refs/heads/" + branchName };
+  const response = await fetch(api + "/graphql", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ query, variables }),
+  });
+  const payload = await response.json();
+  if (!response.ok || payload.errors?.length) {
+    throw new Error("GitHub ref lookup failed: " + (payload.errors?.map((item) => item.message).join("; ") || response.status));
+  }
+  const repository = payload.data?.repository;
+  if (!repository) throw new Error("GitHub repository not found: " + options.repo);
+  const branchOid = repository.branch?.target?.oid ?? null;
+  if (branchOid !== null) return { baseHead: null, baseName: null, branchHead: branchOid };
+  const resolvedBaseName = baseName || repository.defaultBranchRef?.name || null;
+  const resolvedBaseHead = baseName
+    ? repository.base?.target?.oid ?? null
+    : repository.defaultBranchRef?.target?.oid ?? null;
+  return { baseHead: resolvedBaseHead, baseName: resolvedBaseName, branchHead: null };
 }
 
 async function branchHead(branch) {

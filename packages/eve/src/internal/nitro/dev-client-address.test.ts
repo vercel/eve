@@ -1,10 +1,17 @@
+import { EventEmitter } from "node:events";
+import type { IncomingMessage } from "node:http";
+
 import { describe, expect, it } from "vitest";
 
 import {
+  attachDevelopmentProxyPeerHeader,
   DEVELOPMENT_CLIENT_ADDRESS_HEADER,
   DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+  DEVELOPMENT_PROXY_PEER_HEADER,
   readTrustedDevelopmentClientAddress,
+  resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
+  stampDevelopmentProxyPeerHeader,
   timingSafeEqualStrings,
 } from "#internal/nitro/dev-client-address.js";
 
@@ -73,5 +80,115 @@ describe("development client address metadata", () => {
     expect(timingSafeEqualStrings("abc", "abc")).toBe(true);
     expect(timingSafeEqualStrings("abc", "abcd")).toBe(false);
     expect(timingSafeEqualStrings("", "x")).toBe(false);
+  });
+
+  it("honors the dev proxy peer header only when the socket peer is loopback", () => {
+    expect(
+      resolveDevelopmentClientAddress(
+        { [DEVELOPMENT_PROXY_PEER_HEADER]: "192.0.2.10" },
+        "127.0.0.1",
+      ),
+    ).toBe("192.0.2.10");
+    expect(
+      resolveDevelopmentClientAddress({ [DEVELOPMENT_PROXY_PEER_HEADER]: "192.0.2.10" }, "::1"),
+    ).toBe("192.0.2.10");
+    expect(
+      resolveDevelopmentClientAddress(
+        { [DEVELOPMENT_PROXY_PEER_HEADER]: "192.0.2.10" },
+        "::ffff:127.0.0.1",
+      ),
+    ).toBe("192.0.2.10");
+
+    expect(
+      resolveDevelopmentClientAddress(
+        { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
+        "192.0.2.10",
+      ),
+    ).toBe("192.0.2.10");
+    expect(
+      resolveDevelopmentClientAddress({ [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" }, undefined),
+    ).toBeUndefined();
+
+    expect(resolveDevelopmentClientAddress({}, "127.0.0.1")).toBe("127.0.0.1");
+    expect(
+      resolveDevelopmentClientAddress({ [DEVELOPMENT_PROXY_PEER_HEADER]: "   " }, "127.0.0.1"),
+    ).toBe("127.0.0.1");
+  });
+
+  it("deletes forged copies and stamps the real socket peer on headers and rawHeaders", () => {
+    const req = {
+      headers: {
+        [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1, 127.0.0.1",
+        host: "example.test",
+      } as Record<string, string | string[] | undefined>,
+      rawHeaders: [
+        "Host",
+        "example.test",
+        "X-Eve-Dev-Proxy-Peer",
+        "127.0.0.1",
+        "x-eve-dev-proxy-peer",
+        "::1",
+      ],
+      socket: { remoteAddress: "192.0.2.10" },
+    };
+
+    stampDevelopmentProxyPeerHeader(req);
+
+    expect(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]).toBe("192.0.2.10");
+    expect(req.rawHeaders).toEqual([
+      "Host",
+      "example.test",
+      DEVELOPMENT_PROXY_PEER_HEADER,
+      "192.0.2.10",
+    ]);
+
+    const missingPeer = {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" } as Record<
+        string,
+        string | string[] | undefined
+      >,
+      rawHeaders: ["X-Eve-Dev-Proxy-Peer", "127.0.0.1"],
+      socket: { remoteAddress: undefined },
+    };
+    stampDevelopmentProxyPeerHeader(missingPeer);
+    expect(missingPeer.headers[DEVELOPMENT_PROXY_PEER_HEADER]).toBeUndefined();
+    expect(missingPeer.rawHeaders).toEqual([]);
+  });
+
+  it("attaches and detaches request and upgrade peer stamping", () => {
+    const server = new EventEmitter();
+    const seen: (string | string[] | undefined)[] = [];
+    server.on("request", (req: IncomingMessage) => {
+      seen.push(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]);
+    });
+    server.on("upgrade", (req: IncomingMessage) => {
+      seen.push(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]);
+    });
+
+    const detach = attachDevelopmentProxyPeerHeader(server);
+
+    server.emit("request", {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
+      rawHeaders: ["X-Eve-Dev-Proxy-Peer", "127.0.0.1"],
+      socket: { remoteAddress: "192.0.2.10" },
+      url: "/EVE/V1/session",
+    });
+    server.emit("upgrade", {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
+      rawHeaders: [],
+      socket: { remoteAddress: "192.0.2.11" },
+      url: "/en/eve/v1/voice",
+    });
+
+    expect(seen).toEqual(["192.0.2.10", "192.0.2.11"]);
+
+    detach();
+    server.emit("request", {
+      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "untouched" },
+      rawHeaders: [],
+      socket: { remoteAddress: "192.0.2.10" },
+      url: "/eve/v1/session",
+    });
+    expect(seen.at(-1)).toBe("untouched");
   });
 });

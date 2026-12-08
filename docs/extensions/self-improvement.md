@@ -52,7 +52,15 @@ Merge the telemetry policy with existing host instrumentation when present.
 The extension reads Agent Runs metadata and stores pseudonymized outcomes;
 it does not fetch conversation transcripts or raw tool arguments. Set `cron`
 to any five-field expression (daily, hourly, etc.) and optional IANA `timezone`
-(defaults to UTC). Pass optional `signals(window)` to merge host findings
+(defaults to UTC). Pass optional `telemetry.classify(call)` to add short,
+content-free attributes to each tool observation, such as a subcommand or an
+error category, and to mark calls whose result reports a failure. Failed calls
+keep their error class and code, a non-zero `exitCode` counts as a failure,
+and delegated subagent calls are observed too. The analyst receives a
+pseudonymous breakdown of each finding and can close it with a `no-action`
+decision. Set `telemetry.traces` to also read recent Agent Runs traces and keep
+only content-free aggregates such as statuses, error codes, finish reasons,
+step counts and token usage. Pass optional `signals(window)` to merge host findings
 (such as thumbs-down feedback or online eval drops) into ranking.
 
 ## Choose who can run it

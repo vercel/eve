@@ -1,3 +1,4 @@
+import { startsReplyTurn } from "#channel/reply-turn.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { failureNotice } from "#public/channels/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
@@ -499,9 +500,10 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
 
   const prompts = promptQueue(showPrompt);
   return {
-    async "turn.started"(_event, { channel }) {
+    async "turn.started"(event, { channel, view }) {
       channel.state.pendingToolCallMessage = null;
       clearStream(channel.state);
+      if (startsReplyTurn(event, view)) return;
       await safeStartTyping(channel.thread, "Working...");
     },
     async "call.requested"({ data }, { channel }) {

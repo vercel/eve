@@ -20,6 +20,7 @@ export interface TurnStepPayload {
   readonly controlDelivery?: ControlDelivery;
   readonly delivery?: DeliverHookPayload;
   readonly runtimeResults?: RuntimeActionResultStepInput;
+  readonly supersedeWaitingTasksBefore?: number;
 }
 
 export interface TurnStepInput {
