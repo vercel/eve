@@ -3,7 +3,7 @@ import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { AuthKey, ModelMaxOutputTokensKey } from "#context/keys.js";
+import { AuthKey, ModelMaxOutputTokensKey, SandboxKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   type RequestInstructions,
@@ -333,6 +333,10 @@ async function decideHistory(
     call: run.call,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
+    getSandbox: async (options) => {
+      const access = runtime.ctx.get(SandboxKey);
+      return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
+    },
     identity,
     overflow: run.overflow,
     requested: run.requested,
@@ -607,6 +611,7 @@ async function modelExecutor(
   const run = async (prompt: ModelRequest) => {
     const { promptCache, providerOptions, tools, ...rest } = prompt;
     const call = callFor(providerOptions);
+    const asksProviderToCompact = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     const callProviderOptions = resolveCallProviderOptions({
       auth: runtime.ctx.get(AuthKey) ?? null,
       profile,
@@ -616,12 +621,14 @@ async function modelExecutor(
     }) as Parameters<typeof streamText>[0]["providerOptions"];
     let strippedImages = false;
     for (;;) {
-      const maxOutputTokens = resolveMaxOutputTokens(
-        reference?.contextWindowTokens,
-        estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
-        maxOutputTokensOverride,
-        COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-      );
+      const maxOutputTokens = asksProviderToCompact
+        ? undefined
+        : resolveMaxOutputTokens(
+            reference?.contextWindowTokens,
+            estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
+            maxOutputTokensOverride,
+            COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+          );
       try {
         return await runModelCallWithRetries(
           () =>

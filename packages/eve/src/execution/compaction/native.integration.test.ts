@@ -149,6 +149,16 @@ describe("default compaction on an OpenAI Responses model", () => {
     for (const injected of INJECTED) expect(sent).toContain(String(injected.content));
   });
 
+  it("sends the compaction trigger without max_output_tokens, which OpenAI rejects below 20000", async () => {
+    const bodies: ResponsesBody[] = [];
+
+    await run(() => turn(kernelFor(undefined, openaiWithFetch(bodies), [], eager), fresh(), ASK));
+
+    const compacting = bodies.filter(isCompactionTrigger);
+    expect(compacting).toHaveLength(1);
+    expect(compacting[0]!).not.toHaveProperty("max_output_tokens");
+  });
+
   it("keeps the turn's user message after the record, so a store: false request never sends the record alone", async () => {
     const bodies: ResponsesBody[] = [];
 

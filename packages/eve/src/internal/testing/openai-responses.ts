@@ -12,6 +12,7 @@ export interface ResponsesBody {
   readonly input: readonly Record<string, unknown>[];
   readonly reasoning?: unknown;
   readonly store?: boolean;
+  readonly max_output_tokens?: number;
   readonly tools?: readonly { readonly name?: string }[];
 }
 
