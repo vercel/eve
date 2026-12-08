@@ -121,6 +121,35 @@ console.log(followUp.data); // undefined unless this turn also requested a schem
 
 For configured output that belongs to the agent or subagent definition itself, see [`agent.ts`](../../agent-config#other-defineagent-fields) and [Subagents](../../subagents).
 
+## Recovery and server-side handoff
+
+`delivery.result()` waits for `delivery.settled` and returns the turn's validated structured output in `result.data`. It reads stream events and does not expose a separate post-checkpoint confirmation event.
+
+A completed Workflow step never runs again. If a step crashes after publishing `turn.settled` and before saving its checkpoint, recovery keeps the turn ended rather than running the model again. If a step crashes before publishing `turn.settled`, the retried step marks the earlier model run `abandoned` and can produce a new result part. See [Resuming after a crash](../../concepts/execution-model-and-durability#resuming-after-a-crash).
+
+To recover a result after a crash without sending a new message, store `sessionId` and `deliveryId` when the request is accepted. Then attach to the session and read a snapshot:
+
+```ts
+import { Client } from "eve/client";
+import { delivery, emptySessionView, foldEvents, reply } from "eve/events";
+
+const client = new Client({ baseUrl: "http://127.0.0.1:2000" });
+const snapshot = await client.sessions.attach(sessionId).snapshot();
+const view = foldEvents(emptySessionView(), snapshot.events);
+const record = delivery(view, deliveryId);
+
+if (record?.status === "settled" && record.outcome === "handled" && record.turnId) {
+  const part = reply(view, record.turnId).find((item) => item.kind === "result");
+  const data = part?.value as Summary | undefined;
+}
+```
+
+`snapshot()` reads recorded events without starting a turn or calling the model. `reply(view, turnId)` returns the finished turn's reply parts and excludes abandoned model runs. Follow these boundaries when persisting a result in your own store:
+
+- **In-progress or non-handled deliveries:** wait or fail closed when `record` is `undefined`, `admitted`, or `consumed`, or when `record.outcome` is not `"handled"`.
+- **Expired streams:** after an ended session passes its [run data retention](../../agent-config#run-data-retention) window, reading its stream fails with HTTP `410` (`ClientError` with `code: "session_expired"`). Treat the result as unavailable instead of re-sending the prompt.
+- **Follow-up context alignment:** if your app freezes one accepted payload under its own receipt, later turns may need to see only those exact bytes. Start a fresh session per follow-up and pass the accepted conversation through server-side [`history`](../../channels/eve#start-from-prior-history).
+
 ## What to read next
 
 - [Messages](./messages): send turns with `send()`
