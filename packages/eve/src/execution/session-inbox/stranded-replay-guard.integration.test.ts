@@ -14,9 +14,9 @@ import {
   WORKFLOW_TOOL_RUN_WORKFLOW_NAME,
 } from "#execution/stable-workflow-names.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { parkedAnchorWorkflow } from "#internal/testing/session-inbox-workflow.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { parkedAnchorWorkflow } from "#testing/session-inbox-workflow.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { getWorld, start } from "#internal/workflow/runtime.js";
 import { guardStrandedSessionReplay } from "#execution/session-inbox/stranded-replay-guard.js";
 

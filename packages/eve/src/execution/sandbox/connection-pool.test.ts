@@ -13,7 +13,7 @@ import {
 } from "#execution/sandbox/connection-pool.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import type { HarnessSessionBase } from "#harness/types.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";

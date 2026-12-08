@@ -9,7 +9,7 @@ import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.j
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { InternalSession as Session } from "#channel/session.js";
 import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { writeForwardedParentSessionBaggage } from "#protocol/baggage.js";
 import { HttpError, none, TooManyRequestsError } from "#public/channels/auth.js";
 import {
@@ -19,8 +19,8 @@ import {
   type TrustedForwarders,
 } from "#public/channels/eve.js";
 import { readClientContext } from "#internal/client-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
 
 const ANONYMOUS_MEMBERS = sessionMembersAttribute({

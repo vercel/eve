@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { checkoutGitHubRepository } from "#public/channels/github/checkout.js";
 
 const credentials = {

@@ -5,15 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DockerCli } from "#execution/sandbox/bindings/docker-cli.js";
 import { EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV } from "#execution/sandbox/development-run.js";
-import { createDockerSandboxHarness } from "#internal/testing/docker-sandbox-runtime.js";
+import { createDockerSandboxHarness } from "#testing/docker-sandbox-runtime.js";
 import {
   createFakeDockerCli,
   fakeDockerContainerIdentity,
   findCall,
   isContainerInspect,
   type FakeResponse,
-} from "#internal/testing/fake-docker-cli.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+} from "#testing/fake-docker-cli.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,

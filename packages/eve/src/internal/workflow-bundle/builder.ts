@@ -80,7 +80,7 @@ export class WorkflowBundleBuilder {
       resolvePackageSourceDirectoryPath("src/tools/provided"),
     ];
     if (options.includeTestFixtures === true) {
-      dirs.push(resolvePackageSourceDirectoryPath("src/internal/testing"));
+      dirs.push(resolvePackageSourceDirectoryPath("src/testing"));
     }
     this.config = {
       dirs,

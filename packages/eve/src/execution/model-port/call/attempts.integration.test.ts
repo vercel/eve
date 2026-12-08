@@ -5,11 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { pngBytes } from "#testing/media-fixtures.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;

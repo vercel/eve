@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
 import {
   getBoundSandboxEnvironment,
   type SandboxSelectorContext,

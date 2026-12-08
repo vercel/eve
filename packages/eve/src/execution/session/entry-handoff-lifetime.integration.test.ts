@@ -7,12 +7,12 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { captureConsoleOutput, workflowSdkNotice } from "#internal/testing/log-records.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
-import { startSessionOwner, waitForHookOwner } from "#internal/testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 

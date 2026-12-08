@@ -6,8 +6,8 @@ import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-s
 import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
 import type { ActorDeliverResult } from "#execution/core-actors/fenced-actor.js";
 import { eventsOf } from "#harness/publication.js";
-import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
-import { createScriptedModel, type ScriptedTurn } from "#internal/testing/scripted-model.js";
+import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";

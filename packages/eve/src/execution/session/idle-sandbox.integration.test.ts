@@ -16,20 +16,17 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import type { StepFaults } from "#internal/testing/workflow-emulator/step-faults.js";
+import type { StepFaults } from "#testing/workflow-emulator/step-faults.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { sandboxPrepareWorkflow } from "#internal/testing/workflow-tool-fixtures.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { sandboxPrepareWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import {
-  startTestSession,
-  type TestSessionHostKind,
-} from "#internal/testing/test-session-hosts.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 import { defineHook, type HookDefinition } from "#public/definitions/hook.js";
 

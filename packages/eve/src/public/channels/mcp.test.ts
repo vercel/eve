@@ -15,7 +15,7 @@ import {
 import { MCP_PROTOCOL_VERSION } from "#internal/mcp/streamable-http-server.js";
 import { ForbiddenError, none, oauthResource, withAuthChallenges } from "#public/channels/auth.js";
 import { mcpChannel, type McpChannelConfig } from "#public/channels/mcp.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
 const MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25";

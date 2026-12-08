@@ -8,17 +8,17 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import {
   returnAskAnswerBody,
   waitingForCleanupBody,
   returnAskAnswerWorkflow,
   waitingForCleanupWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+} from "#testing/workflow-tool-fixtures.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";

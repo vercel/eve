@@ -411,7 +411,7 @@ test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs 
   }
 });
 
-test("rules 74–78 reject upward and cross-domain imports without changing test access", () => {
+test("rules 74–79 reject upward and cross-domain imports without changing test access", () => {
   const cases = [
     ["protocol/example.ts", 'import type { T } from "#channel/types.js";', 74],
     ["protocol/example.ts", 'export * from "../internal/feature.js";', 74],
@@ -421,7 +421,10 @@ test("rules 74–78 reject upward and cross-domain imports without changing test
     ["client/example.ts", 'type T = import("#cli/types.js").T;', 75],
     ["shared/example.ts", 'export * from "#public/index.js";', 76],
     ["internal/example.ts", 'import("../cli/dev/env.js");', 77],
-    ["internal/testing/example.ts", 'import("#cli/dev/env.js");', undefined],
+    ["testing/example.ts", 'import("#cli/dev/env.js");', undefined],
+    ["execution/example.ts", 'import("../testing/fixture.js");', 79],
+    ["testing/example.ts", 'import("#testing/fixture.js");', undefined],
+    ["execution/example.test.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
     ["internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', undefined],
     ["internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],

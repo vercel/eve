@@ -8,8 +8,8 @@ import { resolvePackageExportPath, resolvePackageRoot } from "#internal/applicat
 import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
-import { bundleThroughPlugins } from "#internal/testing/rolldown-plugin-harness.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { bundleThroughPlugins } from "#testing/rolldown-plugin-harness.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createDirectory = useTemporaryDirectories();
 

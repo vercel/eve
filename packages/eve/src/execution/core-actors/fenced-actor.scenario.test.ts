@@ -12,7 +12,7 @@ import { createFencedActorRuntime } from "#execution/core-actors/fenced-actor.js
 import { parseSessionRecord, sessionStorageKey } from "#execution/core-actors/session-record.js";
 import { createSqliteStorage } from "#execution/core-actors/sqlite-storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#public/definitions/state.js";
 import { defineTool } from "#tools/definition.js";
 

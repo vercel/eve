@@ -16,7 +16,7 @@ import { readTurnState } from "#harness/session-machine/state.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withPublished } from "#internal/testing/session-machine.js";
+import { withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";

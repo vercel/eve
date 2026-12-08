@@ -59,7 +59,7 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withOpenTurn, withPublished, withQueuedInput } from "#internal/testing/session-machine.js";
+import { withOpenTurn, withPublished, withQueuedInput } from "#testing/session-machine.js";
 
 const BASE: HarnessSession = {
   compaction: {},

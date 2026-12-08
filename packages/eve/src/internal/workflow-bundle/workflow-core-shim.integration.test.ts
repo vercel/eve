@@ -5,8 +5,8 @@ import {
   catchWorkflowError,
   hookRegistrationWorkflow,
   retryAfterWorkflow,
-} from "#internal/testing/workflow-api-workflows.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
+} from "#testing/workflow-api-workflows.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { resumeHook, start } from "#internal/workflow/runtime.js";
 
 describe("workflow body APIs", () => {

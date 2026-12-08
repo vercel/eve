@@ -1,4 +1,4 @@
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trace } from "#compiled/@opentelemetry/api/index.js";
 
@@ -16,8 +16,8 @@ import {
   sendSessionHandoverPartStep,
   type SuccessorStartInput,
 } from "#execution/session/handoff-steps.js";
-import { positionState } from "#internal/testing/session-machine.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { positionState } from "#testing/session-machine.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";

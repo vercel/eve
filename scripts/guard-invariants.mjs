@@ -263,6 +263,7 @@
  *   rule 78 — Keep `computer-use/`, `extensions/`, `evals/`, and `self-modification/`
  *             as leaves. Only their own domains, the exact internal git mount,
  *             `cli/` (evals), and `setup/` (self-modification) may import them.
+ *   rule 79 — Production files outside `testing/` cannot import test support.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { decodeBytesToUtf8, defineCommand, InMemoryFs, MountableFs, ReadWriteFs } from "just-bash";
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
 import { SandboxSessionGoneError } from "#public/sandbox/provider.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";

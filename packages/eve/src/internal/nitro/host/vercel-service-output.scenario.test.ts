@@ -7,7 +7,7 @@ import { resolvePackageRoot } from "#internal/application/package.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { buildApplication } from "#internal/nitro/host.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#internal/schedules/consumer-route.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
 import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
 import { deriveEveWorkflowQueueTopic } from "#internal/workflow/queue-namespace.js";

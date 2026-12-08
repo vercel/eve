@@ -26,8 +26,8 @@ import {
   EVE_SESSION_STUBS_ROUTE_PATTERN,
   EVE_SUBAGENT_STREAM_ROUTE_PATTERN,
 } from "#protocol/routes.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 
 const world = vi.hoisted(() => ({
   get: vi.fn(),

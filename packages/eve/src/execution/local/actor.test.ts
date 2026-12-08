@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionCommand } from "#channel/types.js";
 import { createSessionInbox, type SessionInboxPayload } from "#execution/session-inbox/inbox.js";
-import { batchedDeliveries } from "#internal/testing/workflow-emulator/deliveries.js";
+import { batchedDeliveries } from "#testing/workflow-emulator/deliveries.js";
 import { createActorMailbox } from "./actor.js";
 
 const cross = async <T>(value: T): Promise<T> => structuredClone(value);

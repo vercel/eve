@@ -17,7 +17,7 @@ import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { closeWorkflowWorld, installWorkflowWorld } from "#execution/install-workflow-world.js";
 import { WORKFLOW_ENTRY_NAME } from "#execution/stable-workflow-names.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 async function installWorld(close: () => Promise<void>, start?: () => Promise<void>) {
   await installWorkflowWorld({

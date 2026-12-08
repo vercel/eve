@@ -12,7 +12,7 @@ import {
   type SlackTransportOptions,
 } from "#public/channels/slack/transport.js";
 import { DEFAULT_UPLOAD_POLICY, mergeUploadPolicy } from "#public/channels/upload-policy.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const DISABLED_POLICY = mergeUploadPolicy("disabled");
 const ZERO_BYTES_POLICY = mergeUploadPolicy({ maxBytes: 0 });

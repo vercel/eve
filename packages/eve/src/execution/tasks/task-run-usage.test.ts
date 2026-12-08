@@ -23,8 +23,8 @@ import {
 import type { WorkflowToolRunRef } from "#execution/tools/workflow/messages.js";
 import { sessionUsage } from "#harness/session-usage.js";
 import { checkSessionUsageLimit } from "#harness/hitl/budget.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
-import { withSessionUsage } from "#internal/testing/session-usage.js";
+import { createTestSessionState } from "#testing/session-state.js";
+import { withSessionUsage } from "#testing/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 const WORKFLOW_TURN_HOST: SessionTurnHost = {

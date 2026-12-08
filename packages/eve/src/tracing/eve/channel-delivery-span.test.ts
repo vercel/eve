@@ -6,7 +6,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { createLogger } from "#internal/logging.js";
-import { eventTracing } from "#internal/testing/event-tracing.js";
+import { eventTracing } from "#testing/event-tracing.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { reportUndeliveredReply } from "#public/channels/undelivered-reply.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";

@@ -4,8 +4,8 @@ import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { telegramChannel } from "#public/channels/telegram/index.js";
 
 const SECRET = "telegram-secret";

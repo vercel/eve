@@ -18,10 +18,10 @@ import { readHitlState } from "#harness/hitl/index.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestRuntime, type TestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { withPublished } from "#internal/testing/session-machine.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestRuntime, type TestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { withPublished } from "#testing/session-machine.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { emitProxiedSubagentEvent } from "#subagents/event-proxy-step.js";
 

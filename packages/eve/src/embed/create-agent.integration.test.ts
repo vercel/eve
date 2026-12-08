@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#execution/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
 import { defineParentSandbox } from "#public/definitions/sandbox.js";
 import { defineSkill } from "#public/definitions/skill.js";

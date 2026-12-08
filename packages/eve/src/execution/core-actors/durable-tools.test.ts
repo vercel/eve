@@ -8,13 +8,13 @@ import {
   createBuiltinDurableDriver,
   defineBuiltinDurableTool,
 } from "#execution/core-actors/durable-tools.js";
-import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
 import { createFencedActorRuntime } from "#execution/core-actors/fenced-actor.js";
 import { createMemoryStorage } from "#execution/core-actors/storage.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { KernelConfig } from "#harness/types.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";

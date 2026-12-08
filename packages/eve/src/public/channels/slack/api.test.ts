@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Card, CardText } from "#public/channels/slack/cards.js";
-import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#testing/slack-api-body.js";
 import {
   buildSlackBinding,
   fetchSlackThreadWindow,
@@ -10,7 +10,7 @@ import {
   type SlackBotTokenContext,
 } from "#public/channels/slack/api.js";
 import { resolveSlackTransportOptions } from "#public/channels/slack/transport.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 interface FetchCall {
   url: string;

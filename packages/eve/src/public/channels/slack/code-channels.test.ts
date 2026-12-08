@@ -7,13 +7,10 @@ import type { ChannelFrom } from "#channel/channel-operations.js";
 import {
   mockChannelContext,
   type ObservedChannelDelivery,
-} from "#internal/testing/mocks/mock-channel-operations.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
-import {
-  slackRenderingHarness,
-  type SlackTurnStep,
-} from "#internal/testing/slack-rendering-harness.js";
+} from "#testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { decodeSlackApiBody } from "#testing/slack-api-body.js";
+import { slackRenderingHarness, type SlackTurnStep } from "#testing/slack-rendering-harness.js";
 import { ANSWER_ACTION_PREFIX } from "#public/channels/slack/hitl.js";
 import { buildSlackAuthContext } from "#public/channels/slack/auth.js";
 import {

@@ -11,14 +11,14 @@ import { findSessionHookHolder } from "#execution/session-inbox/owner.js";
 import { workflowEntry } from "#execution/session/entry.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import {
   parkedTaskRunWorkflow,
   sessionCommandInboxWorkflow,
-} from "#internal/testing/session-inbox-workflow.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
+} from "#testing/session-inbox-workflow.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { getRun, start } from "#internal/workflow/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";

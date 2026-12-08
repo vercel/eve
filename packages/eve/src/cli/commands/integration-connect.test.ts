@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import { WizardCancelledError } from "#setup/step.js";
 

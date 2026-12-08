@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { pngBytes } from "#testing/media-fixtures.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { none } from "#public/channels/auth.js";
 import { a2aChannel } from "#public/channels/a2a.js";
 

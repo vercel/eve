@@ -12,14 +12,14 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { mockSandbox, type MockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defaultGitHubAuth } from "#public/channels/github/defaults.js";
 import { githubChannel } from "#public/channels/github/githubChannel.js";
 import { type GitHubChannelState } from "#public/channels/github/state.js";
 import { signGitHubWebhookBody } from "#public/channels/github/verify.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 
 const SECRET = "github-secret";
 

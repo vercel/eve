@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DeliverHookPayload } from "#channel/types.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { SessionHandoff, type SessionOwnerActivation } from "#execution/session/handoff.js";
 import { SESSION_CHECKPOINT_VERSION } from "#execution/session/checkpoint.js";
 import type { TurnSelection } from "#execution/session/input-queue.js";

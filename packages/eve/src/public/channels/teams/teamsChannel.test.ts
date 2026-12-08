@@ -10,9 +10,9 @@ import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import {
   mockChannelContext,
   type ObservedChannelDelivery,
-} from "#internal/testing/mocks/mock-channel-operations.js";
+} from "#testing/mocks/mock-channel-operations.js";
 import { teamsChannel, type TeamsChannelState } from "#public/channels/teams/index.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import * as verification from "#public/channels/teams/verify.js";
 
 function adapter(channel: unknown) {
