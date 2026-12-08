@@ -9,8 +9,10 @@ import {
   retireIdleResumableTasks,
   settleTaskCalls,
   taskCancelResult,
+  taskRequestKinds,
   tasksAwaitingPerson,
   tasksWithResults,
+  taskWaitResult,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
@@ -425,5 +427,129 @@ describe("retireIdleResumableTasks", () => {
     const untouchedOneShot = next.tasks.find((task) => task.id === oneShot.taskId)!;
     expect(untouchedOneShot.cancelled).toBeUndefined();
     expect(untouchedOneShot.run?.runId).toBe("run_oneshot");
+  });
+});
+
+describe("taskRequestKinds", () => {
+  it("names each working task's unanswered request kinds in the order they opened, tool tasks included", () => {
+    const view = baseView({
+      interactions: {
+        int_question: {
+          interactionId: "int_question",
+          introducedAt: 6,
+          request: { kind: "question", prompt: "Which region?" },
+          startedAt: T0,
+          status: "open",
+          subject: { taskId: "task_a" },
+        },
+        int_approval: {
+          interactionId: "int_approval",
+          introducedAt: 4,
+          request: { kind: "approval", prompt: "Approve?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_agent_a" },
+        },
+        int_second_approval: {
+          interactionId: "int_second_approval",
+          introducedAt: 7,
+          request: { kind: "approval", prompt: "Approve again?" },
+          startedAt: T0,
+          status: "open",
+          subject: { taskId: "task_a" },
+        },
+        int_tool: {
+          interactionId: "int_tool",
+          introducedAt: 5,
+          request: { kind: "question", prompt: "Continue?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_tool" },
+        },
+      },
+    });
+    expect(Object.fromEntries(taskRequestKinds(view, workingTable()))).toEqual({
+      task_a: ["approval", "question"],
+      task_tool: ["question"],
+    });
+  });
+
+  it("leaves out a request whose answer is in flight and a sign-in that waits on the parent's card", () => {
+    const view = baseView({
+      interactions: {
+        int_answered: {
+          interactionId: "int_answered",
+          introducedAt: 4,
+          request: { kind: "approval", prompt: "Approve A?" },
+          startedAt: T0,
+          status: "open",
+          subject: { callId: "call_agent_a" },
+        },
+        int_parent_sign_in: {
+          interactionId: "int_parent_sign_in",
+          introducedAt: 5,
+          request: { kind: "sign-in", prompt: "Sign in to Weather" },
+          startedAt: T0,
+          status: "open",
+          subject: { turnId: "turn_0" },
+        },
+        int_child_waits_on_parent: {
+          interactionId: "int_child_waits_on_parent",
+          introducedAt: 6,
+          request: {
+            kind: "sign-in",
+            prompt: "Sign in to Weather",
+            signIn: { name: "weather", waitsOn: "int_parent_sign_in" },
+          },
+          startedAt: T0,
+          status: "open",
+          subject: { taskId: "task_b" },
+        },
+      },
+      responses: {
+        resp_answered: {
+          deliveryId: "d1",
+          interactionId: "int_answered",
+          introducedAt: 7,
+          responseId: "resp_answered",
+          startedAt: T0,
+          status: "submitted",
+        },
+      },
+    });
+    expect(taskRequestKinds(view, workingTable()).size).toBe(0);
+  });
+});
+
+describe("taskWaitResult", () => {
+  const view = baseView({
+    interactions: {
+      int_agent_a: {
+        interactionId: "int_agent_a",
+        introducedAt: 4,
+        request: { kind: "approval", prompt: "Approve?" },
+        startedAt: T0,
+        status: "open",
+        subject: { callId: "call_agent_a" },
+      },
+    },
+  });
+
+  it("splits tasks waiting on the person from the tasks still working", () => {
+    expect(taskWaitResult(view, workingTable(), { interrupted: true, timedOut: false })).toEqual({
+      awaiting: [{ id: "task_a", waitingOn: ["approval"] }],
+      status: "interrupt",
+      working: ["task_b", "task_tool"],
+    });
+  });
+
+  it("keeps waiting while every working task waits on the person", () => {
+    const onlyA = { tasks: workingTable().tasks.filter((record) => record.id === "task_a") };
+    expect(taskWaitResult(view, onlyA, { interrupted: false, timedOut: false })).toBeUndefined();
+    expect(taskWaitResult(view, onlyA, { interrupted: false, timedOut: true })).toEqual({
+      awaiting: [{ id: "task_a", waitingOn: ["approval"] }],
+      status: "timeout",
+      working: [],
+    });
   });
 });
