@@ -10,6 +10,7 @@ import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ChannelMethod } from "#public/definitions/channel.js";
 import type { EmitChannelEventFn } from "#shared/channel-subscriptions.js";
 import type { AgentDescription, AgentSkillFileDescription } from "#channel/agent-description.js";
+import type { WebhookHandleFn, WebhookMethod, WebhookVerifyFn } from "#shared/webhook-events.js";
 
 type WebSocketHeaders = Headers | readonly (readonly [string, string])[] | Record<string, string>;
 
@@ -201,15 +202,45 @@ export interface WebSocketRouteDefinition<TState = undefined> {
   readonly handler: WebSocketRouteHandler<TState>;
 }
 
+/** Options passed to {@link WEBHOOK} to declare a durable webhook route on a channel. */
+export interface WebhookRouteOptions {
+  /** HTTP methods accepted by the webhook route. Defaults to `["POST"]`. */
+  readonly methods?: readonly WebhookMethod[];
+  /** Verifies the incoming HTTP request synchronously over raw bytes. */
+  readonly verify: WebhookVerifyFn;
+  /** Processes each verified occurrence inside a durable workflow step. */
+  readonly handle: WebhookHandleFn;
+}
+
 /**
- * A single channel route: either an {@link HttpRouteDefinition} or a
- * {@link WebSocketRouteDefinition}. Produced by the {@link GET}, {@link HEAD},
- * {@link POST}, {@link PUT}, {@link PATCH}, {@link DELETE}, {@link OPTIONS},
- * and {@link WS} helpers and listed in a channel's `routes` array.
+ * A durable webhook route descriptor produced by {@link WEBHOOK}. `defineChannel` expands it
+ * into one HTTP route per configured method and dispatches verified occurrences through eve's
+ * durable webhook workflow.
+ */
+export interface WebhookRouteDefinition {
+  readonly transport: "webhook";
+  readonly path: string;
+  readonly methods: readonly WebhookMethod[];
+  readonly verify: WebhookVerifyFn;
+  readonly handle: WebhookHandleFn;
+}
+
+/**
+ * A single compiled channel route: either an {@link HttpRouteDefinition} or a
+ * {@link WebSocketRouteDefinition}. Produced by the {@link GET}, {@link HEAD}, {@link POST},
+ * {@link PUT}, {@link PATCH}, {@link DELETE}, {@link OPTIONS}, and {@link WS} helpers.
  */
 export type RouteDefinition<TState = undefined> =
   | HttpRouteDefinition<TState>
   | WebSocketRouteDefinition<TState>;
+
+/**
+ * Any route entry accepted in `defineChannel({ routes })`: an HTTP route, a WebSocket route, or a
+ * durable {@link WEBHOOK} route descriptor.
+ */
+export type ChannelRouteInput<TState = undefined> =
+  | RouteDefinition<TState>
+  | WebhookRouteDefinition;
 
 /**
  * Declares an HTTP `GET` route at `path`, dispatching to `handler`. The handler
@@ -300,6 +331,45 @@ export function WS<TState = undefined>(
   handler: WebSocketRouteHandler<TState>,
 ): WebSocketRouteDefinition<TState> {
   return { transport: "websocket", method: "WEBSOCKET", path, handler };
+}
+
+const VALID_WEBHOOK_METHODS = new Set<WebhookMethod>(["POST", "GET"]);
+
+/**
+ * Declares a durable webhook route at `path`. `verify` runs synchronously on the HTTP route,
+ * and each verified occurrence runs `handle` inside eve's durable webhook workflow with delivery
+ * deduplication and deterministic default `idempotencyKey` values.
+ */
+export function WEBHOOK(path: string, options: WebhookRouteOptions): WebhookRouteDefinition {
+  if (typeof options.verify !== "function") {
+    throw new Error('WEBHOOK() requires a "verify" function.');
+  }
+  if (typeof options.handle !== "function") {
+    throw new Error('WEBHOOK() requires a "handle" function.');
+  }
+  const methods: WebhookMethod[] = [];
+  if (options.methods === undefined) {
+    methods.push("POST");
+  } else {
+    if (!Array.isArray(options.methods) || options.methods.length === 0) {
+      throw new Error('WEBHOOK() "methods" must be a non-empty array of "POST" or "GET".');
+    }
+    for (const method of options.methods) {
+      if (!VALID_WEBHOOK_METHODS.has(method)) {
+        throw new Error(
+          `WEBHOOK() "methods" only accepts "POST" and "GET", got ${JSON.stringify(method)}.`,
+        );
+      }
+      if (!methods.includes(method)) methods.push(method);
+    }
+  }
+  return {
+    transport: "webhook",
+    path,
+    methods,
+    verify: options.verify,
+    handle: options.handle,
+  };
 }
 
 export function isHttpRouteDefinition<TState>(

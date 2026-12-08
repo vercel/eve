@@ -1,7 +1,7 @@
 import { type ChannelCors } from "#channel/cors.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
-import type { RouteDefinition } from "#channel/routes.js";
+import type { ChannelRouteInput } from "#channel/routes.js";
 import type { SessionSendOptions } from "#channel/session.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -105,7 +105,7 @@ export interface GenericChannelDefinition<
    */
   context?(state: NonNullable<TState>, channel: ChannelContext): TCtx;
 
-  readonly routes: readonly RouteDefinition<TState>[];
+  readonly routes: readonly ChannelRouteInput<TState>[];
 
   /**
    * Experimental. These fields can change in a minor release.

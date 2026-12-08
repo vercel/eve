@@ -260,6 +260,8 @@ async function buildRouteArgs(input: {
   return createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => resolveNitroCompiledArtifactsSource(config),
+    inProcessBundle:
+      inProcessGraph === undefined ? undefined : () => inProcessGraph.getAgent().compiled,
     agent: {
       ...agent.args,
       invokeTool: createRouteInvokeTool({

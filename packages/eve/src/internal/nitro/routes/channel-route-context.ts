@@ -2,6 +2,13 @@ import type { JsonValue } from "#shared/json.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SkillFileSource } from "#channel/skill-files.js";
 import type { RunHandle, RunInput } from "#channel/types.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+
+export interface RouteWebhookContext {
+  readonly compiledArtifactsSource: () => RuntimeCompiledArtifactsSource;
+  readonly inProcessBundle?: () => CompiledBundle | undefined;
+}
 
 type AgentInfoRouteResponse = () => Promise<Response>;
 interface HomeRouteMetadata {
@@ -25,6 +32,7 @@ const homeRouteMetadataKey = "__eveHomeRouteMetadata";
 const routeChannelNameKey = "__eveRouteChannelName";
 const remoteAgentStreamHeadersResolverKey = "__eveRemoteAgentStreamHeadersResolver";
 const routeSessionCreatorKey = "__eveRouteSessionCreator";
+const routeWebhookContextKey = "__eveRouteWebhookContext";
 const skillFileSourceKey = "__eveSkillFileSource";
 
 type InternalRouteArgs = RouteHandlerArgs & {
@@ -33,6 +41,7 @@ type InternalRouteArgs = RouteHandlerArgs & {
   [routeChannelNameKey]?: string;
   [remoteAgentStreamHeadersResolverKey]?: RemoteAgentStreamHeadersResolver;
   [routeSessionCreatorKey]?: RouteSessionCreator;
+  [routeWebhookContextKey]?: RouteWebhookContext;
   [skillFileSourceKey]?: SkillFileSource;
 };
 
@@ -122,4 +131,18 @@ export function attachSkillFileSource<TArgs extends RouteHandlerArgs>(
 export function readSkillFileSource(args: RouteHandlerArgs): SkillFileSource | undefined {
   const routeArgs: InternalRouteArgs = args;
   return routeArgs[skillFileSourceKey];
+}
+
+export function attachRouteWebhookContext<TArgs extends RouteHandlerArgs>(
+  args: TArgs,
+  context: RouteWebhookContext,
+): TArgs {
+  const routeArgs: InternalRouteArgs = args;
+  routeArgs[routeWebhookContextKey] = context;
+  return args;
+}
+
+export function readRouteWebhookContext(args: RouteHandlerArgs): RouteWebhookContext | undefined {
+  const routeArgs: InternalRouteArgs = args;
+  return routeArgs[routeWebhookContextKey];
 }

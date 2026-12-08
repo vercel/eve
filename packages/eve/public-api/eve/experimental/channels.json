@@ -11,5 +11,15 @@
   "ChannelSubscriptionGrant",
   "ChannelSubscriptionRequest",
   "ChannelSubscriptionsDefinition",
-  "EmitChannelEventFn"
+  "EmitChannelEventFn",
+  "EventOccurrence",
+  "VerifyWebhookContext",
+  "VerifyWebhookResult",
+  "WEBHOOK",
+  "WebhookHandleContext",
+  "WebhookHandleFn",
+  "WebhookMethod",
+  "WebhookRouteDefinition",
+  "WebhookRouteOptions",
+  "WebhookVerifyFn"
 ]

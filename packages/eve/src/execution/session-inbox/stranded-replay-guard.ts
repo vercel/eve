@@ -11,6 +11,7 @@ import {
   SUBSCRIPTION_KEY_WORKFLOW_NAME,
   SUBSCRIPTION_WORKFLOW_NAME,
   TURN_WORKFLOW_NAME,
+  WEBHOOK_DELIVERY_WORKFLOW_NAME,
   WORKFLOW_ENTRY_NAME,
   WORKFLOW_TOOL_RUN_WORKFLOW_NAME,
   type StableWorkflowName,
@@ -32,6 +33,7 @@ const STRANDED_RUNS: Readonly<Record<StableWorkflowName, StrandedRun>> = {
   [SUBSCRIPTION_KEY_WORKFLOW_NAME]: "retire",
   [SESSION_TIMEOUT_WORKFLOW_NAME]: "replay",
   [SUBSCRIPTION_DELIVERY_WORKFLOW_NAME]: "replay",
+  [WEBHOOK_DELIVERY_WORKFLOW_NAME]: "replay",
 };
 
 export function guardStrandedSessionReplay<TWorld extends World>(world: TWorld): TWorld {
