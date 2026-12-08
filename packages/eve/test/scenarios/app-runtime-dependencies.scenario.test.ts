@@ -321,7 +321,7 @@ describe("hosted Vercel output", () => {
     const functionEntries = await readdir(join(outputDir, "functions"), { recursive: true });
     const serverSource = await readJavaScriptSource(join(outputDir, "functions", "__server.func"));
 
-    expect(serverSource).not.toContain("../execution/sandbox/bash.js");
+    expect(serverSource).not.toContain("../sandbox/runtime/bash.js");
     expect(serverSource).not.toContain("../execution/skills/activate.js");
     expect(serverSource).not.toContain("../execution/web-fetch/execute.js");
     for (const bundler of ["esbuild", "rolldown"]) {

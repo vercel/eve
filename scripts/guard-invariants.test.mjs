@@ -6,6 +6,7 @@ import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
 import {
+  checkAdapterBoundary,
   checkDomainImports,
   checkRule13,
   checkRule19,
@@ -475,6 +476,29 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     assert.deepEqual(
       violations.map(({ rule }) => rule),
       blocked ? [80] : [],
+      `${file}: ${code}`,
+    );
+  }
+});
+
+test("rules 81–82 keep built-in adapters out of runtime and public entries thin", () => {
+  const cases = [
+    ["hosts/workflow/test-runtime.ts", 'import("../../channels/slack/index.js");', 81],
+    ["embed/client.ts", 'export * from "eve/channels/slack";', 81],
+    ["execution/runtime.ts", 'import("#channel/adapter.js");', undefined],
+    ["public/channels/slack/index.ts", 'export * from "#channels/slack/index.js";', undefined],
+    ["public/channels/index.ts", 'export type { Adapter } from "#channel/adapter.js";', undefined],
+    ["public/channels/index.ts", "export const implementedHere = () => true;", 82],
+    ["public/channels/index.ts", 'export * from "#internal/channel.js";', 82],
+    ["react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
+    ["react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkAdapterBoundary(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      expected === undefined ? [] : [expected],
       `${file}: ${code}`,
     );
   }

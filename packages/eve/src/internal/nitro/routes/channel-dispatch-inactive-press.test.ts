@@ -5,9 +5,9 @@ import { type CompiledChannel, isCompiledChannel } from "#channel/compiled-chann
 import type { Runtime } from "#channel/types.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
-import { slackChannel } from "#public/channels/slack/index.js";
-import { ANSWER_ACTION_PREFIX } from "#public/channels/slack/hitl.js";
-import { teamsChannel } from "#public/channels/teams/index.js";
+import { slackChannel } from "#channels/slack/index.js";
+import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
+import { teamsChannel } from "#channels/teams/index.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import type { H3Event } from "nitro";
 

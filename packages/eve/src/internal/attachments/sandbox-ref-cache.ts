@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 
-import { onSandboxLifecycle } from "#execution/sandbox/lifecycle.js";
+import { onSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
 import type { SandboxRef } from "#internal/attachments/sandbox-refs.js";
 
 const CACHED_REF_BYTES_LIMIT = 64 * 1024 * 1024;

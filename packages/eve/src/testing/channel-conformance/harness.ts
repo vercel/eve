@@ -17,7 +17,7 @@ import { createAttachSessionFn, type Session } from "#channel/session.js";
 import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ConversationSpace } from "#shared/conversation-context.js";
-import { eveChannel } from "#public/channels/eve.js";
+import { eveChannel } from "#channels/eve.js";
 import { z } from "#compiled/zod/index.js";
 import type { ApprovalPrompt, ApprovalResponsePolicy } from "#approval/definition.js";
 import { always } from "#tools/approval/policies.js";

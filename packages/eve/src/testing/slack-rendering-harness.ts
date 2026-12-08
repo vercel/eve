@@ -6,7 +6,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
-import type { SlackChannelState, SlackEventContext } from "#public/channels/slack/slackChannel.js";
+import type { SlackChannelState, SlackEventContext } from "#channels/slack/slackChannel.js";
 
 export type SlackTurnStep = "turn" | "model" | "tool" | "hidden" | "no_reply" | "end";
 

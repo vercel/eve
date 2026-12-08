@@ -6,7 +6,7 @@ import { handleDevSessionCreateRequest } from "#internal/nitro/routes/dev-sessio
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { EVE_DEV_SESSION_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
-import { localDev, withAuthChallenges } from "#public/channels/auth.js";
+import { localDev, withAuthChallenges } from "#channels/auth.js";
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 
 const mocks = vi.hoisted(() => ({

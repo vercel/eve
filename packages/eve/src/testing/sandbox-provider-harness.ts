@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 
-import { createSandboxPrepareContext } from "#execution/sandbox/prewarm.js";
-import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
-import { createConnectionSession } from "#execution/sandbox/session.js";
+import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
+import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
+import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type {

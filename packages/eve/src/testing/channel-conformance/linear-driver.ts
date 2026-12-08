@@ -7,8 +7,8 @@ import {
   type SentFile,
   serveFile,
 } from "#testing/channel-conformance/harness.js";
-import { linearChannel } from "#public/channels/linear/index.js";
-import { signLinearWebhookBody } from "#public/channels/linear/verify.js";
+import { linearChannel } from "#channels/linear/index.js";
+import { signLinearWebhookBody } from "#channels/linear/verify.js";
 
 const SECRET = "linear-conformance-secret";
 let nextConversation = 0;

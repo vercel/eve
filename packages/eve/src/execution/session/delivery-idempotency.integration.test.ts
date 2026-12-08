@@ -11,7 +11,7 @@ import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
-import { slackChannel } from "#public/channels/slack/slackChannel.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";

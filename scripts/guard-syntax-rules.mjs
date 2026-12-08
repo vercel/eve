@@ -457,11 +457,11 @@ export function checkRule43(file, violations) {
 // ---------- Rule 44: sandbox providers use the public provider contract ----------
 
 const SANDBOX_PROVIDER_DIRS = [
-  "packages/eve/src/execution/sandbox/bindings/",
+  "packages/eve/src/sandbox/runtime/bindings/",
   "packages/eve/src/sandbox/providers/",
 ];
 const SANDBOX_CORE_IMPORT_RE =
-  /^#(?:sandbox\/(?:provider|state)|execution\/sandbox\/(?:active-connections|ensure|prewarm|session|logging-session)|execution\/tool-session\/.+|runtime\/sandbox\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
+  /^#(?:sandbox\/(?:provider|state)|sandbox\/runtime\/(?:active-connections|ensure|prewarm|session|logging-session)|execution\/tool-session\/.+|runtime\/sandbox\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
 const SANDBOX_CORE_IMPORT_EXEMPTIONS = new Map([
   ["packages/eve/src/sandbox/providers/default.ts", new Set(["#sandbox/state.js"])],
 ]);
@@ -1382,7 +1382,7 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
     "execution/default-continuation-drivers.ts": ["tools/continuation-driver.js"],
     "execution/default-session-runtime.ts": ["runtime.js"],
     "execution/publish-session-events.ts": ["runtime/owner-deployment-deleted.js", "world.js"],
-    "execution/sandbox/bindings/vercel-errors.ts": ["retryable-error.js"],
+    "sandbox/runtime/bindings/vercel-errors.ts": ["retryable-error.js"],
     "execution/session-members.ts": ["invocation/owned-run.js"],
     "execution/session-workflow-tool-run.ts": [
       "subagents/event-proxy-step.js",
@@ -1465,7 +1465,7 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
     "internal/node-esm-compat-banner.ts": ["source-ast.js"],
-    "public/channels/mcp.ts": ["invocation/workflow-execution.js"],
+    "channels/mcp.ts": ["invocation/workflow-execution.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
     "public/tools/agent.ts": ["subagents/workflow.js"],
     "public/workflow/api.ts": ["sdk-runtime.js"],
@@ -1520,6 +1520,51 @@ export function checkWorkflowBoundary(file, violations) {
   });
 }
 
+// ---------- Rules 81–82: channel implementations and package entry barrels ----------
+
+const CORE_RUNTIME_IMPORTERS = /^(?:core|embed|execution|harness|hosts|kernel)\//;
+const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
+const CLIENT_FRAMEWORK_ENTRY = /^(react|vue|solid|svelte)\/index\.ts$/;
+
+export function checkAdapterBoundary(file, violations) {
+  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+  if (CORE_RUNTIME_IMPORTERS.test(from)) {
+    checkImports(file, violations, 81, (_imp, resolved) =>
+      BUILTIN_CHANNEL_IMPORT.test(resolved)
+        ? `imports built-in channel adapter ${resolved}. Use a host port or the shared channel contract.`
+        : undefined,
+    );
+  }
+  const framework = CLIENT_FRAMEWORK_ENTRY.exec(from)?.[1];
+  const channelEntry = from.startsWith("public/channels/");
+  if (!channelEntry && framework === undefined) return;
+  const ast = file.getAst();
+  for (const statement of ast.statements) {
+    if (
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      const resolved = aliasOfSpecifier(file.posix, statement.moduleSpecifier.text);
+      if (
+        channelEntry
+          ? /^#channels?\//.test(resolved)
+          : resolved === `#client/frameworks/${framework}/index.js`
+      )
+        continue;
+    }
+    push(
+      violations,
+      82,
+      file,
+      ast,
+      statement,
+      "public entries must only re-export from their owning domain.",
+    );
+  }
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1559,4 +1604,5 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule73(file, v);
   checkDomainImports(file, v);
   checkWorkflowBoundary(file, v);
+  checkAdapterBoundary(file, v);
 }

@@ -17,7 +17,7 @@ import type { ChannelDelivery } from "#shared/channel-delivery.js";
 export type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { createBackgroundWork } from "#channel/background-work.js";
-import { mergeUploadPolicy } from "#public/channels/upload-policy.js";
+import { mergeUploadPolicy } from "#channel/upload-policy.js";
 import {
   CHANNEL_SENTINEL,
   type ChannelReference,

@@ -43,7 +43,7 @@ import { currentTestWorld } from "#testing/workflow-test-world.js";
 import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
-import { defaultEvents as defaultSlackEvents } from "#public/channels/slack/defaults.js";
+import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import { sessions } from "#public/server/index.js";
 import { defineDynamic, defineInstructions } from "#public/definitions/instructions.js";

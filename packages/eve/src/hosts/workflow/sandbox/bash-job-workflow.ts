@@ -1,5 +1,5 @@
 import { ownerFieldsOf } from "#execution/agent-sessions/owner.js";
-import type { BashCompletedResult, BashJobHandoff } from "#execution/sandbox/bash.js";
+import type { BashCompletedResult, BashJobHandoff } from "#sandbox/runtime/bash.js";
 import {
   cancelBashJobStep,
   pollBashJobStep,

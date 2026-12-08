@@ -7,7 +7,7 @@ import {
 import type { WorkflowStepToolContext, WorkflowToolContext } from "#tools/workflow-definition.js";
 import { stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
-import { defineChannel, POST } from "#public/channels/index.js";
+import { defineChannel, POST } from "#channels/index.js";
 import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,

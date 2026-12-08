@@ -8,7 +8,7 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { slackChannel } from "#public/channels/slack/slackChannel.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 import { defineTool } from "#public/tools/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";

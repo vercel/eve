@@ -1,4 +1,4 @@
-import { chatSdkChannel, messageContentOf } from "#public/channels/chat-sdk/index.js";
+import { chatSdkChannel, messageContentOf } from "#channels/chat-sdk/index.js";
 import {
   type Adapter,
   type AdapterPostableMessage,

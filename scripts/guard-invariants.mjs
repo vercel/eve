@@ -92,7 +92,7 @@
  *             import subagent modules; session/turn composition roots may
  *             compose built-in executors directly.
  *   rule 44 — Sandbox providers are built on the public provider contract.
- *             Files under `src/execution/sandbox/bindings/` and
+ *             Files under `src/sandbox/runtime/bindings/` and
  *             `src/sandbox/providers/` reach the contract only through
  *             `#public/sandbox/*` and never import core sandbox modules
  *             (session construction, ensure, prewarm, sandbox state, the
@@ -266,6 +266,8 @@
  *   rule 80 — Workflow directives and SDK imports stay in the Workflow host
  *             (or test support and v26 migrations). Other callers may use only
  *             exact, named Workflow entry points.
+ *   rule 81 — Core/runtime and host modules cannot import built-in adapters from `channels/`.
+ *   rule 82 — Channel and UI framework public entries only re-export their owning domain.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { PROGRAM_AGENT_CALL_WORKFLOW_NAME } from "#execution/code-mode/agent-call-reference.js";
-import { BASH_JOB_TASK_WORKFLOW_NAME } from "#execution/sandbox/bash-job-reference.js";
+import { BASH_JOB_TASK_WORKFLOW_NAME } from "#sandbox/runtime/bash-job-reference.js";
 import { STABLE_WORKFLOW_NAMES } from "#hosts/workflow/runtime/stable-workflow-names.js";
 import {
   EXTENSION_CHUNK_DIRECTORY,

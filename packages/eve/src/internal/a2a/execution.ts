@@ -17,7 +17,7 @@ import {
   collectUploadPolicyViolations,
   formatUploadPolicyViolation,
   type UploadPolicy,
-} from "#public/channels/upload-policy.js";
+} from "#channel/upload-policy.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { parseAnswer } from "#shared/input.js";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";

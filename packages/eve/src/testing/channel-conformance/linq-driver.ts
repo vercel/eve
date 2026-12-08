@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 
-import { linqChannel } from "#public/channels/linq/index.js";
+import { linqChannel } from "#channels/linq/index.js";
 import {
   type ChannelDriver,
   type PlatformCall,

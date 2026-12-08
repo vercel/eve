@@ -22,7 +22,7 @@ import {
   type SignInCallbacks,
 } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
-import { sandboxConnectionPool } from "#execution/sandbox/connection-pool.js";
+import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {
   activeCommandResult,
   identifyCommand,

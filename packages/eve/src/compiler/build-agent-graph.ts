@@ -257,7 +257,7 @@ export function createPrewarmedAgentGraph(input: {
     modelMetadata: async () => input.modelMetadata,
     nodesByNodeId: input.resolvedGraph.nodesByNodeId,
     prepareSandboxes: () => {
-      prewarmPromise ??= import("#execution/sandbox/prewarm.js")
+      prewarmPromise ??= import("#sandbox/runtime/prewarm.js")
         .then(({ prewarmAppSandboxes }) =>
           prewarmAppSandboxes({
             appRoot: input.appRoot,

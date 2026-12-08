@@ -1,5 +1,5 @@
-import { githubChannel } from "#public/channels/github/index.js";
-import { signGitHubWebhookBody } from "#public/channels/github/verify.js";
+import { githubChannel } from "#channels/github/index.js";
+import { signGitHubWebhookBody } from "#channels/github/verify.js";
 import {
   type ChannelDriver,
   type PlatformCall,

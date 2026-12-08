@@ -21,8 +21,8 @@ import { registerSemanticErrorRules } from "#execution/model-port/semantic-error
 import { GATEWAY_RULES } from "#execution/model-port/semantic-errors/rules/gateway.js";
 import { SANDBOX_RULES } from "#execution/model-port/semantic-errors/rules/sandbox.js";
 import { WORKFLOW_RULES } from "#execution/model-port/semantic-errors/rules/workflow.js";
-import { bindSandboxAbortSignal } from "#execution/sandbox/abort-bound-session.js";
-import { forwardSessionFastPaths } from "#execution/sandbox/internal-shell.js";
+import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
+import { forwardSessionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { dispatchCalls } from "#execution/tasks/dispatch.js";
 import { appendTaskContext, workingTaskIds } from "#execution/tasks/model-step.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";

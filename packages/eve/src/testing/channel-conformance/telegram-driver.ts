@@ -1,4 +1,4 @@
-import { telegramChannel } from "#public/channels/telegram/index.js";
+import { telegramChannel } from "#channels/telegram/index.js";
 import {
   type ChannelDriver,
   type Person,

@@ -1,4 +1,4 @@
-import { teamsChannel } from "#public/channels/teams/index.js";
+import { teamsChannel } from "#channels/teams/index.js";
 import {
   type ChannelDriver,
   type Person,

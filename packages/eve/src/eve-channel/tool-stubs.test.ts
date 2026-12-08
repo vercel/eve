@@ -4,7 +4,7 @@ import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/s
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
-import { withAuthChallenges } from "#public/channels/auth.js";
+import { withAuthChallenges } from "#channels/auth.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
