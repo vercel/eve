@@ -1669,3 +1669,57 @@ test(
     }
   },
 );
+
+test("singleflights concurrent Connect app token requests for identical scopes without caching across calls", async () => {
+  let tokenCalls = 0;
+  let releaseFirst!: () => void;
+  const firstInFlight = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let startedFirst!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    startedFirst = resolve;
+  });
+
+  const getConnectToken = async (_connector: string, options?: unknown): Promise<string> => {
+    tokenCalls += 1;
+    const callNumber = tokenCalls;
+    const details = (
+      options as { readonly authorizationDetails?: readonly { readonly repositories?: string[] }[] }
+    )?.authorizationDetails?.[0];
+    const repo = details?.repositories?.[0] ?? "owner-only";
+    if (callNumber === 1) {
+      startedFirst();
+      await firstInFlight;
+    }
+    return `token-${repo}-${callNumber}`;
+  };
+
+  const runRead = (sessionId: string, repository: string) =>
+    executeGitHubShell(
+      { ...READ, command: `gh pr view 1 --repo ${repository}`, repository },
+      CONFIG,
+      {
+        sessionId,
+        getConnectToken,
+        getSandbox: async () => fakeSandbox([], { exitCode: 0, stdout: "ok", stderr: "" }),
+      },
+    );
+
+  const sameA = runRead("sf-a", "vercel/internal-agents");
+  await firstStarted;
+  const sameB = runRead("sf-b", "vercel/internal-agents");
+  const otherRepo = runRead("sf-c", "vercel/other-repo");
+
+  assert.equal((await otherRepo).exitCode, 0);
+  assert.equal(tokenCalls, 2);
+
+  releaseFirst();
+  const [resA, resB] = await Promise.all([sameA, sameB]);
+  assert.equal(resA.exitCode, 0);
+  assert.equal(resB.exitCode, 0);
+  assert.equal(tokenCalls, 2);
+
+  await runRead("sf-after", "vercel/internal-agents");
+  assert.equal(tokenCalls, 3);
+});

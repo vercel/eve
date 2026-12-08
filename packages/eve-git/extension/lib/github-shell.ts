@@ -150,6 +150,9 @@ interface GitHubShellDependencies {
 
 const MAX_OUTPUT_BYTES = 100_000;
 const leaseQueues = new Map<string, Promise<void>>();
+const inFlightAppTokens = new Map<string, Promise<string>>();
+const tokenFetcherIds = new WeakMap<object, number>();
+let nextTokenFetcherId = 1;
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
 const GITHUB_USERNAME_UNAVAILABLE =
@@ -239,18 +242,13 @@ export async function executeGitHubShell(
       const resolved = await dependencies.getToken!(userAuth!);
       return resolved.token;
     }
-    const installation: {
-      type: "github_app_installation";
-      org: string;
-      repositories?: string[];
-      permissions?: string[];
-    } = { type: "github_app_installation", org: owner! };
-    if (name) installation.repositories = [name];
-    if (config.permissions) installation.permissions = [...config.permissions];
-    return await (dependencies.getConnectToken ?? getToken)(config.connector, {
-      authorizationDetails: [installation],
-      subject: { type: "app" },
-    });
+    return await resolveAppTokenSingleflight(
+      dependencies.getConnectToken ?? getToken,
+      config.connector,
+      owner!,
+      name,
+      config.permissions,
+    );
   })();
   const [sandboxResult, tokenResult] = await Promise.allSettled([sandboxTask, tokenTask]);
   if (sandboxResult.status === "rejected") throw sandboxResult.reason;
@@ -377,6 +375,44 @@ export async function executeGitHubShell(
     stderr: stderr.value,
     truncated: stdout.truncated || stderr.truncated,
   };
+}
+
+function resolveAppTokenSingleflight(
+  fetcher: NonNullable<GitHubShellDependencies["getConnectToken"]>,
+  connector: string,
+  owner: string,
+  name: string | null,
+  permissions: readonly string[] | undefined,
+): Promise<string> {
+  let fetcherId = tokenFetcherIds.get(fetcher);
+  if (fetcherId === undefined) {
+    fetcherId = nextTokenFetcherId++;
+    tokenFetcherIds.set(fetcher, fetcherId);
+  }
+  const normalizedPermissions = permissions === undefined ? null : [...new Set(permissions)].sort();
+  const key = JSON.stringify([fetcherId, connector, owner, name, normalizedPermissions]);
+  const existing = inFlightAppTokens.get(key);
+  if (existing !== undefined) return existing;
+  const installation: {
+    type: "github_app_installation";
+    org: string;
+    repositories?: string[];
+    permissions?: string[];
+  } = { type: "github_app_installation", org: owner };
+  if (name) installation.repositories = [name];
+  if (permissions) installation.permissions = [...permissions];
+  const pending = Promise.resolve()
+    .then(() =>
+      fetcher(connector, {
+        authorizationDetails: [installation],
+        subject: { type: "app" },
+      }),
+    )
+    .finally(() => {
+      if (inFlightAppTokens.get(key) === pending) inFlightAppTokens.delete(key);
+    });
+  inFlightAppTokens.set(key, pending);
+  return pending;
 }
 
 interface LeaseCredential {
