@@ -21,10 +21,6 @@ export default defineDynamic(async (ctx) => {
   );
   if (!check.eligible) return null;
 
-  const returnableSkus = activeOrder.items
-    .filter((item) => !item.finalSale)
-    .map((item) => item.sku);
-
   return defineTool({
     description: `Start a return authorization for eligible delivered order ${activeOrder.id}.`,
     inputSchema: z.object({
@@ -40,6 +36,13 @@ export default defineDynamic(async (ctx) => {
         return { created: false, message: recheck.reason };
       }
 
+      const returnableItems = current.items.filter((item) => !item.finalSale);
+      const returnableSkus = returnableItems.map((item) => item.sku);
+      const refundCents = returnableItems.reduce(
+        (sum, item) => sum + item.priceCents * item.quantity,
+        0,
+      );
+
       const result = await createReturn(current.id, {
         items: returnableSkus,
         reason,
@@ -53,7 +56,7 @@ export default defineDynamic(async (ctx) => {
         returnId: result.returnId,
         orderId: result.order.id,
         items: returnableSkus,
-        refundAmount: formatMoney(result.order.totalCents),
+        refundAmount: formatMoney(refundCents),
         message: `Return ${result.returnId} is approved for order ${result.order.id}. A prepaid return label has been emailed to you; refunds post within 5–7 business days of carrier scan.`,
       };
     },

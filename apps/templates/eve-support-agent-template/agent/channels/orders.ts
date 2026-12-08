@@ -1,13 +1,13 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
+import { isLocalDev, requireDashboardMutation, timingSafeMatch } from "../lib/dashboard-auth.js";
 import { normalizeOrderId, orderExists, recordCarrierUpdate } from "../lib/orders.js";
 import { hasVerifiedOrderAccess } from "../lib/session.js";
 import { formatOrderUpdatePrompt } from "../lib/specialist.js";
 
-const orderEventPayloadSchema = z.object({
-  orderId: z.string().min(1).max(32),
+const orderUpdateFieldsSchema = z.object({
   status: z.enum(["processing", "in_transit", "delivered"]),
   note: z.string().min(1).max(500),
   eta: z.string().max(120).optional(),
@@ -15,9 +15,9 @@ const orderEventPayloadSchema = z.object({
   eventId: z.string().min(1).max(128).optional(),
 });
 
-function isLocalDev(): boolean {
-  return process.env.NODE_ENV !== "production" && !process.env.VERCEL;
-}
+const orderEventPayloadSchema = orderUpdateFieldsSchema.extend({
+  orderId: z.string().min(1).max(32),
+});
 
 function checkWebhookAuth(
   request: Request,
@@ -35,12 +35,70 @@ function checkWebhookAuth(
     request.headers.get("x-order-webhook-secret") ??
     request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     "";
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  if (a.length === b.length && timingSafeEqual(a, b)) {
+  if (provided && timingSafeMatch(provided, expected)) {
     return { ok: true };
   }
   return { ok: false, status: 401, error: "Unauthorized" };
+}
+
+async function applyAndEmitOrderEvent(
+  input: z.infer<typeof orderEventPayloadSchema>,
+  emit: (
+    event: string,
+    filter: { orderId: string },
+    payload: {
+      id: string;
+      data: {
+        orderId: string;
+        status: "processing" | "in_transit" | "delivered";
+        note: string;
+        eta?: string;
+      };
+    },
+  ) => Promise<unknown>,
+): Promise<Response> {
+  const orderId = normalizeOrderId(input.orderId);
+  if (!(await orderExists(orderId))) {
+    return Response.json({ error: `Unknown order ${orderId}` }, { status: 404 });
+  }
+
+  await recordCarrierUpdate(orderId, {
+    status: input.status,
+    lastScan: input.note,
+    eta: input.eta,
+    delayedBusinessDays: input.delayedBusinessDays,
+  });
+
+  const eventData: {
+    orderId: string;
+    status: "processing" | "in_transit" | "delivered";
+    note: string;
+    eta?: string;
+  } = {
+    orderId,
+    status: input.status,
+    note: input.note,
+  };
+  if (input.eta !== undefined) eventData.eta = input.eta;
+
+  const notifiedSubscribers = await emit(
+    "order.updated",
+    { orderId },
+    {
+      id: input.eventId ?? randomUUID(),
+      data: eventData,
+    },
+  );
+
+  return Response.json(
+    {
+      ok: true,
+      orderId,
+      status: input.status,
+      notifiedSubscribers,
+    },
+    { headers: { "cache-control": "no-store" } },
+  );
 }
 
 export default defineChannel({
@@ -94,45 +152,28 @@ export default defineChannel({
         return Response.json({ error: "Invalid order event payload" }, { status: 400 });
       }
 
-      const orderId = normalizeOrderId(parsed.data.orderId);
-      if (!(await orderExists(orderId))) {
-        return Response.json({ error: `Unknown order ${orderId}` }, { status: 404 });
+      return applyAndEmitOrderEvent(parsed.data, experimental.subscriptions.emit);
+    }),
+    POST("/dashboard/orders/:orderId/status", async (request, { experimental, params }) => {
+      const denied = requireDashboardMutation(request);
+      if (denied) return denied;
+
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
       }
 
-      await recordCarrierUpdate(orderId, {
-        status: parsed.data.status,
-        lastScan: parsed.data.note,
-        eta: parsed.data.eta,
-        delayedBusinessDays: parsed.data.delayedBusinessDays,
-      });
+      const parsed = orderUpdateFieldsSchema.safeParse(body);
+      if (!parsed.success) {
+        return Response.json({ error: "Invalid order status update" }, { status: 400 });
+      }
 
-      const eventData: {
-        orderId: string;
-        status: "processing" | "in_transit" | "delivered";
-        note: string;
-        eta?: string;
-      } = {
-        orderId,
-        status: parsed.data.status,
-        note: parsed.data.note,
-      };
-      if (parsed.data.eta !== undefined) eventData.eta = parsed.data.eta;
-
-      const notifiedSubscribers = await experimental.subscriptions.emit(
-        "order.updated",
-        { orderId },
-        {
-          id: parsed.data.eventId ?? randomUUID(),
-          data: eventData,
-        },
+      return applyAndEmitOrderEvent(
+        { orderId: params.orderId, ...parsed.data },
+        experimental.subscriptions.emit,
       );
-
-      return Response.json({
-        ok: true,
-        orderId,
-        status: parsed.data.status,
-        notifiedSubscribers,
-      });
     }),
   ],
 });

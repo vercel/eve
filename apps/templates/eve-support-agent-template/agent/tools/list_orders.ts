@@ -2,12 +2,18 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { formatMoney, listOrdersForCustomer } from "../lib/orders.js";
-import { getVerifiedCustomerId, supportSession } from "../lib/session.js";
+import { resolveChannelCustomer, supportSession } from "../lib/session.js";
 
 export default defineDynamic(async (ctx) => {
-  const customerId = await ctx.memo(["verified-customer", ctx.turn?.id ?? null], () =>
-    getVerifiedCustomerId(ctx.session.auth.current),
-  );
+  const customerId =
+    supportSession.get().customerId ??
+    (
+      await ctx.memo(
+        ["channel-customer", ctx.turn?.id ?? null],
+        async () => (await resolveChannelCustomer(ctx.session.auth.current)) ?? null,
+      )
+    )?.id ??
+    null;
   if (!customerId) return null;
 
   return defineTool({

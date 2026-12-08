@@ -1,8 +1,9 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { defineChannel, GET, HEAD, POST } from "eve/channels";
 import { z } from "zod";
 
 import { renderDashboardHtml } from "../lib/dashboard.js";
+import { requireDashboardAuth, requireDashboardMutation } from "../lib/dashboard-auth.js";
 import { getDemoStorageMode, resetDemoStore } from "../lib/demo-store.js";
 import {
   addSpecialistReply,
@@ -35,98 +36,6 @@ const ticketStatusSchema = z.object({
 const ticketTakeoverSchema = z.object({
   enabled: z.boolean(),
 });
-
-const orderStatusUpdateSchema = z.object({
-  status: z.enum(["processing", "in_transit", "delivered"]),
-  note: z.string().min(1).max(500),
-  eta: z.string().max(120).optional(),
-  delayedBusinessDays: z.number().int().min(0).max(60).optional(),
-});
-
-function isLocalDev(): boolean {
-  return process.env.NODE_ENV !== "production" && !process.env.VERCEL;
-}
-
-function timingSafeMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-function extractDashboardToken(request: Request): string {
-  const headerToken = request.headers.get("x-dashboard-secret");
-  if (headerToken) return headerToken;
-
-  const auth = request.headers.get("authorization") ?? "";
-  if (/^Bearer\s+/i.test(auth)) {
-    return auth.replace(/^Bearer\s+/i, "");
-  }
-  if (/^Basic\s+/i.test(auth)) {
-    try {
-      const decoded = Buffer.from(auth.replace(/^Basic\s+/i, ""), "base64").toString("utf8");
-      const colon = decoded.indexOf(":");
-      if (colon !== -1) return decoded.slice(colon + 1);
-    } catch {
-      return "";
-    }
-  }
-  return "";
-}
-
-function requireDashboardAuth(request: Request, isHtml = false): Response | null {
-  const expected = process.env.DASHBOARD_SECRET?.trim();
-  if (!expected) {
-    if (isLocalDev()) return null;
-    return isHtml
-      ? new Response("DASHBOARD_SECRET must be set to enable /dashboard in production.", {
-          status: 503,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        })
-      : Response.json(
-          { error: "DASHBOARD_SECRET must be set to enable /dashboard in production." },
-          { status: 503 },
-        );
-  }
-
-  const provided = extractDashboardToken(request);
-  if (provided && timingSafeMatch(provided, expected)) return null;
-
-  const headers: Record<string, string> = {
-    "www-authenticate": 'Basic realm="Fieldmade Store Ops"',
-  };
-  return isHtml
-    ? new Response("Unauthorized", { status: 401, headers })
-    : Response.json({ error: "Unauthorized" }, { status: 401, headers });
-}
-
-function isSameOriginRequest(request: Request): boolean {
-  const fetchSite = request.headers.get("sec-fetch-site");
-  if (fetchSite) return fetchSite === "same-origin" || fetchSite === "none";
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  try {
-    return new URL(origin).host === (host ?? new URL(request.url).host);
-  } catch {
-    return false;
-  }
-}
-
-function requireDashboardMutation(request: Request): Response | null {
-  const denied = requireDashboardAuth(request);
-  if (denied) return denied;
-  if (!isSameOriginRequest(request)) {
-    return Response.json(
-      { error: "Cross-site dashboard requests are not allowed." },
-      { status: 403 },
-    );
-  }
-  const contentType = request.headers.get("content-type") ?? "";
-  if (!/^application\/json\b/i.test(contentType)) {
-    return Response.json({ error: "Dashboard updates require a JSON body." }, { status: 415 });
-  }
-  return null;
-}
 
 const resetSchema = z.object({ confirm: z.literal(true) });
 
@@ -498,46 +407,6 @@ export default defineChannel({
           ticketId: ticket.ticketId,
           status: ticket.status,
           humanTakeover: Boolean(ticket.humanTakeover && ticket.status !== "resolved"),
-        },
-      });
-    }),
-    POST("/dashboard/orders/:orderId/status", async (request, { params }) => {
-      const denied = requireDashboardMutation(request);
-      if (denied) return denied;
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
-      }
-      const parsed = orderStatusUpdateSchema.safeParse(body);
-      if (!parsed.success) {
-        return Response.json({ error: "Invalid order status update" }, { status: 400 });
-      }
-
-      const headers: Record<string, string> = { "content-type": "application/json" };
-      const webhookSecret = process.env.ORDER_WEBHOOK_SECRET?.trim();
-      if (webhookSecret) headers["x-order-webhook-secret"] = webhookSecret;
-      const cookie = request.headers.get("cookie");
-      if (cookie) headers.cookie = cookie;
-      const bypass = request.headers.get("x-vercel-protection-bypass");
-      if (bypass) headers["x-vercel-protection-bypass"] = bypass;
-
-      const upstream = await fetch(new URL("/eve/v1/orders/events", request.url), {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          orderId: normalizeOrderId(params.orderId),
-          ...parsed.data,
-        }),
-        signal: request.signal,
-      });
-      const text = await upstream.text();
-      return new Response(text, {
-        status: upstream.status,
-        headers: {
-          "content-type": upstream.headers.get("content-type") ?? "application/json",
-          "cache-control": "no-store",
         },
       });
     }),
