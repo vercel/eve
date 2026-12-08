@@ -35,10 +35,10 @@ function harness(audience: "private" | "public" = "private") {
   return { channel, commit, requests };
 }
 
-const requested = (callId: string): SessionEvent => ({
+const requested = (callId: string, label?: string): SessionEvent => ({
   data: {
     callId,
-    capability: { kind: "agent", name: "researcher" },
+    capability: { kind: "agent", name: "researcher", ...(label !== undefined && { label }) },
     input: {},
     owner: { runId: "run_0" },
   },
@@ -110,6 +110,26 @@ describe("Slack task cards", () => {
     expect(posts).toHaveLength(2);
     expect(JSON.stringify(posts[1]?.body.blocks)).not.toContain("c_1");
     expect(JSON.stringify(posts[1]?.body.blocks)).toContain("c_2");
+  });
+
+  it("continues a title too long for the row in its details", async () => {
+    const { commit, requests } = harness();
+    await commit(
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+    );
+    await commit(
+      { data: { cause: { deliveryId: "d_0" }, follows: null, turnId }, type: "turn.started" },
+      { data: { owner: { turnId }, runId: "run_0" }, scope, type: "model.requested" },
+    );
+    const label =
+      "Index: Prep brief for a meeting with Acme (acme.com) about eve vs Other Managed Agents";
+    await commit(requested("c_1", label), ...started("c_1", "t_1"));
+    const [block] = requests.at(-1)!.body.blocks as Record<string, unknown>[];
+    expect(block?.title).toBe(
+      "Index: Prep brief for a meeting with Acme (acme.com) about eve vs Other…",
+    );
+    expect(JSON.stringify(block?.details)).toContain('"text":"…Managed Agents"');
   });
 
   it("names what a blocked task asks only in a private conversation", async () => {

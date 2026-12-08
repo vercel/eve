@@ -42,6 +42,7 @@ const MAX_NAMED_AGENTS = 3;
 const MIN_SHOWN_DURATION_MS = 1_000;
 const MAX_TITLE_LENGTH = 80;
 const MAX_LINE_LENGTH = 100;
+const MAX_TITLE_REST_LENGTH = 200;
 const MAX_BLOCKER_LABEL_LENGTH = 200;
 const MAX_TRACKED_TURNS = 20;
 const WRITE_RETRY_MS = 1_000;
@@ -171,13 +172,21 @@ function collapseEarlierRows(
 
 function toSlackTask(card: RenderCard, row: CallRow): SlackTaskObject {
   const { view } = card;
+  const label = callLabel(row);
+  const cut = cutAt(label, MAX_TITLE_LENGTH);
   const slackTask: SlackTaskObject = {
     status: slackStatus(view, row),
     task_id: slackTaskId(row.callId),
-    title: truncate(callLabel(row), MAX_TITLE_LENGTH),
+    title: truncate(label, MAX_TITLE_LENGTH),
   };
+  // A title Slack would cut short continues in the row's details, so the whole label shows.
+  const details: string[] = [];
+  if (cut < label.length) {
+    details.push(truncate(`…${label.slice(cut).trimStart()}`, MAX_TITLE_REST_LENGTH));
+  }
   const asked = openInteractions(view, { about: { callId: row.callId } }).at(-1);
-  if (asked !== undefined) slackTask.details = richText(blockerLine(card, asked));
+  if (asked !== undefined) details.push(truncate(blockerLine(card, asked), MAX_LINE_LENGTH));
+  if (details.length > 0) slackTask.details = richText(details.join("\n"), Infinity);
   const output = outputLine(card, row);
   if (output !== undefined) slackTask.output = richText(output);
   return slackTask;
@@ -269,11 +278,11 @@ function brief(value: unknown): string | undefined {
   return typeof value === "string" ? firstSentence(value) : undefined;
 }
 
-function richText(line: string): BlockKitBlock {
+function richText(line: string, max = MAX_LINE_LENGTH): BlockKitBlock {
   return {
     elements: [
       {
-        elements: [{ text: truncate(line, MAX_LINE_LENGTH), type: "text" }],
+        elements: [{ text: truncate(line, max), type: "text" }],
         type: "rich_text_section",
       },
     ],
@@ -282,10 +291,14 @@ function richText(line: string): BlockKitBlock {
 }
 
 function truncate(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const cut = text.slice(0, max - 1);
-  const space = cut.lastIndexOf(" ");
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  const cut = cutAt(text, max);
+  return cut === text.length ? text : `${text.slice(0, cut).trimEnd()}…`;
+}
+
+function cutAt(text: string, max: number): number {
+  if (text.length <= max) return text.length;
+  const space = text.slice(0, max - 1).lastIndexOf(" ");
+  return space > max / 2 ? space : max - 1;
 }
 
 function slackTaskId(id: string): string {
