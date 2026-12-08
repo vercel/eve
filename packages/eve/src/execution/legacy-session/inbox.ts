@@ -9,7 +9,11 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import { assertRunnableSessionOwner, resumeRunnableHook } from "#execution/session-inbox/owner.js";
+import {
+  assertRunnableSessionOwner,
+  DIRECT_REPLY_UNSUPPORTED_MESSAGE,
+  resumeRunnableHook,
+} from "#execution/session-inbox/owner.js";
 import { getHookByToken } from "#internal/workflow/runtime.js";
 import { isObject } from "#shared/guards.js";
 
@@ -71,6 +75,9 @@ export function encodeLegacyCommand(command: Command, declaredVersion: unknown):
   }
   if (command.kind !== "send" && command.kind !== "deliver") {
     return { ...command, version };
+  }
+  if (command.reply === true) {
+    throw new Error(DIRECT_REPLY_UNSUPPORTED_MESSAGE);
   }
   const payloads = command.kind === "send" ? [command.payload] : command.payloads;
   const caller = command.caller;

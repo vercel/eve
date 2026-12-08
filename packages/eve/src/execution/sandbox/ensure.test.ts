@@ -183,23 +183,6 @@ describe("ensureSandboxAccess", () => {
     expect(value.create).not.toHaveBeenCalled();
   });
 
-  it("peeks at the sandbox without starting it", async () => {
-    const value = fixture();
-    const access = await ensureSandboxAccess({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      nodeId: "__root__",
-      registry: value.registry,
-      sessionId: "session-1",
-      state: null,
-    });
-
-    expect(access.peek?.()).toBeNull();
-    expect(value.create).not.toHaveBeenCalled();
-
-    const opened = await access.get();
-    expect(access.peek?.()).toBe(opened);
-  });
-
   it("opens on prepare without waiting, and get waits for the work queued behind it", async () => {
     const value = fixture();
     let opened!: () => void;

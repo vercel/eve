@@ -1,14 +1,17 @@
 import { createLogger } from "#internal/logging.js";
-import { type CompactionContext, nativeCompactionOf } from "#shared/compaction-strategy.js";
+import {
+  type CompactionContext,
+  DEFAULT_COMPACTION_THRESHOLD,
+  nativeCompactionOf,
+} from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-import { nativeCompaction } from "./native.js";
 import { textCompaction, type TextCompactionOptions } from "./text.js";
 
 const log = createLogger("harness.compaction");
 
-/** The options of `defaultCompaction()`: what `textCompaction()` takes, except where the summary goes. */
-export type DefaultCompactionOptions = Omit<TextCompactionOptions, "placement">;
+/** The options of `defaultCompaction()`, the same as `textCompaction()` takes. */
+export type DefaultCompactionOptions = TextCompactionOptions;
 
 /**
  * eve's default compaction, what runs when an agent sets none and what `below()` runs. On a model
@@ -26,9 +29,7 @@ export function defaultCompaction(
   options: DefaultCompactionOptions = {},
 ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
   const text = textCompaction(options);
-  const nativeRun = nativeCompaction(
-    options.threshold === undefined ? {} : { threshold: options.threshold },
-  );
+  const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   const summarizesAsText = options.model !== undefined || options.instructions !== undefined;
 
   return async (ctx) => {
@@ -36,7 +37,7 @@ export function defaultCompaction(
     if (summarizesAsText || native === undefined) return await text(ctx);
     let kept: readonly StoredHistoryMessage[] | undefined;
     try {
-      kept = await nativeRun(ctx);
+      kept = await native.compact(ctx, fraction);
     } catch (error) {
       if (ctx.abortSignal.aborted) throw error;
       log.warn("The model's own compaction failed, so eve summarizes the history as text", {

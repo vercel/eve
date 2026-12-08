@@ -1,6 +1,9 @@
 ---
 title: "Reporters"
 description: "Ship eval results to Braintrust, Datadog, or JUnit XML. eve runs and scores everything itself."
+related:
+  - /docs/evals/running
+  - /docs/evals/judge
 ---
 
 A reporter sends the results eve graded to Braintrust, Datadog, a JUnit file, or your own destination. Import reporters from `eve/evals/reporters`. The CLI always prints a summary with one line per eval and each failed assertion's message.
@@ -160,8 +163,3 @@ Braintrust and Datadog metadata use `eveStatus`, `eveAwaitingInput`, and `eveSes
 `derived.usage` is the token usage and cost a session recorded in its `usage.recorded` events. It includes subagents' spend and compaction summaries. On a turn, it is the session's total so far.
 
 The eval's `usage` counts each session the eval read once, using its latest total. It skips a session that another session in the eval opened, because the opening session's total already includes it. It is absent when a counted session recorded no usage.
-
-## What to read next
-
-- [Running evals](./running): console output, `--json`, and artifacts
-- [Judge](./judge): what the reported numbers mean

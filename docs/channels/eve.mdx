@@ -1,6 +1,11 @@
 ---
 title: "eve (HTTP & web)"
 description: "The default HTTP API for an agent, covering session routes, auth, and customization."
+related:
+  - /docs/guides/frontend
+  - /docs/guides/client
+  - /docs/guides/auth-and-route-protection
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 The eve channel is the framework's default HTTP API under `/eve/v1`. The terminal UI, [`useEveAgent`](/docs/guides/frontend), `curl`, and SDK clients use it to start sessions, send messages, and stream events. It also serves the health, agent info, callback, and workflow webhook routes.
@@ -140,10 +145,3 @@ Setup reuses compatible existing apps and credentials, and stops with an error o
 Choose **Configure authentication myself** (`web-authentication=custom`) to keep the current channel policy. The default placeholder rejects production browser requests until you configure your own authentication.
 
 [CORS, Audience, Channel Customization, and Defaults](./_parts/eve/cors-audience-customization.mdx "eve:include")
-
-## What to read next
-
-- [Frontend](/docs/guides/frontend): drive the eve channel from browser UI with `useEveAgent`
-- [Client SDK](/docs/guides/client): call the eve channel from TypeScript
-- [Auth & route protection](../guides/auth-and-route-protection): the route auth policy
-- [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming): the routes this channel exposes

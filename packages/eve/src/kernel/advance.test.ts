@@ -14,7 +14,7 @@ function snap(overrides: Partial<KernelSnapshot> = {}): KernelSnapshot {
 }
 
 function replay(
-  mode: "normal" | "clear_only" | "compact_only",
+  mode: "normal" | "clear_only" | "compact_only" | "direct_reply",
   steps: readonly { readonly event: KernelEvent; readonly snapshot?: KernelSnapshot }[],
 ): KernelEffect[] {
   let state = initialKernelState(mode);
@@ -31,9 +31,10 @@ function replay(
 }
 
 describe("kernel/advance", () => {
-  it("routes clear_only and compact_only straight to terminal effects", () => {
+  it("routes clear_only, compact_only, and direct_reply straight to terminal effects", () => {
     expect(replay("clear_only", [])).toEqual([{ kind: "clear_context" }]);
     expect(replay("compact_only", [])).toEqual([{ kind: "compact_history" }]);
+    expect(replay("direct_reply", [])).toEqual([{ kind: "direct_reply" }]);
   });
 
   it("walks a normal turn from runtime settlement through call_model", () => {

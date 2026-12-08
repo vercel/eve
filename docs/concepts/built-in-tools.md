@@ -1,6 +1,11 @@
 ---
 title: "Built-in Tools"
 description: "The default and opt-in tools eve provides, including bash, file tools, glob, grep, and sleep."
+related:
+  - /docs/tools
+  - /docs/guides/dynamic-capabilities
+  - /docs/sandbox
+  - /docs/subagents
 ---
 
 Built-in tools are framework tools eve provides: a default set every agent gets, and opt-in tools you add with one file. Each occupies the same `agent/tools/<name>.ts` slot you would author yourself, so an authored definition replaces it and `disableTool()` removes it. For custom tools, see [Tools](../tools).
@@ -407,10 +412,3 @@ export default workflow({
   tools: true,
 });
 ```
-
-## What to read next
-
-- [Tools](../tools): define your own tools, gate them on approval, and shape their output with `toModelOutput`
-- [Dynamic capabilities](../guides/dynamic-capabilities): generate the tool set per session with `defineDynamic`
-- [Sandbox](../sandbox): configure the sandbox used by shell and file tools
-- [Subagents](../subagents): declare specialists that the model can delegate to

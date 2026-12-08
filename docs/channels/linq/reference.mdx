@@ -2,6 +2,9 @@
 title: "Linq Reference"
 description: "Linq channel options, credentials, webhook verification, steering, attachments, inbound hooks, state and adapter overrides, and tapbacks."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `linqChannel` from `eve/channels/linq`. For setup and common tasks, start with [Linq](/docs/channels/linq).
@@ -184,8 +187,3 @@ export default linqChannel({
 `answer` answers only the request posted in that message, and only while that request is still open and offers that option. A tapback on any other message, or on an answered prompt, reaches the agent as an ordinary tapback, such as `Tapback: Liked “Got it”`. The approval's response policy still decides whether the sender may answer. For a [question](/docs/human-in-the-loop#questions), return one of its option ids.
 
 Return `message` to replace the text the agent receives for a tapback. Don't set `message` to an option's id, label, or number, because eve reads that text like a typed reply. A typed reply answers the first waiting approval, no matter which message the tapback is on.
-
-## What to read next
-
-- [Channels overview](/docs/channels): the channel contract and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic
