@@ -373,6 +373,22 @@ const questionRules = [
     },
   },
   {
+    rule: "another person pressing an option leaves the question pending for the person asked",
+    source: "docs/human-in-the-loop.md#questions",
+    requires: ["another-person", "buttons"],
+    async run(conversation) {
+      const options = await askWhichDay(conversation);
+      const option = (label: string) => {
+        const found = options.find((candidate) => candidate.label === label);
+        expect(found, `a ${label} option to press`).toBeDefined();
+        return found!;
+      };
+      await conversation.press(option("Sunday"), "bob");
+      await conversation.press(option("Saturday"));
+      expectAnsweredSaturday(await conversation.waitForToolResult("ask_question"));
+    },
+  },
+  {
     rule: "a text reply matching an option answers the only pending question",
     source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["text-replies"],

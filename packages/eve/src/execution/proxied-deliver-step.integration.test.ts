@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { SessionIdKey } from "#context/keys.js";
 import type {
+  SessionAuthContext,
   DeliverHookPayload,
   DeliverPayload,
   SubagentInteractionHookPayload,
@@ -64,6 +65,7 @@ interface RelayedPrompt {
   readonly kind?: "approval" | "budget" | "question";
   readonly prompt?: string;
   readonly route: SubagentInteractionHookPayload["route"];
+  readonly requester?: SessionAuthContext;
   readonly workflowAsk?: WorkflowAskRoute;
 }
 
@@ -100,14 +102,19 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
         route: prompt.route,
         subagentName: "deployer",
       },
+      requester: prompt.requester,
       workflowAsk: prompt.workflowAsk,
     });
     step = { ...step, ...published };
   }
 
-  const deliver = async (payloads: readonly DeliverPayload[], deliveryPrefix = "d") => {
+  const deliver = async (
+    payloads: readonly DeliverPayload[],
+    deliveryPrefix = "d",
+    auth: SessionAuthContext | null = null,
+  ) => {
     const delivery: DeliverHookPayload = {
-      auth: null,
+      auth,
       deliveryMetadata: payloads.map((_, payloadIndex) => ({
         channelKind: "http",
         channelName: "test",
@@ -498,6 +505,70 @@ describe("routeProxiedDeliverStep stale child routes", () => {
         status: "settled",
       });
       expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+});
+
+describe("routeProxiedDeliverStep questions held to the asker", () => {
+  const alice: SessionAuthContext = {
+    attributes: {},
+    authenticator: "slack",
+    principalId: "slack:T1:UALICE",
+    principalType: "user",
+  };
+  const bob: SessionAuthContext = { ...alice, principalId: "slack:T1:UBOB" };
+
+  async function askAlice() {
+    const answered: unknown[] = [];
+    stubHost(async (_token, payload) => {
+      answered.push(payload);
+      return "delivered";
+    });
+    const parent = await createParentWithRelays([
+      {
+        interactionId: "ask-1",
+        kind: "question",
+        prompt: "Target environment?",
+        requester: alice,
+        route: { childContinuationToken: "workflow-control-hook" },
+        workflowAsk: { control: "workflow-control-hook" },
+      },
+    ]);
+    return { answered, parent };
+  }
+
+  it("refuses another person's answer and keeps the question open for the asker", async () => {
+    await runtime.run(async () => {
+      const { answered, parent } = await askAlice();
+      expect(storedProjection(parent.state()).view.interactions["ask-1"]).toMatchObject({
+        audience: { principalIds: ["slack:T1:UALICE"] },
+      });
+
+      await parent.deliver([{ answers: [{ interactionId: "ask-1", text: "prod" }] }], "bob", bob);
+
+      const view = storedProjection(parent.state()).view;
+      expect(answered).toEqual([]);
+      expect(view.interactions["ask-1"]?.status).toBe("open");
+      expect(view.responses["response_bob-0_held_0"]).toMatchObject({
+        outcome: "refused",
+        reason: "Only the person who was asked can answer this question.",
+        status: "settled",
+      });
+      expect(view.deliveries["bob-0"]).toMatchObject({ outcome: "refused", status: "settled" });
+
+      await parent.deliver(
+        [{ answers: [{ interactionId: "ask-1", text: "staging" }] }],
+        "alice",
+        alice,
+      );
+
+      expect(answered).toMatchObject([
+        { kind: "answer", requestId: "ask-1", response: { text: "staging" } },
+      ]);
+      expect(storedProjection(parent.state()).view.interactions["ask-1"]).toMatchObject({
+        outcome: "accepted",
+        status: "settled",
+      });
     });
   });
 });

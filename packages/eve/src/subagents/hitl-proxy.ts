@@ -1,5 +1,5 @@
 import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
-import type { DeliverPayload } from "#channel/types.js";
+import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { isStaleRelayedOrBudgetAnswer } from "#kernel/relay.js";
@@ -10,6 +10,7 @@ import type { Answer } from "#shared/input.js";
 import { answerFromText } from "#channel/resolve-text.js";
 import { inputTextKey, readAnswerText } from "#internal/input-text.js";
 import { DENY_OPTION_ID } from "#shared/input.js";
+import { sameResponder } from "#approval/requester-only.js";
 
 export interface RoutedChildDelivery {
   readonly workflowAsk?: WorkflowAskRoute;
@@ -26,7 +27,11 @@ export interface RoutedDeliverPayload {
   readonly forSelf: DeliverPayload | undefined;
   readonly parentActions: readonly { readonly kind: "cancel-turn"; readonly answer: Answer }[];
   readonly refused: readonly Answer[];
+  readonly held: readonly { readonly answer: Answer; readonly reason: string }[];
 }
+
+const ASKER_ONLY_FEEDBACK = "Only the person who was asked can answer this question.";
+const UNAUTHENTICATED_FEEDBACK = "Authentication is required to answer this question.";
 
 const CONSUMED_MESSAGE_KEYS: ReadonlySet<string> = new Set(["context", "message", inputTextKey]);
 
@@ -34,10 +39,17 @@ export function routeDeliverPayload(input: {
   readonly allowRoute?: (interactionId: string) => boolean;
   readonly payload: DeliverPayload;
   readonly resolveMessage?: boolean;
+  readonly responder: SessionAuthContext | null;
   readonly state: SessionStateMap | undefined;
 }): RoutedDeliverPayload {
   const relays = readHitlState(input.state).relays;
   const projection = storedProjection(input.state);
+  const heldReason = (interactionId: string): string | undefined => {
+    const requester = relays.get(interactionId)?.requester;
+    if (requester === undefined) return undefined;
+    if (input.responder === null) return UNAUTHENTICATED_FEEDBACK;
+    return sameResponder(requester, input.responder) ? undefined : ASKER_ONLY_FEEDBACK;
+  };
   const taken = (interactionId: string) => input.allowRoute?.(interactionId) === false;
   const routeOf = (interactionId: string) =>
     taken(interactionId) ? undefined : relays.get(interactionId);
@@ -54,9 +66,15 @@ export function routeDeliverPayload(input: {
   const byAsker = new Map<string, { relay: Relay; answers: Answer[] }>();
   const unrouted: Answer[] = [];
   const refused: Answer[] = [];
+  const held: { answer: Answer; reason: string }[] = [];
   const routed = new Set<string>();
   const parentActions: { readonly kind: "cancel-turn"; readonly answer: Answer }[] = [];
   for (const answer of answers) {
+    const reason = heldReason(answer.interactionId);
+    if (reason !== undefined) {
+      held.push({ answer, reason });
+      continue;
+    }
     const relay = routeOf(answer.interactionId);
     if (relay === undefined) {
       if (isStaleRelayedOrBudgetAnswer(projection.view, answer.interactionId)) {
@@ -103,7 +121,7 @@ export function routeDeliverPayload(input: {
   }
   if (unrouted.length > 0) remainder.answers = unrouted;
   const forSelf = Object.keys(remainder).length > 0 ? (remainder as DeliverPayload) : undefined;
-  return { forChildren, forSelf, parentActions, refused };
+  return { forChildren, forSelf, held, parentActions, refused };
 }
 
 function resolveMessageAgainstFirstRequest(input: {

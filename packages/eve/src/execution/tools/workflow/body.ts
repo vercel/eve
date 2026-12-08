@@ -1,3 +1,4 @@
+import { requesterOf } from "#approval/requester-only.js";
 import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
@@ -227,6 +228,7 @@ export function createWorkflowBodyRef(
   const ref: WorkflowToolRunRef = {
     callId: input.callId,
     input: input.input,
+    ...requesterOf(input.session.auth.current),
     runId: input.runId,
     sequence: input.session.turn.sequence,
     stepIndex: input.stepIndex,

@@ -57,6 +57,7 @@ describe("routeDeliverPayload", () => {
       },
     );
     const routed = routeDeliverPayload({
+      responder: null,
       payload: {
         answers: [
           { interactionId: "a", text: "1" },
@@ -86,6 +87,7 @@ describe("routeDeliverPayload", () => {
       { a: { childContinuationToken: "child-a" } },
     );
     const routed = routeDeliverPayload({
+      responder: null,
       payload: { message: "yes" },
       resolveMessage: true,
       state: relayedFirst.state,
@@ -104,6 +106,7 @@ describe("routeDeliverPayload", () => {
       { a: { childContinuationToken: "child-a" } },
     );
     const kept = routeDeliverPayload({
+      responder: null,
       payload: { message: "hello" },
       resolveMessage: true,
       state: ownFirst.state,
@@ -125,6 +128,7 @@ describe("routeDeliverPayload", () => {
       },
     );
     const routed = routeDeliverPayload({
+      responder: null,
       payload: {
         answers: [
           { interactionId: "limit-1", optionId: "deny" },
@@ -146,6 +150,7 @@ describe("routeDeliverPayload", () => {
       { data: { interactionId: "limit-1", outcome: "accepted" }, type: "interaction.settled" },
     ]);
     const routed = routeDeliverPayload({
+      responder: null,
       payload: {
         answers: [{ interactionId: "limit-1", optionId: "approve" }],
         state: { channelId: "C1" },
@@ -178,5 +183,84 @@ describe("routeDeliverPayload", () => {
         type: "delivery.settled",
       },
     ]);
+  });
+  describe("questions held to the person they were asked for", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "slack:T1:UALICE",
+      principalType: "user",
+    };
+    const bob = { ...alice, principalId: "slack:T1:UBOB" };
+    const askedOf = (requester: typeof alice | undefined) =>
+      withRelays(
+        withPublished(createSession(), [
+          ...started,
+          opened("q", { kind: "question", prompt: "Which region?" }),
+        ]),
+        {
+          q: {
+            childContinuationToken: "child-q",
+            workflowAsk: { control: "control-q" },
+            ...(requester !== undefined && {
+              requester: {
+                authenticator: requester.authenticator,
+                principalId: requester.principalId,
+                principalType: requester.principalType,
+              },
+            }),
+          },
+        },
+      ).state;
+
+    it("routes the asker's answer to the asking tool", () => {
+      const routed = routeDeliverPayload({
+        payload: { answers: [{ interactionId: "q", text: "iad1" }] },
+        responder: alice,
+        state: askedOf(alice),
+      });
+      expect(routed.held).toEqual([]);
+      expect(routed.forChildren).toMatchObject([
+        { childContinuationToken: "child-q", payload: { answers: [{ interactionId: "q" }] } },
+      ]);
+    });
+
+    it("holds back another person's answer and an unauthenticated one, with a reason", () => {
+      const held = [bob, null].map((responder) =>
+        routeDeliverPayload({
+          payload: { answers: [{ interactionId: "q", text: "sfo1" }] },
+          responder,
+          state: askedOf(alice),
+        }),
+      );
+      for (const routed of held) {
+        expect(routed.forChildren).toEqual([]);
+        expect(hasDeliverableParentContent(routed.forSelf)).toBe(false);
+      }
+      expect(held.map((routed) => routed.held)).toEqual([
+        [
+          {
+            answer: { interactionId: "q", text: "sfo1" },
+            reason: "Only the person who was asked can answer this question.",
+          },
+        ],
+        [
+          {
+            answer: { interactionId: "q", text: "sfo1" },
+            reason: "Authentication is required to answer this question.",
+          },
+        ],
+      ]);
+    });
+
+    it("routes anyone's answer to a question with no recorded asker", () => {
+      const routed = routeDeliverPayload({
+        payload: { answers: [{ interactionId: "q", text: "sfo1" }] },
+        responder: bob,
+        state: askedOf(undefined),
+      });
+      expect(routed.held).toEqual([]);
+      expect(routed.forChildren).toHaveLength(1);
+    });
   });
 });

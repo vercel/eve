@@ -126,27 +126,55 @@ async function routeProxiedDeliver(
     readonly source?: { readonly channel: string };
   }[] = [];
   const answers: ResponseSubmittedData[] = [];
+  const heldResponses: { readonly responseId: string; readonly reason: string }[] = [];
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
       allowRoute: (interactionId) => !resolvedRequests.has(interactionId),
       payload,
       resolveMessage,
+      responder: sourceDelivery.auth ?? null,
       state: durableSession.state,
     });
     parentActions.push(...routed.parentActions);
     const payloadMetadata = (sourceDelivery.deliveryMetadata ?? []).filter(
       (metadata) => metadata.payloadIndex === sourcePayloadIndex,
     );
+    const heldBy = payloadMetadata[0]?.deliveryId;
+    if (heldBy !== undefined) {
+      for (const [index, { answer, reason }] of routed.held.entries()) {
+        const responseId = `response_${heldBy}_held_${String(index)}`;
+        answers.push({
+          deliveryId: heldBy,
+          interactionId: answer.interactionId,
+          responseId,
+          value: answerValue(answer),
+        });
+        heldResponses.push({ reason, responseId });
+      }
+    }
     const refusedOnly =
       routed.forChildren.length === 0 &&
-      routed.refused.length > 0 &&
+      routed.refused.length + routed.held.length > 0 &&
       !hasDeliverableParentContent(routed.forSelf);
+    if (!refusedOnly && routed.forChildren.length === 0 && routed.held.length > 0) {
+      for (const metadata of payloadMetadata) {
+        routedDeliveries.push({
+          continues: true,
+          deliveryId: metadata.deliveryId,
+          principal: principalOf(sourceDelivery.auth),
+          source:
+            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
+        });
+      }
+    }
     if (refusedOnly) {
-      const reason = staleRelayedAnswerReason(
-        routed.refused.map((answer) => answer.interactionId),
-        tables,
-      );
+      const reason =
+        routed.held[0]?.reason ??
+        staleRelayedAnswerReason(
+          routed.refused.map((answer) => answer.interactionId),
+          tables,
+        );
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
           deliveryId: metadata.deliveryId,
@@ -192,9 +220,7 @@ async function routeProxiedDeliver(
       for (const forChild of routed.forChildren) {
         for (const response of forChild.payload.answers) {
           const index = (payload.answers ?? []).indexOf(response);
-          const value: { optionId?: string; text?: string } = {};
-          if (response.optionId !== undefined) value.optionId = response.optionId;
-          if (response.text !== undefined) value.text = response.text;
+          const value = answerValue(response);
           answers.push({
             deliveryId: answeredBy,
             interactionId: response.interactionId,
@@ -411,6 +437,7 @@ async function routeProxiedDeliver(
         ],
         deliveries: routedDeliveries,
         forwarded: answers,
+        refused: heldResponses,
         relays: Object.keys(receiptRoutes).length === 0 ? undefined : receiptRoutes,
         withdrawn: withdrawn.size === 0 ? undefined : [...withdrawn],
       }),
@@ -428,6 +455,13 @@ async function routeProxiedDeliver(
           orderedParentPayloads.map(([index, payload]) => ({ index, payload })),
         );
   return { ...context, kind: "continue", remainder };
+}
+
+function answerValue(answer: Answer): { optionId?: string; text?: string } {
+  const value: { optionId?: string; text?: string } = {};
+  if (answer.optionId !== undefined) value.optionId = answer.optionId;
+  if (answer.text !== undefined) value.text = answer.text;
+  return value;
 }
 
 function isChildTargetGone(error: unknown): boolean {

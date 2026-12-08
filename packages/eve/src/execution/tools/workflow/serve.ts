@@ -1,3 +1,4 @@
+import { requesterOf } from "#approval/requester-only.js";
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import type { StubScope } from "#tool-stubs/types.js";
@@ -309,6 +310,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
         ...this.runRef,
         callId: call.callId,
         input: call.input,
+        ...requesterOf(call.auth.current),
         sequence: call.sequence,
         stepIndex: call.stepIndex,
         turnId: call.turnId,

@@ -72,6 +72,7 @@ import {
   type CallsBack,
 } from "#harness/hitl/sign-ins.js";
 import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
+import type { Responder } from "#approval/requester-only.js";
 import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
@@ -525,6 +526,7 @@ export function relay(
     readonly callsBack?: CallsBack;
     readonly payload: SubagentInteractionHookPayload;
     readonly relays?: ReadonlyMap<string, Relay>;
+    readonly requester?: Responder;
     readonly runId?: string;
     readonly workflowAsk?: WorkflowAskRoute;
   },
@@ -558,11 +560,15 @@ export function relay(
     switch (event.type) {
       case "interaction.opened": {
         if (mirror !== undefined || subjectCallId === undefined) break;
+        const requester = event.data.request.kind === "question" ? input.requester : undefined;
         events.push({
           data: waitingSignIn(
             tables,
             {
               ...event.data,
+              ...(requester !== undefined && {
+                audience: { principalIds: [requester.principalId] },
+              }),
               origin: event.data.origin ?? { interactionId, sessionId: payload.childSessionId },
               subject: { callId: subjectCallId },
             },
@@ -571,7 +577,7 @@ export function relay(
           type: "interaction.opened",
         });
         if (route !== undefined && event.data.request.kind !== "sign-in")
-          upsert[interactionId] = route;
+          upsert[interactionId] = requester === undefined ? route : { ...route, requester };
         break;
       }
       case "interaction.settled":
@@ -680,6 +686,7 @@ export function routeAnswer(
       readonly refused?: { readonly reason: string };
     }[];
     readonly forwarded: readonly ResponseSubmittedData[];
+    readonly refused?: readonly { readonly responseId: string; readonly reason: string }[];
     readonly decided: readonly {
       readonly answer: Answer;
       readonly outcome: "accepted" | "declined";
@@ -712,6 +719,11 @@ export function routeAnswer(
     if (!known(binding.deliveryId)) continue;
     submitted.set(binding.responseId, binding);
     events.push(responseSubmitted(binding));
+  }
+  for (const { reason, responseId } of input.refused ?? []) {
+    if (!submitted.has(responseId)) continue;
+    submitted.delete(responseId);
+    events.push(responseSettled(responseId, "refused", reason));
   }
   const settled = new Set<string>();
   for (const { answer, outcome } of input.decided) {
