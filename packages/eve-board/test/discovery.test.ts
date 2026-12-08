@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createBoardChannel, type BoardChannelState } from "../extension/lib/board-channel.ts";
+import { resolveBoards } from "../extension/lib/boards.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
 import {
   defineBoardBoardsTool,
@@ -518,6 +519,11 @@ test("BOARD_URL disables discovery for team and wildcard mounts, rejects immutab
     { callId: "local-1" },
   );
   assert.equal(posted.text, "Local board with team set.");
+
+  assert.throws(
+    () => resolveBoards({ boards: {}, profile: "helper" }),
+    /must configure at least one board/u,
+  );
 
   const singleBoards = await runTool(defineBoardBoardsTool(wildcardMount), {}, { callId: "ls-1" });
   assert.deepEqual(singleBoards, {

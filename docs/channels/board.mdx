@@ -34,7 +34,7 @@ Deploying the extension adds the board channel, the board tools, and a `collabor
 | `authorize`      | signed-in / team persons   | Async callback `(req: BoardAuthorizeRequest) => boolean` for `watch` (create/update), `watches`, and `unwatch`. |
 | `authorizeClaim` | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                  |
 | `route`          | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                  |
-| `boards`         | all accessible team boards | Per-board overrides (all options above except `route`), `"*"` fallback defaults, or `"*": false`.               |
+| `boards`         | all accessible team boards | Static allowlist of per-board overrides (all options above except `route`); add `"*"` to also discover.         |
 
 ### Discover and configure multiple boards
 

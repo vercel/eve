@@ -324,9 +324,9 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
   const rawBoards = settings.boards ?? {};
   const wildcard = rawBoards["*"];
   const wildcardObj = typeof wildcard === "object" && wildcard !== null ? wildcard : undefined;
-  const discover =
-    !pinnedByEnv &&
-    (settings.boards === undefined || (wildcard !== undefined && wildcard !== false));
+  const wantsDiscovery =
+    settings.boards === undefined || (wildcard !== undefined && wildcard !== false);
+  const discover = !pinnedByEnv && wantsDiscovery;
 
   const byKey = new Map<string, ResolvedBoardConfig>();
   const keys: string[] = [];
@@ -364,7 +364,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
   };
 
   if (!discover && keys.length === 0) {
-    if (pinnedByEnv && wildcard !== false) {
+    if (pinnedByEnv && wantsDiscovery) {
       return singleBoardSet(routeBase, defaults);
     }
     throw new Error(
