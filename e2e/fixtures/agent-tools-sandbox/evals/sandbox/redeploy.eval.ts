@@ -176,6 +176,40 @@ const VARIANT_COPY_ENTRIES = [
 ] as const;
 
 /** Builds and deploys a mutated copy of the fixture without touching the repo tree. */
+const DEPLOY_RETRYABLE_ERROR_RE =
+  /very fast pace|rate.?limit|too many requests|\b429\b|missing files|\b50[234]\b|ECONNRESET|ETIMEDOUT/iu;
+const DEPLOY_RATE_LIMIT_RE = /very fast pace|rate.?limit|too many requests|\b429\b/iu;
+
+async function deployPrebuiltWithRetry(
+  t: EveEvalContext,
+  cwd: string,
+  args: readonly string[],
+  phase: string,
+): Promise<{ readonly stdout: string }> {
+  const maxAttempts = 4;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await execFileAsync("vercel", [...args], { ...EXEC_OPTIONS, cwd });
+    } catch (error) {
+      const details = error as {
+        readonly stdout?: string;
+        readonly stderr?: string;
+        readonly message?: string;
+      };
+      const combined = `${details.stdout ?? ""}\n${details.stderr ?? ""}\n${details.message ?? ""}`;
+      if (attempt >= maxAttempts || !DEPLOY_RETRYABLE_ERROR_RE.test(combined)) {
+        throw error;
+      }
+      const baseDelaySeconds = DEPLOY_RATE_LIMIT_RE.test(combined) ? attempt * 45 : attempt * 10;
+      const delayMs = (baseDelaySeconds + Math.floor(Math.random() * 20) + 5) * 1_000;
+      t.log(
+        `retrying vercel deploy (${phase}) in ${Math.round(delayMs / 1_000)}s (attempt ${attempt + 1}/${maxAttempts})`,
+      );
+      await t.sleep(delayMs);
+    }
+  }
+}
+
 async function buildAndDeployVariant(
   t: EveEvalContext,
   phase: string,
@@ -215,10 +249,11 @@ async function buildAndDeployVariant(
         ? []
         : ["--env", `EVE_SANDBOX_IMAGE_TAG=${process.env.EVE_SANDBOX_IMAGE_TAG}`]),
     ];
-    const deploy = await execFileAsync(
-      "vercel",
+    const deploy = await deployPrebuiltWithRetry(
+      t,
+      tempDir,
       ["deploy", "--prebuilt", "--yes", "--target=preview", ...deploymentEnvArgs, ...tokenArgs],
-      { ...EXEC_OPTIONS, cwd: tempDir },
+      phase,
     );
     const deploymentUrl = deploy.stdout.trim().split("\n").at(-1)?.trim();
     if (deploymentUrl === undefined || !deploymentUrl.startsWith("https://")) {

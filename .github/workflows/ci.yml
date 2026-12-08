@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -102,7 +106,7 @@ jobs:
     name: test-integration (windows-latest)
     runs-on: ubuntu-latest
     needs: [test-integration-shard]
-    if: always()
+    if: ${{ !cancelled() }}
     steps:
       - name: Require all shards
         env:
@@ -228,7 +232,7 @@ jobs:
   test-scenario:
     runs-on: ubuntu-latest
     needs: [test-scenario-shard]
-    if: always()
+    if: ${{ !cancelled() }}
     steps:
       - name: Require both halves
         env:

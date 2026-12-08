@@ -342,11 +342,26 @@ test("a claim near the end of its lease is renewed", async () => {
 });
 
 function fakeIntervals(t: { after(fn: () => void): void }) {
-  mock.timers.enable({ apis: ["setInterval"] });
-  t.after(() => mock.timers.reset());
+  const baseFetch = globalThis.fetch;
+  const inFlight = new Set<Promise<unknown>>();
+  globalThis.fetch = ((input, init) => {
+    const request = baseFetch(input, init);
+    inFlight.add(request);
+    void request.finally(() => inFlight.delete(request));
+    return request;
+  }) as typeof globalThis.fetch;
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  t.after(() => {
+    mock.timers.reset();
+    globalThis.fetch = baseFetch;
+  });
   return async () => {
     mock.timers.tick(30_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setImmediate(resolve));
+    while (inFlight.size > 0) {
+      await Promise.allSettled(inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   };
 }
 

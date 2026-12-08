@@ -42,7 +42,8 @@ export default defineEval({
     tables.messageIncludes(/\b(8|eight)\b/iu).soft();
     stage.messageIncludes(/blue/iu).soft();
 
-    expectCacheReuse(t, [shown, tables, stage]);
+    // Allow one provider routing miss across the follow-up requests; partial reads still fail.
+    expectCacheReuse(t, [shown, tables, stage], { allowedMisses: 1 });
   },
 });
 

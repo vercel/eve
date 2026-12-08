@@ -245,7 +245,13 @@ describe("@eve/video built package and consumer eve build", () => {
       assert.equal(entry.isFile(), true);
       assert.ok(entry.size > 0);
     } finally {
-      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      await rm(join(dir, "node_modules"), {
+        recursive: true,
+        force: true,
+        maxRetries: 15,
+        retryDelay: 200,
+      }).catch(() => {});
+      await rm(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
     }
   });
 });
