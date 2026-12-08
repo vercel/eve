@@ -55,12 +55,12 @@ afterEach(async () => {
 
 test("rejects a Signed-off-by naming a different person before any GitHub write on commits, server merges, and local merges", async () => {
   const userEnv = {
-    FAKE_AUTHOR_NAME: "Lindsey Simon",
-    FAKE_AUTHOR_EMAIL: "elsigh@gmail.com",
-    FAKE_USER_LOGIN: "elsigh",
-    FAKE_USER_ID: "517210",
+    FAKE_AUTHOR_NAME: "Ada Example",
+    FAKE_AUTHOR_EMAIL: "ada@example.com",
+    FAKE_USER_LOGIN: "ada-example",
+    FAKE_USER_ID: "1001",
   };
-  const fabricated = "Signed-off-by: Guillermo Rauch <rauchg@gmail.com>";
+  const fabricated = "Signed-off-by: Linus Example <linus@example.com>";
 
   await writeFile(join(work, "shared.txt"), "edited\n");
   await git(work, "add", "shared.txt");
@@ -70,7 +70,7 @@ test("rejects a Signed-off-by naming a different person before any GitHub write 
       userEnv,
     ),
     stderrMatches(
-      /Signed-off-by "Guillermo Rauch <rauchg@gmail\.com>" does not match authenticated GitHub author "Lindsey Simon"/u,
+      /Signed-off-by "Linus Example <linus@example\.com>" does not match authenticated GitHub author "Ada Example"/u,
     ),
   );
   await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
@@ -86,7 +86,7 @@ test("rejects a Signed-off-by naming a different person before any GitHub write 
       ["--repo", "owner/repo", "--branch", "feature", "--merge", "main", "-b", fabricated],
       userEnv,
     ),
-    stderrMatches(/does not match authenticated GitHub author "Lindsey Simon"/u),
+    stderrMatches(/does not match authenticated GitHub author "Ada Example"/u),
   );
   assert.equal(await git(remote, "rev-parse", "feature"), featureHead);
   assert.deepEqual(await writeRequests(), []);
@@ -103,7 +103,7 @@ test("rejects a Signed-off-by naming a different person before any GitHub write 
       userEnv,
     ),
     stderrMatches(
-      /does not match authenticated GitHub author "Lindsey Simon".*the staged resolution is preserved/u,
+      /does not match authenticated GitHub author "Ada Example".*the staged resolution is preserved/u,
     ),
   );
   assert.equal(await git(remote, "rev-parse", "feature"), featureHead);
@@ -113,13 +113,13 @@ test("rejects a Signed-off-by naming a different person before any GitHub write 
 
 test("rejects a Signed-off-by whose email disagrees with GitHub's recorded author before updating or creating the branch", async () => {
   const legacyPrivateEnv = {
-    FAKE_AUTHOR_NAME: "Colton Padden",
-    FAKE_AUTHOR_EMAIL: "cmpadden@users.noreply.github.com",
-    FAKE_USER_LOGIN: "cmpadden",
+    FAKE_AUTHOR_NAME: "Grace Example",
+    FAKE_AUTHOR_EMAIL: "grace-example@users.noreply.github.com",
+    FAKE_USER_LOGIN: "grace-example",
     FAKE_USER_EMAIL: "",
-    FAKE_USER_ID: "5807118",
+    FAKE_USER_ID: "1002",
   };
-  const wrongEmail = "Signed-off-by: Colton Padden <5807118+cmpadden@users.noreply.github.com>";
+  const wrongEmail = "Signed-off-by: Grace Example <1002+grace-example@users.noreply.github.com>";
 
   await writeFile(join(work, "shared.txt"), "new branch change\n");
   await git(work, "add", "shared.txt");
@@ -129,7 +129,7 @@ test("rejects a Signed-off-by whose email disagrees with GitHub's recorded autho
       legacyPrivateEnv,
     ),
     stderrMatches(
-      /does not match GitHub commit author "Colton Padden <cmpadden@users\.noreply\.github\.com>".*Signed-off-by: Colton Padden <cmpadden@users\.noreply\.github\.com>.*fresh was not created/u,
+      /does not match GitHub commit author "Grace Example <grace-example@users\.noreply\.github\.com>".*Signed-off-by: Grace Example <grace-example@users\.noreply\.github\.com>.*fresh was not created/u,
     ),
   );
   await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/fresh"));
@@ -149,7 +149,7 @@ test("rejects a Signed-off-by whose email disagrees with GitHub's recorded autho
       legacyPrivateEnv,
     ),
     stderrMatches(
-      /Signed-off-by: Colton Padden <cmpadden@users\.noreply\.github\.com>.*feature was not changed, and the staged resolution is preserved/u,
+      /Signed-off-by: Grace Example <grace-example@users\.noreply\.github\.com>.*feature was not changed, and the staged resolution is preserved/u,
     ),
   );
   assert.equal(await git(remote, "rev-parse", "feature"), featureHead);
@@ -159,10 +159,10 @@ test("rejects a Signed-off-by whose email disagrees with GitHub's recorded autho
 
 test("-s writes the exact GitHub-recorded Signed-off-by for public, legacy private, and bot tokens without leaking mismatched commits", async () => {
   const publicEnv = {
-    FAKE_AUTHOR_NAME: "Lindsey Simon",
-    FAKE_AUTHOR_EMAIL: "elsigh@gmail.com",
-    FAKE_USER_LOGIN: "elsigh",
-    FAKE_USER_ID: "517210",
+    FAKE_AUTHOR_NAME: "Ada Example",
+    FAKE_AUTHOR_EMAIL: "ada@example.com",
+    FAKE_USER_LOGIN: "ada-example",
+    FAKE_USER_ID: "1001",
   };
   await writeFile(join(work, "shared.txt"), "public edit\n");
   await git(work, "add", "shared.txt");
@@ -183,17 +183,17 @@ test("-s writes the exact GitHub-recorded Signed-off-by for public, legacy priva
   const firstMessage = await git(remote, "show", "-s", "--format=%B", first.stdout.trim());
   assert.equal(
     firstMessage,
-    "fix: public\n\nCo-authored-by: bot <bot@example.test>\nSigned-off-by: Lindsey Simon <elsigh@gmail.com>",
+    "fix: public\n\nCo-authored-by: bot <bot@example.test>\nSigned-off-by: Ada Example <ada@example.com>",
   );
   assert.equal((await graphqlCommits()).length, 1);
   assert.equal(await tempBranches(), "");
 
   const legacyPrivateEnv = {
-    FAKE_AUTHOR_NAME: "Colton Padden",
-    FAKE_AUTHOR_EMAIL: "cmpadden@users.noreply.github.com",
-    FAKE_USER_LOGIN: "cmpadden",
+    FAKE_AUTHOR_NAME: "Grace Example",
+    FAKE_AUTHOR_EMAIL: "grace-example@users.noreply.github.com",
+    FAKE_USER_LOGIN: "grace-example",
     FAKE_USER_EMAIL: "",
-    FAKE_USER_ID: "5807118",
+    FAKE_USER_ID: "1002",
   };
   await git(work, "checkout", "--quiet", "main");
   await writeFile(join(work, "shared.txt"), "legacy first\n");
@@ -206,7 +206,7 @@ test("-s writes the exact GitHub-recorded Signed-off-by for public, legacy priva
   const secondOid = second.stdout.trim();
   assert.equal(
     await git(remote, "show", "-s", "--format=%B", secondOid),
-    "fix: private 1\n\nSigned-off-by: Colton Padden <cmpadden@users.noreply.github.com>",
+    "fix: private 1\n\nSigned-off-by: Grace Example <grace-example@users.noreply.github.com>",
   );
   assert.equal((await graphqlCommits()).length, 2);
   assert.equal(await tempBranches(), "");
@@ -220,7 +220,7 @@ test("-s writes the exact GitHub-recorded Signed-off-by for public, legacy priva
   );
   assert.equal(
     await git(remote, "show", "-s", "--format=%B", third.stdout.trim()),
-    "fix: private 2\n\nSigned-off-by: Colton Padden <cmpadden@users.noreply.github.com>",
+    "fix: private 2\n\nSigned-off-by: Grace Example <grace-example@users.noreply.github.com>",
   );
   assert.equal((await graphqlCommits()).length, 1);
   assert.equal(await tempBranches(), "");
@@ -245,7 +245,7 @@ test("-s writes the exact GitHub-recorded Signed-off-by for public, legacy priva
         "-m",
         "fix: bot",
         "-b",
-        "Signed-off-by: Guillermo Rauch <rauchg@gmail.com>",
+        "Signed-off-by: Linus Example <linus@example.com>",
       ],
       botEnv,
     ),
@@ -266,11 +266,11 @@ test("-s writes the exact GitHub-recorded Signed-off-by for public, legacy priva
 
 test("-s signs server merges and all commits of a conflict-resolution merge, recovering legacy noreply emails before moving the branch", async () => {
   const legacyPrivateEnv = {
-    FAKE_AUTHOR_NAME: "Colton Padden",
-    FAKE_AUTHOR_EMAIL: "cmpadden@users.noreply.github.com",
-    FAKE_USER_LOGIN: "cmpadden",
+    FAKE_AUTHOR_NAME: "Grace Example",
+    FAKE_AUTHOR_EMAIL: "grace-example@users.noreply.github.com",
+    FAKE_USER_LOGIN: "grace-example",
     FAKE_USER_EMAIL: "",
-    FAKE_USER_ID: "5807118",
+    FAKE_USER_ID: "1002",
   };
 
   await commitOn("feature", { "feature.txt": "feature\n" });
@@ -283,7 +283,7 @@ test("-s signs server merges and all commits of a conflict-resolution merge, rec
   const serverOid = serverMerge.stdout.trim();
   assert.equal(
     await git(remote, "show", "-s", "--format=%B", serverOid),
-    "Merge main into feature\n\nSigned-off-by: Colton Padden <cmpadden@users.noreply.github.com>",
+    "Merge main into feature\n\nSigned-off-by: Grace Example <grace-example@users.noreply.github.com>",
   );
   assert.equal(await tempBranches(), "");
 
@@ -323,7 +323,7 @@ test("-s signs server merges and all commits of a conflict-resolution merge, rec
     const message = await git(remote, "show", "-s", "--format=%B", sha);
     assert.match(
       message,
-      /^Signed-off-by: Colton Padden <cmpadden@users\.noreply\.github\.com>$/mu,
+      /^Signed-off-by: Grace Example <grace-example@users\.noreply\.github\.com>$/mu,
     );
     assert.match(message, /^Co-authored-by: bot <bot@example\.test>$/mu);
   }
@@ -332,10 +332,10 @@ test("-s signs server merges and all commits of a conflict-resolution merge, rec
 
 test("rejects malformed trailers, wrong author name, -s paired with a wrong manual sign-off, and missing GitHub author metadata", async () => {
   const userEnv = {
-    FAKE_AUTHOR_NAME: "Lindsey Simon",
-    FAKE_AUTHOR_EMAIL: "elsigh@gmail.com",
-    FAKE_USER_LOGIN: "elsigh",
-    FAKE_USER_ID: "517210",
+    FAKE_AUTHOR_NAME: "Ada Example",
+    FAKE_AUTHOR_EMAIL: "ada@example.com",
+    FAKE_USER_LOGIN: "ada-example",
+    FAKE_USER_ID: "1001",
   };
 
   await writeFile(join(work, "shared.txt"), "change\n");
@@ -351,7 +351,7 @@ test("rejects malformed trailers, wrong author name, -s paired with a wrong manu
         "-m",
         "fix",
         "-b",
-        "Signed-off-by:Lindsey Simon<elsigh@gmail.com>",
+        "Signed-off-by:Ada Example<ada@example.com>",
       ],
       userEnv,
     ),
@@ -369,11 +369,11 @@ test("rejects malformed trailers, wrong author name, -s paired with a wrong manu
         "-m",
         "fix",
         "-b",
-        "Signed-off-by: elsigh <elsigh@gmail.com>",
+        "Signed-off-by: ada-example <ada@example.com>",
       ],
       userEnv,
     ),
-    stderrMatches(/does not match authenticated GitHub author "Lindsey Simon"/u),
+    stderrMatches(/does not match authenticated GitHub author "Ada Example"/u),
   );
   assert.deepEqual(await writeRequests(), []);
 
@@ -388,12 +388,12 @@ test("rejects malformed trailers, wrong author name, -s paired with a wrong manu
         "-m",
         "fix",
         "-b",
-        "Signed-off-by: Lindsey Simon <wrong@vercel.com>",
+        "Signed-off-by: Ada Example <wrong@example.com>",
       ],
       userEnv,
     ),
     stderrMatches(
-      /does not match GitHub commit author "Lindsey Simon <elsigh@gmail\.com>".*feature was not created/u,
+      /does not match GitHub commit author "Ada Example <ada@example\.com>".*feature was not created/u,
     ),
   );
   await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
@@ -408,11 +408,11 @@ test("rejects malformed trailers, wrong author name, -s paired with a wrong manu
         "-m",
         "fix",
         "-b",
-        "Signed-off-by: Lindsey Simon <elsigh@gmail.com>\nSigned-off-by: Lindsey Simon <wrong@vercel.com>",
+        "Signed-off-by: Ada Example <ada@example.com>\nSigned-off-by: Ada Example <wrong@example.com>",
       ],
       userEnv,
     ),
-    stderrMatches(/does not match GitHub commit author "Lindsey Simon <elsigh@gmail\.com>"/u),
+    stderrMatches(/does not match GitHub commit author "Ada Example <ada@example\.com>"/u),
   );
   await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
 
@@ -435,7 +435,7 @@ test("rejects malformed trailers, wrong author name, -s paired with a wrong manu
       "-m",
       "fix",
       "-b",
-      "Signed-off-by: Lindsey Simon <ELSIGH@gmail.com>",
+      "Signed-off-by: Ada Example <ADA@example.com>",
     ],
     userEnv,
   );
