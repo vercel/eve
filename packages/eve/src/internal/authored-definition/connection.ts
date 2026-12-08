@@ -1,15 +1,18 @@
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
+import type { ConnectionWebhooks } from "#public/definitions/connections/events.js";
 import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
 import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
 import type {
   ConnectionToolCallDefinition,
   ProvidedArgumentsDefinition,
 } from "#public/definitions/connections/tool-call.js";
+import type { ChannelSubscriptionsDefinition } from "#shared/channel-subscriptions.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
+import type { WebhookMethod } from "#shared/webhook-events.js";
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { parseJsonValue } from "#shared/json.js";
@@ -32,12 +35,16 @@ const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "auth",
   "baseUrl",
   "description",
+  "experimental",
   "headers",
   "instanceKey",
   "operations",
   "spec",
   "toolCall",
 ] as const;
+const KNOWN_WEBHOOKS_KEYS = ["handle", "methods", "subscriptions", "verify"] as const;
+const KNOWN_SUBSCRIPTIONS_KEYS = ["catalog", "onEvent", "onSubscribe"] as const;
+const VALID_WEBHOOK_METHODS = new Set<WebhookMethod>(["POST", "GET"]);
 const KNOWN_AUTHORIZATION_KEYS = [
   "completeAuthorization",
   "credentialOwner",
@@ -86,7 +93,13 @@ export function normalizeMcpClientConnectionDefinition(
     record.experimental === undefined
       ? undefined
       : expectObjectRecord(record.experimental, `${message} experimental must be an object.`);
-  if (experimental !== undefined) expectOnlyKnownKeys(experimental, ["events"], message);
+  if (experimental !== undefined)
+    expectOnlyKnownKeys(experimental, ["events", "webhooks"], message);
+  if (experimental?.events !== undefined && experimental?.webhooks !== undefined) {
+    throw new Error(
+      `${message} A connection cannot set both "experimental.events" and "experimental.webhooks".`,
+    );
+  }
   if (experimental?.events !== undefined) {
     const events = expectObjectRecord(
       experimental.events,
@@ -118,6 +131,11 @@ export function normalizeMcpClientConnectionDefinition(
         onGap: events.onGap as Events["onGap"],
         onTerminated: events.onTerminated as Events["onTerminated"],
       },
+    };
+  }
+  if (experimental?.webhooks !== undefined) {
+    result.experimental = {
+      webhooks: normalizeConnectionWebhooks(experimental.webhooks, message),
     };
   }
 
@@ -271,11 +289,100 @@ export function normalizeOpenApiConnectionDefinition(
     result.operations = operations;
   }
 
+  const experimental =
+    record.experimental === undefined
+      ? undefined
+      : expectObjectRecord(record.experimental, `${message} experimental must be an object.`);
+  if (experimental !== undefined) {
+    expectOnlyKnownKeys(experimental, ["webhooks"], message);
+    if (experimental.webhooks !== undefined) {
+      result.experimental = {
+        webhooks: normalizeConnectionWebhooks(experimental.webhooks, message),
+      };
+    }
+  }
+
   if (record.approval !== undefined) {
     result.approval = normalizeApproval(record.approval, message);
   }
 
   return result;
+}
+
+export function normalizeConnectionWebhooks(value: unknown, message: string): ConnectionWebhooks {
+  const webhooks = expectObjectRecord(
+    value,
+    `${message} experimental.webhooks must be a plain object.`,
+  );
+  expectOnlyKnownKeys(webhooks, KNOWN_WEBHOOKS_KEYS, `${message} experimental.webhooks`);
+  if (typeof webhooks.verify !== "function") {
+    throw new Error(`${message} experimental.webhooks requires a "verify" function.`);
+  }
+  if (typeof webhooks.handle !== "function") {
+    throw new Error(`${message} experimental.webhooks requires a "handle" function.`);
+  }
+  let methods: readonly WebhookMethod[] | undefined;
+  if (webhooks.methods !== undefined) {
+    if (!Array.isArray(webhooks.methods) || webhooks.methods.length === 0) {
+      throw new Error(
+        `${message} experimental.webhooks.methods must be a non-empty array of "POST" or "GET".`,
+      );
+    }
+    const deduped: WebhookMethod[] = [];
+    for (const entry of webhooks.methods) {
+      if (typeof entry !== "string" || !VALID_WEBHOOK_METHODS.has(entry as WebhookMethod)) {
+        throw new Error(
+          `${message} experimental.webhooks.methods only accepts "POST" and "GET", got ${JSON.stringify(entry)}.`,
+        );
+      }
+      if (!deduped.includes(entry as WebhookMethod)) deduped.push(entry as WebhookMethod);
+    }
+    methods = deduped;
+  }
+  let subscriptions: ChannelSubscriptionsDefinition | undefined;
+  if (webhooks.subscriptions !== undefined) {
+    const subs = expectObjectRecord(
+      webhooks.subscriptions,
+      `${message} experimental.webhooks.subscriptions must be a plain object.`,
+    );
+    expectOnlyKnownKeys(
+      subs,
+      KNOWN_SUBSCRIPTIONS_KEYS,
+      `${message} experimental.webhooks.subscriptions`,
+    );
+    if (typeof subs.catalog !== "function" && !Array.isArray(subs.catalog)) {
+      throw new Error(
+        `${message} experimental.webhooks.subscriptions requires "catalog" (an array or function).`,
+      );
+    }
+    if (typeof subs.onEvent !== "function") {
+      throw new Error(
+        `${message} experimental.webhooks.subscriptions requires an "onEvent" function.`,
+      );
+    }
+    if (subs.onSubscribe !== undefined && typeof subs.onSubscribe !== "function") {
+      throw new Error(
+        `${message} experimental.webhooks.subscriptions.onSubscribe must be a function when provided.`,
+      );
+    }
+    subscriptions = {
+      catalog: subs.catalog as ChannelSubscriptionsDefinition["catalog"],
+      onEvent: subs.onEvent as ChannelSubscriptionsDefinition["onEvent"],
+      onSubscribe: subs.onSubscribe as ChannelSubscriptionsDefinition["onSubscribe"],
+    };
+  }
+  const normalized: {
+    methods?: readonly WebhookMethod[];
+    verify: ConnectionWebhooks["verify"];
+    handle: ConnectionWebhooks["handle"];
+    subscriptions?: ChannelSubscriptionsDefinition;
+  } = {
+    verify: webhooks.verify as ConnectionWebhooks["verify"],
+    handle: webhooks.handle as ConnectionWebhooks["handle"],
+  };
+  if (methods !== undefined) normalized.methods = methods;
+  if (subscriptions !== undefined) normalized.subscriptions = subscriptions;
+  return normalized;
 }
 
 function validateSpec(record: Record<string, unknown>, message: string): void {

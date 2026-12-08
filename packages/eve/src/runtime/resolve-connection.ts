@@ -2,6 +2,7 @@ import type { CompiledConnectionDefinition } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
 import {
+  normalizeConnectionWebhooks,
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
 } from "#internal/authored-definition/connection.js";
@@ -91,6 +92,30 @@ export function hydrateResolvedConnection(
     };
   }
 
+  let experimentalWebhooks: ResolvedConnectionDefinition["experimental_webhooks"];
+  if (definition.experimental_webhooks !== undefined) {
+    const experimental =
+      typeof record.experimental === "object" && record.experimental !== null
+        ? (record.experimental as { readonly webhooks?: unknown })
+        : undefined;
+    if (experimental?.webhooks === undefined) {
+      throw new ResolveAgentError(
+        `Connection "${definition.connectionName}": missing experimental.webhooks definition at runtime.`,
+        { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
+      );
+    }
+    const webhooks = normalizeConnectionWebhooks(
+      experimental.webhooks,
+      `Connection "${definition.connectionName}":`,
+    );
+    experimentalWebhooks = {
+      handle: webhooks.handle,
+      methods: webhooks.methods ?? definition.experimental_webhooks.methods,
+      subscriptions: webhooks.subscriptions,
+      verify: webhooks.verify,
+    };
+  }
+
   const filter = definition.protocol === "openapi" ? record.operations : record.tools;
   return omitUndefined({
     approval:
@@ -104,6 +129,7 @@ export function hydrateResolvedConnection(
     connectionName: definition.connectionName,
     description: definition.description,
     experimental_events: experimentalEvents,
+    experimental_webhooks: experimentalWebhooks,
     exportName: definition.exportName,
     forwardPrincipal,
     headers: record.headers as Readonly<HeadersDefinition> | undefined,
@@ -173,6 +199,11 @@ export function resolveDynamicConnectionValue(
 
   if (protocol === "openapi") {
     const n = normalizeOpenApiConnectionDefinition(value, message);
+    if (n.experimental?.webhooks !== undefined) {
+      throw new Error(
+        `${message} experimental.webhooks requires a statically authored connection so eve can mount its receiver at build time.`,
+      );
+    }
     assertAuthenticatedDynamicInstanceKey(n.auth, n.instanceKey, message);
     return omitUndefined({
       approval: n.approval,
@@ -203,6 +234,11 @@ export function resolveDynamicConnectionValue(
   if (n.experimental?.events !== undefined) {
     throw new Error(
       `${message} experimental_events requires a statically authored connection so eve can mount its receiver at build time.`,
+    );
+  }
+  if (n.experimental?.webhooks !== undefined) {
+    throw new Error(
+      `${message} experimental.webhooks requires a statically authored connection so eve can mount its receiver at build time.`,
     );
   }
   assertAuthenticatedDynamicInstanceKey(n.auth, n.instanceKey, message);

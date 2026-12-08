@@ -11,6 +11,7 @@ import {
 import {
   stopSubscriptionEntry,
   subscribeToChannel,
+  offeredConnectionSubscriptions,
   offeredSubscriptions,
   SUBSCRIBE_TOOL,
   ttlSchema,
@@ -36,7 +37,10 @@ export function subscriptionSources(
 ): SubscriptionSources {
   if (callable.subagent) return { channels: [], connections: [] };
   return {
-    channels: offeredSubscriptions(callable.channels),
+    channels: [
+      ...offeredSubscriptions(callable.channels),
+      ...offeredConnectionSubscriptions(callable.connections),
+    ],
     connections: callable.connections.filter(
       (connection) =>
         connection.experimental_events !== undefined && toolFilterMayOfferEvents(connection.tools),

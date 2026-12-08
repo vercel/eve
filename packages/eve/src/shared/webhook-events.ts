@@ -2,6 +2,7 @@ import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { Session } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { EmitChannelEventFn } from "#shared/channel-subscriptions.js";
+import type { JsonObject } from "#shared/json.js";
 
 /** HTTP method accepted by a durable webhook receiver. */
 export type WebhookMethod = "POST" | "GET";
@@ -16,7 +17,7 @@ export interface EventOccurrence {
   /** Provider event name, such as `invoice.payment_failed` or `jira:issue_created`. */
   readonly name: string;
   /** JSON-serializable event payload. */
-  readonly data: Readonly<Record<string, unknown>>;
+  readonly data: JsonObject;
   /** Optional ISO-8601 timestamp supplied by the provider. */
   readonly timestamp?: string;
   /**

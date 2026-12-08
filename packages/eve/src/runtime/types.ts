@@ -1,4 +1,8 @@
-import type { ConnectionEvents } from "#public/definitions/connections/events.js";
+import type {
+  ConnectionEvents,
+  ConnectionWebhooks,
+} from "#public/definitions/connections/events.js";
+import type { WebhookMethod } from "#shared/webhook-events.js";
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
@@ -89,8 +93,16 @@ export interface ResolvedConnectionEvents {
   readonly backend: ConnectionEventsBackend;
 }
 
+export interface ResolvedConnectionWebhooks {
+  readonly methods: readonly WebhookMethod[];
+  readonly verify: ConnectionWebhooks["verify"];
+  readonly handle: ConnectionWebhooks["handle"];
+  readonly subscriptions?: ConnectionWebhooks["subscriptions"];
+}
+
 export interface ResolvedConnectionDefinition extends ResolvedModuleSourceRef {
   readonly experimental_events?: ResolvedConnectionEvents;
+  readonly experimental_webhooks?: ResolvedConnectionWebhooks;
   readonly protocolVersionDiscovery?: boolean;
   readonly forwardPrincipal?: boolean;
   readonly approval?: Approval;

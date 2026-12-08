@@ -104,7 +104,17 @@ function resolveWebhookHandler(
         : createEmitChannelEventFn(source.name, catalog, () => bundle.compiledArtifactsSource);
     return emit === undefined ? { handle } : { handle, emit };
   }
-  return undefined;
+  const connection = bundle.resolvedAgent.connections.find(
+    (candidate) => candidate.connectionName === source.name,
+  );
+  const webhooks = connection?.experimental_webhooks;
+  if (webhooks === undefined) return undefined;
+  const catalog = webhooks.subscriptions?.catalog;
+  const emit =
+    catalog === undefined
+      ? undefined
+      : createEmitChannelEventFn(source.name, catalog, () => bundle.compiledArtifactsSource);
+  return emit === undefined ? { handle: webhooks.handle } : { handle: webhooks.handle, emit };
 }
 
 export async function dispatchWebhookOccurrence(
