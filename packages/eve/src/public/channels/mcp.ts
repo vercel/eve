@@ -19,8 +19,8 @@ import type { RouteHandlerArgs } from "#channel/routes.js";
 import type {
   AgentInvocation,
   AgentInvocationMutationResult,
-} from "#internal/invocation/agent-invocation.js";
-import { WorkflowAgentInvocationExecution } from "#internal/invocation/workflow-execution.js";
+} from "#execution/invocation/agent-invocation.js";
+import { WorkflowAgentInvocationExecution } from "#hosts/workflow/invocation/workflow-execution.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createPublishedTools,

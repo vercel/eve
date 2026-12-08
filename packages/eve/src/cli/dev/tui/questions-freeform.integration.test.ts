@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#execution/local/dev-session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { mockModel, type MockModelRequest, type MockModelResponse } from "#evals/mock-model.js";
 import { startTuiRunner, waitForScreenCondition } from "#testing/tui-runner-harness.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

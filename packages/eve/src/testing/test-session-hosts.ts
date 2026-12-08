@@ -1,8 +1,8 @@
 import type { Runtime } from "#channel/types.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
-import { workflowEntry } from "#execution/session/entry.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import {
   createFaultedStepAttempts,

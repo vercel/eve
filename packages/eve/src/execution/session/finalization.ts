@@ -4,22 +4,22 @@ import type { ControlSettlement } from "#harness/facts.js";
 import { latestTurnIdOf, turnCoordinatesOf } from "#protocol/session-projection.js";
 import type { TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { closeSessionStreamStep } from "#execution/close-session-stream-step.js";
-import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
+import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
+import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
 import {
   endSessionSandboxStep,
   reportSessionSandboxCleanupFailureStep,
-} from "#execution/session/end-sandbox-step.js";
-import { emitTerminalSessionFailureStep } from "#execution/terminal-session-failure-step.js";
+} from "#hosts/workflow/session/end-sandbox-step.js";
+import { emitTerminalSessionFailureStep } from "#hosts/workflow/runtime/terminal-session-failure-step.js";
 import {
   reportChildSessionTeardownFailureStep,
   terminateChildSessionsStep,
-} from "#execution/terminate-child-sessions-step.js";
+} from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
 import { liveRuns } from "#execution/tasks/table.js";
 import {
   reportSessionSubscriptionRetireFailureStep,
   retireSessionSubscriptionsStep,
-} from "#runtime/subscriptions/steps.js";
+} from "#hosts/workflow/subscriptions/steps.js";
 import type { TurnOutcome } from "#execution/session/turn-step-types.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
@@ -29,7 +29,7 @@ import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import {
   notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
-} from "#subagents/parent-notification.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
 
 export type SessionTerminalOutcome =
   | { readonly kind: "done"; readonly action: TurnOutcome & { readonly kind: "done" } }

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SessionIdKey } from "#context/keys.js";
 import type { DeliverHookPayload, SubagentInteractionHookPayload } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
-import { ingestDeliveryStep } from "#execution/session/ingest-delivery-step.js";
+import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
 import { restoreSessionStep } from "#execution/publish-session-events.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
@@ -14,7 +14,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { withPublished } from "#testing/session-machine.js";
 import { createTestSessionState } from "#testing/session-state.js";
-import { emitProxiedSubagentEvent } from "#subagents/event-proxy-step.js";
+import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
 
 vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),

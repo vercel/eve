@@ -2,7 +2,7 @@ import type { LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 
 import { createCoreSession, memory, type CoreSessionOptions } from "#embed/core-session.js";
-import type { ActorDeliverResult } from "#execution/core-actors/fenced-actor.js";
+import type { ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
 
 export interface ScriptedToolCall {
   readonly id?: string;

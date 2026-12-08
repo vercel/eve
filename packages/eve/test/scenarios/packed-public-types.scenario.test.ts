@@ -273,7 +273,7 @@ describe("packed public declarations", () => {
           import { getRun } from "eve/workflow/api";
           const require = createRequire(import.meta.url);
           const eve = dirname(require.resolve("eve/package.json"));
-          const internal = (file) => import(pathToFileURL(join(eve, "dist/src/internal/workflow", file)));
+          const internal = (file) => import(pathToFileURL(join(eve, "dist/src/hosts/workflow/runtime", file)));
           assert.equal(createHook, (await internal("index.js")).createHook);
           assert.equal(getRun, (await internal("runtime.js")).getRun);
           for (const [subpath, name] of [

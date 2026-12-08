@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import { EntityConflictError, HookNotFoundError } from "#compiled/@workflow/errors/index.js";
-import { cancelRun, getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
+import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { logError } from "#internal/logging.js";
 import { stopRuns } from "#execution/stop-runs.js";
 

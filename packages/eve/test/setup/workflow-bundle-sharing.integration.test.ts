@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { catchWorkflowError } from "#testing/workflow-api-workflows.js";
-import { getWorld, start } from "#internal/workflow/runtime.js";
+import { getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 
 it("serves a delivery from the runtime and steps this module graph loaded", async () => {
   await expect(getWorld()).resolves.toBeDefined();

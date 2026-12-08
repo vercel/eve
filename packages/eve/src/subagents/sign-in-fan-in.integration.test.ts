@@ -24,7 +24,7 @@ import { defineAgent } from "#public/definitions/agent.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 

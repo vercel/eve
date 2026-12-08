@@ -9,7 +9,7 @@ import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-conn
 import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
 import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

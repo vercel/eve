@@ -32,8 +32,8 @@ import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 const world = vi.hoisted(() => ({
   get: vi.fn(),
 }));
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   getWorld: async () => ({ runs: { get: world.get } }),
 }));
 

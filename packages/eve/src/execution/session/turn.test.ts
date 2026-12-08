@@ -10,8 +10,8 @@ import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.
 import { sleep } from "#compiled/@workflow/core/index.js";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelTasksStep } from "#execution/tasks/steps.js";
-import { turnStep } from "#execution/workflow-host/turn-step.js";
+import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
+import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import { publishSessionEvents, type Entered } from "#execution/publish-session-events.js";
 import type {
   DeliverHookPayload,
@@ -19,7 +19,7 @@ import type {
   SessionCapabilities,
   TurnCaller,
 } from "#channel/types.js";
-import { dispatchCoordinationStep } from "#execution/workflow-host/dispatch-step.js";
+import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import {
   type SessionStateValues,
@@ -40,9 +40,9 @@ import {
   type TaskTable,
 } from "#execution/tasks/table.js";
 import { registerWorkflowToolRun } from "#execution/tools/workflow/runs.js";
-import { startTaskToolCallsStep } from "#execution/session/task-tool-tracing-step.js";
-import { interruptWorkflowToolRun } from "#execution/tools/workflow/interrupt.js";
-import { applyRunMessagesStep } from "#execution/tools/workflow/apply-run-messages-step.js";
+import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
+import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
+import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import type {
   WorkflowToolRunMessage,
   WorkflowToolRunRef,
@@ -61,10 +61,10 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   getWorkflowMetadata: () => ({ url: "https://parent.example" }),
   sleep: () => new Promise<never>(() => {}),
 }));
-vi.mock("#execution/workflow-host/dispatch-step.js", () => ({
+vi.mock("#hosts/workflow/host/dispatch-step.js", () => ({
   dispatchCoordinationStep: vi.fn(),
 }));
-vi.mock("#execution/coordination-dispatch-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/coordination-dispatch-step.js", () => ({
   publishDispatchedCallsStep: vi.fn(),
 }));
 
@@ -97,25 +97,25 @@ vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
     ),
   };
 });
-vi.mock("#execution/workflow-host/turn-step.js", () => ({
+vi.mock("#hosts/workflow/host/turn-step.js", () => ({
   turnStep: vi.fn(),
 }));
-vi.mock("#execution/tasks/steps.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/tasks/steps.js", async (importOriginal) => ({
   ...(await importOriginal()),
   cancelTasksStep: vi.fn(async () => ({ stateDelta: {} })),
 }));
 vi.mock("#execution/session/ingest-delivery.js", () => ({
   ingestDelivery: vi.fn(),
 }));
-vi.mock("#execution/tools/workflow/interrupt.js", () => ({
+vi.mock("#hosts/workflow/tools/interrupt.js", () => ({
   interruptWorkflowToolRun: vi.fn(),
 }));
-vi.mock("#execution/session/task-tool-tracing-step.js", () => ({
+vi.mock("#hosts/workflow/session/task-tool-tracing-step.js", () => ({
   startTaskToolCallsStep: vi.fn(async () => Date.now()),
 }));
-vi.mock("#execution/tools/workflow/apply-run-messages-step.js", async (importOriginal) => {
+vi.mock("#hosts/workflow/tools/apply-run-messages-step.js", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("#execution/tools/workflow/apply-run-messages-step.js")>();
+    await importOriginal<typeof import("#hosts/workflow/tools/apply-run-messages-step.js")>();
   return { ...actual, applyRunMessagesStep: vi.fn(actual.applyRunMessagesStep) };
 });
 

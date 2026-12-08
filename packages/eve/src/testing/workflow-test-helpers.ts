@@ -6,7 +6,7 @@ import {
   getWorld,
   start,
   type WorkflowFunction,
-} from "#internal/workflow/runtime.js";
+} from "#hosts/workflow/runtime/runtime.js";
 
 export async function startSessionOwner<TArgs extends unknown[], TResult>(
   workflow: WorkflowFunction<TArgs, TResult>,

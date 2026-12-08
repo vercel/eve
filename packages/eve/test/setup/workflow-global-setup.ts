@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { resolveWorkflowTestOutputDirectory } from "#testing/workflow-vitest-plugin.js";
-import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
-import { installEveWorkflowQueueNamespace } from "#internal/workflow/queue-namespace.js";
+import { WorkflowBundleBuilder } from "#hosts/workflow/bundle/builder.js";
+import { installEveWorkflowQueueNamespace } from "#hosts/workflow/runtime/queue-namespace.js";
 
 export const WORKFLOW_TEST_AGENT_NAME = "eve-test";
 

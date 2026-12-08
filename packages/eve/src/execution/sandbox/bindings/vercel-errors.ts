@@ -1,4 +1,4 @@
-import { RetryableError } from "#compiled/@workflow/errors/index.js";
+import { RetryableError } from "#hosts/workflow/retryable-error.js";
 import { errorMessage } from "#execution/sandbox/bindings/vercel-options.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";

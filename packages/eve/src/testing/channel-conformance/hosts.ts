@@ -1,9 +1,9 @@
 import type { Runtime } from "#channel/types.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
-import { getRun, getWorld } from "#internal/workflow/runtime.js";
+import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { questionWorkflowBodies } from "./question-workflows.js";
 

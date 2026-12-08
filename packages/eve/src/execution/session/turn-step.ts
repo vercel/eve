@@ -10,7 +10,7 @@ import "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
-import { bindTurnCallerContext } from "#subagents/parent-notification.js";
+import { bindTurnCallerContext } from "#hosts/workflow/subagents/parent-notification.js";
 import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
@@ -101,7 +101,7 @@ import {
 import {
   readInterruptedAttempt,
   recoverInterruptedStep,
-} from "#execution/session/interrupted-step.js";
+} from "#hosts/workflow/session/interrupted-step.js";
 import {
   appendTurnDeliveryIds,
   replaceTurnDeliveryIds,

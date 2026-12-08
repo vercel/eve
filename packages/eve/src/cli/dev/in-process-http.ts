@@ -16,7 +16,7 @@ import {
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
-import type { LocalRuntime } from "#execution/local/runtime.js";
+import type { LocalRuntime } from "#hosts/local/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#internal/model-auth/development-broker-protocol.js";
 import {
@@ -223,8 +223,8 @@ export async function startInProcessHttpServer(
         { createInProcessSubscriptionOwners },
       ] = await Promise.all([
         import("#execution/hosts.js"),
-        import("#execution/local/runtime.js"),
-        import("#execution/local/subscriptions.js"),
+        import("#hosts/local/runtime.js"),
+        import("#hosts/local/subscriptions.js"),
       ]);
       ownedRuntime = createLocalRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
       runtime = ownedRuntime;
@@ -302,7 +302,7 @@ export async function startInProcessHttpServer(
       httpApp.all(WORKFLOW_WEBHOOK_ROUTE_PATTERN, async (event) => {
         const { token } = getRouterParams(event, { decode: true });
         if (typeof token === "string") {
-          const { dispatchInProcessWebhook } = await import("#execution/local/workflow-shim.js");
+          const { dispatchInProcessWebhook } = await import("#hosts/local/workflow-shim.js");
           const response = await dispatchInProcessWebhook(token, event.req);
           if (response !== undefined) return response;
         }

@@ -1,4 +1,4 @@
-import { workflowRunHost } from "#execution/tools/workflow/workflow-run-host.js";
+import { workflowRunHost } from "#hosts/workflow/tools/workflow-run-host.js";
 
 export async function remoteReplyWorkflow() {
   "use workflow";

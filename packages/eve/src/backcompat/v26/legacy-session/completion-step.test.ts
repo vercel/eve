@@ -3,7 +3,7 @@ import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { completeLegacyDriverStep } from "./completion-step.js";
 import { importConversation } from "./snapshot.js";
 const { resume } = vi.hoisted(() => ({ resume: vi.fn() }));
-vi.mock("#internal/workflow/runtime.js", () => ({ resumeHook: resume }));
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ resumeHook: resume }));
 beforeEach(() => vi.resetAllMocks());
 function fixture() {
   const close = vi.fn();

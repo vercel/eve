@@ -6,7 +6,7 @@ import {
   mergeProviderSafetyIdentifier,
   resolveCallProviderOptions,
 } from "#execution/model-port/provider-safety.js";
-import { invocationOwnerKey } from "#internal/invocation/metadata.js";
+import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 
 const auth: SessionAuthContext = {
   attributes: { email: "user@example.com" },

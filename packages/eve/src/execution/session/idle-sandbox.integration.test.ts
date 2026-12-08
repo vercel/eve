@@ -9,7 +9,7 @@ import { z } from "zod";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { stopIdleSessionSandboxStep } from "#execution/session/idle-sandbox-step.js";
+import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { HarnessSession } from "#harness/types.js";
 import { applyValueDelta } from "#execution/session/value-delta.js";
 import {
@@ -27,13 +27,14 @@ import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { defineHook, type HookDefinition } from "#public/definitions/hook.js";
 
 const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
 
-vi.mock("#execution/session/idle-sandbox-step.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#execution/session/idle-sandbox-step.js")>();
+vi.mock("#hosts/workflow/session/idle-sandbox-step.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("#hosts/workflow/session/idle-sandbox-step.js")>();
   return {
     ...actual,
     stopIdleSessionSandboxStep: async (

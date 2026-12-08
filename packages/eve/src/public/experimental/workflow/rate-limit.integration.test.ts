@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { rateLimitWorkflow } from "#testing/rate-limit-workflow.js";
-import { start } from "#internal/workflow/runtime.js";
+import { start } from "#hosts/workflow/runtime/runtime.js";
 
 it("rateLimit from eve/experimental/workflow acquires a slot and rejects past maxWait with RateLimitMaxWaitError", async () => {
   const key = `eve-test-rate-limit-${crypto.randomUUID()}`;

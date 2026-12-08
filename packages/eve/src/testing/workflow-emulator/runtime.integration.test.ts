@@ -11,12 +11,12 @@ import { defineTool } from "#tools/definition.js";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
-import type { LocalRuntime } from "#execution/local/runtime.js";
+import type { LocalRuntime } from "#hosts/local/runtime.js";
 import {
   createTestInProcessRuntime,
   type DeliveryTiming,
 } from "#testing/workflow-emulator/runtime.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { summarizeTurnEvents } from "#client/session-utils.js";
-import { workflowEntry } from "#execution/session/entry.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import {
