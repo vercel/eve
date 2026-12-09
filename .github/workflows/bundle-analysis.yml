@@ -265,17 +265,17 @@ jobs:
           echo "Pull request base sandbox benchmark failed; build timing will run without a baseline comparison." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save pull request base analysis cache
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && (steps.baseline_build.outcome == 'success' || steps.baseline_sandbox_build.outcome == 'success') }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && steps.baseline_build.outcome == 'success' && steps.baseline_sandbox_build.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bundle-analysis-base
           key: ${{ steps.baseline_cache.outputs.cache-primary-key }}
 
-      - name: Build eve package
+      - name: Build eve package via Turbo
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
-        run: pnpm --filter eve build
+        run: pnpm exec turbo run build --filter=eve
 
-      - name: Build weather-agent and sandbox benchmark in parallel
+      - name: Build weather-agent and link sandbox benchmark
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -302,21 +302,26 @@ jobs:
               --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
             pnpm --filter agent-tools-sandbox exec vercel env pull --yes --environment=preview \
               "${token_args[@]}"
-
-            # Sandbox templates key on VERCEL_PROJECT_ID at build and runtime.
-            # Do not add VERCEL_TEAM_ID: runtime does not receive it.
-            VERCEL=1 \
-              VERCEL_ENV=preview \
-              VERCEL_TARGET_ENV=preview \
-              VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
-              pnpm build:sandbox-analysis
           ) &
-          sandbox_pid=$!
+          link_pid=$!
 
           status=0
           wait "$weather_pid" || status=$?
-          wait "$sandbox_pid" || status=$?
+          wait "$link_pid" || status=$?
           exit "$status"
+
+      - name: Build sandbox benchmark for timing profile
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
+        env:
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          # Sandbox templates key on VERCEL_PROJECT_ID at build and runtime.
+          # Do not add VERCEL_TEAM_ID: runtime does not receive it.
+          VERCEL=1 \
+            VERCEL_ENV=preview \
+            VERCEL_TARGET_ENV=preview \
+            VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
+            pnpm build:sandbox-analysis
 
       - name: Generate bundle report
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
