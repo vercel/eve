@@ -21,7 +21,11 @@ import type { JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
-import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
+import {
+  isFrameworkTool,
+  isInteractionOnly,
+  isPromotesToTask,
+} from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
@@ -289,6 +293,7 @@ function liveTool(
   const prewarm = readToolPrewarm(entry);
   return {
     ...common,
+    ...(isInteractionOnly(entry.execute) && { interactionOnly: true }),
     ...(isPromotesToTask(entry.execute) && { promotesToTask: true }),
     execute: createToolExecuteWithAuth({
       execute: (input, context) => entry.execute(input as never, context),
