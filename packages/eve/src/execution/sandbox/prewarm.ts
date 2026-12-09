@@ -1,13 +1,13 @@
+import { createHash } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 
-import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
 import { copyDirectoryAtomically } from "#execution/sandbox/bindings/local-provider-utils.js";
 import { createLoggingSandboxSession } from "#execution/sandbox/logging-session.js";
 import { createSandboxProviderIdentity } from "#execution/sandbox/provider-identity.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { shellQuote } from "#execution/sandbox/shell-quote.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "#internal/application/runtime-compiled-artifacts-source.js";
+import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
+import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
 import type {
   SandboxJson,
   SandboxPrepareContext,
@@ -18,18 +18,21 @@ import type {
   SandboxProviderResourceFile,
 } from "#shared/sandbox-provider.js";
 import {
+  createDiskRuntimeCompiledArtifactsSource,
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
   type RuntimeDiskCompiledArtifactsSource,
+  type RuntimeMemoryCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
 import {
   getResolvedRuntimeAgentNode,
   type ResolvedAgentGraphBundle,
   ROOT_RUNTIME_AGENT_NODE_ID,
 } from "#runtime/graph.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import {
+  loadBundledAgentEntry,
+  resolveRuntimeCompilerArtifactPaths,
+} from "#runtime/loaders/bundled-artifacts.js";
 import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import type { RuntimeRegisteredSandbox } from "#runtime/sandbox/registry.js";
@@ -39,7 +42,9 @@ import { materializeWorkspaceDirectory } from "#runtime/workspace/seed-files.js"
 import { toErrorMessage } from "#shared/errors.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { MODEL_SKILL_ROOT, resolveSandboxModelPath } from "#shared/skill-paths.js";
+import { resolveSandboxSkillRoot } from "#shared/skill-paths.js";
+import { normalizeSkillPackage, skillPackageRevision } from "#shared/skill-package.js";
+import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
 
 export interface SandboxPreparedArtifactStore {
   write(input: {
@@ -71,13 +76,6 @@ interface NodeSandbox extends RuntimeRegisteredSandbox {
   readonly nodeId: string;
 }
 
-/**
- * Optional dispatch override that intercepts every provider `prepare()`
- * call. Production code never supplies this; the orchestrator dispatches
- * directly to the provider. Tests inject a recorder to verify which
- * templates the orchestrator emits and what preparation calls flow through
- * them.
- */
 type SandboxProviderPrepareDispatch = (input: {
   readonly context: SandboxPrepareContext;
   readonly provider: SandboxProviderRuntime;
@@ -93,13 +91,6 @@ interface PrewarmSandboxesInput {
   readonly preparedArtifactStore?: SandboxPreparedArtifactStore;
 }
 
-/**
- * Prepares every provider sandbox template required by one compiled
- * runtime graph.
- *
- * Iterates every registered sandbox and invokes `provider.prepare(...)`
- * for each provider template.
- */
 async function prewarmSandboxes(input: PrewarmSandboxesInput): Promise<void> {
   const targets = await collectPrewarmTargets(input);
 
@@ -144,7 +135,6 @@ async function prewarmSandboxes(input: PrewarmSandboxesInput): Promise<void> {
       }
     }),
   );
-  // A failed provider must not release the preparation lock while others still write templates.
   const failure = results.find((result) => result.status === "rejected");
   if (failure?.status === "rejected") throw failure.reason;
   const entries = results.flatMap((result) =>
@@ -162,35 +152,30 @@ async function prewarmSandboxes(input: PrewarmSandboxesInput): Promise<void> {
   input.log?.(`eve: initialized ${formatSandboxTemplateCount(targets.length)}.`);
 }
 
-/**
- * Loads the compiled runtime graph for one authored app root and
- * prepares every provider sandbox template required by that graph.
- *
- * Hydrates the module map directly from authored source so callers
- * don't need a pre-existing `module-map.mjs` import in Node's cache.
- * Shared entrypoint for `eve dev` startup, the dev watcher, and the
- * Vercel build hook.
- */
 export async function prewarmAppSandboxes(input: {
   readonly appRoot: string;
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly loadAgentGraph?: (
     input: Readonly<{
-      compiledArtifactsSource: RuntimeDiskCompiledArtifactsSource;
+      compiledArtifactsSource:
+        | RuntimeDiskCompiledArtifactsSource
+        | RuntimeMemoryCompiledArtifactsSource;
+      moduleGraph?: AuthoredModuleGraph;
     }>,
   ) => Promise<ResolvedAgentGraphBundle>;
   readonly log?: (message: string) => void;
+  readonly moduleGraph?: AuthoredModuleGraph;
   readonly dispatch?: SandboxProviderPrepareDispatch;
   readonly preparedArtifactStore?: SandboxPreparedArtifactStore;
 }): Promise<void> {
   const compiledArtifactsSource =
-    input.compiledArtifactsSource ??
-    createAuthoredSourceRuntimeCompiledArtifactsSource(input.appRoot);
-  if (compiledArtifactsSource.kind !== "disk") {
-    throw new Error("prewarmAppSandboxes requires disk-backed compiled artifacts.");
+    input.compiledArtifactsSource ?? createDiskRuntimeCompiledArtifactsSource(input.appRoot);
+  if (compiledArtifactsSource.kind !== "disk" && compiledArtifactsSource.kind !== "memory") {
+    throw new Error("prewarmAppSandboxes requires disk- or memory-backed compiled artifacts.");
   }
   const graph = await (input.loadAgentGraph ?? loadGraphFromArtifacts)({
     compiledArtifactsSource,
+    moduleGraph: input.moduleGraph,
   });
 
   await prewarmSandboxes({
@@ -223,6 +208,7 @@ async function collectPrewarmTargets(input: {
       const provider = getSandboxEnvironmentRuntime(definition.environment);
       const resources = await loadSandboxProviderResources({
         compileDirectoryPath: input.compileDirectoryPath,
+        skills: agent.skills,
         workspaceResourceRoot,
       });
       targets.push({
@@ -236,36 +222,42 @@ async function collectPrewarmTargets(input: {
     }),
   );
 
-  // Each graph node owns one manifest entry, so no deduplication is needed.
   return targets.sort((left, right) => left.label.localeCompare(right.label));
 }
 
-/**
- * Reads the node's compiled workspace resource root under `.eve/compile/`
- * into the resource trees handed to the provider. A root without content has
- * no resources.
- */
 async function loadSandboxProviderResources(input: {
   readonly compileDirectoryPath: string;
-  readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
+  readonly skills: readonly ResolvedSkillDefinition[] | undefined;
+  readonly workspaceResourceRoot: WorkspaceResourceRoot;
 }): Promise<SandboxTemplateResources> {
   const { contentHash, logicalPath } = input.workspaceResourceRoot;
-  if (contentHash === undefined) return {};
-  const path = `${input.compileDirectoryPath}/${logicalPath}`;
-  return { key: contentHash, path, ...(await materializeWorkspaceDirectory(path)) };
+  if (contentHash !== undefined) {
+    const path = `${input.compileDirectoryPath}/${logicalPath}`;
+    return { key: contentHash, path, ...(await materializeWorkspaceDirectory(path)) };
+  }
+  if (input.skills === undefined || input.skills.length === 0) return {};
+  const hash = createHash("sha256").update("eve-inline-skills-v1\0");
+  const skills: SandboxProviderResourceFile[] = [];
+  for (const skill of [...input.skills].sort((a, b) => a.name.localeCompare(b.name))) {
+    const pkg = normalizeSkillPackage(skill);
+    hash.update(pkg.name).update("\0").update(skillPackageRevision(pkg)).update("\0");
+    for (const file of pkg.files) {
+      skills.push({
+        content: file.content,
+        relativePath: `${pkg.name}/${file.relativePath}`,
+      });
+    }
+  }
+  return { key: hash.digest("hex"), skills };
 }
 
-/** The compiled workspace and skill files one sandbox template seeds. */
 export interface SandboxTemplateResources {
-  /** The compiled resource tree's content hash; absent when the agent has none. */
   readonly key?: string;
-  /** The compiled resource directory on the host, holding `workspace/` and `skills/`. */
   readonly path?: string;
   readonly skills?: readonly SandboxProviderResourceFile[];
   readonly workspace?: readonly SandboxProviderResourceFile[];
 }
 
-/** The context eve passes to a provider's `prepare()` for one template. */
 export function createSandboxPrepareContext(input: {
   readonly appRoot: string;
   readonly files: SandboxProviderFiles;
@@ -286,7 +278,6 @@ export function createSandboxPrepareContext(input: {
     log,
     async populate(connection, options) {
       const session = createConnectionSession(connection);
-      // Without a resource directory there is nothing mounted to copy from.
       if (options?.mountedAt !== undefined && resourcesPath !== undefined) {
         log("copying workspace and skills from mounted resources");
         await copyMountedResources(session, shellQuote(options.mountedAt));
@@ -294,22 +285,19 @@ export function createSandboxPrepareContext(input: {
         log("writing workspace and skills");
         const bytes = (file: SandboxProviderResourceFile) =>
           typeof file.content === "string" ? Buffer.from(file.content) : file.content;
+        const skillRoot =
+          skills.length > 0 ? await resolveSandboxSkillRoot({ sandbox: session }) : undefined;
         await session.writeFiles({
           files: [
-            // A workspace file named like `$HOME/...` still lands under the workspace root.
             ...workspace.map((file) => ({
               content: bytes(file),
               path: session.resolvePath(file.relativePath),
             })),
-            ...(await Promise.all(
-              skills.map(async (file) => ({
-                content: bytes(file),
-                path: await resolveSandboxModelPath({
-                  path: `${MODEL_SKILL_ROOT}/${file.relativePath}`,
-                  sandbox: session,
-                }),
-              })),
-            )),
+            ...skills.map((file) => ({
+              content: bytes(file),
+              path:
+                skillRoot === "/" ? `/${file.relativePath}` : `${skillRoot!}/${file.relativePath}`,
+            })),
           ],
         });
       }
@@ -347,7 +335,6 @@ export function createSandboxPrepareContext(input: {
   };
 }
 
-/** `quotedRoot` is interpolated into the shell script, so callers pass it shell-quoted. */
 async function copyMountedResources(session: SandboxSession, quotedRoot: string): Promise<void> {
   const workspace = shellQuote(session.resolvePath("."));
   const result = await session.run({
@@ -367,10 +354,6 @@ async function copyMountedResources(session: SandboxSession, quotedRoot: string)
   }
 }
 
-/**
- * Rejects what the template-key hasher cannot tell apart, such as a `Date` or
- * `Map` that would hash as `{}`, and circular values, before hashing.
- */
 function assertSandboxIdentity(value: unknown, path: string, seen: WeakSet<object>): void {
   if (value === null || value === undefined || typeof value === "function") return;
   if (typeof value === "string" || typeof value === "boolean") return;
@@ -399,21 +382,20 @@ function describeIdentityValue(value: unknown): string {
 }
 
 async function loadGraphFromArtifacts(input: {
-  readonly compiledArtifactsSource: RuntimeDiskCompiledArtifactsSource;
+  readonly compiledArtifactsSource:
+    | RuntimeDiskCompiledArtifactsSource
+    | RuntimeMemoryCompiledArtifactsSource;
+  readonly moduleGraph?: AuthoredModuleGraph;
 }): Promise<ResolvedAgentGraphBundle> {
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({
-      compiledArtifactsSource: input.compiledArtifactsSource,
-    }),
-    loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: input.compiledArtifactsSource,
-    }),
-  ]);
-
-  return await resolveRuntimeAgentGraph({
-    manifest,
-    moduleMap,
+  if (input.compiledArtifactsSource.kind === "memory") {
+    return input.compiledArtifactsSource.graph;
+  }
+  const { appRoot } = input.compiledArtifactsSource;
+  const entry = await loadBundledAgentEntry({
+    compiledArtifactsSource: input.compiledArtifactsSource,
+    importAgentEntry: (agentEntryPath) => loadAuthoredModuleNamespace(agentEntryPath, { appRoot }),
   });
+  return await entry.buildGraph();
 }
 
 function collectNodeSandboxes(graph: ResolvedAgentGraphBundle): readonly NodeSandbox[] {

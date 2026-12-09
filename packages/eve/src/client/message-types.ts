@@ -1,5 +1,5 @@
-import type { CallState } from "#protocol/session-projection/selectors.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { CallState } from "#protocol/session-projection/ui-selectors.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { CapabilityKind } from "#protocol/session-events/families/call.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 
@@ -23,6 +23,10 @@ export interface EveMessage {
   readonly role: "assistant" | "user";
 }
 
+/**
+ * Client-side state attached to an {@link EveMessage}, such as its status, turn, and structured
+ * turn result.
+ */
 export interface EveMessageMetadata {
   /** App-owned identifier on a message imported through session history. */
   readonly historyId?: string;
@@ -86,6 +90,11 @@ export type EveToolPart = {
   readonly label: string;
   /** Its tool set `label: false`, so activity leaves it out; see `showsActivity`. */
   readonly hidden?: true;
+  /**
+   * The call this call runs inside, such as a `workflow()` program call. Absent for a call the
+   * model made itself.
+   */
+  readonly parentCallId?: string;
   readonly interaction?: Interaction;
 } & (
   | {

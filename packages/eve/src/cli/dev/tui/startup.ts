@@ -1,5 +1,3 @@
-// The startup prompt paints before the rest of the terminal UI loads, so this
-// module imports only what the startup draft needs.
 import { LOGIN_CONNECTION_COMMAND_OPTIONS } from "#setup/flows/model-login-options.js";
 import { createDevDiagnostics, type DevDiagnostics } from "../diagnostics.js";
 
@@ -38,19 +36,23 @@ export function inlineArgumentSuggestions(appRoot: string) {
       const catalog = await fetchGatewayCatalog().catch(() => undefined);
       return modelOptionsFromCatalog(catalog).map((option) => {
         const capabilities = gatewayModelCapabilities(catalog, option.value);
-        return {
+        const item: {
+          value: string;
+          label: string;
+          hint?: string;
+          next?: { value: string; label: string }[];
+        } = {
           value: option.value,
           label: option.value,
           hint: option.hint,
-          ...(capabilities?.reasoning
-            ? {
-                next: [
-                  { value: "default", label: "default" },
-                  ...capabilities.reasoningLevels.map((value) => ({ value, label: value })),
-                ],
-              }
-            : {}),
         };
+        if (capabilities?.reasoning) {
+          item.next = [
+            { value: "default", label: "default" },
+            ...capabilities.reasoningLevels.map((value) => ({ value, label: value })),
+          ];
+        }
+        return item;
       });
     }
     const { browseRegistryCatalog } = await import("#cli/commands/registry.js");
@@ -66,7 +68,7 @@ export function inlineArgumentSuggestions(appRoot: string) {
 export interface DevelopmentTuiStartup {
   readonly diagnostics: DevDiagnostics | undefined;
   readonly renderer: TerminalRenderer;
-  finish(): { draft: string; queuedPrompt: string | undefined };
+  finish(): { draft: string; queued: readonly string[] };
   shutdown(): Promise<void>;
 }
 
@@ -74,6 +76,9 @@ export async function startDevelopmentTuiStartup(
   input: TuiDisplayOptions & {
     readonly appRoot: string;
     readonly initialInput?: string;
+    readonly queuedInput?: readonly string[];
+    readonly phase?: "installing";
+    readonly preamble?: readonly string[];
     readonly onExitRequest: () => void;
   },
 ): Promise<DevelopmentTuiStartup> {
@@ -86,7 +91,10 @@ export async function startDevelopmentTuiStartup(
   });
   renderer.beginStartupDraft({
     initialDraft: input.initialInput,
+    queued: input.queuedInput,
     title: input.name ?? "eve",
+    phase: input.phase,
+    preamble: input.preamble,
   });
   return {
     diagnostics,

@@ -158,7 +158,8 @@ Vercel so the token refreshes automatically.
 ### Custom backend
 
 Implement `MemoryDocumentBackend` from `eve/memory/file` to keep the document in
-another store:
+another store, such as a database or, on a self-hosted server, a persistent
+disk:
 
 ```ts
 import { MemoryDocumentConflictError, type MemoryDocumentBackend } from "eve/memory/file";
@@ -187,6 +188,11 @@ export function kvBackend(store: KvStore): MemoryDocumentBackend {
 `expectedVersion`. An `expectedVersion` of `null` means the document must not
 exist yet.
 
+`read()` and `write()` return `{ content, version }`, where `version` is a
+non-empty string that changes on every write, such as a UUID. eve checks the
+document when it recalls memory at the start of each turn, and fails the turn
+if `version` isn't a non-empty string.
+
 Both methods receive a `signal: AbortSignal`. Check it before starting work, and
 pass it to storage calls that support cancellation. Memory and tool contexts
 expose the same signal as `ctx.abortSignal`.
@@ -197,6 +203,7 @@ expose the same signal as `ctx.abortSignal`.
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `fileMemory() requires Vercel Blob storage.`                            | Run `eve integration setup file-memory`, then redeploy. Or pass `fileMemory({ backend })`.                                      |
 | `fileMemory() requires an explicit backend outside Vercel and eve dev.` | Pass `fileMemory({ backend })`, because only Vercel and `eve dev` have a default backend.                                       |
+| `Memory backend returned an invalid document.`                          | Return `{ content, version }` from your backend, with `version` as a non-empty string. See [Custom backend](#custom-backend).   |
 | `Memory would exceed the configured 4,000-character limit.`             | Have the model remove outdated entries, or raise `maxCharacters`.                                                               |
 | Setup reports that a store has an incompatible eve file-memory prefix   | Reconnect the store in Vercel with the `EVE_MEMORY_BLOB` prefix and OIDC, then redeploy. Keeping the store keeps its documents. |
 

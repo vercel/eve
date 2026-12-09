@@ -1,42 +1,23 @@
-import type {
-  ChannelFrom,
-  ChannelResolveSession,
-  ChannelRespondOptions,
-  ChannelSendOptions,
-  ChannelSource,
+import {
+  bindChannelSessionOperations,
+  type BoundChannelRespondOptions,
+  type BoundChannelSendOptions,
+  type BoundChannelSessionOperations,
+  type ChannelFrom,
+  type ChannelResolveSession,
 } from "#channel/channel-operations.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { Answer, StrictAnswers } from "#shared/input.js";
-import type { MessageContent } from "#shared/message-content.js";
 import type { SlackChannelState } from "#public/channels/slack/slackChannel.js";
 
-type SlackSource = ChannelSource<SlackChannelState>;
-
 /** Options for a message send already bound to one Slack thread. */
-export type SlackSendOptions = Omit<ChannelSendOptions<SlackChannelState>, "auth" | "state"> & {
-  readonly auth?: SessionAuthContext | null;
-};
+export type SlackSendOptions = BoundChannelSendOptions<SlackChannelState>;
 
 /** Options for an input response already bound to one Slack thread. */
-export type SlackRespondOptions = Omit<ChannelRespondOptions<SlackChannelState>, "auth"> & {
-  readonly auth?: SessionAuthContext | null;
-};
+export type SlackRespondOptions = BoundChannelRespondOptions<SlackChannelState>;
 
 /** Current-owner operations already bound to one Slack thread. */
-export interface SlackSessionOperations {
-  send(message: MessageContent, options?: SlackSendOptions): ReturnType<SlackSource["send"]>;
-  respond<const TResponses extends readonly Answer[]>(
-    answers: StrictAnswers<TResponses>,
-    options?: SlackRespondOptions,
-  ): ReturnType<SlackSource["respond"]>;
-  cancel(options?: { readonly turnId?: string }): ReturnType<SlackSource["cancel"]>;
-  compact(): ReturnType<SlackSource["compact"]>;
-  clear(): ReturnType<SlackSource["clear"]>;
-  end(options?: { readonly reason?: string }): ReturnType<SlackSource["end"]>;
-  resolveSession(): ReturnType<ChannelResolveSession>;
-}
+export interface SlackSessionOperations extends BoundChannelSessionOperations<SlackChannelState> {}
 
-/** Binds Slack state and default auth needed only when a message creates a session. */
 export function bindSlackSessionOperations(input: {
   readonly address: string;
   readonly defaultAuth: SessionAuthContext | null;
@@ -44,48 +25,12 @@ export function bindSlackSessionOperations(input: {
   readonly resolveSession: ChannelResolveSession;
   readonly state: SlackChannelState;
 }): SlackSessionOperations {
-  const source = input.from(input.address);
-  const auth = (value: SessionAuthContext | null | undefined) =>
-    value === undefined ? input.defaultAuth : value;
-
-  return {
-    async send(message, options = {}) {
-      return await source.send(message, {
-        ...options,
-        auth: auth(options.auth),
-        state: input.state,
-      });
-    },
-    async respond(answers, options = {}) {
-      return await source.respond(answers, {
-        ...options,
-        auth: auth(options.auth),
-        state: withSlackResponder(options.state, input.state.triggeringUserId),
-      });
-    },
-    async cancel(options) {
-      return await source.cancel(options);
-    },
-    async compact() {
-      return await source.compact();
-    },
-    async clear() {
-      return await source.clear();
-    },
-    async end(options) {
-      return await source.end(options);
-    },
-    async resolveSession() {
-      return await input.resolveSession(input.address);
-    },
-  };
+  return bindChannelSessionOperations({
+    ...input,
+    respondState: (state) => withSlackResponder(state, input.state.triggeringUserId),
+  });
 }
 
-/**
- * Stamps the verified Slack user behind an input response, so `deliver` can map
- * a custom-auth responder's principal to them. The verified user wins over any
- * caller-supplied value.
- */
 export function withSlackResponder(
   state: Partial<SlackChannelState> | undefined,
   slackUserId: string | null | undefined,

@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { callToolStub } from "#execution/tool-stub-host.js";
@@ -24,16 +25,14 @@ import type { WorkflowToolRunInbox } from "#execution/tools/workflow/owner.js";
 import type { RunHost } from "#execution/run-host.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { readRegisteredWorkflow } from "#execution/workflow-registry.js";
-import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 import type { WorkflowToolRunEntry } from "#shared/action-types.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import type { ToolContext } from "#tools/definition.js";
 
 export interface WorkflowBodyDefinition {
-  /** Everything the run needs to open `ctx.agent` sessions for its caller, and `ctx.agents`. */
   readonly agentContext: AgentSessionContext;
   readonly callId: string;
-  /** The entry point the run invokes, which decides the body's context. */
   readonly entry: WorkflowToolRunEntry;
   readonly executeInput?: JsonValue;
   readonly input: JsonObject;
@@ -45,43 +44,28 @@ export interface WorkflowBodyDefinition {
 }
 
 export interface WorkflowBodyInput extends WorkflowBodyDefinition {
-  /** The run's control hook, which the session answers the body's questions on. */
   readonly hookToken: string;
   readonly owner: WorkflowToolRunInbox;
   readonly runId: string;
-  /** The host the run runs on, which the body's hooks and agent sessions use. */
   readonly host: RunHost;
 }
 
-/**
- * How the session's commands reach a running body. What a command means
- * depends on the entry point: a cancel ends an `execute` or `task` call, but
- * only the current stretch of work of a `serve` task.
- */
 export interface WorkflowBodyControl {
-  /** Aborts when the run stops for good; the run then settles as cancelled. */
   readonly runSignal: AbortSignal;
-  /** The body is winding down cancelled work, which the run bounds with its cleanup deadline. */
   readonly unwinding: boolean;
   apply(command: WorkflowBodyCommand): void;
 }
 
-/** A body the run started and how its commands reach it. */
 export interface StartedWorkflowBody {
-  /** The body's pending questions, which the session's decisions settle. */
   readonly asks: WorkflowToolRunAsks;
-  /** Releases what the body opened, such as its `ctx.agent` sessions, once the run ends. */
   close(): Promise<void>;
   readonly control: WorkflowBodyControl;
   readonly outcome: Promise<WorkflowToolRunOutcome>;
-  /** What the body's `ctx.agent` sessions spent, which the run's outcome carries. */
   readonly usage: RunUsageTally;
 }
 
-// Workflow bodies replay deterministically, so they never receive model messages.
 type WorkflowCallContext = Omit<ToolContext, "messages"> & WorkflowToolContext;
 
-/** What an `execute` call a steering message stopped settles with when its body rejects. */
 const INTERRUPTED_OUTPUT = { interrupted: true } as const;
 
 type WorkflowCallEntryPoint = (
@@ -89,12 +73,6 @@ type WorkflowCallEntryPoint = (
   ctx: WorkflowCallContext,
 ) => Promise<JsonValue> | AsyncIterable<JsonValue>;
 
-/**
- * The signals of an `execute` or `task` call, which the run's commands abort.
- * The body's `abortSignal` aborts on a cancel and on an interrupt; the run's
- * signal only on a cancel, because an interrupted call still settles with the
- * body's result.
- */
 class WorkflowCallSignals implements WorkflowBodyControl {
   private readonly body = new AbortController();
   private readonly run = new AbortController();
@@ -112,7 +90,6 @@ class WorkflowCallSignals implements WorkflowBodyControl {
     return this.run.signal;
   }
 
-  /** A steering message stopped the body, and no cancel has. */
   get interrupted(): boolean {
     return this.body.signal.aborted && !this.run.signal.aborted;
   }
@@ -125,9 +102,6 @@ class WorkflowCallSignals implements WorkflowBodyControl {
     switch (command.kind) {
       case "cancel":
       case "end":
-        // The session retired the call's questions when it stopped the call,
-        // so it accepts no answer after this; settle them before the abort
-        // would ask to withdraw them.
         this.asks.cancelAll();
         this.run.abort(new WorkflowToolRunCancelledError(command.reason));
         this.body.abort(this.run.signal.reason);
@@ -136,13 +110,11 @@ class WorkflowCallSignals implements WorkflowBodyControl {
         this.body.abort(new WorkflowToolRunInterruptedError());
         return;
       case "call":
-        // Only a `serve` task takes later calls.
         return;
     }
   }
 }
 
-/** Starts the body of an `execute` or `task` call, which serves the call the run started with. */
 export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const from = createWorkflowBodyRef(input);
   const asks = new WorkflowToolRunAsks(from.runId);
@@ -160,21 +132,32 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const agentSessions = createAgentSessions(run, usage);
   const ctx = createCallContext(input, signals, agentSessions.open);
   attachWorkflowToolRunContext(ctx, run);
+  const inProcessShim = activeInProcessWorkflowShim();
   return {
     asks,
-    close: agentSessions.close,
+    close: async () => {
+      await agentSessions.close();
+    },
     control: signals,
-    outcome: executeCallBody(input, ctx, signals, from),
+    outcome: executeCallBody(
+      input,
+      ctx,
+      signals,
+      from,
+      inProcessShim?.runBody as
+        | (<T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>)
+        | undefined,
+    ),
     usage,
   };
 }
 
-/** Executes one call's registered workflow body and reports progress to its owner. */
 async function executeCallBody(
   input: WorkflowBodyInput,
   ctx: WorkflowCallContext,
   signals: WorkflowCallSignals,
   from: WorkflowToolRunRef,
+  runInProcessBody?: <T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>,
 ): Promise<WorkflowToolRunOutcome> {
   try {
     const target = findStubTarget(input.agentContext.toolStubs, input.toolName);
@@ -189,11 +172,11 @@ async function executeCallBody(
         return { output: toolStubOutput(result.outcome), status: "completed" };
     }
     const entryPoint = resolveWorkflowEntryPoint<WorkflowCallEntryPoint>(input);
-    const result = entryPoint(input.executeInput ?? input.input, ctx);
-    let output: unknown;
-    if (!isAsyncIterable(result)) {
-      output = await result;
-    } else {
+    const executeEntry = async (): Promise<unknown> => {
+      const result = entryPoint(input.executeInput ?? input.input, ctx);
+      if (!isAsyncIterable(result)) {
+        return await result;
+      }
       const iterator = result[Symbol.asyncIterator]();
       let last: JsonValue | undefined;
       let next = await iterator.next();
@@ -202,8 +185,12 @@ async function executeCallBody(
         await input.owner.send({ from, kind: "report", update: next.value });
         next = await iterator.next();
       }
-      output = next.value ?? last;
-    }
+      return next.value ?? last;
+    };
+    const output =
+      runInProcessBody !== undefined
+        ? await runInProcessBody(ctx, executeEntry)
+        : await executeEntry();
     return { output: toWorkflowOutput(input, output), status: "completed" };
   } catch (error) {
     if (signals.interrupted) return { output: INTERRUPTED_OUTPUT, status: "completed" };
@@ -211,11 +198,6 @@ async function executeCallBody(
   }
 }
 
-/**
- * An authored result as the run's JSON outcome, parsed the way a local tool's
- * result is: undefined properties are omitted, a missing result is `null`,
- * and a value JSON can't carry throws, failing the run.
- */
 export function toWorkflowOutput(
   call: { readonly callId: string; readonly toolName: string },
   output: unknown,
@@ -226,7 +208,6 @@ export function toWorkflowOutput(
   );
 }
 
-/** A body's failure, or its cancellation when the run stopped. */
 export function toFailedOutcome(error: unknown, runSignal: AbortSignal): WorkflowToolRunOutcome {
   if (runSignal.aborted) {
     const { reason } = runSignal;
@@ -266,13 +247,6 @@ export function resolveWorkflowEntryPoint<TEntryPoint>(input: WorkflowBodyInput)
   return entryPoint as TEntryPoint;
 }
 
-/**
- * The members every entry point's context shares, bound to the run. `ask`
- * is the entry point's own, since what it may ask for depends on its calls.
- * The members that describe a call, `abortSignal`, `agents`, `callId`, and
- * `session` (whose turn is the call's), come from the entry point, which
- * knows its calls.
- */
 export function createSharedContext(
   input: WorkflowBodyInput,
   agent: WorkflowSharedContext["agent"],
@@ -307,7 +281,6 @@ export function createSharedContext(
   };
 }
 
-/** `ctx.channel` for a call: the channel that serves the calling session. */
 export function workflowToolChannel(context: AgentSessionContext): InstrumentationChannel {
   const projection = context.channelMetadata;
   return {
@@ -317,7 +290,6 @@ export function workflowToolChannel(context: AgentSessionContext): Instrumentati
   };
 }
 
-/** `ctx.agents` for a call: the agents its context lists, frozen. */
 export function createAgentsView(context: AgentSessionContext): WorkflowSharedContext["agents"] {
   return Object.freeze(
     Object.fromEntries(
@@ -329,10 +301,6 @@ export function createAgentsView(context: AgentSessionContext): WorkflowSharedCo
   );
 }
 
-/**
- * The context of an `execute` or `task` call. They differ only in what aborts
- * `abortSignal`: the session interrupts only the `execute` calls a turn waits on.
- */
 function createCallContext(
   input: WorkflowBodyInput,
   signals: WorkflowCallSignals,
@@ -363,7 +331,6 @@ export class WorkflowToolRunCancelledError extends Error {
   }
 }
 
-/** Why an `execute` call's `abortSignal` aborted when a steering message arrived. */
 export class WorkflowToolRunInterruptedError extends Error {
   constructor() {
     super("A new message arrived while the turn waited on this call.");

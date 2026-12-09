@@ -21,32 +21,37 @@ import {
   type MemoryScope,
   type MemoryTurnContext,
 } from "#public/memory/index.js";
+import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import type { ResolvedMemoryDefinition } from "#runtime/types.js";
+import { trackPrincipalScope } from "#shared/principal-scope.js";
 import {
   createMemoryScope,
   type NormalizedMemoryRecallMessage,
   validateMemoryRecallResult,
 } from "#shared/memory-state.js";
 import {
+  cachedSlot,
   committed,
-  type Definition,
-  type DefinitionContext,
-  type InternalContext,
+  digestOf,
+  readDefinitionsState,
+  readSlot,
   requireHistory,
-} from "#definitions/definition.js";
-import { readDefinitionsState, sessionIdOf } from "#definitions/state.js";
-import { effectiveModelId } from "#definitions/model.js";
+  sessionIdOf,
+  slotValueOf,
+  writeSlot,
+  type InternalContext,
+} from "#definitions/cached-slot.js";
+import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
-import { toolsDefinition } from "#definitions/tools.js";
+import { toolsLayer } from "#definitions/tools.js";
 import type { MemoryToolsContext } from "#public/memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#tracing/eve/agent-memory-instrumentation.js";
 
 const log = createLogger("memory");
 
-/** Memory operation instrumentation for a step's context, when the session installs it. */
 const instrumentations = new WeakMap<ContextContainer, MemoryInstrumentation>();
 
 export function bindMemoryInstrumentation(
@@ -57,77 +62,116 @@ export function bindMemoryInstrumentation(
   else instrumentations.set(ctx, instrumentation);
 }
 
-/**
- * A `defineMemory()` slot. Recall runs before the first model call of each turn, and what it
- * brings back joins what earlier turns' recalls brought, which the slot keeps: each model call
- * reads every turn's recall just ahead of that turn's input, where earlier calls read it, so the
- * prompt ahead of it stays cached. A message with an `id` replaces the one with that `id` an
- * earlier turn recalled. A clear or a new scope starts over. Capture runs after the commit that
- * completes a turn, and before a compaction rewrites the history it captures: a failure there
- * fails the compaction. The provider's tools are {@link memoryToolsDefinition}'s.
- */
-export function memoryDefinition(memory: ResolvedMemoryDefinition): Definition {
+const neverAborted = new AbortController().signal;
+
+interface MemoryCommitContext {
+  readonly container: ContextContainer;
+  readonly history: readonly ModelMessage[] | undefined;
+  readonly signal: AbortSignal;
+}
+
+export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
+  const id = `memory:${memory.slot}:recall`;
+  const spec = { id, label: memory.logicalPath };
+  const append = memory.supersede === "append";
   return {
-    contribute: (ctx) => ({
-      context: async () => {
-        // Recall runs once per turn, principal, and clear: the memo keeps what it brought back.
-        const kept = await ctx.keep(async (evaluation, previous) => {
-          const latest = readDefinitionsState(evaluation.ctx).latest;
-          const turn = latest["turn.started"] ?? null;
-          if (turn === null) return null;
-          const cleared = latest["context.settled:clear"] ?? null;
-          const recalled = await evaluation.memo(
-            { cleared, principal: principalOf(evaluation), turn },
-            () => recallOnce(memory, evaluation, cleared),
-          );
-          if (recalled === null) return null;
-          const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
-          const recalls = accumulate(previous ?? null, recalled, messages);
-          return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
-        });
-        return ((kept?.value as Recalls | null | undefined)?.batches ?? []).flatMap(
-          ({ messages, turnId }) =>
-            messages.map(({ content }) => ({
-              message: createFrameworkUserMessage("memory.load", content),
-              turnId,
-            })),
+    ...spec,
+    resolveContext: async (run, below) => {
+      const lower = await below();
+      const kept = await cachedSlot(run, spec, async (evaluation, previous) => {
+        const latest = readDefinitionsState(evaluation.ctx).latest;
+        const turn = latest["turn.started"] ?? null;
+        if (turn === null) return null;
+        const cleared = latest["context.settled:clear"] ?? null;
+        const steeredBy = evaluation.session.auth.steeredBy;
+        const recalled = await evaluation.memo(
+          {
+            cleared,
+            principal: principalOf(evaluation),
+            turn,
+            ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+          },
+          () => recallOnce(memory, evaluation, cleared),
         );
-      },
-      effects: () => [
-        ...committed(ctx, "context.started").flatMap((started) =>
+        if (recalled === null) return null;
+        const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
+        const recalls = accumulate(previous ?? null, recalled, messages, append);
+        return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
+      });
+      const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
+        ({ messages, turnId }) =>
+          messages.map(({ content, id: itemId }) => ({
+            message: createFrameworkUserMessage(
+              "memory.load",
+              append && itemId !== undefined
+                ? `Memory record ${memory.slot}/${itemId}. Use only the latest version of this record.\n\n${content}`
+                : content,
+            ),
+            turnId,
+          })),
+      );
+      return [...lower, ...added];
+    },
+    resolveEffects: (container, commit, where) => {
+      const commitCtx: MemoryCommitContext = {
+        container,
+        history: where.history,
+        signal: where.signal ?? neverAborted,
+      };
+      return [
+        ...committed(commit, "context.started").flatMap((started) =>
           started.data.kind === "compaction" && memory.provider.capture?.["compaction.requested"]
             ? [
                 {
                   blocking: true as const,
                   id: `memory:${memory.slot}:compaction`,
-                  run: () => captureBeforeCompaction(memory, ctx, started),
+                  label: memory.logicalPath,
+                  run: () => captureBeforeCompaction(memory, commitCtx, started),
                 },
               ]
             : [],
         ),
-        ...committed(ctx, "turn.settled").flatMap((settled) =>
+        ...(append &&
+        committed(commit, "context.settled").some(
+          ({ data }) => data.kind === "compaction" && data.outcome === "completed",
+        )
+          ? [
+              {
+                id: `memory:${memory.slot}:prune`,
+                label: memory.logicalPath,
+                run: async () => pruneRecalls(container, id),
+              },
+            ]
+          : []),
+        ...committed(commit, "turn.settled").flatMap((settled) =>
           settled.data.outcome === "completed" && memory.provider.capture?.["turn.completed"]
-            ? [{ id: `memory:${memory.slot}:capture`, run: () => captureTurn(memory, ctx) }]
+            ? [
+                {
+                  id: `memory:${memory.slot}:capture`,
+                  label: memory.logicalPath,
+                  run: () => captureTurn(memory, commitCtx),
+                },
+              ]
             : [],
         ),
-      ],
-    }),
-    id: `memory:${memory.slot}:recall`,
-    label: memory.logicalPath,
+      ];
+    },
   };
 }
 
-/** Capture after the commit that completes a turn: a failure is logged. */
 async function captureTurn(
   memory: ResolvedMemoryDefinition,
-  ctx: DefinitionContext,
+  ctx: MemoryCommitContext,
 ): Promise<void> {
   const capture = memory.provider.capture!["turn.completed"]!;
-  const container = ctx.container as ContextContainer;
+  const container = ctx.container;
   const messages = requireHistory(ctx.history, memory.logicalPath);
   const turnContext = activeTurn(messages);
-  const scope = await resolveMemoryScope(memory, commitScopeContext(ctx));
-  if (scope === null) return;
+  const scopeCtx = commitScopeContext(ctx);
+  const resolved = await resolveTrackedMemoryScope(memory, scopeCtx);
+  if (resolved === null) return;
+  if (resolved.callerScoped && (scopeCtx.session.auth.steeredBy ?? []).length > 0) return;
+  const { scope } = resolved;
   const id = operationId(sessionIdOf(container), memory.slot, "turn.completed", turnContext);
   try {
     await instrumentMemoryOperation(
@@ -157,7 +201,6 @@ async function captureTurn(
   }
 }
 
-/** One turn's recall: what the provider brought back, under the scope it recalled in. */
 async function recallOnce(
   memory: ResolvedMemoryDefinition,
   ctx: InternalContext,
@@ -165,8 +208,10 @@ async function recallOnce(
 ): Promise<RecallRecord | null> {
   const messages = requireHistory(ctx.history, memory.logicalPath);
   const turnContext = activeTurn(messages);
-  const scope = await resolveMemoryScope(memory, ctx);
-  if (scope === null) return null;
+  const resolved = await resolveTrackedMemoryScope(memory, ctx);
+  if (resolved === null) return null;
+  if (resolved.callerScoped && (ctx.session.auth.steeredBy ?? []).length > 0) return null;
+  const { scope } = resolved;
   const operation = operationId(ctx.session.id, memory.slot, "turn.started", turnContext);
   const result = await instrumentMemoryOperation(
     instrumentations.get(ctx.ctx),
@@ -203,34 +248,31 @@ async function recallOnce(
   };
 }
 
-/** What resolving a memory scope reads, after a commit. */
-function commitScopeContext(ctx: DefinitionContext): ScopeContext {
+function commitScopeContext(ctx: MemoryCommitContext): ScopeContext {
   const frame = buildCallbackContext();
   return {
     abortSignal: ctx.signal,
     channel: channelOf(ctx.container),
     ...(frame.conversation !== undefined && { conversation: frame.conversation }),
-    ctx: ctx.container as ContextContainer,
+    ctx: ctx.container,
     session: { auth: frame.session.auth, id: frame.session.id },
   };
 }
 
-/**
- * Capture before compaction, after the commit that starts it: that commit carries the history
- * compaction is about to rewrite, and the summary waits for it. It blocks: a capture that fails
- * fails the compaction before it rewrites the history the capture couldn't keep.
- */
 async function captureBeforeCompaction(
   memory: ResolvedMemoryDefinition,
-  ctx: DefinitionContext,
+  ctx: MemoryCommitContext,
   started: FactOf<"context.started">,
 ): Promise<void> {
   const capture = memory.provider.capture!["compaction.requested"]!;
-  const container = ctx.container as ContextContainer;
+  const container = ctx.container;
   try {
     const messages = requireHistory(ctx.history, memory.logicalPath);
-    const scope = await resolveMemoryScope(memory, commitScopeContext(ctx));
-    if (scope === null) return;
+    const scopeCtx = commitScopeContext(ctx);
+    const resolved = await resolveTrackedMemoryScope(memory, scopeCtx);
+    if (resolved === null) return;
+    if (resolved.callerScoped && (scopeCtx.session.auth.steeredBy ?? []).length > 0) return;
+    const { scope } = resolved;
     const turn = started.data.turnId === undefined ? null : activeTurn(messages);
     const id = [
       "eve-memory-operation-v1",
@@ -277,12 +319,9 @@ async function captureBeforeCompaction(
   }
 }
 
-/** One turn's recall, as `record` returns it. */
 interface RecallRecord {
-  /** The latest clear when it recalled: a clear starts over. */
   readonly cleared: number | null;
   readonly result: unknown;
-  /** The scope it recalled under: another scope starts over. */
   readonly scope: string;
   readonly turnId: string;
 }
@@ -297,22 +336,17 @@ interface RecallBatch {
   readonly messages: readonly RecalledMessage[];
 }
 
-/** What a slot's recalls brought, for the session so far: each turn's, in turn order. */
 interface Recalls {
   readonly cleared: number | null;
   readonly scope: string;
   readonly batches: readonly RecallBatch[];
 }
 
-/**
- * Joins a turn's recall to what earlier turns' recalls brought. A message with an `id` an earlier
- * turn recalled replaces it, unless its content is the same; a recall for a turn that already has
- * one, as on a new deployment, replaces that turn's.
- */
 export function accumulate(
   previous: JsonValue,
   recalled: RecallRecord,
   messages: readonly NormalizedMemoryRecallMessage[],
+  append = false,
 ): Recalls {
   const earlier = previous as Recalls | null;
   const kept =
@@ -332,18 +366,40 @@ export function accumulate(
     .map(({ content, itemKey }) =>
       itemKey === undefined ? { content } : { content, id: itemKey },
     );
-  const replaced = new Set(added.flatMap(({ id }) => (id === undefined ? [] : [id])));
-  const batches: RecallBatch[] = kept
-    .map((batch) => ({
-      ...batch,
-      messages: batch.messages.filter(({ id }) => id === undefined || !replaced.has(id)),
-    }))
-    .filter(({ messages }) => messages.length > 0);
-  if (added.length > 0) batches.push({ messages: added, turnId: recalled.turnId });
-  return { batches, cleared: recalled.cleared, scope: recalled.scope };
+  if (added.length > 0) kept.push({ messages: added, turnId: recalled.turnId });
+  return {
+    batches: append ? kept : latestBatches(kept),
+    cleared: recalled.cleared,
+    scope: recalled.scope,
+  };
 }
 
-/** What resolving a memory slot's scope reads. */
+function latestBatches(batches: readonly RecallBatch[]): RecallBatch[] {
+  const seen = new Set<string>();
+  const latest: RecallBatch[] = [];
+  for (let i = batches.length - 1; i >= 0; i--) {
+    const batch = batches[i]!;
+    const messages = batch.messages.filter(({ id }) => {
+      if (id === undefined) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    if (messages.length > 0) latest.push({ ...batch, messages });
+  }
+  return latest.reverse();
+}
+
+function pruneRecalls(ctx: ContextContainer, id: string): void {
+  const slot = readSlot(ctx, id);
+  if (slot === undefined || slot.value === null) return;
+  const recalls = slotValueOf<Recalls>(slot.value);
+  const value = parseJsonValue({ ...recalls, batches: latestBatches(recalls.batches) });
+  const digest = digestOf(value);
+  if (digest === slot.digest) return;
+  writeSlot(ctx, id, { digest, since: readDefinitionsState(ctx).latest["*"] ?? slot.since, value });
+}
+
 export interface ScopeContext {
   readonly abortSignal: AbortSignal;
   readonly channel: SessionFrame["channel"];
@@ -352,20 +408,26 @@ export interface ScopeContext {
   readonly session: Pick<SessionFrame["session"], "auth" | "id">;
 }
 
-/** The scope a memory slot operates under for this session, or `null` when it's disabled. */
-export async function resolveMemoryScope(
+interface TrackedMemoryScope {
+  readonly callerScoped: boolean;
+  readonly scope: MemoryScope;
+}
+
+async function resolveTrackedMemoryScope(
   memory: Pick<ResolvedMemoryDefinition, "namespace" | "scope" | "slot">,
   ctx: ScopeContext,
-): Promise<MemoryScope | null> {
-  const scope =
+): Promise<TrackedMemoryScope | null> {
+  const { used: callerScoped, value: scope } =
     typeof memory.scope === "function"
-      ? await memory.scope({
-          abortSignal: ctx.abortSignal,
-          channel: ctx.channel,
-          ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-          session: { auth: ctx.session.auth, id: ctx.session.id },
-        })
-      : memory.scope;
+      ? await trackPrincipalScope(() =>
+          (memory.scope as Extract<typeof memory.scope, Function>)({
+            abortSignal: ctx.abortSignal,
+            channel: ctx.channel,
+            ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
+            session: { auth: ctx.session.auth, id: ctx.session.id },
+          }),
+        )
+      : { used: false, value: memory.scope };
   if (scope === null) return disabled(memory.slot, "scope");
   const namespaceContext = {
     appRoot: compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata.appRoot ?? "",
@@ -379,7 +441,14 @@ export async function resolveMemoryScope(
         ? await memory.namespace(namespaceContext)
         : memory.namespace;
   if (namespace === null) return disabled(memory.slot, "namespace");
-  return createMemoryScope({ namespace, scope, slot: memory.slot });
+  return { callerScoped, scope: createMemoryScope({ namespace, scope, slot: memory.slot }) };
+}
+
+export async function resolveMemoryScope(
+  memory: Pick<ResolvedMemoryDefinition, "namespace" | "scope" | "slot">,
+  ctx: ScopeContext,
+): Promise<MemoryScope | null> {
+  return (await resolveTrackedMemoryScope(memory, ctx))?.scope ?? null;
 }
 
 function disabled(slot: string, resolver: "namespace" | "scope"): null {
@@ -388,22 +457,14 @@ function disabled(slot: string, resolver: "namespace" | "scope"): null {
   return null;
 }
 
-/**
- * Who the session acts for, as a memory selection reads it: the whole principal, since a scope
- * tells principals apart by type, authenticator, issuer, and id, and an authored scope can read
- * its attributes too. Two principals that share an id never share a selection.
- */
 export function principalOf(ctx: Pick<SessionFrame, "session">): SessionAuthContext | null {
   return ctx.session.auth.current;
 }
 
-/** The open turn, with the user input that ends the conversation as its input. */
 function activeTurn(messages: readonly ModelMessage[]): MemoryTurnContext {
   const projection = currentProjection();
   const turnId = activeTurnIdOf(projection) ?? latestTurnIdOf(projection) ?? "";
   const { sequence } = turnCoordinatesOf(projection, turnId);
-  // The turn's input is the latest run of user messages: trailing while the turn is starting,
-  // followed by the turn's response once it has completed.
   let end = messages.length;
   while (end > 0 && messages[end - 1]!.role !== "user") end -= 1;
   let start = end;
@@ -431,12 +492,8 @@ function operationId(
   ].join(":");
 }
 
-/**
- * A memory's provider tools, named `<slot>__<key>`, as the tool file `agent/tools/<slot>.ts`
- * would offer them, which replaces or disables them where the agent declares it.
- */
-export function memoryToolsDefinition(memory: ResolvedMemoryDefinition): Definition {
-  return toolsDefinition({ logicalPath: `tools/${memory.slot}.ts`, slug: memory.slot }, (ctx) =>
+export function memoryToolsLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
+  return toolsLayer({ logicalPath: `tools/${memory.slot}.ts`, slug: memory.slot }, (ctx) =>
     memoryTools(memory, ctx),
   );
 }
@@ -444,13 +501,18 @@ export function memoryToolsDefinition(memory: ResolvedMemoryDefinition): Definit
 export async function memoryTools(memory: ResolvedMemoryDefinition, ctx: InternalContext) {
   const { provider, slot } = memory;
   if (provider.tools === undefined) return null;
-  // The scope is the data the tools are made from: resolved once per turn and principal, as recall
-  // resolves it, so both read the channel of the same turn.
   const turn = readDefinitionsState(ctx.ctx).latest["turn.started"] ?? null;
-  const scope = await ctx.memo({ principal: principalOf(ctx), turn }, () =>
-    resolveMemoryScope(memory, ctx),
+  const steeredBy = ctx.session.auth.steeredBy;
+  const resolved = await ctx.memo(
+    {
+      principal: principalOf(ctx),
+      turn,
+      ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+    },
+    () => resolveTrackedMemoryScope(memory, ctx),
   );
-  if (scope === null) return null;
+  if (resolved === null) return null;
+  const { callerScoped, scope } = resolved;
   const context: { -readonly [K in keyof MemoryToolsContext]: MemoryToolsContext[K] } = {
     abortSignal: ctx.abortSignal,
     channel: ctx.channel,
@@ -479,6 +541,9 @@ export async function memoryTools(memory: ResolvedMemoryDefinition, ctx: Interna
           ...tool,
           description,
           execute(input: unknown, toolContext: Parameters<typeof tool.execute>[1]) {
+            if (callerScoped && steeredModelCall()) {
+              throw new Error(turnSteeredMessage(`memory "${slot}"`));
+            }
             recordMemoryToolStore(scope.key, slot);
             return tool.execute(input, toolContext);
           },

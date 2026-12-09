@@ -2,6 +2,9 @@
   "name": "framework-sveltekit",
   "private": true,
   "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
   "scripts": {
     "build": "vite build",
     "build:sveltekit": "vite build",
@@ -10,8 +13,8 @@
     "typecheck": "svelte-kit sync && tsc --noEmit --project ./tsconfig.json"
   },
   "dependencies": {
-    "@sveltejs/adapter-vercel": "^6.3.5",
-    "@sveltejs/kit": "^2.63.0",
+    "@sveltejs/adapter-vercel": "^7.0.5",
+    "@sveltejs/kit": "^3.4.1",
     "@tailwindcss/vite": "^4.3.5",
     "eve": "workspace:*",
     "svelte": "^5.57.3",

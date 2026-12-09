@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  createDevelopmentWorkflowWorldPluginSource,
-  createWorkflowWorldPluginSource,
-} from "#internal/application/compiled-artifacts.js";
+import { createWorkflowWorldPluginSource } from "#internal/application/compiled-artifacts.js";
 
 describe("createWorkflowWorldPluginSource", () => {
   it("imports a configured world package and delegates its construction to Workflow", () => {
@@ -27,11 +24,6 @@ describe("createWorkflowWorldPluginSource", () => {
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeLessThan(
       source.indexOf("await createWorldFromModule("),
     );
-    // Worlds read the spec version when they are constructed.
-    expect(source.indexOf("applyWorkflowSpecVersionDefault();")).toBeGreaterThan(-1);
-    expect(source.indexOf("applyWorkflowSpecVersionDefault();")).toBeLessThan(
-      source.indexOf("await createWorldFromModule("),
-    );
   });
 
   it("configures the vendored local World with eve's app-local data resolver", () => {
@@ -44,8 +36,11 @@ describe("createWorkflowWorldPluginSource", () => {
     expect(source).toContain("/compiled/@workflow/world-local/index.js");
     expect(source).toContain("resolveLocalWorkflowWorldDataDirectory(process.cwd())");
     expect(source).toContain("applyLocalWorkflowWorldDeliveryTimeoutDefaults");
-    expect(source).toContain("authenticateLocalWorkflowDeliveries(");
-    expect(source).toContain("recoverActiveRuns: false");
+    expect(source).toContain("recoverActiveRuns: true");
+    expect(source).toContain("assertLocalWorkflowQueueAuthEnforced();");
+    expect(source.indexOf("assertLocalWorkflowQueueAuthEnforced();")).toBeLessThan(
+      source.indexOf("workflowWorldModule.createWorld"),
+    );
     expect(source.indexOf("applyLocalWorkflowWorldDeliveryTimeoutDefaults();")).toBeLessThan(
       source.indexOf("workflowWorldModule.createWorld"),
     );
@@ -65,39 +60,10 @@ describe("createWorkflowWorldPluginSource", () => {
 
     expect(source).toContain("/compiled/@workflow/world-vercel/index.js");
     expect(source).toMatch(/headers: \{ "User-Agent": "eve\/.+" \}/);
-    expect(source).toContain("applyVercelWorkflowWorldDefaults(workflowWorld);");
     expect(source).not.toContain("authenticateLocalWorkflowDeliveries");
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeGreaterThan(-1);
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeLessThan(
       source.indexOf("await workflowWorldModule.createWorld("),
     );
-    expect(source.indexOf("applyVercelWorkflowWorldDefaults(workflowWorld);")).toBeLessThan(
-      source.indexOf("await installWorkflowWorld("),
-    );
-  });
-});
-
-describe("createDevelopmentWorkflowWorldPluginSource", () => {
-  it("installs the parent-backed World without starting a local World in the worker", () => {
-    const source = createDevelopmentWorkflowWorldPluginSource({
-      compiledArtifactsBootstrapPath: "/app/.eve/host/bootstrap.mjs",
-      configuredWorld: undefined,
-    });
-
-    expect(source).toContain("createDevelopmentWorkflowWorld");
-    expect(source).toContain(
-      "await installWorkflowWorld({ world: createDevelopmentWorkflowWorld() });",
-    );
-    expect(source).not.toContain("@workflow/world-local");
-  });
-
-  it("keeps explicitly configured remote Worlds inside the worker", () => {
-    const source = createDevelopmentWorkflowWorldPluginSource({
-      compiledArtifactsBootstrapPath: "/app/.eve/host/bootstrap.mjs",
-      configuredWorld: "@acme/eve-world",
-    });
-
-    expect(source).toContain('import * as workflowWorldModule from "@acme/eve-world";');
-    expect(source).toContain("await installWorkflowWorld({");
   });
 });

@@ -1,102 +1,142 @@
-import { normalizeInstructionsDefinition } from "#internal/authored-definition/core.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
 import type { AlsContext } from "#context/container.js";
+import { SandboxKey } from "#context/keys.js";
 import type { Announcement } from "#harness/announcements.js";
-import { digestOf } from "#definitions/state.js";
+import type { InstructionsDefinition } from "#public/definitions/instructions.js";
 import { agentInstructionsOf, renderInstructionsBlock } from "#runtime/prompt/compose.js";
-import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { createWorkspacePromptSection } from "#runtime/workspace/spec.js";
+import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { normalizeInstructionsDefinition } from "#shared/authored-guards.js";
 import { isBrandedInstructionsEntry } from "#shared/instructions-definition.js";
-import { authoredEvaluate, type Definition, section, SECTION_ORDER } from "./definition.js";
+import {
+  authoredEvaluate,
+  cachedSlot,
+  digestOf,
+  dynamicSlotLayer,
+  mergeAnnouncements,
+} from "./cached-slot.js";
+import {
+  section,
+  SECTION_ORDER,
+  type HarnessLayer,
+  type InternalLayerRun,
+} from "./harness/stack.js";
+import { owningSandboxProviderOf } from "./skills.js";
 
 type Instruction = { readonly role: "system" | "user"; readonly content: string };
 
-/**
- * The agent's static instructions: its system instructions as one block of eve's default prompt,
- * and its user instructions announced, as dynamic ones are.
- */
-export const instructions: Definition = {
-  contribute: ({ container }) => ({
-    announcements: () =>
+const SANDBOX_TOOL_NAMES = new Set([
+  "bash",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "glob",
+  "grep",
+]);
+
+const STATIC_WORKSPACE_ROOT_PROVIDERS = new Set(["default", "docker", "just-bash", "vercel"]);
+
+export const instructionsLayer: HarnessLayer = {
+  id: "eve.instructions",
+  label: "the agent's instructions",
+  resolveAnnouncements: async (run, below) =>
+    mergeAnnouncements(
+      await below(),
       Object.fromEntries(
-        staticUserInstructions(container).map(({ content, key }) => [
+        staticUserInstructions(run.container).map(({ content, key }) => [
           key,
           userInstruction(content, digestOf(content)),
         ]),
       ),
-    system: () => {
-      const block = agentInstructionsOf(compiledBundleOf(container)?.resolvedAgent.instructions);
-      return [
-        section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
-          order: SECTION_ORDER.instructions,
-        }),
-      ];
-    },
-  }),
-  id: "eve.instructions",
-  label: "the agent's instructions",
+    ),
+  resolveSystem: async (run, below) => {
+    const lower = await below();
+    const block = agentInstructionsOf(compiledBundleOf(run.container)?.resolvedAgent.instructions);
+    return [
+      ...lower,
+      section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
+        order: SECTION_ORDER.instructions,
+      }),
+    ];
+  },
 };
 
-/** What the agent's workspace holds, where it has one. */
-export const workspace: Definition = {
-  contribute: ({ container }) => ({
-    system: () => {
-      const spec = compiledBundleOf(container)?.turnAgent?.workspaceSpec;
-      const text = spec === undefined ? undefined : createWorkspacePromptSection(spec);
-      return text === undefined
-        ? []
-        : [section("eve.workspace", text, { order: SECTION_ORDER.workspace })];
-    },
-  }),
-  id: "eve.workspace",
-  label: "the agent's workspace",
+const WORKSPACE_SPEC = { id: "eve.workspace", label: "the agent's workspace" };
+
+export const workspaceLayer: HarnessLayer = {
+  ...WORKSPACE_SPEC,
+  resolveSystem: async (run, below) => {
+    const existing = await below();
+    const spec = compiledBundleOf(run.container)?.turnAgent?.workspaceSpec;
+    const workspaceText = spec === undefined ? undefined : createWorkspacePromptSection(spec);
+    const tools = await run.tools();
+    const hasSandboxTool = [...tools.entries.keys()].some((name) => SANDBOX_TOOL_NAMES.has(name));
+    const cwd = hasSandboxTool ? await resolveWorkingDirectory(run) : undefined;
+    const parts = [
+      ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),
+      ...(workspaceText === undefined ? [] : [workspaceText]),
+    ];
+    return parts.length === 0
+      ? existing
+      : [
+          ...existing,
+          section("eve.workspace", parts.join("\n\n"), { order: SECTION_ORDER.workspace }),
+        ];
+  },
 };
 
-/**
- * A `defineDynamic()` in `agent/instructions/`. A system instruction is a part of the system
- * prompt of its own while its definition returns it; a user instruction is announced: it joins the
- * conversation when its content changes, and stays there.
- */
-export function instructionsDefinition(
+async function resolveWorkingDirectory(run: InternalLayerRun): Promise<string | undefined> {
+  const provider = owningSandboxProviderOf(run.container);
+  if (provider === undefined) return undefined;
+  if (STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)) return WORKSPACE_ROOT;
+  if (provider !== "host") return undefined;
+  const kept = await cachedSlot(run, WORKSPACE_SPEC, async (_evaluation, previous) => {
+    if (typeof previous === "string") return { value: previous };
+    try {
+      const sandbox = await run.container.get(SandboxKey)?.get();
+      return sandbox == null ? null : { value: sandbox.resolvePath(".") };
+    } catch {
+      return null;
+    }
+  });
+  return typeof kept?.value === "string" ? kept.value : undefined;
+}
+
+export function dynamicInstructionsLayer(
   resolver: ResolvedDynamicDefinition<"instructions">,
-): Definition {
+): HarnessLayer {
   const id = `instructions:${resolver.slug}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return {
-    contribute: (ctx) => {
-      const kept = async () =>
-        await ctx.keep(async (evaluation) => ({
-          value: instructionOf(resolver, await evaluate(evaluation)),
-        }));
-      return {
-        announcements: async () => {
-          const value = (await kept())?.value;
-          if (value === undefined) return {};
-          const instruction = value as Instruction | null;
-          return {
-            [id]: userInstruction(
-              instruction?.role === "user" ? instruction.content : undefined,
-              digestOf(value),
-            ),
-          };
-        },
-        system: async () => {
-          const instruction = (await kept())?.value as Instruction | null | undefined;
-          return instruction?.role === "system" && instruction.content !== ""
-            ? [
-                section(id, instruction.content, {
-                  order: SECTION_ORDER.dynamicInstructions,
-                  part: "own",
-                }),
-              ]
-            : [];
-        },
-      };
+  return dynamicSlotLayer(
+    { id, label: resolver.logicalPath },
+    async (evaluation) => ({ value: instructionOf(resolver, await evaluate(evaluation)) }),
+    {
+      announcements: (lower, kept) => {
+        const value = kept?.value;
+        if (value === undefined) return lower;
+        const instruction = value as Instruction | null;
+        return mergeAnnouncements(lower, {
+          [id]: userInstruction(
+            instruction?.role === "user" ? instruction.content : undefined,
+            digestOf(value),
+          ),
+        });
+      },
+      system: (lower, kept) => {
+        const instruction = kept?.value as Instruction | null | undefined;
+        return instruction?.role === "system" && instruction.content !== ""
+          ? [
+              ...lower,
+              section(id, instruction.content, {
+                order: SECTION_ORDER.dynamicInstructions,
+                part: "own",
+              }),
+            ]
+          : lower;
+      },
     },
-    id,
-    label: resolver.logicalPath,
-  };
+  );
 }
 
 function instructionOf(
@@ -117,10 +157,6 @@ function instructionOf(
   return content.length === 0 ? null : { content, role: normalized.role ?? "system" };
 }
 
-/**
- * A user instruction, announced under its digest, which the same content repeats. Without content
- * the key forgets it, so the same content returned later joins again.
- */
 function userInstruction(content: string | undefined, digest: string): Announcement {
   return {
     initial: "",
@@ -130,7 +166,6 @@ function userInstruction(content: string | undefined, digest: string): Announcem
   };
 }
 
-/** The agent's static user instructions, each under its announcement's key. */
 export function staticUserInstructions(
   container: Pick<AlsContext, "get">,
 ): readonly { readonly key: string; readonly content: string }[] {

@@ -1,6 +1,14 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import { getStepMetadata } from "#compiled/@workflow/core/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  InitiatorAuthKey,
+  SandboxKey,
+  SessionIdKey,
+  SessionKey,
+  SteeredByKey,
+} from "#context/keys.js";
 import { runInWorkflowStep } from "#context/workflow-step.js";
 import type { SessionContext } from "#context/session-context.js";
 import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#execution/sandbox/ensure.js";
@@ -8,15 +16,12 @@ import { createLogger, logError } from "#internal/logging.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { withModelCall } from "#runtime/connections/identity-hold.js";
 import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import {
-  isAuthorizationSignal,
-  PendingAuthorizationResultKey,
-  AuthorizationHookKey,
-  CallbackBaseUrlKey,
-} from "#harness/authorization.js";
+import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { createAuthorizationContext } from "#runtime/authorization-context.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
@@ -31,17 +36,18 @@ import {
 
 const log = createLogger("workflow-step");
 
-/** Keeps token capabilities and bearer values inside the executing step. */
 export function withWorkflowStepAuthorization(execute: (...args: never[]) => unknown) {
   const wrapped = async function (
     this: unknown,
     invocation: WorkflowStepInvocation,
   ): Promise<unknown> {
     const { args, context: input } = invocation;
-    getStepMetadata();
+    if (activeInProcessWorkflowShim() === undefined) getStepMetadata();
     const context = new ContextContainer();
+    const { steeredBy } = input.session.auth;
     context.set(AuthKey, input.session.auth.current);
     context.set(InitiatorAuthKey, input.session.auth.initiator);
+    if (steeredBy !== undefined && steeredBy.length > 0) context.set(SteeredByKey, steeredBy);
     context.set(SessionIdKey, input.session.id);
     context.setVirtualContext(SessionKey, { ...input.session, sessionId: input.session.id });
     context.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl(input.baseUrl));
@@ -50,7 +56,7 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
 
     const loadAgent = stepAgentLoader(input);
     const sandbox = openStepSandbox(input, loadAgent);
-    return contextStorage.run(context, async (): Promise<WorkflowStepResult> => {
+    const run = async (): Promise<WorkflowStepResult> => {
       const auth = createAuthorizationContext({
         scope: input.toolName,
         completeAuthorization: completeWorkflowStepAuthorization,
@@ -65,10 +71,6 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
         ask: () => unavailableInStep("ctx.ask()", "Call ctx.ask() in the workflow body."),
         getSandbox: (async (environment?: SandboxEnvironmentIdentity) => {
           const access = await sandbox.open();
-          // The step imports its own copy of the module that declares the
-          // environment, so it can't match by identity. An agent has one
-          // sandbox definition, and the argument only narrows the type, so
-          // the provider is enough.
           if (environment !== undefined && access.environment?.provider !== environment.provider) {
             throw fatal(
               'ctx.getSandbox() in a "use step" function received a sandbox environment the session\'s sandbox does not use. ' +
@@ -106,7 +108,6 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
           ),
         );
       } catch (error) {
-        // The Workflow SDK recognizes fatal=true; preserve eve's classified error fields.
         if (isConnectionAuthorizationFailedError(error) && !error.retryable) {
           Object.assign(error, { fatal: true });
         }
@@ -118,19 +119,16 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
       const authorized = input.authorizationResults
         .filter((result) => !remaining.includes(result))
         .map((result) => result.attemptId);
-      // The result crosses the step boundary, so it carries the challenges, not the in-process
-      // signal whose brand can't be serialized.
       return isAuthorizationSignal(output)
         ? { kind: "authorization-required", challenges: output.challenges, authorized }
         : { kind: "result", output, authorized };
-    });
+    };
+    return contextStorage.run(context, () => withModelCall(run));
   };
-  // The SDK reads retry policy from the registered function at execution time.
   Object.defineProperty(wrapped, "maxRetries", { get: () => Reflect.get(execute, "maxRetries") });
   return wrapped;
 }
 
-/** Runs a workflow tool's `"use step"` function that its caller invoked without the tool context. */
 export function withWorkflowStepScope(execute: (...args: never[]) => unknown) {
   const wrapped = function (this: unknown, ...args: unknown[]): unknown {
     return runInWorkflowStep(() => Reflect.apply(execute, this, args));
@@ -139,11 +137,8 @@ export function withWorkflowStepScope(execute: (...args: never[]) => unknown) {
   return wrapped;
 }
 
-/** Loads the agent that owns the tool, the first time a step needs it. */
 function stepAgentLoader(input: WorkflowStepContext): () => Promise<SessionAgent> {
   const reference = ownerReference(input.sandbox);
-  // The step's own context replaces the delivery's, which carries the
-  // development generation a development source resolves to.
   const delivery = contextStorage.getStore();
   return async () =>
     delivery === undefined
@@ -151,17 +146,6 @@ function stepAgentLoader(input: WorkflowStepContext): () => Promise<SessionAgent
       : await contextStorage.run(delivery, () => resolveSessionAgent(reference));
 }
 
-/**
- * The calling session's sandbox, opened on the step's first `ctx.getSandbox()`
- * under the key of the session that owns it, and closed when the step ends.
- * Recorded state, when the call captured it, resumes the sandbox; without
- * it, or when that sandbox is gone, the provider's `start` upserts it by that
- * key with the owner's sandbox definition, so the session finds the same
- * sandbox and its session-end cleanup removes it. The step never owns the
- * sandbox: the session's turns may be using it, so the step can neither stop
- * nor delete it.
- * A step that never asks for it loads nothing.
- */
 function openStepSandbox(input: WorkflowStepContext, loadAgent: () => Promise<SessionAgent>) {
   const { sessionId, state } = input.sandbox;
   let opening: Promise<EnsuredSandboxAccess> | undefined;
@@ -233,7 +217,6 @@ function unavailableInStep(capability: string, guidance: string): never {
   throw fatal(`${capability} is unavailable inside a "use step" function. ${guidance}`);
 }
 
-/** A misuse a retry would repeat, which the Workflow SDK fails without retrying. */
 function fatal(message: string): Error {
   return Object.assign(new Error(message), { fatal: true });
 }

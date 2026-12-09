@@ -20,7 +20,7 @@ import type {
   TurnCaller,
 } from "#channel/types.js";
 import { dispatchCoordinationStep } from "#execution/workflow-host/dispatch-step.js";
-import { routeDeliverToChildren } from "#execution/route-child-delivery.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import {
   type SessionStateValues,
   type WithSessionStateDelta,
@@ -28,7 +28,8 @@ import {
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { DurableStepResult, TurnStepInput } from "#execution/session/turn-step-types.js";
 import type { CoordinationDispatchResult } from "#execution/coordination-dispatch-shared.js";
-import type { RoutedDeliverResult } from "#execution/proxied-deliver-step.js";
+import type { IngestDecision } from "#execution/session/ingest-delivery.js";
+import type { PublishedSessionEvents } from "#execution/publish-session-events.js";
 import {
   createTask,
   readTaskTable,
@@ -38,7 +39,7 @@ import {
   writeTaskTable,
   type TaskTable,
 } from "#execution/tasks/table.js";
-import { registerWorkflowToolRun } from "#harness/workflow-tool-runs.js";
+import { registerWorkflowToolRun } from "#execution/tools/workflow/runs.js";
 import { startTaskToolCallsStep } from "#execution/session/task-tool-tracing-step.js";
 import { interruptWorkflowToolRun } from "#execution/tools/workflow/interrupt.js";
 import { applyRunMessagesStep } from "#execution/tools/workflow/apply-run-messages-step.js";
@@ -48,7 +49,6 @@ import type {
 } from "#execution/tools/workflow/messages.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
-/** Turn steps and dispatches as Workflow runs them, and its clock. */
 const WORKFLOW_TURN_HOST: SessionTurnHost = {
   applyRunMessages: (input) => applyRunMessagesStep(input),
   dispatchRuns: (input) => dispatchCoordinationStep(input),
@@ -59,7 +59,6 @@ const WORKFLOW_TURN_HOST: SessionTurnHost = {
 vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   ...(await importOriginal()),
   getWorkflowMetadata: () => ({ url: "https://parent.example" }),
-  // Every task_wait now carries a timeout; these tests settle the wait before it could pass.
   sleep: () => new Promise<never>(() => {}),
 }));
 vi.mock("#execution/workflow-host/dispatch-step.js", () => ({
@@ -69,7 +68,6 @@ vi.mock("#execution/coordination-dispatch-step.js", () => ({
   publishDispatchedCallsStep: vi.fn(),
 }));
 
-// A task run's late spend publishes a fact; this suite's sessions carry no bundle to publish with.
 const committed = vi.hoisted((): unknown[] => []);
 
 vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
@@ -85,7 +83,6 @@ vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
   return {
     ...(await importOriginal()),
     publishSessionEvents: unchanged,
-    // Task steps commit through it: record what they decide; the state they saved comes back.
     commitSessionStep: vi.fn(
       async (
         target: { serializedContext: Record<string, unknown>; sessionState: DurableSessionState },
@@ -107,8 +104,8 @@ vi.mock("#execution/tasks/steps.js", async (importOriginal) => ({
   ...(await importOriginal()),
   cancelTasksStep: vi.fn(async () => ({ stateDelta: {} })),
 }));
-vi.mock("#execution/route-child-delivery.js", () => ({
-  routeDeliverToChildren: vi.fn(),
+vi.mock("#execution/session/ingest-delivery.js", () => ({
+  ingestDelivery: vi.fn(),
 }));
 vi.mock("#execution/tools/workflow/interrupt.js", () => ({
   interruptWorkflowToolRun: vi.fn(),
@@ -123,15 +120,14 @@ vi.mock("#execution/tools/workflow/apply-run-messages-step.js", async (importOri
 });
 
 beforeEach(() => {
-  // Tests that record publishing replace the real step; the rest apply messages for real.
   vi.mocked(applyRunMessagesStep).mockReset();
   vi.mocked(cancelTasksStep).mockClear();
-  vi.mocked(routeDeliverToChildren)
+  vi.mocked(ingestDelivery)
     .mockReset()
     .mockImplementation(
       routeWork(async ({ delivery, serializedContext, sessionState }) => ({
-        kind: "continue",
-        remainder: delivery,
+        kind: "queue",
+        delivery: delivery,
         serializedContext,
         sessionState,
       })),
@@ -139,20 +135,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-/** A mocked session step whose work returns whole state, as the real step's work does. */
 function stepWork<I extends Partial<SessionStateValues>, R extends Partial<SessionStateValues>>(
   work: (step: Entered<I>) => Promise<R>,
 ): (input: I) => Promise<WithSessionStateDelta<R>> {
   return (input) => withSessionStateDelta(input, work);
 }
-/** These turns leave the history alone, so their work omits it, which the delta reads as unchanged. */
 type TurnStepWorkResult = DurableStepResult extends infer R
   ? R extends unknown
     ? Omit<R, "history">
     : never
   : never;
 const turnStepWork = stepWork<TurnStepInput, TurnStepWorkResult>;
-/** These dispatches leave nothing to publish, so their work omits `pending`. */
 function dispatchWork(
   work: (
     input: Entered<Parameters<typeof dispatchCoordinationStep>[0]>,
@@ -163,7 +156,10 @@ function dispatchWork(
     pending: { executing: [], refused: [], started: [] },
   }));
 }
-const routeWork = stepWork<Parameters<typeof routeDeliverToChildren>[0], RoutedDeliverResult>;
+const routeWork = stepWork<
+  Parameters<typeof ingestDelivery>[0],
+  IngestDecision & PublishedSessionEvents
+>;
 
 describe("SessionExecution checkpoints", () => {
   it("carries an applied handover to only the next existing turn step", async () => {
@@ -534,8 +530,6 @@ describe("SessionExecution checkpoints", () => {
   });
 
   it("lets its caller's next message steer a turn whose input carries no caller", async () => {
-    // A delegated session's first turn starts from its initial message; the
-    // session binds the caller beside it.
     const firstCall: TurnCaller = {
       callId: "call-1",
       replyTo: { kind: "hook", token: "reply-1" },
@@ -599,8 +593,6 @@ describe("SessionExecution checkpoints", () => {
     expect(turnStep).toHaveBeenCalledTimes(2);
   });
 
-  // #4923: another person's answer can resume a parked turn; the turn stays
-  // its owner's, so only the owner's text steers it.
   it("keeps a resumed turn's owner when someone else's answer resumes it", async () => {
     const alice: SessionAuthContext = {
       attributes: {},
@@ -812,6 +804,67 @@ describe("SessionExecution checkpoints", () => {
     expect(queue.takeNext(undefined)).toMatchObject({ delivery: followUp, kind: "turn" });
   });
 
+  it("keeps the superseded-task note on a follow-up that a cancelled turn never took", async () => {
+    const sessionState = stateWithBlockingRun();
+    const queue = new SessionInputQueue([]);
+    const note = "Subagent task deploy (task-1) was stopped.";
+    const followUp: DeliverHookPayload = {
+      kind: "deliver",
+      payloads: [{ message: "Skip the deploy and say hello." }],
+    };
+    let interrupt: ((payload: SessionInboxPayload) => void) | undefined;
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: vi.fn().mockReturnValueOnce([followUp]).mockReturnValue([]),
+      hasPending: vi.fn(() => false),
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn((handler) => {
+        interrupt = handler;
+        return () => {};
+      }),
+      restore: vi.fn(),
+    };
+    vi.mocked(ingestDelivery).mockImplementation(
+      routeWork(async ({ delivery, serializedContext, sessionState: current }) => {
+        interrupt?.({ deliveryId: "cancel-delivery", kind: "cancel" });
+        return { context: note, delivery, kind: "steer", serializedContext, sessionState: current };
+      }),
+    );
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementation(
+        turnStepWork(async () => ({
+          action: "paused",
+          ...callsPause({ callIds: ["hold-call"] }),
+          serializedContext: {},
+          sessionState,
+        })),
+      );
+    vi.mocked(dispatchCoordinationStep).mockImplementation(
+      dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
+    );
+    const execution = createExecution({ inbox, queue, sessionState });
+
+    await expect(
+      execution.runTurn({
+        delivery: { kind: "deliver", payloads: [{ message: "Delegate Alice's deploy" }] },
+      }),
+    ).resolves.toMatchObject({ cancelled: true, kind: "park" });
+
+    expect(ingestDelivery).toHaveBeenCalledWith(expect.objectContaining({ delivery: followUp }));
+    expect(queue.takeNext(undefined)).toMatchObject({
+      context: [note],
+      delivery: followUp,
+      kind: "turn",
+    });
+  });
+
   it("applies steering accepted during a blocking action before its result continues the turn", async () => {
     const sessionState = state("");
     const steering: DeliverHookPayload = {
@@ -873,7 +926,6 @@ describe("SessionExecution checkpoints", () => {
       }),
     ).resolves.toMatchObject({ kind: "done", output: "done" });
 
-    // Steering and the blocking action's result travel in one step, steering first.
     expect(turnStep).toHaveBeenCalledTimes(2);
     expect(vi.mocked(turnStep).mock.calls[1]?.[0].input).toMatchObject({
       delivery: steering,
@@ -977,7 +1029,6 @@ describe("SessionExecution checkpoints", () => {
         delivery: { kind: "deliver", payloads: [{ message: "Deploy the release." }] },
       });
       if (holds) {
-        // Someone can answer, so the turn waits for them.
         const outcome = await Promise.race([
           turn.then(
             () => "settled",
@@ -1140,10 +1191,9 @@ describe("SessionExecution checkpoints", () => {
         sessionState,
       })),
     );
-    vi.mocked(routeDeliverToChildren).mockImplementation(
+    vi.mocked(ingestDelivery).mockImplementation(
       routeWork(async () => ({
-        kind: "continue",
-        remainder: undefined,
+        kind: "consumed",
         serializedContext: {},
         sessionState: { ...sessionState, hasProxyInputRequests: false },
       })),
@@ -1159,9 +1209,7 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(routeDeliverToChildren).toHaveBeenCalledWith(
-      expect.objectContaining({ delivery: answer }),
-    );
+    expect(ingestDelivery).toHaveBeenCalledWith(expect.objectContaining({ delivery: answer }));
     expect(queue.pendingCount).toBe(0);
   });
 
@@ -1227,12 +1275,12 @@ describe("SessionExecution checkpoints", () => {
         })),
       );
     const order: string[] = [];
-    vi.mocked(routeDeliverToChildren).mockImplementation(
+    vi.mocked(ingestDelivery).mockImplementation(
       routeWork(async (input) => {
         order.push("route");
         return {
-          kind: "continue",
-          remainder: correction,
+          kind: "queue",
+          delivery: correction,
           serializedContext: input.serializedContext,
           sessionState: input.sessionState,
         };
@@ -1254,7 +1302,7 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(routeDeliverToChildren).toHaveBeenCalledWith(
+    expect(ingestDelivery).toHaveBeenCalledWith(
       expect.objectContaining({ delivery: answerAndCorrection }),
     );
     expect(interruptWorkflowToolRun).toHaveBeenCalledWith({
@@ -1277,7 +1325,6 @@ describe("SessionExecution checkpoints", () => {
       ...base,
       snapshot: { session: writeTaskTable(base.snapshot.session, working.table) },
     };
-    // An unrelated result keeps the wait going for a second pass before the cancel.
     const runtimePayloads: SessionInboxPayload[] = [
       { kind: "runtime-action-result", results: [] },
       { deliveryId: "cancel-delivery", kind: "cancel" },
@@ -1323,15 +1370,12 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    // Only a task tool call is pending: nothing is dispatched, and the cancel has
-    // no workflow tool run to stop.
     expect(dispatchCoordinationStep).not.toHaveBeenCalled();
     expect(cancelTasksStep).toHaveBeenCalledWith(expect.objectContaining({ turnCalls: false }));
   });
 
   it("admits an idle agent task's usage report while the turn waits and counts it", async () => {
     const base = state("");
-    // Alice's reviewer task answered earlier and is idle; its run is still live.
     const created = createTask(readTaskTable(undefined), {
       callId: "review-call",
       kind: "agent",
@@ -1352,7 +1396,6 @@ describe("SessionExecution checkpoints", () => {
       ...base,
       snapshot: { session: writeTaskTable(base.snapshot.session, idle) },
     };
-    // A turn of the reviewer that no reply answers ends while Alice's turn waits on a call.
     const payloads: SessionInboxPayload[] = [
       {
         from: {
@@ -1424,7 +1467,6 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    // No call is open to own it, so the spend is the task's own late usage.
     expect(committed).toContainEqual(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -1460,7 +1502,6 @@ describe("SessionExecution checkpoints", () => {
         sessionId,
       },
     });
-    // Alice's triage opens two reviewers and reports, then Bob cancels the turn.
     const payloads: SessionInboxPayload[] = [
       opened("child-1"),
       opened("child-2"),
@@ -1533,7 +1574,6 @@ describe("SessionExecution checkpoints", () => {
       turnId: "turn_0",
     };
     const report = (update: string): SessionInboxPayload => ({ from, kind: "report", update });
-    // Alice's run reported twice while the model step ran, then once more and finished.
     const pending: SessionInboxPayload[] = [
       report("Third check passed."),
       { from, kind: "outcome", result: { output: "held", status: "completed" } },
@@ -1645,7 +1685,6 @@ describe("SessionExecution checkpoints", () => {
       result: { output: `${name} finished`, status: "completed" },
       usage: spent(inputTokens),
     });
-    // The draft's outcome is delivered twice before the review finishes.
     const payloads = [outcome("draft", 300), outcome("draft", 300), outcome("review", 500)];
     const inbox: SessionInbox = {
       claimedTokens: [],
@@ -1691,7 +1730,6 @@ describe("SessionExecution checkpoints", () => {
       }),
     ).resolves.toMatchObject({ kind: "done" });
 
-    // Each call owns what its run spent.
     expect(vi.mocked(turnStep).mock.calls[1]?.[0].input?.runtimeResults?.delegatedUsage).toEqual({
       "draft-call": spent(300),
       "review-call": spent(500),
@@ -1738,7 +1776,6 @@ describe("SessionExecution checkpoints", () => {
       },
     ];
     const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(async () => payloads.shift()) };
-    // The outcome records the task's result, as the real step does before publishing `task.settled`.
     vi.mocked(applyRunMessagesStep).mockImplementation(
       stepWork(async (input: Entered<Parameters<typeof applyRunMessagesStep>[0]>) => ({
         cancelled: false,
@@ -1786,9 +1823,7 @@ describe("SessionExecution checkpoints", () => {
       }),
     ).resolves.toMatchObject({ kind: "park", settled: { output: "Here is the research." } });
 
-    // Alice's turn resumes only once her task reported, with no new delivery, so it keeps her auth.
     expect(resumed).toEqual([{ input: undefined, reportedTaskIds: [created.taskId] }]);
-    // Bob's message waits for a turn of its own, which carries his auth.
     expect(queue.takeNext()).toMatchObject({ delivery: bobsMessage, kind: "turn" });
   });
 
@@ -1796,7 +1831,6 @@ describe("SessionExecution checkpoints", () => {
     const created = workingResearchTask();
     const sessionState = stateWithTasks(created.table);
     const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(() => new Promise<never>(() => {})) };
-    // A turn that fails settles even though the turn rule would have held it for its task.
     vi.mocked(turnStep)
       .mockReset()
       .mockImplementation(
@@ -1807,7 +1841,6 @@ describe("SessionExecution checkpoints", () => {
           settled: { isError: true, output: "The model provider failed." },
         })),
       );
-    // The real step tells the run to stop and publishes `task.settled`; this test reads the request.
     vi.mocked(cancelTasksStep).mockImplementationOnce(
       stepWork(async (input: Entered<Parameters<typeof cancelTasksStep>[0]>) => ({
         serializedContext: input.serializedContext,
@@ -1854,7 +1887,6 @@ describe("SessionExecution checkpoints", () => {
       restore: vi.fn(),
       ownerRunId: () => "run_owner",
     };
-    // The research task keeps working, so only the timeout can end the wait.
     vi.mocked(startTaskToolCallsStep).mockResolvedValueOnce(1_000_000);
     const deadlines: number[] = [];
     let pass: () => void = () => {};
@@ -1926,7 +1958,6 @@ describe("SessionExecution checkpoints", () => {
       drain: vi.fn(() => []),
       hasPending: vi.fn(() => true),
       whenPending: () => new Promise<void>(() => {}),
-      // The pump signals a delivery as it arrives, then the wait reads it.
       next: vi.fn(async () => {
         signalDelivery(steering);
         return steering;
@@ -2025,7 +2056,6 @@ describe("SessionExecution checkpoints", () => {
       createExecution({ cursor, inbox, sessionState }).runTurn(undefined),
     ).resolves.toMatchObject({ kind: "done" });
 
-    // The boundary still ran: it handled the task's report and dropped only the child.
     expect(cursor.serializedContext[PUBLISHED]).toEqual(["Halfway through the sources."]);
   });
 
@@ -2037,7 +2067,6 @@ describe("SessionExecution checkpoints", () => {
       interrupt = handler;
       return () => {};
     };
-    // Bob cancels while the turn waits, just as Alice's run opens a planner.
     inbox.next = vi.fn(async () => {
       interrupt({ deliveryId: "cancel-delivery", kind: "cancel" });
       return planner;
@@ -2066,12 +2095,59 @@ describe("SessionExecution checkpoints", () => {
     const [cancelled] = vi.mocked(cancelTasksStep).mock.invocationCallOrder;
     expect(announced).toBeLessThan(cancelled!);
   });
+
+  it("cancels a paused turn when dispatch sets a pending hook session end", async () => {
+    const sessionState = stateWithBlockingRun();
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "paused",
+          ...callsPause({ callIds: ["hold-call"] }),
+          serializedContext: {},
+          sessionState,
+        })),
+      );
+    vi.mocked(dispatchCoordinationStep).mockImplementation(
+      dispatchWork(async () => ({
+        results: [],
+        serializedContext: { "eve.reactions": { sessionEnd: { hook: "gate" } } },
+        sessionState,
+      })),
+    );
+
+    await expect(
+      createExecution({ inbox: idleInbox(), sessionState }).runTurn(undefined),
+    ).resolves.toEqual({
+      cancelled: true,
+      kind: "park",
+    });
+  });
+
+  it("does not cancel a non-existent turn when a hook ends the session during a control step", async () => {
+    const sessionState = state("");
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "parked",
+          serializedContext: { "eve.reactions": { sessionEnd: { hook: "after-clear" } } },
+          sessionState,
+        })),
+      );
+
+    await expect(
+      createExecution({ inbox: idleInbox(), sessionState }).runTurn({ control: "clear" }),
+    ).resolves.toEqual({
+      kind: "park",
+      settled: undefined,
+    });
+    expect(cancelTasksStep).not.toHaveBeenCalled();
+  });
 });
 
-/** The context key the mocked publishing steps append to, as a hook's state write would. */
 const PUBLISHED = "test.published";
 
-/** Mocks the run-message publishing steps to record what they publish in the session context. */
 function publishIntoContext(): void {
   const append = (context: Record<string, unknown>, entry: string) => ({
     cancelled: false,
@@ -2100,10 +2176,6 @@ function publishIntoContext(): void {
     );
 }
 
-/**
- * Alice's runs open a planner, a reviewer, and a writer, and her research task
- * reports progress, with an inbox that has nothing else to admit.
- */
 function boundaryRunMessages() {
   const from = (callId: string, taskId?: string): WorkflowToolRunRef => ({
     callId,
@@ -2205,7 +2277,6 @@ function createExecution(input: {
   });
 }
 
-/** A `research` task the turn's call started, whose run is still working. */
 function workingResearchTask(): { readonly table: TaskTable; readonly taskId: string } {
   const created = createTask(readTaskTable(undefined), {
     callId: "research-call",
@@ -2226,7 +2297,6 @@ function stateWithTasks(table: TaskTable): DurableSessionState {
   return { ...base, snapshot: { session: writeTaskTable(base.snapshot.session, table) } };
 }
 
-/** A session whose turn waits on a workflow tool run, so cancelling it has a run to cancel. */
 function stateWithBlockingRun(): DurableSessionState {
   const base = state("");
   return {
@@ -2250,7 +2320,6 @@ function state(continuationToken: string): DurableSessionState {
   });
 }
 
-/** A paused step's fields: what it awaits, and whether it has runs to start. */
 function callsPause(input: {
   readonly callIds: readonly string[];
   readonly dispatch?: boolean;

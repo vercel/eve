@@ -8,6 +8,7 @@ import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/ros
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
@@ -15,18 +16,12 @@ import { buildSubagentRunInput } from "#subagents/tool.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
-// How a run's `ctx.agent` resolves and prepares the session it opens, on any host. Workflow opens
-// it in a step (`steps.ts`); the in-process host opens it in its process. Both go through
-// `agentSessionsOver` (`sessions-over.ts`), which chooses between a local and a remote session.
-
-/** Where a session a run opened lives, for its later sends, cancels, and end. */
 export type AgentSessionAddress =
   | {
       readonly kind: "local";
       readonly name: string;
       readonly nodeId: string;
       readonly sessionId: string;
-      /** Names the session to whichever run holds its inbox. */
       readonly continuationToken: string;
     }
   | {
@@ -35,62 +30,44 @@ export type AgentSessionAddress =
       readonly forwardPrincipal?: boolean;
       readonly name: string;
       readonly nodeId: string;
-      /** Keys the authored credential functions, as on `child.opened`. */
       readonly resolverId?: string;
-      /**
-       * A dynamic remote agent's binding, which its credentials are built from again: the child
-       * keeps the session it was opened with, whatever the parent's session becomes. Private.
-       */
       readonly dynamicBinding?: DynamicRemoteBinding;
       readonly sessionId: string;
       readonly url: string;
-      /** The child's remote agent protocol, when it speaks an earlier one than this deployment. */
       readonly earlierProtocol?: number;
     };
 
-/** A session a run opened, with the context of the call that opened it: its lineage. */
 export interface OpenedAgentSession {
   readonly address: AgentSessionAddress;
   readonly context: AgentSessionContext;
-  /** Names the session within its run, as when it opened. */
   readonly key: string;
 }
 
-/**
- * A message a session accepted. An earlier-protocol remote agent names no delivery, so
- * nothing records it.
- */
 export interface AgentSessionReceipt {
   readonly sessionId: string;
   readonly deliveryId?: string;
 }
 
-/**
- * One message to a session, as the call that sends it: the session runs the
- * message with that call's auth. Its turn's result and questions arrive on
- * `replyTo`.
- */
 export interface AgentSessionMessage {
   readonly auth: SessionAuth;
+  readonly callId?: string;
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
+  readonly replyId?: string;
   readonly replyTo: string;
 }
 
-/** What a run's `ctx.agent(name)` opens a session with: its first message, and who opens it. */
 export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly context: AgentSessionContext;
   readonly key: string;
   readonly model?: AgentSessionModelSelection;
   readonly name: string;
-  /** The workflow tool whose run opens the session. */
+  readonly reasoning?: AgentReasoningDefinition;
   readonly toolName?: string;
 };
 
-/** A session a run started, as the run addresses it. */
 export interface StartedAgentSession {
   readonly address: AgentSessionAddress;
-  /** The opening message's delivery; an earlier-protocol remote agent names none. */
   readonly deliveryId?: string;
 }
 
@@ -102,9 +79,11 @@ export type RemoteAgentSession = OpenedAgentSession & {
   readonly address: Extract<AgentSessionAddress, { readonly kind: "remote" }>;
 };
 
-/** The command that sends a later message to a local session, as the call that sends it. */
+export type AgentSessionSendInput = AgentSessionMessage &
+  OpenedAgentSession & { readonly callId?: string };
+
 export function localAgentSendCommand(
-  input: AgentSessionMessage & LocalAgentSession,
+  input: AgentSessionMessage & LocalAgentSession & { readonly callId?: string },
   deliveryId: string,
 ) {
   const { address, context } = input;
@@ -112,21 +91,22 @@ export function localAgentSendCommand(
     auth: input.auth.current,
     schedule: context.schedule,
     caller: {
-      callId: context.parent.callId,
+      callId: input.callId ?? context.parent.callId,
+      ...(input.replyId !== undefined && { replyId: input.replyId }),
       replyTo: { kind: "hook", token: input.replyTo },
       subagentName: address.name,
     },
     kind: "send",
     delivery: { channelKind: "subagent", channelName: "subagent", deliveryId },
     payload: { message: input.message, outputSchema: input.outputSchema },
+    ...(input.auth.steeredBy !== undefined &&
+      input.auth.steeredBy.length > 0 && { steeredBy: input.auth.steeredBy }),
   } as const satisfies SessionCommand;
 }
 
-/** Why a run's sessions end with it. */
 export const AGENT_SESSION_RUN_FINISHED_REASON =
   "The workflow run that opened this session finished.";
 
-/** The command that ends a session its run is done with, delivered as `deliveryId`. */
 export function agentSessionResetCommand(deliveryId: string) {
   return {
     kind: "reset",
@@ -137,10 +117,10 @@ export function agentSessionResetCommand(deliveryId: string) {
 
 export interface SessionStart<Target extends SubagentStartTarget> {
   readonly auth: SessionAuth;
-  /** The agents the call's session delegates to, which resolved the target. */
   readonly roster: AgentRoster;
   readonly context: AgentSessionContext;
   readonly key: string;
+  readonly replyId?: string;
   readonly replyTo: string;
   readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
   readonly target: Target;
@@ -149,22 +129,14 @@ export interface SessionStart<Target extends SubagentStartTarget> {
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
 export type RemoteStartTarget = Extract<SubagentStartTarget, { readonly kind: "remote" }>;
 
-/** A local child session, ready to start on whichever host runs its parent's run. */
 export interface PreparedLocalAgentSession {
-  /** Starts the child, its first message delivered as `deliveryId`. */
   readonly runInput: RunInput;
-  /** What the child's runtime runs: its agent, and any overrides. */
   readonly runtime: SessionRuntimeConfig;
-  /** The child's address, once a session id is known. */
   readonly address: (sessionId: string) => Extract<AgentSessionAddress, { readonly kind: "local" }>;
   readonly childContinuationToken: string;
   readonly deliveryId: string;
 }
 
-/**
- * Builds the local session a run's `ctx.agent` starts, without starting it: Workflow starts it as
- * a durable run, and the in-process host in its process.
- */
 export function prepareLocalAgentSession(
   input: SessionStart<LocalStartTarget>,
 ): PreparedLocalAgentSession {
@@ -181,6 +153,7 @@ export function prepareLocalAgentSession(
     inheritedConversation: context.conversation,
     initiatorAuth: auth.initiator,
     parent: createParentContext(context, input.replyTo),
+    ...(input.replyId !== undefined && { replyId: input.replyId }),
     sandboxSessionId: context.sandbox.sessionId,
     selfAgent: target.source.type === "runtime",
     session: {
@@ -189,6 +162,7 @@ export function prepareLocalAgentSession(
       sessionId: context.parent.sessionId,
     },
     source: target.source,
+    steeredBy: auth.steeredBy,
   });
   let childToolStubs = context.toolStubs;
   if (childToolStubs !== undefined) {
@@ -217,10 +191,6 @@ export function prepareLocalAgentSession(
   };
 }
 
-/**
- * Resolves what a run's `ctx.agent(name)` opens: the agent, its target, and any model override.
- * Host-free; the host starts the session it resolves.
- */
 export async function resolveAgentSessionStart(
   input: AgentSessionOpenInput,
 ): Promise<SessionStart<SubagentStartTarget> & { readonly agentName: string }> {
@@ -235,20 +205,35 @@ export async function resolveAgentSessionStart(
     action,
     context.parent.rootSessionId === context.parent.sessionId,
   );
-  if (input.model !== undefined && target.kind === "remote") {
-    throw new NonRetryableError(
-      `ctx.agent("${input.name}", { model }) cannot override a remote agent's model. Configure the model on the receiving agent.`,
-    );
+  if (target.kind === "remote") {
+    if (input.model !== undefined) {
+      throw new NonRetryableError(
+        `ctx.agent("${input.name}", { model }) cannot override a remote agent's model. Configure the model on the receiving agent.`,
+      );
+    }
+    if (input.reasoning !== undefined) {
+      throw new NonRetryableError(
+        `ctx.agent("${input.name}", { reasoning }) cannot override a remote agent's reasoning effort. Configure reasoning on the receiving agent.`,
+      );
+    }
   }
   const runtimeOverrides =
-    input.model === undefined
+    input.model === undefined && input.reasoning === undefined
       ? undefined
-      : await roster.runtimeOverrides(input.name, input.model, input.toolName);
+      : await roster.runtimeOverrides(
+          input.name,
+          {
+            ...(input.model !== undefined && { model: input.model }),
+            ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+          },
+          input.toolName,
+        );
   return {
     agentName: action.name,
     auth: input.auth,
     context,
     key: input.key,
+    ...(input.replyId !== undefined && { replyId: input.replyId }),
     replyTo: input.replyTo,
     roster,
     runtimeOverrides,

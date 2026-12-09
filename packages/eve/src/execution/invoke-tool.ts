@@ -6,32 +6,28 @@ import type { InvokeToolOptions, InvokeToolResult } from "#channel/invoke-tool.j
 import {
   compiledToolOwner,
   type CompiledToolBindings,
+  type InvocableToolCandidate,
   isInvocableCompiledTool,
 } from "#channel/tool-eligibility.js";
 import { isAnonymousPrincipal } from "#channel/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { CompiledToolDefinition } from "#compiler/manifest.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import {
-  AuthorizationHookKey,
-  CallbackBaseUrlKey,
-  isAuthorizationSignal,
-  modelFacingAuthorizationOutput,
-} from "#harness/authorization.js";
-import { checkToolCallInput, toolCallModelOutput } from "#harness/tool-call-io.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
+import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";
+import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
+import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { JsonObject } from "#shared/json.js";
@@ -48,40 +44,30 @@ import type { ToolModelOutput } from "#tools/model-output.js";
 
 const log = createLogger("invoke-tool");
 
-/** What `invokeTool` needs from the agent: its static tools and sandbox. */
 export interface InvokeToolRuntime {
-  /** Present in a deployed agent so framework helpers can reach the compiled graph. */
-  readonly bundle?: CompiledRuntimeAgentBundle;
-  /** Base URL for framework callbacks, such as the page a sign-in lands on. */
+  readonly appRoot?: string;
+  readonly bundle?: AgentNodeBundle;
   readonly callbackBaseUrl: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  /** The root node's compiled tools and source bindings, which decide invocability. */
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
-  /** The agent's name, for trace policy and `gen_ai.agent.name`. */
   readonly agentName: string;
-  /** The channel the call arrived on, for trace policy and span attributes. */
   readonly origin?: InvokeToolTraceOrigin;
+  readonly preparedArtifacts?: () =>
+    | import("#shared/sandbox-prepared-artifacts.js").SandboxPreparedArtifactsManifest
+    | null;
   readonly sandboxRegistry: RuntimeSandboxRegistry;
-  /** Static tools only: dynamic resolvers never run outside a turn. */
   readonly tools: HarnessToolMap;
 }
 
-/** The part of a compiled manifest `invokeTool` reads to decide invocability. */
 export interface InvokeToolManifest extends CompiledToolBindings {
-  readonly tools: readonly Pick<
-    CompiledToolDefinition,
-    "behavior" | "hasExecute" | "name" | "sourceId"
-  >[];
+  readonly tools: readonly InvocableToolCandidate[];
 }
 
-/** Why a compiled tool cannot run outside a turn, or `undefined` when it can. */
 function ineligibility(
   manifest: InvokeToolManifest,
   tool: InvokeToolManifest["tools"][number],
 ): string | undefined {
-  // `isInvocableCompiledTool` is the one rule, shared with `describe()`; the
-  // reason below only words the refusal.
   if (isInvocableCompiledTool(manifest, tool)) return undefined;
   if (compiledToolOwner(manifest, tool).kind === "framework") {
     return "it is a framework tool, which needs a conversation";
@@ -92,14 +78,6 @@ function ineligibility(
   return "it has no server-side execute";
 }
 
-/**
- * Runs one tool outside a turn; see `InvokeToolFn` for the contract. A call
- * without a key gets a fresh session id, so nothing it opens is shared with
- * another call. A keyed call derives its session id from the caller and key.
- * Either way the session's authored state is call-scoped: tool sessions keep
- * only their sandbox. An anonymous caller is denied a keyed call: with one
- * shared principal, the key alone would name the session.
- */
 export async function invokeTool(
   runtime: InvokeToolRuntime,
   name: string,
@@ -134,8 +112,6 @@ export async function invokeTool(
       const key = options.key;
       const keyProblem = key === undefined ? undefined : validateToolSessionKey(key);
       if (keyProblem !== undefined) return failed(keyProblem, "INVALID_INPUT");
-      // `none()` gives every caller one principal, so a key would be a shared secret
-      // that opens the same sandbox to anyone who guesses it.
       if (key !== undefined && isAnonymousPrincipal(options.auth)) {
         return rejected(
           "Tool sessions need an authenticated caller: an anonymous caller cannot send a key. " +
@@ -202,6 +178,7 @@ async function runInvocation(input: {
         definition,
         input: validated.value,
         observer,
+        sandboxOutlivesCall: options.key !== undefined,
         signal: options.signal,
       }),
     );
@@ -217,18 +194,15 @@ interface CallSandbox {
   release(): Promise<void>;
 }
 
-/**
- * A keyed session's sandbox: found or created on the first `ctx.getSandbox()`
- * through the provider's `start`, an upsert on the session id, and kept after
- * the call. Concurrent first calls in this process share one start. The call
- * does not own the sandbox, so a failed start never deletes it, and release
- * only closes this call's connection: an overlapping call keeps its own.
- */
 async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
+    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
     ownsSandbox: false,
+    ...(runtime.preparedArtifacts !== undefined && {
+      preparedArtifacts: runtime.preparedArtifacts,
+    }),
     registry: runtime.sandboxRegistry,
     sessionId,
     shutdownTracking: "call",
@@ -237,22 +211,19 @@ async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Prom
   return { access, release: () => access.release() };
 }
 
-/**
- * The call's sandbox: opened on the first `ctx.getSandbox()`, removed after
- * the call through the provider's session-end cleanup, which also reaches a
- * start still in flight or one whose initialization failed.
- */
 async function callSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
+    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
     ownsSandbox: true,
+    ...(runtime.preparedArtifacts !== undefined && {
+      preparedArtifacts: runtime.preparedArtifacts,
+    }),
     registry: runtime.sandboxRegistry,
     sessionId,
     state: null,
   });
-  // This unkeyed access has no other opener or checkpoint: no request means no
-  // sandbox. Once requested, cleanup must cover failed or still-running starts.
   let requested = false;
   return {
     access: {
@@ -279,14 +250,12 @@ function createCallContext(input: {
   context.set(AuthKey, input.auth);
   context.set(InitiatorAuthKey, input.initiator);
   context.set(SessionIdKey, input.sessionId);
-  // No turn exists; the stand-in names the call, as sandbox setup outside a turn does.
   context.setVirtualContext(SessionKey, {
     auth: { current: input.auth, initiator: input.initiator },
     sessionId: input.sessionId,
     turn: { id: input.callId, sequence: 0 },
   });
   context.set(CallbackBaseUrlKey, input.callbackBaseUrl.replace(/\/$/, ""));
-  // Sign-in callbacks have no parked run to resume; the URL is only a landing page.
   context.setVirtualContext(AuthorizationHookKey, `invoke-tool:${input.callId}`);
   return context;
 }
@@ -296,6 +265,7 @@ async function runCall(input: {
   readonly definition: HarnessToolDefinition;
   readonly input: JsonObject;
   readonly observer: InvokeToolObserver;
+  readonly sandboxOutlivesCall: boolean;
   readonly signal: AbortSignal | undefined;
 }): Promise<InvokeToolResult> {
   const { callId, definition, observer } = input;
@@ -326,12 +296,10 @@ async function runCall(input: {
     messages: [],
     toolCallId: callId,
   };
-  // `execute` and output serialization are one step, as in a conversation's wrapped execute.
   await observer.executing(input.input);
   let output: unknown;
   let json: unknown;
   let returned = false;
-  // Started after the start event's handlers, and read once when execute settles.
   const startedAt = performance.now();
   const elapsed = () => performance.now() - startedAt;
   let durationMs: number;
@@ -378,7 +346,9 @@ async function runCall(input: {
 
   try {
     return {
-      modelOutput: (await toolCallModelOutput(definition, json, callId)) as ToolModelOutput,
+      modelOutput: (await toolCallModelOutput(definition, json, callId, {
+        sandboxOutlivesCall: input.sandboxOutlivesCall,
+      })) as ToolModelOutput,
       output: json,
       outcome: "completed",
     };
@@ -402,12 +372,7 @@ function failed(message: string, code = "TOOL_FAILED"): InvokeToolResult {
   return { outcome: "failed", error: { code, message } };
 }
 
-/**
- * Logs the error under a fresh id and returns that id with a generic message:
- * an unexpected error's text can carry paths, hosts, or secrets.
- */
 function failedFromError(error: unknown, toolName: string, what: string): InvokeToolResult {
-  // Off every span: the tool span records the failure itself, under its content decision.
   const errorId = otelContext.with(trace.deleteSpan(otelContext.active()), () =>
     logError(log, `invokeTool ${what}`, error, { toolName }),
   );

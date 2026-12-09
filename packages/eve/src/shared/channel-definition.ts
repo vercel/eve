@@ -14,6 +14,7 @@ import type {
   ConversationSpaceContext,
 } from "#shared/conversation-context.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
+import type { ChannelSubscriptionsDefinition } from "#shared/channel-subscriptions.js";
 
 /**
  * Enriched return shape from a channel's {@link ChannelAdapter.fetchFile}
@@ -37,6 +38,10 @@ export interface FetchFileContext {
   readonly session: ChannelContext["session"];
 }
 
+/**
+ * A channel's `fetchFile` hook: resolves a file URL from a message to its bytes, or returns
+ * `null` when the URL is not the channel's so eve falls back to its own handling.
+ */
 export type FetchFileFunction = (
   url: string,
   context?: FetchFileContext,
@@ -101,6 +106,18 @@ export interface GenericChannelDefinition<
   context?(state: NonNullable<TState>, channel: ChannelContext): TCtx;
 
   readonly routes: readonly RouteDefinition<TState>[];
+
+  /**
+   * Experimental. These fields can change in a minor release.
+   */
+  readonly experimental?: {
+    /**
+     * Lets a session of this agent subscribe to this channel's events with `eve__subscribe`, and
+     * decides what each subscription receives. A route delivers an occurrence with
+     * `experimental.subscriptions.emit`.
+     */
+    readonly subscriptions?: ChannelSubscriptionsDefinition;
+  };
   receive?(
     input: GenericReceiveInput<TReceiveTarget>,
     ctx: ChannelReceiveContext<TState>,

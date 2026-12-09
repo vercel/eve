@@ -1,4 +1,11 @@
-import { issueInboxHandle } from "#execution/session-inbox/handle.js";
+import {
+  forgetInboxOwner,
+  issueInboxHandle,
+  recallInboxOwner,
+  rememberInboxOwner,
+  type InboxHook,
+  type RememberedInboxOwner,
+} from "#execution/session-inbox/handle.js";
 import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
 import type { SessionFailurePayload } from "#execution/session-inbox/inbox.js";
 import { HookNotFoundError, WorkflowWorldError } from "#compiled/@workflow/errors/index.js";
@@ -12,7 +19,7 @@ import {
   resolveLegacyInbox,
   resumeLegacyInbox,
   UnsupportedLegacySessionError,
-} from "#execution/legacy-session/inbox.js";
+} from "#backcompat/v26/legacy-session/inbox.js";
 import {
   logicalSessionInboxToken,
   logicalSessionToken,
@@ -21,12 +28,15 @@ import {
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
 import {
+  assertDirectReplyOwner,
   assertRunnableSessionOwner,
   findSessionHookHolder,
+  isDirectReplyPayload,
   resumeRunnableHook,
+  StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
 } from "#execution/session-inbox/owner.js";
-import { withPreV27Answers } from "#execution/session-inbox/pre-v27.js";
+import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
 import { getHookByToken, getWorld, resumeHook, type Hook } from "#internal/workflow/runtime.js";
 import { isObject } from "#shared/guards.js";
@@ -34,19 +44,10 @@ import { isObject } from "#shared/guards.js";
 export interface ResumedSessionInboxHook {
   readonly ownerRunId: string;
   readonly inbox?: string;
-  /** Lazy identity resolution; delivery never needs to decrypt hook metadata. */
   readonly sessionId: Promise<string>;
-  /**
-   * The logical address that took the command when the session had not yet
-   * claimed its stable inbox; see {@link resumeSessionStartHook}.
-   */
   readonly startAddress?: string;
 }
 
-/**
- * Resumes the current owner with the current command shape. A handoff never
- * leaves an address unowned: the successor force-claims the source's hooks.
- */
 export async function resumeSessionInbox(
   address: string | SessionInboxAddress,
   command:
@@ -59,14 +60,18 @@ export async function resumeSessionInbox(
   command = withPreV27Answers(command);
   const token = logicalSessionToken(address);
   const knownSessionId = typeof address === "string" ? undefined : address.sessionId;
+  const physicalToken = sessionInboxHookToken(token);
+  const remembered = recallInboxOwner(physicalToken);
   let hook: Awaited<ReturnType<typeof resumeRunnableHook>>;
   try {
     hook = await resumeCurrentOwner(
-      sessionInboxHookToken(token),
+      physicalToken,
       command,
       typeof address === "string" ? undefined : address.inbox,
+      remembered?.hook,
     );
   } catch (error) {
+    forgetInboxOwner(physicalToken);
     if (!HookNotFoundError.is(error)) throw error;
     if (knownSessionId !== undefined) {
       const started = await resumeSessionStartHook(knownSessionId, command);
@@ -81,6 +86,8 @@ export async function resumeSessionInbox(
     if (command.kind === "session-failure" || command.kind === "session-prewarm") throw error;
     return await resumeLegacyInbox(token, command).catch(rethrowUnsupportedAsNotFound);
   }
+  if (remembered !== undefined && remembered.hook.hookId !== hook.hookId)
+    forgetInboxOwner(physicalToken);
   let identity: Promise<string> | undefined;
   return {
     ownerRunId: hook.runId,
@@ -88,11 +95,21 @@ export async function resumeSessionInbox(
     get sessionId() {
       return (identity ??= (async () => {
         try {
-          return knownSessionId ?? requireSessionId(await hook.metadata);
+          let sessionId: string;
+          if (knownSessionId !== undefined) {
+            if (command.kind === "reset") await assertLiveResetOwner(hook);
+            sessionId = knownSessionId;
+          } else {
+            sessionId =
+              remembered !== undefined && remembered.hook.hookId === hook.hookId
+                ? await liveSessionId(remembered)
+                : requireSessionId(await hook.metadata);
+          }
+          rememberInboxOwner(hook, sessionId);
+          return sessionId;
         } catch (cause) {
-          // A failed identity read must never cause a second delivery. An owner whose
-          // deployment was deleted can never replay what it accepted, so replacing it
-          // delivers the command once.
+          forgetInboxOwner(physicalToken);
+          if (cause instanceof StrandedSessionOwnerError) throw cause;
           const stranded = await strandedIfDeploymentDeleted(cause, hook);
           throw stranded === cause ? new AcceptedSessionIdentityError(cause) : stranded;
         }
@@ -101,30 +118,46 @@ export async function resumeSessionInbox(
   };
 }
 
-/**
- * Resumes the token's owner. A run without a public key needs its deployment's
- * key to accept anything, so a deleted deployment fails the resume itself. A
- * concurrent delivery may have replaced that owner since: the current holder
- * is stranded only when its own key lookup fails too, and a live one gets the
- * command by token, because a cached inbox handle names the dead owner.
- */
+async function assertLiveResetOwner(hook: Hook): Promise<void> {
+  const world = await getWorld();
+  if (world.getEncryptionKeyForRun === undefined) return;
+  try {
+    const deploymentId =
+      hook.resumeContext?.deploymentId ??
+      (await world.runs.get(hook.runId, { resolveData: "none" })).deploymentId;
+    await world.getEncryptionKeyForRun(hook.runId, { deploymentId });
+  } catch (cause) {
+    const stranded = await strandedIfDeploymentDeleted(cause, hook);
+    if (stranded !== cause) throw stranded;
+  }
+}
+
+async function liveSessionId({ hook, sessionId }: RememberedInboxOwner): Promise<string> {
+  const world = await getWorld();
+  await world.getEncryptionKeyForRun?.(hook.runId, {
+    deploymentId: hook.resumeContext?.deploymentId,
+  });
+  return sessionId;
+}
+
 async function resumeCurrentOwner(
   token: string,
   command: unknown,
   inbox: string | undefined,
+  remembered: InboxHook | undefined,
 ): Promise<Awaited<ReturnType<typeof resumeRunnableHook>>> {
   try {
-    return await resumeRunnableHook(token, command, inbox);
+    return await resumeRunnableHook(token, command, inbox, remembered);
   } catch (error) {
     if (!isOwnerDeploymentDeletedError(error)) throw error;
     const holder = await findSessionHookHolder(token);
-    if (holder?.hook === undefined) throw error;
-    const readFailure = await holder.hook.metadata.then(
+    if (holder === undefined) throw error;
+    const readFailure = await holder.metadata.then(
       () => undefined,
       (cause: unknown) => cause ?? error,
     );
     if (readFailure === undefined) return await resumeRunnableHook(token, command);
-    const stranded = await strandedIfDeploymentDeleted(readFailure, holder.hook);
+    const stranded = await strandedIfDeploymentDeleted(readFailure, holder);
     throw stranded === readFailure ? error : stranded;
   }
 }
@@ -143,38 +176,30 @@ export function requireSessionId(metadata: unknown): string {
   return value;
 }
 
-/**
- * The session holding a logical token. Throws `StrandedSessionOwnerError` when
- * its owner's deployment was deleted, which hides the session ID.
- */
 export async function resolveSessionInbox(token: string): Promise<{ sessionId: string }> {
+  const physicalToken = sessionInboxHookToken(token);
   let hook: Hook | undefined;
   try {
-    hook = await getHookByToken(sessionInboxHookToken(token));
-    return { sessionId: requireSessionId(await hook.metadata) };
+    hook = await getHookByToken(physicalToken);
+    const sessionId = requireSessionId(await hook.metadata);
+    rememberInboxOwner(hook, sessionId);
+    return { sessionId };
   } catch (error) {
     if (hook !== undefined) {
       const stranded = await strandedIfDeploymentDeleted(error, hook);
       if (stranded !== error) throw stranded;
     }
     if (!HookNotFoundError.is(error)) throw error;
+    forgetInboxOwner(physicalToken);
     const target = await resolveLegacyInbox(token);
     return { sessionId: target.sessionId };
   }
 }
 
-/**
- * Resumes the hook a session's `start()` claimed with its run. The run takes
- * commands there before it boots and claims its stable inbox, so a command
- * by session id needs no wait for the boot. Resolves `undefined` when the
- * session was started without one or has released it. The hook is resumed by
- * id, so it never reaches a later session's claim of the same address.
- */
 export async function resumeSessionStartHook(
   sessionId: string,
   payload: unknown,
 ): Promise<{ readonly address: string; readonly runId: string } | undefined> {
-  // Only a run id names a start Hook; a caller can send any session id.
   if (!sessionId.startsWith("wrun_")) return undefined;
   let hook: Awaited<ReturnType<WorldHooks["get"]>>;
   try {
@@ -185,25 +210,31 @@ export async function resumeSessionStartHook(
   }
   const address = logicalSessionInboxToken(hook.token);
   if (hook.runId !== sessionId || address === undefined) return undefined;
-  await assertRunnableSessionOwner({ runId: hook.runId });
+  await assertRunnableSessionOwner(hook.runId);
+  if (isDirectReplyPayload(payload)) await assertDirectReplyOwner(hook.runId);
   const { metadata: _metadata, ...resumable } = hook;
+  const isReset = isObject(payload) && payload.kind === "reset";
   try {
     const resumed = await resumeHook(resumable, payload);
+    if (isReset) await assertLiveResetOwner(resumed);
     return { address, runId: resumed.runId };
   } catch (error) {
     if (HookNotFoundError.is(error)) return undefined;
+    if (isReset) {
+      if (error instanceof StrandedSessionOwnerError) throw error;
+      const stranded = await strandedIfDeploymentDeleted(error, hook.runId);
+      if (stranded !== error) throw stranded;
+    }
     throw error;
   }
 }
 
 type WorldHooks = Awaited<ReturnType<typeof getWorld>>["hooks"];
 
-/** world-vercel answers a lookup of an absent hook by id with a bare 404. */
 function isMissingHook(error: unknown): boolean {
   return HookNotFoundError.is(error) || (WorkflowWorldError.is(error) && error.status === 404);
 }
 
-/** A driver too old to import is, for every caller, a session that no longer exists. */
 function rethrowUnsupportedAsNotFound(error: unknown): never {
   if (error instanceof UnsupportedLegacySessionError) throw new HookNotFoundError(error.message);
   throw error;

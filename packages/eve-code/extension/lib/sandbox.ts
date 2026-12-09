@@ -1,10 +1,8 @@
-/** Consumer-facing helpers exported as `eve/extensions/code/sandbox`. */
 import type { SandboxSession } from "eve/sandbox";
 
 import { commandFailureDetail } from "./command-failure.ts";
 import {
   GH_SIGNED_COMMIT_SOURCE,
-  GH_SIGNED_COMMIT_VERSION,
   ghWrapperSource,
   toolingPaths,
   vercelWrapperSource,
@@ -12,8 +10,10 @@ import {
 
 type ToolingSandbox = Pick<SandboxSession, "resolvePath" | "run" | "writeTextFile">;
 
-/** Include in the consumer's sandbox `revalidationKey` so cached templates rebuild when the tooling changes. */
-export const CODE_TOOLING_REVALIDATION_KEY = `eve-code-tooling:4:${GH_SIGNED_COMMIT_VERSION}`;
+const MIN_GH_VERSION = [2, 82, 1] as const;
+const GH_VERSION = "2.106.0";
+const GH_SHA256_AMD64 = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033";
+const GH_SHA256_ARM64 = "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67";
 
 /** Install CLI wrappers and signed commits. */
 export async function installCodeTooling(
@@ -49,25 +49,37 @@ function toolingInstallCommand(
 ): string {
   const paths = toolingPaths(sandbox);
   const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
+  const [minMajor, minMinor, minPatch] = MIN_GH_VERSION;
+  const ghVersionCheck = `[ -x /usr/bin/gh ] && /usr/bin/gh --version 2>/dev/null | awk 'NR==1 && $1=="gh" && $2=="version" && $3 ~ /^[0-9]+\\.[0-9]+\\.[0-9]+$/ { split($3, v, "."); ok = v[1]+0 > ${minMajor} || (v[1]+0 == ${minMajor} && (v[2]+0 > ${minMinor} || (v[2]+0 == ${minMinor} && v[3]+0 >= ${minPatch}))) } END { exit !ok }'`;
   return [
     "set -e",
     `mkdir -p ${quote(paths.root)}`,
-    "if ! command -v gh >/dev/null 2>&1; then",
-    "  command -v apt-get >/dev/null 2>&1 || { echo 'eve-code requires gh or apt-get' >&2; exit 1; }",
-    "  if [ \"$(id -u)\" = 0 ]; then APT=apt-get; else command -v sudo >/dev/null 2>&1 || { echo 'eve-code needs root or sudo to install gh' >&2; exit 1; }; APT='sudo -n apt-get'; fi",
-    "  $APT update && $APT install -y gh",
+    'if [ "$(id -u)" = 0 ]; then SUDO=; else SUDO="sudo -n"; fi',
+    'INSTALL="$SUDO install"',
+    `if ! { ${ghVersionCheck}; }; then`,
+    `  for t in curl tar sha256sum \${SUDO:+sudo}; do command -v "$t" >/dev/null 2>&1 || { echo "eve-code needs $t to install gh ${GH_VERSION}" >&2; exit 1; }; done`,
+    '  case "$(uname -m)" in',
+    `    x86_64|amd64) GH_ARCH=amd64; GH_SHA256=${quote(GH_SHA256_AMD64)} ;;`,
+    `    aarch64|arm64) GH_ARCH=arm64; GH_SHA256=${quote(GH_SHA256_ARM64)} ;;`,
+    '    *) echo "eve-code: unsupported architecture for gh: $(uname -m)" >&2; exit 1 ;;',
+    "  esac",
+    `  GH_DIR="gh_${GH_VERSION}_linux_\${GH_ARCH}"`,
+    '  GH_TMP="$(mktemp -d)"',
+    `  trap 'rm -rf "$GH_TMP"' EXIT`,
+    `  curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/\${GH_DIR}.tar.gz" -o "$GH_TMP/gh.tar.gz"`,
+    '  echo "${GH_SHA256}  $GH_TMP/gh.tar.gz" | sha256sum -c - >/dev/null',
+    '  tar -xzf "$GH_TMP/gh.tar.gz" -C "$GH_TMP" "${GH_DIR}/bin/gh"',
+    '  $INSTALL -m 755 "$GH_TMP/${GH_DIR}/bin/gh" /usr/bin/gh',
     "fi",
     `chmod 755 ${quote(paths.ghWrapper)} ${quote(paths.signedCommit)}`,
-    "if [ \"$(id -u)\" = 0 ]; then INSTALL=install; else INSTALL='sudo -n install'; fi",
     `$INSTALL -d -o root -g root -m 755 ${quote(paths.trustedRoot)}`,
-    `[ -x /usr/bin/gh ] || { echo 'eve-code requires gh at /usr/bin/gh' >&2; exit 1; }`,
     `$INSTALL -m 755 /usr/bin/gh ${quote(paths.ghReal)}`,
     `$INSTALL -m 755 ${quote(paths.signedCommit)} ${quote(paths.trustedSignedCommit)}`,
     `$INSTALL -m 755 ${quote(paths.ghWrapper)} /usr/local/bin/gh`,
     `$INSTALL -m 755 ${quote(paths.trustedSignedCommit)} /usr/local/bin/gh-signed-commit`,
     ...(vercel
       ? [
-          'if [ "$(id -u)" = 0 ]; then npm install -g vercel@latest; else sudo -n npm install -g vercel@latest; fi',
+          "$SUDO npm install -g vercel@latest",
           `$INSTALL -m 755 ${quote(paths.vercelWrapper)} /usr/local/bin/vercel`,
           `$INSTALL -m 755 ${quote(paths.vercelWrapper)} /usr/local/bin/vc`,
         ]

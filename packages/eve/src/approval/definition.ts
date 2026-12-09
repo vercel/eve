@@ -1,4 +1,4 @@
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { SessionContext } from "#context/session-context.js";
@@ -151,7 +151,6 @@ export type Approval<TInput = Record<string, unknown>> =
   | ApprovalPolicy<TInput>
   | ApprovalConfiguration<TInput>;
 
-/** Returns the request-time policy from either approval authoring shape. */
 export function resolveApprovalPolicy<TInput>(approval: Approval<TInput>): ApprovalPolicy<TInput> {
   return typeof approval === "function" ? approval : approval.request;
 }

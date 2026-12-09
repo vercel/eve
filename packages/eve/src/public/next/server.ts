@@ -1,3 +1,11 @@
+import { Server as HttpServer, type IncomingMessage } from "node:http";
+import { Server as HttpsServer } from "node:https";
+
+import {
+  isEveDevHttpServer,
+  stampDevelopmentProxyPeerHeader,
+} from "#internal/nitro/dev-client-address.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
   startEveProductionServer,
@@ -14,18 +22,8 @@ interface EveNextGlobalState {
   readonly servers: Map<string, Promise<EveProcessHandle>>;
 }
 
-const globalStateSymbol = Symbol.for("eve.next.state");
-
 function getGlobalState(): EveNextGlobalState {
-  const globalWithState = globalThis as typeof globalThis & {
-    [globalStateSymbol]?: EveNextGlobalState;
-  };
-
-  globalWithState[globalStateSymbol] ??= {
-    servers: new Map(),
-  };
-
-  return globalWithState[globalStateSymbol];
+  return eveGlobal("eve.next.state", () => ({ servers: new Map() }));
 }
 
 function readEveBaseUrlEnvironment(): string | undefined {
@@ -38,12 +36,6 @@ function readEveBaseUrlEnvironment(): string | undefined {
   return new URL(configuredUrl).origin;
 }
 
-/**
- * Start the built eve server for `appRoot` on `origin` once per process. Named
- * agents may share a root, each on its own port, so both identify the server.
- * `next start` calls this while loading config, because Next serves the
- * rewrites saved by `next build` and never calls `rewrites()` again.
- */
 export async function ensureEveProductionServer(input: {
   readonly appRoot: string;
   readonly origin: string;
@@ -66,12 +58,30 @@ export async function ensureEveProductionServer(input: {
   await server;
 }
 
+function installNextDevelopmentProxyPeerHook(): void {
+  eveGlobal("eve.next.devProxyPeerHook", () => {
+    for (const prototype of [HttpServer.prototype, HttpsServer.prototype]) {
+      const emit = prototype.emit;
+      prototype.emit = function emitWithEveDevelopmentProxyPeer(
+        this: HttpServer,
+        event: string | symbol,
+        ...args: unknown[]
+      ): boolean {
+        if ((event === "request" || event === "upgrade") && !isEveDevHttpServer(this)) {
+          stampDevelopmentProxyPeerHeader(args[0] as IncomingMessage);
+        }
+        return emit.call(this, event, ...args);
+      } as typeof prototype.emit;
+    }
+    return true;
+  });
+}
+
 export async function resolveEveDestinationPrefix(input: {
   readonly appRoot: string;
   readonly devServerTimeoutMs?: number;
   readonly logLabel?: string;
   readonly productionDestinationPrefix: string;
-  /** Workspace member selected when spawning the local eve dev server. */
   readonly workspaceAgentName?: string;
 }): Promise<string> {
   if (process.env.NODE_ENV === "production") {
@@ -80,6 +90,7 @@ export async function resolveEveDestinationPrefix(input: {
 
   const configuredEveBaseUrl = readEveBaseUrlEnvironment();
   if (configuredEveBaseUrl !== undefined) {
+    installNextDevelopmentProxyPeerHook();
     return configuredEveBaseUrl;
   }
 
@@ -105,5 +116,7 @@ export async function resolveEveDestinationPrefix(input: {
     state.servers.set(key, server);
   }
 
-  return (await server).origin;
+  const origin = (await server).origin;
+  installNextDevelopmentProxyPeerHook();
+  return origin;
 }

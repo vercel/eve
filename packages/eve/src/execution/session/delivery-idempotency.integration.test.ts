@@ -31,20 +31,15 @@ describe("delivery idempotency", () => {
     const messages: string[] = [];
     const app = await createTestRuntime({
       agent: { name: "keyed-delivery", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  messages.push("turn");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              messages.push("turn");
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -69,7 +64,6 @@ describe("delivery idempotency", () => {
           initial.map((receipt) => receipt.result({ signal: AbortSignal.timeout(5_000) })),
         );
         expect(firstResults.map((result) => result.outcome).sort()).toEqual(["handled", "ignored"]);
-        // Each hook resume replays the owner from its recorded history.
         expect((await (await send()).result({ signal: AbortSignal.timeout(5_000) })).outcome).toBe(
           "ignored",
         );
@@ -106,20 +100,15 @@ describe("delivery idempotency", () => {
     let turns = 0;
     const app = await createTestRuntime({
       agent: { name: "racing-first-sends", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns += 1;
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns += 1;
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -130,7 +119,6 @@ describe("delivery idempotency", () => {
         channelName: "test",
         runtime,
       }).from(crypto.randomUUID());
-      // Alice and Bob write into a new thread at the same moment.
       const [alice, bob] = await Promise.all([
         address.send("Alice asks for the report.", { auth: null, turnPolicy: "queue" }),
         address.send("Bob asks for the summary.", { auth: null, turnPolicy: "queue" }),
@@ -168,7 +156,6 @@ describe("delivery idempotency", () => {
       const runtime = createWorkflowRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      // Alice starts a chat and presses stop before the session has booted.
       const started = await runtime.createSession({
         adapter: { kind: "http" },
         auth: null,
@@ -182,7 +169,6 @@ describe("delivery idempotency", () => {
             sessionId: started.sessionId,
           }),
         ).resolves.toMatchObject({ sessionId: started.sessionId, status: "accepted" });
-        // Whether it stops the turn depends on whether the turn is still running when it is read.
         await stream.nextUntil(
           (event) =>
             event.type === "delivery.admitted" &&
@@ -200,20 +186,15 @@ describe("delivery idempotency", () => {
     let turns = 0;
     const app = await createTestRuntime({
       agent: { name: "keyed-receipt", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns += 1;
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns += 1;
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -231,7 +212,6 @@ describe("delivery idempotency", () => {
       try {
         await stream.nextTurn();
         await waitForParkedTurnStep(started.sessionId);
-        // A parent's retried continue step: the same key, so the route names the same delivery.
         const idempotencyKey = "agent-session:run_0:step_3:child:send";
         const deliveryId = await deliveryIdForIdempotencyKey(idempotencyKey);
         const fixed = createSession(started.sessionId, runtime);
@@ -254,7 +234,6 @@ describe("delivery idempotency", () => {
               (await receipt.result({ signal: AbortSignal.timeout(5_000) })).outcome,
           ),
         );
-        // One delivery, read once: both receipts are it, and neither is a duplicate's.
         expect(outcomes).toEqual(["handled", "handled"]);
         await fixed.end();
         completed = true;
@@ -287,26 +266,18 @@ describe("delivery idempotency", () => {
       const turns: string[] = [];
       const app = await createTestRuntime({
         agent: { name: "keyed-slack-handoff", limits: { sessionTimeoutMs: false } },
-        modules: [
-          {
-            logicalPath: "channels/slack.ts",
-            loadNamespace: async () => ({
-              default: slackChannel({ credentials: { botToken: "xoxb-test", signingSecret: "s" } }),
-            }),
-          },
-          {
-            logicalPath: "hooks/record.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "turn.started"() {
-                    turns.push("turn");
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        channels: {
+          slack: slackChannel({ credentials: { botToken: "xoxb-test", signingSecret: "s" } }),
+        },
+        hooks: {
+          record: defineHook({
+            events: {
+              "turn.started"() {
+                turns.push("turn");
+              },
+            },
+          }),
+        },
       });
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
@@ -314,15 +285,12 @@ describe("delivery idempotency", () => {
         const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
         const to = createCrossChannelToFn(runtime, toCrossChannelTargets(graph.root.channels));
         const slack = graph.root.channels.find((channel) => channel.name === "slack")!.definition!;
-        // A webhook handler retrying after a timeout sends the same provider event again.
         const send = () =>
           to(slack, { channelId: "C_OPS" }).send("Alice opened incident 42.", {
             auth: null,
             idempotencyKey: `pagerduty:incident-42:${timing}`,
           });
 
-        // A timeout retry can arrive before the first send has posted to Slack, or after the
-        // session has posted and moved to its thread's address.
         const racing = timing === "racing" ? await Promise.all([send(), send()]) : undefined;
         const first = racing?.[0] ?? (await send());
         const stream = captureTurnEvents(getRun(first.sessionId));
@@ -338,8 +306,6 @@ describe("delivery idempotency", () => {
             ),
           );
           expect(outcomes.sort()).toEqual(["handled", "ignored"]);
-          // The session reads its inbox in order, so a redelivered message would start a turn
-          // before this one.
           await createSession(first.sessionId, runtime).send("Bob is on it.", {
             auth: null,
             turnPolicy: "queue",
@@ -367,21 +333,18 @@ describe("delivery idempotency", () => {
     });
     const app = await createTestRuntime({
       agent: { name: "keyed-schedule", limits: { sessionTimeoutMs: false } },
-      modules: [
-        { logicalPath: "channels/outbox.ts", loadNamespace: async () => ({ default: outbox }) },
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns.push("turn");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      channels: {
+        outbox: outbox,
+      },
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns.push("turn");
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
@@ -438,7 +401,6 @@ describe("delivery idempotency", () => {
       try {
         await stream.nextTurn();
         await waitForParkedTurnStep(first.sessionId);
-        // The provider redelivers the occurrence after the first attempt timed out.
         const retry = await trigger("weekly");
         expect(retry.sessionId).toBe(first.sessionId);
         expect(other.sessionId).not.toBe(first.sessionId);

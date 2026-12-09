@@ -1,44 +1,19 @@
-/**
- * Slack rendering for `authorization.*` events.
- *
- * The framework emits these when a tool call needs the user to complete
- * an OAuth-style authorization flow (e.g. signing in to Linear). The
- * challenge is a credential: anyone in a shared thread could complete a
- * posted sign-in link and bind their own identity to the session. The
- * default handler therefore posts a link-free public status while
- * delivering the actual challenge as an ephemeral "Sign in"
- * message visible only to the Slack user behind the event's `principalId`.
- *
- * When no user can be targeted (no Slack user for the principal, no link or
- * instructions to show, or the ephemeral delivery fails), the public status still leaves
- * the shared thread with safe progress feedback. The matching
- * sign-in `interaction.settled` handler edits that status post in place to
- * surface the outcome (`authorized` / `declined` / `failed` /
- * `timed-out`).
- */
-import { signInEnding } from "#protocol/session-projection/reader.js";
+import { signInEnding } from "#protocol/session-projection/ui-selectors.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
 import { truncatePlainText } from "#public/channels/slack/limits.js";
 import {
   SIGN_IN_CANCEL_ACTION_ID,
+  SIGN_IN_CONNECT_ACTION_ID,
   type SignInCancelTarget,
 } from "#public/channels/slack/sign-in-cancel.js";
 import { displayProperName } from "#protocol/session-projection/display-name.js";
 
 export type { InteractionOutcome };
 
-/** A connection name for display (`linear` → `Linear`, `my_crm` → `My crm`). */
 export function formatConnectionDisplayName(connectionName: string): string {
   return displayProperName(connectionName);
 }
 
-/**
- * Public status text for an authorization challenge. Deliberately
- * link-free: it must stay safe to post in a shared thread. When the
- * principal has no Slack user in this thread (schedule-initiated sessions,
- * or principals never seen here) the text drops the "Connect with"
- * call-to-action since no one received the link.
- */
 export function buildAuthRequiredPublicText(input: {
   readonly displayName: string;
   readonly recipientUserId: string | null;
@@ -49,11 +24,6 @@ export function buildAuthRequiredPublicText(input: {
   return `Paused: waiting for <@${input.recipientUserId}> to connect ${input.displayName}…`;
 }
 
-/**
- * Final-state markdown for the public status message. Edited in place by
- * sign-in `interaction.settled` so the thread sees resolution without
- * scrolling.
- */
 export function buildAuthCompletedText(input: {
   readonly displayName: string;
   readonly outcome: InteractionOutcome;
@@ -63,8 +33,6 @@ export function buildAuthCompletedText(input: {
     return `:white_check_mark: ${input.displayName} connected`;
   }
   const ending = signInEnding(input.outcome);
-  // A cancellation's reason is the runtime's (`turn-cancelled`, `asker-ended`), not the person's:
-  // a red cross and a raw code read as an error they caused.
   if (input.outcome === "declined" || ending === "cancelled") {
     return `${input.displayName} sign-in cancelled`;
   }
@@ -72,38 +40,27 @@ export function buildAuthCompletedText(input: {
   return `:x: ${input.displayName} authorization ${ending}${tail}`;
 }
 
-/** The private sign-in prompt: a link to open, instructions to follow, or both. */
 interface AuthEphemeralPrompt {
   readonly displayName: string;
   readonly instructions?: string;
-  /**
-   * The channel the request came from, when the prompt goes to a DM instead of that channel's
-   * thread. It tells the person what needs the sign-in.
-   */
   readonly requestedInChannelId?: string;
   readonly url?: string;
   readonly userCode?: string;
 }
 
-/**
- * Block Kit blocks for the private sign-in prompt. It names the service and
- * why it is asking before the button, because the user may not remember which
- * request needed it. A device-code flow's `userCode` is a fallback the
- * provider shows only sometimes, so it is a quiet hint below the button.
- */
 export function buildAuthEphemeralBlocks(
   input: AuthEphemeralPrompt & {
-    /** Lets the person cancel the held turn instead of connecting. */
     readonly cancel?: SignInCancelTarget;
+    readonly removeOnConnect?: boolean;
   },
 ): unknown[] {
   const origin = hasText(input.requestedInChannelId)
-    ? ` This is for your request in <#${input.requestedInChannelId}>.`
-    : "";
+    ? `This is for your request in <#${input.requestedInChannelId}>.`
+    : undefined;
   const intro =
     input.cancel === undefined
-      ? `*Connect ${input.displayName}*\nTo continue, I need access to your ${input.displayName} account.${origin}`
-      : `*Connect ${input.displayName}*\nI've paused until you connect your ${input.displayName} account or cancel.${origin}`;
+      ? `*Connect ${input.displayName}*\nTo continue, I need access to your ${input.displayName} account.${origin === undefined ? "" : ` ${origin}`}`
+      : `*Connect ${input.displayName}*${origin === undefined ? "" : `\n${origin}`}`;
   const blocks: unknown[] = [
     {
       type: "section",
@@ -113,28 +70,31 @@ export function buildAuthEphemeralBlocks(
       },
     },
   ];
-  const buttons = [
-    ...(!hasText(input.url)
-      ? []
-      : [
-          {
-            type: "button",
-            text: { type: "plain_text", text: truncatePlainText(`Connect ${input.displayName}`) },
-            url: input.url,
-            style: "primary",
-          },
-        ]),
-    ...(input.cancel === undefined
-      ? []
-      : [
-          {
-            type: "button",
-            action_id: SIGN_IN_CANCEL_ACTION_ID,
-            text: { type: "plain_text", text: "Cancel" },
-            value: JSON.stringify(input.cancel),
-          },
-        ]),
-  ];
+  const buttons: Record<string, unknown>[] = [];
+  if (hasText(input.url)) {
+    const connect: Record<string, unknown> = {
+      type: "button",
+      text: { type: "plain_text", text: truncatePlainText(`Connect ${input.displayName}`) },
+      url: input.url,
+      style: "primary",
+    };
+    if (
+      input.removeOnConnect === true &&
+      !hasText(input.userCode) &&
+      !hasText(input.instructions)
+    ) {
+      connect.action_id = SIGN_IN_CONNECT_ACTION_ID;
+    }
+    buttons.push(connect);
+  }
+  if (input.cancel !== undefined) {
+    buttons.push({
+      type: "button",
+      action_id: SIGN_IN_CANCEL_ACTION_ID,
+      text: { type: "plain_text", text: "Cancel" },
+      value: JSON.stringify(input.cancel),
+    });
+  }
   if (buttons.length > 0) blocks.push({ type: "actions", elements: buttons });
   if (hasText(input.userCode)) {
     blocks.push({
@@ -150,7 +110,6 @@ export function buildAuthEphemeralBlocks(
   return blocks;
 }
 
-/** Notification text for the private sign-in prompt, for clients that show no blocks. */
 export function buildAuthEphemeralText(input: AuthEphemeralPrompt): string {
   const parts = [
     !hasText(input.url)

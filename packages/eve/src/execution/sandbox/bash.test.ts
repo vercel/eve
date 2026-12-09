@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVE_DEV_ENV_FLAG } from "#internal/application/optional-package-install.js";
 import type { SandboxCommandResult, SandboxSession } from "#shared/sandbox-session.js";
 
-import { executeBashOnSandbox } from "./bash.js";
+import { cancelBashJobOnSandbox, executeBashOnSandbox, pollBashJobOnSandbox } from "./bash.js";
 import { bufferToStream } from "./stream-utils.js";
 import { MAX_OUTPUT_BYTES, truncateTail } from "./truncate-output.js";
 
@@ -75,11 +75,14 @@ describe("executeBashOnSandbox", () => {
 
     const expected = truncateTail(output);
     expect(result).toMatchObject({ stderr: "", truncated: expected.truncated });
-    expect(result.stdout).toBe(
-      expected.truncated
-        ? `[stdout truncated: showing last ${expected.outputLines} of ${expected.totalLines} lines]\n${expected.output}`
-        : expected.output,
-    );
+    if (expected.truncated) {
+      expect(result.stdout).toMatch(
+        new RegExp(`^\\[stdout truncated: showing last ${expected.outputLines} lines\\]\\n`, "u"),
+      );
+      expect(result.stdout.slice(result.stdout.indexOf("\n") + 1)).toBe(expected.output);
+    } else {
+      expect(result.stdout).toBe(expected.output);
+    }
   });
 
   it(
@@ -88,7 +91,6 @@ describe("executeBashOnSandbox", () => {
     async () => {
       const line = `${"x".repeat(1023)}\n`;
       const chunk = new TextEncoder().encode(line.repeat(1024));
-      // One chunk past V8's longest string (2 ** 29 - 24 characters).
       let chunks = 2 ** 29 / chunk.byteLength + 1;
       const stdout = new ReadableStream<Uint8Array>({
         pull(controller) {
@@ -118,6 +120,117 @@ describe("executeBashOnSandbox", () => {
       expect(Buffer.byteLength(result.stdout)).toBeLessThan(2 * MAX_OUTPUT_BYTES);
     },
   );
+
+  it("returns separate bounded stdout and stderr tails without calling sandbox.run", async () => {
+    const encoder = new TextEncoder();
+    const run = vi.fn(async () => {
+      throw new Error("sandbox.run should not be called");
+    });
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      run,
+      spawn: async () => ({
+        kill: async () => {},
+        stderr: bufferToStream(
+          encoder.encode(Array.from({ length: 2100 }, (_, i) => `err ${i}\n`).join("")),
+        ),
+        stdout: bufferToStream(
+          encoder.encode(Array.from({ length: 2100 }, (_, i) => `line ${i}\n`).join("")),
+        ),
+        wait: async () => ({ exitCode: 0 }),
+      }),
+    };
+
+    const result = await executeBashOnSandbox(sandbox, { command: "build" });
+
+    expect(run).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ exitCode: 0, status: "completed", truncated: true });
+    expect(result.stdout).toMatch(/^\[stdout truncated: showing last 2000 lines\]\n/u);
+    expect(result.stderr).toMatch(/^\[stderr truncated: showing last 2000 lines\]\n/u);
+  });
+
+  it("reports a retained single long line as truncated with its output file", async () => {
+    const encoder = new TextEncoder();
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      spawn: async ({ command }) => {
+        const marker = /'(eve-bash-retained:[0-9a-f-]+)'/u.exec(command)?.[1];
+        if (marker === undefined) throw new Error(`missing retained marker in: ${command}`);
+        return {
+          kill: async () => {},
+          stderr: bufferToStream(encoder.encode(`${"e".repeat(2500)}${marker}`)),
+          stdout: bufferToStream(encoder.encode(`short${marker}`)),
+          wait: async () => ({ exitCode: 0 }),
+        };
+      },
+    };
+
+    const result = await executeBashOnSandbox(sandbox, { command: "build" });
+
+    expect(result).toMatchObject({ exitCode: 0, status: "completed", stdout: "short" });
+    expect(result.truncated).toBe(true);
+    expect(result.stderr).toMatch(
+      /^\[stderr truncated: line exceeded 2000 chars; full output: \/tmp\/\.eve\/jobs\/[0-9a-f]+\/stderr\]\n/u,
+    );
+    expect(result.stderr).not.toContain("eve-bash-retained");
+  });
+
+  it("returns a timeout result instead of throwing AbortError when fallback spawn rejects on signal", async () => {
+    vi.useFakeTimers();
+    try {
+      const sandbox: SandboxSession = {
+        ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+        run: async () => ({ exitCode: 0, stderr: "", stdout: "" }),
+        spawn: async ({ signal }) => ({
+          kill: async () => {},
+          stderr: new ReadableStream<Uint8Array>({
+            start(controller) {
+              signal?.addEventListener("abort", () => {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              });
+            },
+          }),
+          stdout: new ReadableStream<Uint8Array>({
+            start(controller) {
+              signal?.addEventListener("abort", () => {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              });
+            },
+          }),
+          wait: () =>
+            new Promise<{ exitCode: number }>((_resolve, reject) => {
+              signal?.addEventListener("abort", () => {
+                reject(new DOMException("Aborted", "AbortError"));
+              });
+            }),
+        }),
+      };
+
+      const pending = executeBashOnSandbox(sandbox, { command: "sleep 30", timeout: 1 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+
+      expect(result).toEqual({
+        exitCode: 124,
+        status: "completed",
+        stderr: "Command timed out after 1 seconds.\n",
+        stdout: "",
+        truncated: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects non-positive process group ids in poll and cancel helpers", async () => {
+    const sandbox = {} as SandboxSession;
+    await expect(
+      pollBashJobOnSandbox(sandbox, { directory: "/tmp/unused", pid: 0 }),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      cancelBashJobOnSandbox(sandbox, { directory: "/tmp/unused", pid: -1 }),
+    ).rejects.toThrow(RangeError);
+  });
 });
 
 function createTestSandboxSession(result: SandboxCommandResult): SandboxSession {

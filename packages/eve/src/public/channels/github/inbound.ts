@@ -77,7 +77,6 @@ export function githubContinuationToken(input: {
   )}`;
 }
 
-/** Returns true when a comment @mentions the bot and should wake the channel. */
 export function shouldDispatchGitHubComment(input: {
   readonly author?: GitHubUser;
   readonly body: string;
@@ -87,24 +86,56 @@ export function shouldDispatchGitHubComment(input: {
   return extractGitHubCommentTrigger(input) !== null;
 }
 
-/** Extracts and strips the bot `@mention` from a comment body. */
 export function extractGitHubCommentTrigger(input: {
   readonly body: string;
   readonly botName?: string;
 }): GitHubCommentTrigger | null {
   const botName = input.botName?.trim();
   if (!botName) return null;
-  const mention = new RegExp(`@${escapeRegExp(botName)}(?=$|[^A-Za-z0-9_-])`, "iu").exec(
-    input.body,
+  const mention = new RegExp(`@${escapeRegExp(botName)}(?=$|[^A-Za-z0-9_-])`, "iu");
+  const lines = commentLines(input.body);
+  const index = lines.findIndex((line) => !line.quoted && mention.test(line.text));
+  if (index === -1) return null;
+  const token = mention.exec(lines[index]!.text)![0];
+  const stripped = lines.map((line, i) =>
+    i === index ? { ...line, text: line.text.replace(mention, "").trim() } : line,
   );
-  if (mention === null) return null;
-  const start = mention.index;
-  const end = start + mention[0].length;
-  const message = `${input.body.slice(0, start)}${input.body.slice(end)}`.trim();
-  return { kind: "mention", message, token: mention[0] };
+  const join = (selected: readonly CommentLine[]) =>
+    selected
+      .map((line) => line.text)
+      .join("\n")
+      .trim();
+  return {
+    kind: "mention",
+    message: join(stripped),
+    token,
+    typedText: join(stripped.filter((line, i) => !(i < index && line.quoted))),
+  };
 }
 
-/** Parses GitHub webhook headers and body into an eve-owned event shape. */
+interface CommentLine {
+  readonly quoted: boolean;
+  readonly text: string;
+}
+
+function commentLines(body: string): readonly CommentLine[] {
+  let fence: string | undefined;
+  return body.split("\n").map((text) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(text)?.[1];
+    if (fence !== undefined) {
+      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length) {
+        fence = undefined;
+      }
+      return { quoted: false, text };
+    }
+    if (marker !== undefined) {
+      fence = marker;
+      return { quoted: false, text };
+    }
+    return { quoted: /^ {0,3}>/u.test(text), text };
+  });
+}
+
 export function parseGitHubWebhookEvent(input: {
   readonly body: string;
   readonly contentType?: string;
@@ -143,7 +174,7 @@ export function parseGitHubWebhookEvent(input: {
   return null;
 }
 
-function inferGitHubWebhookEventName(raw: JsonObject): string | null {
+export function inferGitHubWebhookEventName(raw: JsonObject): string | null {
   if (isObject(raw.hook) && typeof raw.zen === "string") return "ping";
   if (isObject(raw.comment) && isObject(raw.issue)) return "issue_comment";
   if (isObject(raw.comment) && isObject(raw.pull_request)) {
@@ -157,7 +188,7 @@ function inferGitHubWebhookEventName(raw: JsonObject): string | null {
   return null;
 }
 
-function inferGitHubDeliveryId(eventName: string, raw: JsonObject): string {
+export function inferGitHubDeliveryId(eventName: string, raw: JsonObject): string {
   const id =
     readObjectNumber(raw.comment, "id") ??
     readObjectNumber(raw.issue, "id") ??
@@ -178,7 +209,6 @@ function readHeader(headers: Headers, name: string): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
-/** Renders deterministic GitHub metadata for the model-visible turn. */
 export function formatGitHubContextBlock(input: {
   readonly botName?: string;
   readonly commentUrl?: string;
@@ -429,7 +459,7 @@ function ciConversation(pullRequests: readonly number[]): GitHubConversationRef 
   };
 }
 
-function decodePayload(body: string, contentType: string | undefined): JsonObject {
+export function decodePayload(body: string, contentType: string | undefined): JsonObject {
   if (contentType?.includes("application/x-www-form-urlencoded") === true) {
     const payload = new URLSearchParams(body).get("payload") ?? "";
     return parseJsonObject(JSON.parse(payload) as unknown);

@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -592,7 +593,7 @@ describe("eve dev --input", () => {
       });
       const startup = {
         renderer: {},
-        finish: vi.fn(() => ({ draft: "", queuedPrompt: undefined })),
+        finish: vi.fn(() => ({ draft: "", queued: [] })),
         shutdown: vi.fn(async () => {}),
       };
       const startDevelopmentTuiStartup = vi.fn(async () => startup);
@@ -622,7 +623,6 @@ describe("eve dev --input", () => {
           );
           try {
             await vi.waitFor(() => expect(startDevelopmentTuiStartup).toHaveBeenCalledOnce());
-            // Onboarding opens on the startup screen while the host is still starting.
             if (onboard)
               await vi.waitFor(() => expect(runStartupOnboarding).toHaveBeenCalledOnce());
             expect(runDevelopmentTui).not.toHaveBeenCalled();
@@ -651,7 +651,7 @@ describe("eve dev --input", () => {
     const order: string[] = [];
     const startup = {
       renderer: {},
-      finish: vi.fn(() => ({ draft: "", queuedPrompt: undefined })),
+      finish: vi.fn(() => ({ draft: "", queued: [] })),
       shutdown: vi.fn(async () => {
         order.push("shutdown");
       }),
@@ -696,7 +696,7 @@ describe("eve dev --input", () => {
       let requestExit!: () => void;
       const startup = {
         renderer: {},
-        finish: vi.fn(() => ({ draft: "", queuedPrompt: undefined })),
+        finish: vi.fn(() => ({ draft: "", queued: [] })),
         shutdown: vi.fn(async () => {}),
       };
       const startDevelopmentTuiStartup = vi.fn(async (input: { onExitRequest: () => void }) => {
@@ -752,7 +752,6 @@ describe("eve dev --input", () => {
       await withInteractiveTerminal(async () => {
         const run = runCli(["dev", "--onboard"], { error: () => {}, log: () => {} }, { startHost });
         await screen.opened();
-        // Let the started handle reach the code that would stop onboarding.
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(screen.onboardingSignal()?.aborted).toBe(false);
         screen.finishOnboarding();
@@ -814,15 +813,20 @@ describe("eve dev --input", () => {
         telemetry,
       );
 
-      await withInteractiveTerminal(async () => {
-        const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
-        await screen.opened();
-        screen.requestExit();
-        await run;
-      });
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      try {
+        await withInteractiveTerminal(async () => {
+          const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
+          await screen.opened();
+          screen.requestExit();
+          await run;
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 5_000 });
+      } finally {
+        exit.mockRestore();
+      }
 
       expect(screen.onboardingSignal()?.aborted).toBe(true);
-      // The full UI never ran to report how onboarding ended, so eve dev does.
       expect(telemetry.trackSetupTerminal).toHaveBeenCalledExactlyOnceWith({
         flow: "onboarding",
         step: "model_provider",
@@ -899,6 +903,39 @@ describe("eve dev --input", () => {
     }
   });
 
+  it("keeps messages queued during eve init queued on the startup screen", async () => {
+    const startup = {
+      renderer: {},
+      finish: vi.fn(() => ({ draft: "", queued: [] })),
+      shutdown: vi.fn(async () => {}),
+    };
+    const startDevelopmentTuiStartup = vi.fn(async () => startup);
+    vi.doMock("#cli/dev/tui/startup.js", () => ({ startDevelopmentTuiStartup }));
+    vi.doMock("#cli/dev/tui/tui.js", () => ({ runDevelopmentTui: vi.fn(async () => {}) }));
+    const startHost = vi.fn(() => ({
+      start: async () => ({
+        kind: "existing" as const,
+        appRoot: "/canonical/app",
+        url: "http://127.0.0.1:4321/",
+      }),
+      close: async () => {},
+    }));
+    process.env.EVE_INIT_QUEUED_INPUT = JSON.stringify(["Help Alice", "and Bob"]);
+    try {
+      await withInteractiveTerminal(async () => {
+        await runCli(["dev", "--onboarded"], { error: () => {}, log: () => {} }, { startHost });
+      });
+      expect(startDevelopmentTuiStartup).toHaveBeenCalledWith(
+        expect.objectContaining({ queuedInput: ["Help Alice", "and Bob"] }),
+      );
+      expect(process.env.EVE_INIT_QUEUED_INPUT).toBeUndefined();
+    } finally {
+      delete process.env.EVE_INIT_QUEUED_INPUT;
+      vi.doUnmock("#cli/dev/tui/startup.js");
+      vi.doUnmock("#cli/dev/tui/tui.js");
+    }
+  });
+
   it("passes the default extension opt-out to the local server", async () => {
     const startHost = vi.fn(() => ({
       start: async () => ({
@@ -914,22 +951,6 @@ describe("eve dev --input", () => {
     expect(startHost).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ developmentExtensions: { enabled: [] } }),
-    );
-  });
-
-  it("passes explicit recovery to the local host", async () => {
-    const startHost = vi.fn(() => ({
-      start: async () => ({
-        kind: "started" as const,
-        appRoot: "/canonical/app",
-        url: "http://127.0.0.1:4321/",
-      }),
-      close: async () => {},
-    }));
-    await runInteractiveDev(["dev", "--resume"], { startHost });
-    expect(startHost).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ resume: true }),
     );
   });
 
@@ -1469,12 +1490,37 @@ describe("eve dev boot progress", () => {
     expect(tuiReporter).toBe(hostReporter);
     expect(writes.join("")).toContain("Starting your agent");
     expect(writes.join("")).not.toContain("compiling agent");
-    // Replaying every write through a terminal emulator: the boot progress row
-    // is erased, leaving a clean screen for the error to print onto.
     const screen = new MockScreen({ columns: 80, rows: 10 });
     screen.write(writes.join(""));
     expect(screen.snapshot()).toBe("");
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("eve dev --no-ui ready signal", () => {
+  it("prints the ready line last, after the server finished starting", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    let started = false;
+    const startHost = vi.fn(() => ({
+      start: async () => {
+        expect(logger.log).not.toHaveBeenCalledWith(expect.stringContaining("ready at"));
+        started = true;
+        return {
+          kind: "started" as const,
+          appRoot: "/canonical/app",
+          url: "http://127.0.0.1:2000",
+        };
+      },
+      close: async () => {},
+      wait: async () => {},
+    }));
+
+    await runCli(["dev"], logger, { startHost });
+
+    expect(started).toBe(true);
+    const lines = logger.log.mock.calls.map(([line]) => stripVTControlCharacters(String(line)));
+    expect(lines.at(-1)).toBe("[DEV] ready at http://127.0.0.1:2000");
+    expect(lines).toContainEqual(expect.stringContaining("not a TTY"));
   });
 });
 
@@ -1634,8 +1680,6 @@ describe("resolveTuiDisplayOptions", () => {
   it("defaults tools and reasoning to auto-collapsed with stderr logs visible", () => {
     expect(resolveTuiDisplayOptions({})).toEqual({
       logs: "error",
-      // Collapsed reasoning is the fixed thinking line; `--show-reasoning full`
-      // restores the streaming transcript trace.
       reasoning: "auto-collapsed",
       tools: "auto-collapsed",
     });
@@ -1646,5 +1690,50 @@ describe("resolveTuiDisplayOptions", () => {
     expect(resolved).not.toHaveProperty("subagents");
     expect(resolved).not.toHaveProperty("contextSize");
     expect(resolved.logs).toBe("error");
+  });
+});
+
+describe("eve remote connect --session", () => {
+  it("forwards --session to the terminal UI and rejects blank IDs or --print", async () => {
+    const runDevelopmentTui = vi.fn(async () => {});
+    await withInteractiveTerminal(() =>
+      runCli(
+        ["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "sess_remote_1"],
+        { error: () => {}, log: () => {} },
+        { runDevelopmentTui },
+      ),
+    );
+    expect(runDevelopmentTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialSessionId: "sess_remote_1",
+        target: expect.objectContaining({
+          kind: "remote",
+          serverUrl: "http://127.0.0.1:3000/",
+        }),
+      }),
+    );
+
+    await expect(
+      runCli(["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "   "], {
+        error: () => {},
+        log: () => {},
+      }),
+    ).rejects.toThrow("Expected a non-empty session ID.");
+
+    await expect(
+      runCli(
+        [
+          "remote",
+          "connect",
+          "--url",
+          "http://127.0.0.1:3000",
+          "--session",
+          "sess_remote_1",
+          "--print",
+          "hi",
+        ],
+        { error: () => {}, log: () => {} },
+      ),
+    ).rejects.toThrow("--session attaches the terminal UI and cannot be used with --print.");
   });
 });

@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { describe, expect, it } from "vitest";
 
 import { inMemory } from "#public/memory/file/backends/in-memory.js";
@@ -336,8 +337,6 @@ describe("fileMemory", () => {
 });
 
 describe("fileMemory tool schemas", () => {
-  // Tool schemas reach the app's AI SDK, which would run a Zod schema through
-  // the app's own Zod copy, so these must be plain JSON Schema.
   it("advertises plain JSON Schema and validates input against it", async () => {
     const tools = await fileMemory({ backend: inMemory() }).tools?.(toolsContext());
     const save = tools?.save_memory?.inputSchema as ToolSchema<{ text: string }>;

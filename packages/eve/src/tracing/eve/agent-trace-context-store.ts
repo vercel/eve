@@ -13,14 +13,11 @@ import type {
 } from "#tracing/eve/agent-trace-state.js";
 import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 
 import { createLogger } from "#internal/logging.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
-import {
-  decisionToTraceContentCeiling,
-  resolveForwardedTraceSeed,
-} from "#shared/forwarded-trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
+import { decisionToTraceContentCeiling, resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 import { parseJsonObject } from "#shared/json.js";
 
 export const AGENT_TRACE_CONTEXT_KEY = "eve.harness.agentTrace";
@@ -79,7 +76,6 @@ export function currentTraceSessionId(runId: string): string | undefined {
     ?.traceSessionId;
 }
 
-/** Run after task-provider commits, so a pending workflow tool call keeps its anchor. */
 export function pruneAgentTraceState(
   context: ContextAccessor,
   sessionId: string,
@@ -122,7 +118,6 @@ export function readSessionTraceDecision(
   return traceStateValue(context.get(AgentTraceContextKey), "session", sessionId)?.decision;
 }
 
-/** Keeps only framework trace state from an interrupted step's context changes. */
 export function preserveSerializedAgentTraceState(
   original: Record<string, unknown>,
   interrupted: Record<string, unknown>,
@@ -133,7 +128,6 @@ export function preserveSerializedAgentTraceState(
     : { ...original, [AgentTraceContextKey.name]: traceState };
 }
 
-/** Reads the active turn context straight out of a serialized Workflow context. */
 export function readTurnTraceContext(
   serializedContext: Readonly<Record<string, unknown>>,
   sessionId: string,
@@ -152,7 +146,6 @@ export function readTurnTraceContext(
       );
 }
 
-/** Reads the durable action span that should parent a dispatched child agent. */
 export function readActionTraceContext(
   serializedContext: Readonly<Record<string, unknown>>,
   sessionId: string,
@@ -202,7 +195,6 @@ function withTraceDecision(
   };
 }
 
-/** Durable trace state backed by eve's serialized Workflow context. */
 export class ContextAgentTraceStateStore implements AgentTraceStateStore {
   get<K extends keyof AgentTraceValues>(kind: K, key: string): AgentTraceValues[K] | undefined {
     const entry = contextStorage.getStore()?.get(AgentTraceContextKey)?.entries[

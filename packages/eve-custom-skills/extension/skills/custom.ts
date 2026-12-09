@@ -1,33 +1,30 @@
-import { defineDynamic, defineSkill, type DynamicContext } from "eve/skills";
+import { defineDynamic, defineSkill, type DynamicContext, type SkillDefinition } from "eve/skills";
 
-import { loadTurnSkills } from "../lib/runtime.ts";
+import { loadMemoizedTurnSkills, type ScopeSkills } from "../lib/runtime.ts";
 import { loadName } from "../lib/tool-support.ts";
 
-/**
- * Advertises the turn's on-demand and deferred custom skills so `eve__skill`
- * can load them. eve names each entry `<mount>__<key>`, so a custom skill can
- * never shadow one of the agent's own skills, and a scope prefix joins with
- * `_`, which skill names never contain, so scopes can't shadow each other.
- */
-export default defineDynamic(async (ctx: DynamicContext) => {
-  const scopes = await loadTurnSkills({
-    session: ctx.session,
-    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-    turnId: ctx.turn?.id,
-  });
-  // No prototype, so a skill named `constructor` is an entry like any other.
-  const entries: Record<string, ReturnType<typeof defineSkill>> = Object.create(null);
+function projectCustomSkills(
+  scopes: readonly ScopeSkills[],
+): Array<readonly [string, SkillDefinition]> {
+  const entries = new Map<string, SkillDefinition>();
   for (const { scope, skills } of scopes) {
     for (const skill of skills) {
       if (skill.applicationMode === "always") continue;
       const name = loadName(scope, skill.name);
-      if (Object.hasOwn(entries, name)) continue;
-      entries[name] = defineSkill({
+      if (entries.has(name)) continue;
+      entries.set(name, {
         description: skill.description,
         content: skill.instructions,
         deferred: skill.applicationMode === "deferred",
       });
     }
   }
-  return Object.keys(entries).length > 0 ? { ...entries } : null;
+  return [...entries];
+}
+
+export default defineDynamic(async (ctx: DynamicContext) => {
+  const loaded = await loadMemoizedTurnSkills(ctx, projectCustomSkills);
+  return loaded.length > 0
+    ? Object.fromEntries(loaded.map(([name, skill]) => [name, defineSkill({ ...skill })]))
+    : null;
 });

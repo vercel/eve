@@ -2,16 +2,59 @@ import { describe, expect, it } from "vitest";
 
 import { copyView, emptySessionView } from "#protocol/session-projection/fold.js";
 import type { CallRow, SessionView } from "#protocol/session-projection/tables.js";
-import { applyValueDelta, diffValue, snapshotValue } from "#shared/value-delta.js";
+import {
+  applyValueDelta,
+  diffValue,
+  snapshotMutableParts,
+} from "#execution/session/value-delta.js";
+import { isDeeplyFrozen, snapshotValue } from "#shared/value-delta.js";
 
 describe("value deltas", () => {
+  it("share deeply frozen parts of a snapshot and copy the parts that can change", () => {
+    const message = Object.freeze({ role: "user", content: Object.freeze(["Alice's note"]) });
+    const thawed = { role: "assistant", content: ["Bob's reply"] };
+    const shallow = Object.freeze({ role: "tool", output: { rows: [1] } });
+    const history = [message, thawed, shallow];
+
+    const snapshot = snapshotMutableParts(history);
+    thawed.content.push("edited");
+    shallow.output.rows.push(2);
+
+    expect(snapshot).not.toBe(history);
+    expect(snapshot[0]).toBe(message);
+    expect(snapshot[1]).toStrictEqual({ role: "assistant", content: ["Bob's reply"] });
+    expect(snapshot[2]).toStrictEqual({ role: "tool", output: { rows: [1] } });
+    expect(snapshotMutableParts(Object.freeze([message]))).toStrictEqual([message]);
+    expect(diffValue(snapshotMutableParts(history), history)).toStrictEqual(
+      diffValue(snapshotValue(history), history),
+    );
+  });
+
+  it("detect a mutable node deep inside frozen state, also after a cached check", () => {
+    const leaf = { notes: ["Alice's draft"] };
+    const frozenTree = (depth: number): unknown =>
+      Object.freeze(
+        depth === 0
+          ? Object.freeze(Array.from({ length: 40 }, (_, index) => Object.freeze({ index })))
+          : Object.freeze({ child: frozenTree(depth - 1), sibling: Object.freeze([depth]) }),
+      );
+    const state = Object.freeze({ deep: frozenTree(6), open: leaf });
+    expect(isDeeplyFrozen(state)).toBe(false);
+    expect(isDeeplyFrozen(state.deep)).toBe(true);
+    expect(isDeeplyFrozen(state.deep)).toBe(true);
+    expect(isDeeplyFrozen(Object.freeze({ deep: state.deep, open: Object.freeze(leaf) }))).toBe(
+      false,
+    );
+    expect(snapshotMutableParts(state).deep).toBe(state.deep);
+    expect(snapshotMutableParts(state).open).not.toBe(leaf);
+  });
+
   it("rebuild the next value exactly after crossing a serialization boundary", () => {
     for (let seed = 1; seed <= 300; seed++) {
       const random = seededRandom(seed);
       const base = randomValue(random, 4);
       const next = edit(base, random, 4);
 
-      // The workflow body applies a deserialized delta to its deserialized copy of the base.
       const rebuilt = applyValueDelta(
         structuredClone(base),
         structuredClone(diffValue(base, next)),
@@ -50,7 +93,6 @@ describe("value deltas", () => {
     expect(diffValue(base, snapshotValue(base))).toBeUndefined();
   });
 
-  // https://github.com/vercel/eve/issues/5635
   it("carry one added row of a session projection table, not the whole table", () => {
     const base = emptySessionView();
     for (let index = 0; index < 100; index++) {
@@ -70,7 +112,6 @@ describe("value deltas", () => {
     const table: Record<string, string> = Object.create(null);
     table["__proto__"] = "Alice's row";
     const snapshot = snapshotValue(table);
-    // A fold edits a table in place.
     table.bob = "Bob's row";
 
     const rebuilt = applyValueDelta(snapshot, diffValue(snapshot, table));
@@ -82,7 +123,6 @@ describe("value deltas", () => {
   });
 });
 
-/** Adds a settled call to `view` in place, as a fold does. */
 function settleCall(view: SessionView, callId: string, output: string): void {
   (view.calls as Record<string, CallRow>)[callId] = {
     callId,
@@ -137,7 +177,6 @@ function randomValue(random: Random, depth: number): unknown {
 
 const LEAVES = ["string", "number", "date", "bytes", "literal"] as const;
 
-/** A copy of `value` with random edits, sharing what it leaves alone, as a step's result does. */
 function edit(value: unknown, random: Random, depth: number): unknown {
   if (random() < 0.3) return value;
   if (Array.isArray(value)) {
@@ -163,7 +202,6 @@ function edit(value: unknown, random: Random, depth: number): unknown {
   return random() < 0.5 ? randomValue(random, depth) : value;
 }
 
-/** Key order and `undefined` entries, which structural equality ignores. */
 function layout(value: unknown): string {
   return JSON.stringify(value, (_key, entry: unknown) =>
     entry === undefined ? "<undefined>" : entry,

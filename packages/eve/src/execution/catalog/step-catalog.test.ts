@@ -19,13 +19,14 @@ import {
 } from "#internal/testing/catalog-fixtures.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
 
-import { writeDefinitionsState } from "#definitions/state.js";
-import { evaluateStepValues } from "#definitions/step.js";
+import { writeDefinitionsState } from "#definitions/cached-slot.js";
+import { evaluateStepValues } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
+import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
+import { always } from "#tools/approval/policies.js";
 
 import type { StepCatalog } from "./step-catalog.js";
 import { labelCallbacks } from "#internal/testing/tool-labels.js";
@@ -34,7 +35,6 @@ const CHILD = { rootSessionId: "root-session" };
 
 const names = (tools: ReadonlyMap<string, HarnessToolDefinition>) => [...tools.keys()];
 
-/** Validates `input` against a catalog tool's schema, which every call passes before it runs. */
 function validate(catalog: StepCatalog, tool: string, input: unknown) {
   const schema = catalog.advertised.get(tool)!.inputSchema as StandardSchemaV1;
   return schema["~standard"].validate(input);
@@ -44,7 +44,6 @@ const validateTool = (catalog: StepCatalog, input: unknown) =>
 const validateSkill = (catalog: StepCatalog, input: unknown) =>
   validate(catalog, SKILL_TOOL_NAME, input);
 
-/** A catalog tool's description and input fields, as the model reads them. */
 function shape(catalog: StepCatalog, tool: string) {
   const definition = catalog.advertised.get(tool)!;
   const schema = serializeInputSchema(definition.inputSchema as ToolSchemaSource) as {
@@ -174,7 +173,6 @@ describe("buildStepCatalog", () => {
       ["a deferred agent", { tools: [subagentTool("researcher", { deferred: true })] }],
       ["a connection", { connections: [fakeConnection({ name: "linear", tools: [] })] }],
     ])("gives an agent with %s search and eve__tool", async (_, declared) => {
-      // A subagent also brings the task tools; the catalog tools come last.
       expect(names((await catalogContext(declared)).catalog.advertised).slice(-2)).toEqual([
         SEARCH_TOOL_NAME,
         CALL_TOOL_NAME,
@@ -201,7 +199,6 @@ describe("buildStepCatalog", () => {
         session: {},
       });
 
-      // A dynamic subagent resolver still brings the task tools.
       expect(names(catalog.advertised)).toEqual([
         "add",
         TASK_WAIT_TOOL_NAME,
@@ -281,7 +278,6 @@ describe("buildStepCatalog", () => {
       CALL_TOOL_NAME,
     ]);
     expect(names(child.deferred)).toEqual(["researcher"]);
-    // A hidden entry can't be reached through eve__tool either.
     expect(await validateTool(child, { name: "archive" })).toEqual({
       issues: [
         { message: 'No tool named "archive". Find tools with eve__search.', path: ["name"] },
@@ -297,25 +293,43 @@ describe("buildStepCatalog", () => {
     const OFFERED = true;
     const NOT_OFFERED = false;
 
-    it("are offered while a tool the session sees starts tasks, deferred or not", async () => {
+    it("are offered while a tool the session sees starts or promotes tasks, deferred or not", async () => {
       expect(await offeredFor({ tools: [inlineTool("add")] })).toEqual(NOT_OFFERED);
       expect(await offeredFor({ tools: [workflowTool("deploy_service")] })).toEqual(NOT_OFFERED);
+      expect(await offeredFor({ tools: [inlineTool("bash", { promotesToTask: true })] })).toEqual(
+        OFFERED,
+      );
+      expect(
+        await offeredFor({
+          session: CHILD,
+          tools: [inlineTool("bash", { deferred: true, promotesToTask: true })],
+        }),
+      ).toEqual(OFFERED);
+      expect(
+        await offeredFor({
+          session: CHILD,
+          tools: [inlineTool("bash", { availableInSubagents: false, promotesToTask: true })],
+        }),
+      ).toEqual(NOT_OFFERED);
       expect(
         await offeredFor({ tools: [workflowTool("research", "task", { deferred: true })] }),
       ).toEqual(OFFERED);
       expect(await offeredFor({ tools: [subagentTool("delegate")] })).toEqual(OFFERED);
+      expect(
+        await offeredFor({ dynamicSubagents: ["specialist"], tools: [inlineTool("add")] }),
+      ).toEqual(OFFERED);
     });
 
-    it("are not offered to a leaf subagent session whose only task-starting tool is root-only", async () => {
+    it("are omitted for a leaf subagent without task tools until a task starts, then stay offered after it ends", async () => {
       const tools = [inlineTool("add"), subagentTool("agent", { rootOnly: true })];
 
       expect(await offeredFor({ tools })).toEqual(OFFERED);
       expect(await offeredFor({ session: CHILD, tools })).toEqual(NOT_OFFERED);
-    });
-
-    it("are offered when the agent resolves subagents at runtime", async () => {
       expect(
-        await offeredFor({ dynamicSubagents: ["specialist"], tools: [inlineTool("add")] }),
+        await offeredFor({ session: CHILD, tasks: { task_1: { status: "running" } }, tools }),
+      ).toEqual(OFFERED);
+      expect(
+        await offeredFor({ session: CHILD, tasks: { task_1: { status: "ended" } }, tools }),
       ).toEqual(OFFERED);
     });
   });
@@ -395,7 +409,6 @@ describe("buildStepCatalog", () => {
           inlineTool("refund_payment", { deferred: true }),
           inlineTool("stripe_list_disputes", { deferred: true }),
           workflowTool("research", "task"),
-          // eve's built-in tools and static agents are marked as framework tools.
           inlineTool("bash", { frameworkTool: true }),
           subagentTool("billing_specialist", { frameworkTool: true }),
           {
@@ -486,6 +499,33 @@ describe("buildStepCatalog", () => {
       ],
     ])("eve__skill rejects %s", async (_case, name, message) => {
       expect(await validateSkill(catalog, { name })).toEqual({
+        issues: [{ message, path: ["name"] }],
+      });
+    });
+
+    it.each([
+      [
+        CALL_TOOL_NAME,
+        { input: {}, name: "eve__subscribe" },
+        '"eve__subscribe" is in your tool list; call it directly.',
+      ],
+      [
+        CALL_TOOL_NAME,
+        { input: {}, name: "eve__subscription_stop" },
+        '"eve__subscription_stop" is in your tool list; call it directly.',
+      ],
+      [
+        SKILL_TOOL_NAME,
+        { name: "eve__subscribe" },
+        '"eve__subscribe" is a tool in your tool list, not a skill; call it directly.',
+      ],
+    ])("rejects a subscription tool listed on the agent via %s", async (tool, input, message) => {
+      const { catalog: subscribed } = await catalogContext({
+        channels: [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }],
+        skills: [{ deferred: true, name: "release_notes" }],
+        tools: [inlineTool("refund_invoice", { deferred: true })],
+      });
+      expect(await validate(subscribed, tool, input)).toEqual({
         issues: [{ message, path: ["name"] }],
       });
     });
@@ -625,7 +665,6 @@ describe("buildStepCatalog", () => {
       }
     });
 
-    // #4977: a server that lists its tools but never answers a call held the turn.
     it.each([
       {
         case: "fails and cancels a call the connection doesn't answer within 5 minutes",
@@ -643,7 +682,6 @@ describe("buildStepCatalog", () => {
       try {
         const { catalog, linear, run } = await linearCatalog();
         let request: AbortSignal | undefined;
-        // Like an MCP client: the request settles only when its signal aborts.
         vi.spyOn(linear.client, "executeTool").mockImplementationOnce(
           async (_tool, _args, { abortSignal }) =>
             await new Promise((_, reject) => {
@@ -665,16 +703,13 @@ describe("buildStepCatalog", () => {
           }),
         );
 
-        // Observe the outcome before advancing: the call rejects while the timers run.
         const outcome = Promise.resolve(calling).then(
           () => "resolved",
           (error: unknown) => (error instanceof Error ? error.message : String(error)),
         );
         await vi.advanceTimersByTimeAsync(60_000);
-        // A cancelled turn settles the call at once, without waiting out the deadline.
         if (cancelTurn) turn.abort();
         await vi.advanceTimersByTimeAsync(cancelTurn ? 0 : 4 * 60_000);
-        // Racing a settled value reports a call that is still pending instead of hanging the test.
         expect(await Promise.race([outcome, "still waiting"])).toBe(error);
         expect(request?.aborted).toBe(true);
       } finally {
@@ -704,7 +739,6 @@ describe("buildStepCatalog", () => {
     });
 
     it("accepts a key the connection provides when the model sends it anyway, since the provided value replaces it", async () => {
-      // Listed without `env`, as connection clients omit provided keys from the schemas they list.
       const nova = fakeConnection({
         name: "nova",
         toolCall: { providedArguments: { env: "prod" } },
@@ -787,7 +821,6 @@ describe("buildStepCatalog", () => {
           context.run(() =>
             signIn.definition.execute!(signIn.call.input, { messages: [], toolCallId: "connect" }),
           ),
-        /** Delivers the finished sign-in, as the turn step does when its callback arrives. */
         finishSignIn: () =>
           context.ctx.set(PendingAuthorizationResultKey, [
             {
@@ -858,6 +891,215 @@ describe("buildStepCatalog", () => {
     ])("fails for %s", async (_case, options, message) => {
       captureLogRecords();
       await expect((await notionCatalog(options)).connect()).rejects.toThrow(message);
+    });
+  });
+
+  describe("workflow program tools", () => {
+    it("annotates direct tools with output types only when a tools-enabled workflow tool is present and exempts it from agent-wide approval", async () => {
+      const lookup = inlineTool("lookup_order", {
+        description: "Look up one order.",
+        outputSchema: defineJsonSchema({
+          properties: { status: { type: "string" } },
+          required: ["status"],
+          type: "object",
+        }),
+      });
+      const programTool: HarnessToolDefinition = {
+        ...workflowTool("workflow", "execute"),
+        workflowProgram: { maxSubagents: 10, tools: true },
+      };
+
+      const withoutProgram = await catalogContext({ approval: always(), tools: [lookup] });
+      expect(
+        withoutProgram.catalog.describe(withoutProgram.catalog.advertised.get("lookup_order")!),
+      ).toBe("Look up one order.");
+
+      const withProgram = await catalogContext({
+        approval: always(),
+        tools: [lookup, programTool],
+      });
+      expect(
+        withProgram.catalog.describe(withProgram.catalog.advertised.get("lookup_order")!),
+      ).toBe(
+        "Look up one order.\n\nIn workflow programs, tools.lookup_order(input) resolves to: { status: string }",
+      );
+      expect(withProgram.catalog.advertised.get("lookup_order")?.approval).toBeDefined();
+      const workflowApproval = withProgram.catalog.advertised.get("workflow")?.approval;
+      expect(typeof workflowApproval).toBe("function");
+      if (typeof workflowApproval === "function") {
+        expect(
+          await workflowApproval({
+            callId: "c1",
+            toolInput: { js: "return 1" },
+            toolName: "workflow",
+          } as never),
+        ).toBe("approved");
+      }
+
+      const withDeniedProgram = await catalogContext({
+        approval: () => ({ reason: "Blocked by policy.", type: "denied" }),
+        tools: [programTool],
+      });
+      const deniedApproval = withDeniedProgram.catalog.advertised.get("workflow")?.approval;
+      expect(typeof deniedApproval).toBe("function");
+      if (typeof deniedApproval === "function") {
+        expect(
+          await deniedApproval({
+            callId: "c2",
+            toolInput: { js: "return 1" },
+            toolName: "workflow",
+          } as never),
+        ).toEqual({ reason: "Blocked by policy.", type: "denied" });
+      }
+    });
+  });
+
+  describe("subscribe", () => {
+    const channels = [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }];
+    const subscribed = async () => {
+      const tracker = fakeConnection({ name: "tracker", tools: [], events: ["build.finished"] });
+      const { catalog, run } = await catalogContext({ channels, connections: [tracker] });
+      return { catalog, run, tracker };
+    };
+
+    it("advertises eve__subscribe and eve__subscription_stop with eve__search, and not the connection's events as tools", async () => {
+      const { catalog } = await subscribed();
+      expect(names(catalog.advertised)).toEqual(
+        expect.arrayContaining(["eve__search", "eve__subscribe", "eve__subscription_stop"]),
+      );
+      expect(names(catalog.advertised)).not.toContain("eve__subscription_get");
+      expect(names(catalog.advertised).filter((name) => name.includes("events_"))).toEqual([]);
+    });
+
+    it("validates the flat input without fetching the connection's events", async () => {
+      const { catalog, tracker } = await subscribed();
+      const input = {
+        source: "tracker",
+        event: "build.finished",
+        input: { job: "web" },
+        ttlMs: 120_000,
+      };
+      expect(await validate(catalog, "eve__subscribe", input)).toEqual({ value: input });
+      expect(await validate(catalog, "eve__subscribe", { subscription: input })).toHaveProperty(
+        "issues",
+      );
+      expect(tracker.eventListCalls).toEqual([]);
+    });
+
+    it("subscribes a connection source with its own event action", async () => {
+      const { catalog, run, tracker } = await subscribed();
+      const input = {
+        source: "tracker",
+        event: "build.finished",
+        input: { job: "web" },
+        ttlMs: 120_000,
+      };
+      const resolved = catalog.resolve({ input, toolName: "eve__subscribe" });
+      expect(resolved?.call.toolName).toBe("eve__subscribe");
+      await run(() =>
+        resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "call-1" }),
+      );
+      expect(tracker.eventCalls).toEqual([
+        {
+          name: "events_subscribe",
+          input: { event: "build.finished", arguments: { job: "web" }, ttlMs: 120_000 },
+        },
+      ]);
+    });
+
+    it("finds a connection's events with eve__search only when searched", async () => {
+      const { catalog, run, tracker } = await subscribed();
+      expect(tracker.eventListCalls).toEqual([]);
+      const search = catalog.resolve({
+        input: { query: "subscriptions__tracker__" },
+        toolName: "eve__search",
+      });
+      const found = (await run(() =>
+        search?.definition.execute?.(search.call.input, { messages: [], toolCallId: "call-2" }),
+      )) as { results: { event?: string; source?: string; signature?: string }[] };
+      expect(found.results).toEqual([
+        expect.objectContaining({ event: "build.finished", source: "tracker" }),
+      ]);
+      expect(found.results[0]?.signature).toContain("eve__subscribe(");
+      expect(tracker.eventListCalls).toHaveLength(1);
+    });
+
+    it("finds a channel's events from code, without any connection", async () => {
+      const github = {
+        name: "github",
+        definition: {
+          onEvent: () => null,
+          catalog: () => [
+            {
+              name: "check_suite.completed",
+              description: "A check suite finished.",
+              inputSchema: defineJsonSchema({
+                type: "object",
+                properties: { owner: { type: "string" } },
+              }),
+            },
+            {
+              name: "push",
+              description: "A push.",
+              inputSchema: defineJsonSchema({ type: "object" }),
+            },
+          ],
+        },
+      };
+      const { catalog, run } = await catalogContext({ channels: [github] });
+      const search = (query: string) => {
+        const resolved = catalog.resolve({ input: { query }, toolName: "eve__search" });
+        return run(() =>
+          resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "c" }),
+        ) as Promise<{ results: { event?: string }[] }>;
+      };
+      expect((await search("subscriptions__github__")).results.map(({ event }) => event)).toEqual([
+        "check_suite.completed",
+        "push",
+      ]);
+      expect((await search("github check suite")).results[0]).toMatchObject({
+        event: "check_suite.completed",
+        source: "github",
+        description: "A check suite finished.",
+      });
+    });
+
+    it("does not call a channel's catalog for a search in another namespace, and reports a channel whose catalog rejects as unavailable", async () => {
+      const failing = vi.fn(async () => {
+        throw new Error("registry down");
+      });
+      const healthy = vi.fn(() => [
+        { name: "push", description: "A push.", inputSchema: defineJsonSchema({ type: "object" }) },
+      ]);
+      const { catalog, run } = await catalogContext({
+        channels: [
+          { name: "github", definition: { onEvent: () => null, catalog: failing } },
+          { name: "slack", definition: { onEvent: () => null, catalog: healthy } },
+        ],
+      });
+      const search = (query: string) => {
+        const resolved = catalog.resolve({ input: { query }, toolName: "eve__search" });
+        return run(() =>
+          resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "c" }),
+        ) as Promise<{
+          results: { event?: string }[];
+          unavailable?: { connection: string; error: string }[];
+        }>;
+      };
+
+      const scoped = await search("subscriptions__slack__");
+      expect(scoped.results.map(({ event }) => event)).toEqual(["push"]);
+      expect(scoped.unavailable).toBeUndefined();
+      expect(failing).not.toHaveBeenCalled();
+
+      const wide = await search("push");
+      expect(wide.results.map(({ event }) => event)).toEqual(["push"]);
+      expect(wide.unavailable).toEqual([
+        {
+          connection: "github",
+          error: 'Failed to list the events of channel "github": registry down',
+        },
+      ]);
     });
   });
 });

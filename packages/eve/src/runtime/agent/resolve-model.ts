@@ -1,37 +1,33 @@
+import { randomUUID } from "node:crypto";
 import { localGatewayModel } from "#internal/model-auth/transport.js";
 import type { LanguageModel } from "ai";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import {
-  normalizeAgentDefinition,
-  normalizeAgentPromptCache,
-} from "#internal/authored-definition/core.js";
+import { normalizeAgentPromptCache } from "#internal/authored-definition/core.js";
 import {
   formatLanguageModelGatewayId,
   isRuntimeLanguageModel,
   isAgentReasoningDefinition,
   toAiSdkLanguageModel,
+  type RuntimeModel,
 } from "#internal/runtime-model.js";
 import type {
   RuntimeDynamicModelReference,
   RuntimeModelReference,
 } from "#runtime/agent/bootstrap.js";
 import { resolveBootstrapRuntimeModel } from "#runtime/agent/bootstrap-model.js";
-import {
-  resolveMockAuthoredRuntimeModel,
-  shouldMockAuthoredRuntimeModels,
-} from "#runtime/agent/mock-model-adapter.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
+import { type DefinedModel, isDefinedModel } from "#models/definition.js";
+import { isMockModel } from "#internal/mock-model-identity.js";
 import { selectionModel } from "#models/options.js";
-import { readAgentToolModels } from "#tools/agent-models.js";
 import {
-  isDynamicModelDefinition,
   type AgentModelOptionsDefinition,
   type PublicAgentDynamicModelDefinition,
   type PublicAgentDynamicModelResult,
   type PublicAgentModelSelectionDefinition,
-  type PublicAgentStaticModelDefinition,
+  type PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import type { EveLanguageModel } from "#shared/agent-definition.js";
 import {
   lookupCatalogModelByProviderModelId,
   lookupCatalogModelBySlug,
@@ -39,9 +35,12 @@ import {
   type ModelMetadata,
 } from "#internal/model-catalog.js";
 
-export { shouldMockAuthoredRuntimeModels };
+const MOCK_AUTHORED_MODELS_ENV = "EVE_MOCK_AUTHORED_MODELS";
 
-/** A deterministic authoring or selection error that retrying cannot repair. */
+export function shouldMockAuthoredRuntimeModels(): boolean {
+  return process.env.NODE_ENV === "test" || process.env[MOCK_AUTHORED_MODELS_ENV] === "1";
+}
+
 export class InvalidRuntimeModelSelectionError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -49,39 +48,94 @@ export class InvalidRuntimeModelSelectionError extends Error {
   }
 }
 
-/** Loaded compiled-module scope used to resolve source-backed runtime models. */
 export interface RuntimeModelResolutionScope {
-  readonly moduleMap: CompiledModuleMap;
+  readonly graph?: {
+    readonly nodesByNodeId: ReadonlyMap<
+      string,
+      {
+        readonly agent: {
+          readonly config?: {
+            readonly compaction?: { readonly model?: RuntimeModelReference };
+            readonly dynamicModel?: RuntimeDynamicModelReference;
+            readonly model?: RuntimeModelReference;
+          };
+          readonly tools: readonly {
+            readonly agentToolModels?: import("#tools/agent-models.js").AgentToolModelsConfig;
+            readonly sourceId: string;
+          }[];
+        };
+      }
+    >;
+  };
   readonly nodeId: string | undefined;
 }
 
+export type { RuntimeModel } from "#internal/runtime-model.js";
+
+const liveRuntimeModels = eveGlobal(
+  "eve.runtime.live-models",
+  () => new Map<string, EveLanguageModel | DefinedModel>(),
+);
+
+const liveModelFinalizers = new FinalizationRegistry<readonly string[]>((ids) => {
+  for (const id of ids) liveRuntimeModels.delete(id);
+});
+
+export function bindLiveRuntimeModelsToOwner(owner: object, ids: readonly string[]): void {
+  if (ids.length === 0) return;
+  liveModelFinalizers.register(owner, ids);
+}
+
+export function registerLiveRuntimeModel(model: EveLanguageModel | DefinedModel): string {
+  const id = `live-model:${randomUUID()}`;
+  liveRuntimeModels.set(id, model);
+  return id;
+}
+
 export interface ResolvedRuntimeModelSelection {
-  /** Live provider instance; absent for string selections, which resolve through the reference so mock/bootstrap adapters keep precedence. */
-  readonly model?: LanguageModel;
+  readonly model?: RuntimeModel;
   readonly reference: RuntimeModelReference;
 }
 
-/**
- * Resolves one runtime model reference into the active language model.
- */
 export async function resolveRuntimeModelReference(
   reference: RuntimeModelReference,
   scope?: RuntimeModelResolutionScope,
-): Promise<LanguageModel> {
+): Promise<RuntimeModel> {
+  if (reference.liveModelId !== undefined) {
+    const live = liveRuntimeModels.get(reference.liveModelId);
+    if (live === undefined) {
+      throw new Error(
+        `Live runtime model "${reference.id}" (${reference.liveModelId}) is no longer registered in this process.`,
+      );
+    }
+    if (isMockModel(live) || !shouldMockAuthoredRuntimeModels()) {
+      return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
+    }
+  }
+
   const bootstrapModel = resolveBootstrapRuntimeModel(reference);
 
   if (bootstrapModel !== null) {
     return bootstrapModel;
   }
 
-  const mockModel = resolveMockAuthoredRuntimeModel(reference);
+  if (shouldMockAuthoredRuntimeModels()) {
+    const { resolveMockAuthoredRuntimeModel } = await import("./mock-model-adapter.js");
+    const mockModel = resolveMockAuthoredRuntimeModel(reference);
 
-  if (mockModel !== null) {
-    return mockModel;
+    if (mockModel !== null) {
+      return mockModel;
+    }
   }
 
   if (isSourceBackedRuntimeModelReference(reference)) {
     return await loadSourceBackedRuntimeModelReference(reference, scope);
+  }
+
+  if (reference.credentialed === true) {
+    throw new Error(
+      `The dynamic model function failed, and the "${reference.id}" model needs it to run on the caller's credential.`,
+    );
   }
 
   return localGatewayModel(reference.id) ?? reference.id;
@@ -92,65 +146,56 @@ async function loadSourceBackedRuntimeModelReference(
     readonly source: NonNullable<RuntimeModelReference["source"]>;
   },
   scope: RuntimeModelResolutionScope | undefined,
-): Promise<LanguageModel> {
-  if (scope === undefined) {
+): Promise<RuntimeModel> {
+  const graph = scope?.graph;
+  if (graph === undefined) {
     throw new Error(
-      `Expected a compiled module-map scope to resolve the authored runtime model "${reference.id}".`,
+      `Expected a resolved agent graph scope to resolve the authored runtime model "${reference.id}".`,
     );
   }
-
-  const definition = await loadResolvedModuleExport({
-    definition: reference.source,
-    kindLabel: `runtime model "${reference.id}"`,
-    moduleMap: scope.moduleMap,
-    nodeId: scope.nodeId,
-  });
+  const targetNodeId = reference.sourceNodeId ?? scope?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID;
+  const node = graph.nodesByNodeId.get(targetNodeId);
+  if (node === undefined) {
+    throw new Error(
+      `Missing resolved agent node "${targetNodeId}" while resolving runtime model "${reference.id}".`,
+    );
+  }
   if (reference.sourceModelOption !== undefined) {
-    return agentToolOptionModel(definition, reference.sourceModelOption, reference.source);
+    const tool = node.agent.tools.find((t) => t.sourceId === reference.source.sourceId);
+    const models = tool?.agentToolModels;
+    const option =
+      models?.kind === "static" ? models.options.get(reference.sourceModelOption) : undefined;
+    if (option === undefined) {
+      throw new Error(
+        `The model option "${reference.sourceModelOption}" this session chose is no longer one of the agent({ models }) options in "${reference.source.logicalPath}".`,
+      );
+    }
+    const model = selectionModel(option.selection);
+    if (typeof model === "string") {
+      throw new Error(
+        `Expected the agent({ models }) option "${reference.sourceModelOption}" in "${reference.source.logicalPath}" to hold a provider model.`,
+      );
+    }
+    return isDefinedModel(model) ? model : toAiSdkLanguageModel(model);
   }
-  const normalizedDefinition = normalizeAgentDefinition(
-    definition,
-    `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to match the public eve shape.`,
-  );
-  const model =
+  if (reference.sourceModelResolver === true) {
+    throw new Error(
+      `The agent({ models }) resolver for "${reference.id}" in "${reference.source.logicalPath}" must evaluate before the model is called.`,
+    );
+  }
+  const resolvedRef =
     reference.sourceField === "compaction.model"
-      ? normalizedDefinition.compaction?.model
-      : normalizedDefinition.model;
-
-  if (model === undefined) {
-    throw new Error(
-      `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to provide a runtime model at "${reference.sourceField ?? "model"}".`,
-    );
+      ? node.agent.config?.compaction?.model
+      : node.agent.config?.model;
+  if (resolvedRef?.liveModelId !== undefined) {
+    const live = liveRuntimeModels.get(resolvedRef.liveModelId);
+    if (live !== undefined) {
+      return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
+    }
   }
-
-  if (isDynamicModelDefinition(model)) {
-    throw new Error(
-      `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to provide a static runtime model.`,
-    );
-  }
-
-  return toAiSdkLanguageModel(model);
-}
-
-/** The live model of one `agent({ models })` option, which the child's step reads from the tool. */
-function agentToolOptionModel(
-  definition: unknown,
-  key: string,
-  source: NonNullable<RuntimeModelReference["source"]>,
-): LanguageModel {
-  const option = readAgentToolModels(definition)?.get(key);
-  if (option === undefined) {
-    throw new Error(
-      `The model option "${key}" this session chose is no longer one of the agent({ models }) options in "${source.logicalPath}".`,
-    );
-  }
-  const model = selectionModel(option.selection);
-  if (typeof model === "string") {
-    throw new Error(
-      `Expected the agent({ models }) option "${key}" in "${source.logicalPath}" to hold a provider model.`,
-    );
-  }
-  return toAiSdkLanguageModel(model);
+  throw new Error(
+    `Expected the authored agent config export "${reference.source.exportName ?? "default"}" from "${reference.source.logicalPath}" to provide a runtime model at "${reference.sourceField ?? "model"}".`,
+  );
 }
 
 function isSourceBackedRuntimeModelReference(
@@ -163,32 +208,31 @@ function isSourceBackedRuntimeModelReference(
 
 export async function loadDynamicRuntimeModelDefinition(input: {
   readonly dynamicModel: RuntimeDynamicModelReference;
-  readonly scope: RuntimeModelResolutionScope;
+  readonly scope?: RuntimeModelResolutionScope;
 }): Promise<PublicAgentDynamicModelDefinition> {
-  const definition = await loadResolvedModuleExport({
-    definition: input.dynamicModel,
-    kindLabel: "dynamic runtime model",
-    moduleMap: input.scope.moduleMap,
-    nodeId: input.scope.nodeId,
-  });
-  const normalizedDefinition = normalizeAgentDefinition(
-    definition,
-    `Expected the authored agent config export "${input.dynamicModel.exportName ?? "default"}" from "${input.dynamicModel.logicalPath}" to match the public eve shape.`,
-  );
-  const authoredModel = normalizedDefinition.model;
-
-  if (!isDynamicModelDefinition(authoredModel)) {
-    throw new Error(
-      `Expected the authored agent config export "${input.dynamicModel.exportName ?? "default"}" from "${input.dynamicModel.logicalPath}" to provide a dynamic model definition.`,
-    );
+  if (input.dynamicModel.definition !== undefined) {
+    return input.dynamicModel.definition;
   }
+  const targetNodeId = input.scope?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID;
+  const fromGraph =
+    input.scope?.graph?.nodesByNodeId.get(targetNodeId)?.agent.config?.dynamicModel?.definition;
+  if (fromGraph !== undefined) {
+    return fromGraph;
+  }
+  throw new Error(
+    `Expected dynamic runtime model "${input.dynamicModel.logicalPath}" to carry a resolved definition.`,
+  );
+}
 
-  return authoredModel;
+export interface RuntimeModelSelectionDefaults {
+  readonly contextWindowTokens?: number;
+  readonly id: string;
+  readonly reasoning?: import("#shared/agent-definition.js").AgentReasoningDefinition;
 }
 
 export async function resolveRuntimeModelSelection(input: {
+  readonly defaults?: RuntimeModelSelectionDefaults;
   readonly durability: "durable" | "live";
-  /** The build's model metadata snapshot, read only when the selection omits its context window. */
   readonly modelMetadata: () => Promise<ModelMetadata>;
   readonly selection: PublicAgentDynamicModelResult;
 }): Promise<ResolvedRuntimeModelSelection> {
@@ -198,7 +242,7 @@ export async function resolveRuntimeModelSelection(input: {
     );
   }
 
-  let selection: PublicAgentModelSelectionDefinition;
+  let selection: PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>;
   let providerOptions: Record<string, JsonObject> | undefined;
   let promptCache: ReturnType<typeof normalizeAgentPromptCache> | undefined;
   try {
@@ -219,33 +263,60 @@ export async function resolveRuntimeModelSelection(input: {
     throw invalidSelectionError(error);
   }
 
+  const reasoning = selection.reasoning ?? input.defaults?.reasoning;
+  const defaultContextWindow = (id: string): number | undefined =>
+    input.defaults?.id === id ? input.defaults.contextWindowTokens : undefined;
+
   const selectedModel = selection.model;
   if (typeof selectedModel === "string") {
     const id = formatLanguageModelGatewayId(selectedModel);
     if (promptCache !== undefined && !isAnthropicGatewayId(id)) throw gatewayPromptCacheError(id);
-    const contextWindowTokens =
-      selection.modelContextWindowTokens ??
-      (
-        await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
-          lookupCatalogModelBySlug(metadata, id),
-        )
-      ).contextWindowTokens;
+    const knownContextWindow = selection.modelContextWindowTokens ?? defaultContextWindow(id);
+    const entry =
+      knownContextWindow === undefined
+        ? await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
+            lookupCatalogModelBySlug(metadata, id),
+          )
+        : undefined;
     return {
       reference: {
         id,
-        contextWindowTokens,
+        contextWindowTokens: knownContextWindow ?? entry!.contextWindowTokens,
+        maxOutputTokens: entry?.maxOutputTokens,
         promptCache,
         providerOptions,
-        reasoning: selection.reasoning,
+        reasoning,
       },
     };
   }
 
-  validateRuntimeLanguageModel(selectedModel);
+  if (!isDefinedModel(selectedModel)) validateRuntimeLanguageModel(selectedModel);
   if (input.durability === "durable") {
     throw new InvalidRuntimeModelSelectionError(
-      'Dynamic model selection returned a provider object, but durable model selections must be serializable. Return a model id string, or use a "beforeModel" model resolver.',
+      "Dynamic model selection returned a model object, but durable model selections must be serializable. Return a model id string.",
     );
+  }
+
+  if (isDefinedModel(selectedModel)) {
+    const contextWindowTokens =
+      selection.modelContextWindowTokens ??
+      defaultContextWindow(selectedModel.id) ??
+      (
+        await lookupModelMetadata(input.modelMetadata, selectedModel.id, (metadata) =>
+          lookupCatalogModelBySlug(metadata, selectedModel.id),
+        )
+      ).contextWindowTokens;
+    return {
+      model: selectedModel,
+      reference: {
+        id: selectedModel.id,
+        contextWindowTokens,
+        credentialed: true,
+        promptCache,
+        providerOptions,
+        reasoning,
+      },
+    };
   }
 
   const formattedId = formatLanguageModelGatewayId(selectedModel);
@@ -257,9 +328,9 @@ export async function resolveRuntimeModelSelection(input: {
   ) {
     throw gatewayPromptCacheError(formattedId);
   }
-  // A Gateway instance carries its Gateway model id, as a string selection does.
   let id = routesThroughGateway ? selectedModel.modelId : formattedId;
-  let contextWindowTokens = selection.modelContextWindowTokens;
+  let contextWindowTokens = selection.modelContextWindowTokens ?? defaultContextWindow(id);
+  let maxOutputTokens: number | undefined;
   if (contextWindowTokens === undefined) {
     const entry = await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
       routesThroughGateway
@@ -270,9 +341,9 @@ export async function resolveRuntimeModelSelection(input: {
             selectedModel.modelId,
           ),
     );
-    // A direct provider model takes its Gateway slug, as the compiler names a static one.
     if (!routesThroughGateway) id = entry.slug;
     contextWindowTokens = entry.contextWindowTokens;
+    maxOutputTokens = entry.maxOutputTokens;
   }
 
   return {
@@ -280,9 +351,10 @@ export async function resolveRuntimeModelSelection(input: {
     reference: {
       id,
       contextWindowTokens,
+      maxOutputTokens,
       promptCache,
       providerOptions,
-      reasoning: selection.reasoning,
+      reasoning,
     },
   };
 }
@@ -327,7 +399,9 @@ const DYNAMIC_MODEL_SELECTION_KEYS = new Set([
   "reasoning",
 ]);
 
-function validateDynamicModelSelection(selection: PublicAgentModelSelectionDefinition): void {
+function validateDynamicModelSelection(
+  selection: PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>,
+): void {
   const unknownKeys = Object.keys(selection).filter(
     (key) => !DYNAMIC_MODEL_SELECTION_KEYS.has(key),
   );
@@ -360,15 +434,17 @@ function validateDynamicModelSelection(selection: PublicAgentModelSelectionDefin
 
 function normalizeDynamicModelSelection(
   result: NonNullable<PublicAgentDynamicModelResult>,
-): PublicAgentModelSelectionDefinition {
+): PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition> {
   if (isModelSelectionDefinition(result)) {
     return result;
   }
 
-  return { model: result as PublicAgentStaticModelDefinition };
+  return { model: result as PublicAgentTurnModelDefinition };
 }
 
-function isModelSelectionDefinition(value: unknown): value is PublicAgentModelSelectionDefinition {
+function isModelSelectionDefinition(
+  value: unknown,
+): value is PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition> {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -380,7 +456,7 @@ function isModelSelectionDefinition(value: unknown): value is PublicAgentModelSe
 function validateRuntimeLanguageModel(model: unknown): asserts model is LanguageModel {
   if (!isRuntimeLanguageModel(model)) {
     throw new InvalidRuntimeModelSelectionError(
-      "Dynamic model resolver returned an invalid model. Return an AI Gateway model id string, an AI SDK language model, or { model, modelContextWindowTokens?, modelOptions? }.",
+      "Dynamic model resolver returned an invalid model. Return an AI Gateway model id string, an AI SDK language model, a defineModel value, or { model, modelContextWindowTokens?, modelOptions? }.",
     );
   }
 }

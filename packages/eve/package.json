@@ -1,8 +1,8 @@
 {
   "name": "eve",
-  "version": "1.0.0",
+  "version": "1.10.0",
   "private": false,
-  "description": "Filesystem-first framework for durable backend AI agents that run anywhere.",
+  "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
     "agent-framework",
     "agents",
@@ -86,6 +86,11 @@
       "types": "./dist/src/svelte/index.d.ts",
       "import": "./dist/src/svelte/index.js",
       "default": "./dist/src/svelte/index.js"
+    },
+    "./solid": {
+      "types": "./dist/src/solid/index.d.ts",
+      "import": "./dist/src/solid/index.js",
+      "default": "./dist/src/solid/index.js"
     },
     "./next": {
       "types": "./dist/src/public/next/index.d.ts",
@@ -284,6 +289,11 @@
       "import": "./dist/src/public/sandbox/docker.js",
       "default": "./dist/src/public/sandbox/docker.js"
     },
+    "./sandbox/host": {
+      "types": "./dist/src/public/sandbox/host.d.ts",
+      "import": "./dist/src/public/sandbox/host.js",
+      "default": "./dist/src/public/sandbox/host.js"
+    },
     "./sandbox/just-bash": {
       "types": "./dist/src/public/sandbox/just-bash.d.ts",
       "import": "./dist/src/public/sandbox/just-bash.js",
@@ -414,14 +424,37 @@
       "default": "./dist/src/public/instrumentation/otel.js"
     },
     "./schedules": {
+      "workflow": {
+        "eve-source": "./src/public/schedules/static.ts",
+        "default": "./dist/src/public/schedules/static.js"
+      },
+      "eve-source": "./src/public/schedules/index.ts",
       "types": "./dist/src/public/schedules/index.d.ts",
       "import": "./dist/src/public/schedules/index.js",
       "default": "./dist/src/public/schedules/index.js"
+    },
+    "./schedules/testing": {
+      "eve-source": "./src/public/schedules/testing.ts",
+      "types": "./dist/src/public/schedules/testing.d.ts",
+      "import": "./dist/src/public/schedules/testing.js",
+      "default": "./dist/src/public/schedules/testing.js"
+    },
+    "./schedules/vercel": {
+      "eve-source": "./src/public/schedules/vercel.ts",
+      "types": "./dist/src/public/schedules/vercel.d.ts",
+      "import": "./dist/src/public/schedules/vercel.js",
+      "default": "./dist/src/public/schedules/vercel.js"
     },
     "./server": {
       "types": "./dist/src/public/server/index.d.ts",
       "import": "./dist/src/public/server/index.js",
       "default": "./dist/src/public/server/index.js"
+    },
+    "./experimental/harness": {
+      "eve-source": "./src/public/experimental/harness/index.ts",
+      "types": "./dist/src/public/experimental/harness/index.d.ts",
+      "import": "./dist/src/public/experimental/harness/index.js",
+      "default": "./dist/src/public/experimental/harness/index.js"
     },
     "./experimental/workspace": {
       "eve-source": "./src/public/experimental/workspace/index.ts",
@@ -429,11 +462,23 @@
       "import": "./dist/src/public/experimental/workspace/index.js",
       "default": "./dist/src/public/experimental/workspace/index.js"
     },
+    "./experimental/workflow": {
+      "eve-source": "./src/public/experimental/workflow/index.ts",
+      "types": "./dist/src/public/experimental/workflow/index.d.ts",
+      "import": "./dist/src/public/experimental/workflow/index.js",
+      "default": "./dist/src/public/experimental/workflow/index.js"
+    },
     "./experimental/sandbox/just-bash": {
       "eve-source": "./src/public/experimental/sandbox/just-bash.ts",
       "types": "./dist/src/public/experimental/sandbox/just-bash.d.ts",
       "import": "./dist/src/public/experimental/sandbox/just-bash.js",
       "default": "./dist/src/public/experimental/sandbox/just-bash.js"
+    },
+    "./experimental/channels/github": {
+      "eve-source": "./src/public/experimental/channels/github.ts",
+      "types": "./dist/src/public/experimental/channels/github.d.ts",
+      "import": "./dist/src/public/experimental/channels/github.js",
+      "default": "./dist/src/public/experimental/channels/github.js"
     },
     "./experimental/channels/discord/gateway": {
       "eve-source": "./src/public/experimental/channels/discord/gateway.ts",
@@ -441,23 +486,29 @@
       "import": "./dist/src/public/experimental/channels/discord/gateway.js",
       "default": "./dist/src/public/experimental/channels/discord/gateway.js"
     },
+    "./experimental/compaction": {
+      "eve-source": "./src/public/experimental/compaction/index.ts",
+      "types": "./dist/src/public/experimental/compaction/index.d.ts",
+      "import": "./dist/src/public/experimental/compaction/index.js",
+      "default": "./dist/src/public/experimental/compaction/index.js"
+    },
     "./experimental/schedules/testing": {
-      "eve-source": "./src/public/experimental/schedules/testing.ts",
-      "types": "./dist/src/public/experimental/schedules/testing.d.ts",
-      "import": "./dist/src/public/experimental/schedules/testing.js",
-      "default": "./dist/src/public/experimental/schedules/testing.js"
+      "eve-source": "./src/public/schedules/testing.ts",
+      "types": "./dist/src/public/schedules/testing.d.ts",
+      "import": "./dist/src/public/schedules/testing.js",
+      "default": "./dist/src/public/schedules/testing.js"
     },
     "./experimental/schedules": {
-      "eve-source": "./src/public/experimental/schedules/index.ts",
-      "types": "./dist/src/public/experimental/schedules/index.d.ts",
-      "import": "./dist/src/public/experimental/schedules/index.js",
-      "default": "./dist/src/public/experimental/schedules/index.js"
+      "eve-source": "./src/public/schedules/dynamic.ts",
+      "types": "./dist/src/public/schedules/dynamic.d.ts",
+      "import": "./dist/src/public/schedules/dynamic.js",
+      "default": "./dist/src/public/schedules/dynamic.js"
     },
     "./experimental/schedules/vercel": {
-      "eve-source": "./src/public/experimental/schedules/vercel.ts",
-      "types": "./dist/src/public/experimental/schedules/vercel.d.ts",
-      "import": "./dist/src/public/experimental/schedules/vercel.js",
-      "default": "./dist/src/public/experimental/schedules/vercel.js"
+      "eve-source": "./src/public/schedules/vercel.ts",
+      "types": "./dist/src/public/schedules/vercel.d.ts",
+      "import": "./dist/src/public/schedules/vercel.js",
+      "default": "./dist/src/public/schedules/vercel.js"
     },
     "./channels": {
       "types": "./dist/src/public/channels/index.d.ts",
@@ -542,10 +593,10 @@
       "default": "./dist/src/self-modification/sandbox.js"
     },
     "./internal/legacy-events": {
-      "eve-source": "./src/internal/legacy-events.ts",
-      "types": "./dist/src/internal/legacy-events.d.ts",
-      "import": "./dist/src/internal/legacy-events.js",
-      "default": "./dist/src/internal/legacy-events.js"
+      "eve-source": "./src/backcompat/v26/legacy-events.ts",
+      "types": "./dist/src/backcompat/v26/legacy-events.d.ts",
+      "import": "./dist/src/backcompat/v26/legacy-events.js",
+      "default": "./dist/src/backcompat/v26/legacy-events.js"
     },
     "./internal/scaffold": {
       "eve-source": "./src/internal/scaffold.ts",
@@ -564,6 +615,12 @@
       "types": "./dist/src/internal/git.d.ts",
       "import": "./dist/src/internal/git.js",
       "default": "./dist/src/internal/git.js"
+    },
+    "./internal/tools/bash": {
+      "eve-source": "./src/internal/tools/bash.ts",
+      "types": "./dist/src/internal/tools/bash.d.ts",
+      "import": "./dist/src/internal/tools/bash.js",
+      "default": "./dist/src/internal/tools/bash.js"
     },
     "./tools/agent_router": {
       "types": "./dist/src/public/tools/agent-router.d.ts",
@@ -600,6 +657,12 @@
       "import": "./dist/src/computer-use/extension/lib/sandbox.js",
       "default": "./dist/src/computer-use/extension/lib/sandbox.js"
     },
+    "./experimental/channels": {
+      "eve-source": "./dist/src/public/experimental/channels/index.js",
+      "types": "./dist/src/public/experimental/channels/index.d.ts",
+      "import": "./dist/src/public/experimental/channels/index.js",
+      "default": "./dist/src/public/experimental/channels/index.js"
+    },
     "./experimental/connections": {
       "eve-source": "./dist/src/public/experimental/connections/index.js",
       "types": "./dist/src/public/experimental/connections/index.d.ts",
@@ -623,6 +686,9 @@
     "prepack": "pnpm --workspace-root build:eve && node ../../scripts/stage-package.mjs . && node ./scripts/prune-declarations.mjs .package",
     "test:webchat": "vitest run --config vitest.browser.config.ts",
     "test:build": "vitest run --config vitest.build.config.ts",
+    "test:build:1": "vitest run --config vitest.build.config.ts --shard=1/3",
+    "test:build:2": "vitest run --config vitest.build.config.ts --shard=2/3",
+    "test:build:3": "vitest run --config vitest.build.config.ts --shard=3/3",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:public-types": "vitest run --config vitest.public-types.config.ts",
     "test:scenario": "vitest run --config vitest.scenario.config.ts",
@@ -648,15 +714,16 @@
     "@ai-sdk/provider": "catalog:",
     "@ai-sdk/provider-utils": "catalog:",
     "@cfworker/json-schema": "4.1.6",
-    "@chat-adapter/slack": "4.44.0",
-    "@chat-adapter/state-memory": "4.44.0",
-    "@chat-adapter/twilio": "4.44.0",
+    "@chat-adapter/slack": "4.45.0",
+    "@chat-adapter/state-memory": "4.45.0",
+    "@chat-adapter/twilio": "4.45.0",
     "@clack/core": "1.6.0",
     "@eve/catalog": "workspace:*",
     "@linqapp/chat-sdk-adapter": "^0.5.1",
     "@modelcontextprotocol/server": "2.4.0",
     "@nuxt/kit": "^4.6.4",
     "@nuxt/schema": "^4.6.4",
+    "@octokit/openapi-webhooks": "12.1.0",
     "@opentelemetry/context-async-hooks": "catalog:",
     "@opentelemetry/core": "catalog:",
     "@opentelemetry/otlp-transformer": "0.223.1",
@@ -665,7 +732,7 @@
     "@shadcn/registry": "0.2.1",
     "@slack/web-api": "8.3.0",
     "@standard-schema/spec": "1.1.0",
-    "@sveltejs/kit": "^2.0.0",
+    "@sveltejs/kit": "^3.4.1",
     "@types/json-schema": "7.0.15",
     "@types/react": "catalog:",
     "@types/react-test-renderer": "19.3.1",
@@ -675,18 +742,18 @@
     "@vercel/detect-agent": "1.2.7",
     "@vercel/oidc": "4.0.9",
     "@vercel/otel": "catalog:",
-    "@vercel/queue": "0.11.0",
+    "@vercel/queue": "0.11.1",
     "@vercel/sandbox": "catalog:",
     "@vercel/schedules": "0.0.3",
     "@vercel/sdk": "1.28.63",
-    "@workflow/core": "5.5.0",
-    "@workflow/errors": "5.1.1",
-    "@workflow/serde": "5.0.0",
-    "@workflow/world": "5.2.0",
-    "@workflow/world-local": "5.3.0",
-    "@workflow/world-vercel": "5.5.0",
+    "@workflow/core": "5.9.0",
+    "@workflow/errors": "5.2.2",
+    "@workflow/serde": "5.0.1",
+    "@workflow/world": "5.4.2",
+    "@workflow/world-local": "5.6.2",
+    "@workflow/world-vercel": "5.9.0",
     "ai": "catalog:",
-    "chat": "4.44.0",
+    "chat": "4.45.0",
     "chokidar": "6.0.0",
     "commander": "15.1.0",
     "croner": "11.0.0",
@@ -708,6 +775,7 @@
     "react-test-renderer": "19.3.1",
     "run": "2.1.12",
     "semver": "7.8.6",
+    "solid-js": "2.0.1",
     "svelte": "^5.57.3",
     "vite": "^8.3.8",
     "vitest": "catalog:",
@@ -727,6 +795,7 @@
     "just-bash": "^3.6.0",
     "next": "^16.0.0",
     "react": "^19.0.0",
+    "solid-js": "^2.0.0",
     "svelte": "^5.0.0",
     "vite": "^8.3.3",
     "vue": "^3.5.0"
@@ -742,6 +811,9 @@
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "solid-js": {
       "optional": true
     },
     "svelte": {

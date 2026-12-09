@@ -1,7 +1,6 @@
 import { join } from "node:path";
 
-import { extensionOverridePaths } from "#compiler/extension-mount-bindings.js";
-import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
+import { extensionOverridePaths, type ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import type { GeneratedCompiledArtifactsFiles } from "#internal/application/compiled-artifacts.js";
 import { findAuthoredPackageRoot } from "#internal/authored-package-boundary.js";
 import { resolveAuthoredTsConfigPath } from "#internal/bundler/authored-plugins.js";
@@ -13,69 +12,46 @@ import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
-import { usesLocalVercelSchedules } from "#internal/schedules/consumer-route.js";
-import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
-export type HostMode =
-  | { readonly kind: "development" }
-  | {
-      readonly kind: "production";
-      readonly preset: "vercel" | undefined;
-      /**
-       * The agent's public route prefix, baked into the Vercel flow function
-       * so callback URLs resolve behind a per-agent mount.
-       */
-      readonly publicRoutePrefix?: string;
-      /** Built as one service of a multi-service Vercel project. */
-      readonly vercelService?: boolean;
-      readonly workspaceMember?: boolean;
-    };
+export interface HostMode {
+  readonly preset: "vercel" | undefined;
+  readonly publicRoutePrefix?: string;
+  readonly vercelService?: boolean;
+  readonly workspaceMember?: boolean;
+}
 
 export interface HostDirectories {
   readonly buildDir: string;
   readonly outputDir: string;
 }
 
-/** Nitro runtime plugins eve installs after its own runtime plugin, in load order. */
 export type HostRuntimePlugin =
   | "connection-drain"
   | "instrumentation"
-  | "local-schedules"
   | "timezone-schedules"
   | "sandbox-shutdown"
   | "skill-files";
 
-/** Everything eve's Nitro host serves and bundles, derived from the compiled agent. */
 export interface HostSpec {
   readonly agentName: string;
-  /** How the host bundles authored sources. */
   readonly authored: HostAuthoredSources;
-  readonly development: boolean;
-  readonly extensionMounts: readonly CompiledExtensionMount[];
-  /** Authored files that override an extension mount's bindings, keyed to the mount id. */
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
-  /** Wraps the server entry so authored instrumentation finishes setup first. */
-  readonly instrumented: boolean;
   readonly preset: "vercel" | undefined;
   readonly routes: HostRouteTable;
-  /** What eve's generated runtime plugin installs. */
   readonly runtime: HostRuntime;
   readonly runtimePlugins: readonly HostRuntimePlugin[];
-  /** Skills a production build embeds; dev reads the compile directory. */
   readonly skills: readonly string[];
   readonly vercel: ReturnType<typeof createEveVercelOptions>;
   readonly websocket: boolean;
-  /** The configured Workflow world; unset selects the local world. */
-  readonly world: AgentWorkflowWorldDefinition | undefined;
-  /** Where the host's inputs and outputs live. Nothing here changes what the host does. */
   readonly locations: HostLocations;
 }
 
 interface HostAuthoredSources {
-  /** Package root authored asset imports may not escape. */
   readonly packageRoot: string;
-  /** The authored package's tsconfig or jsconfig, which resolves authored import aliases. */
   readonly tsconfig: string | false;
 }
 
@@ -94,42 +70,35 @@ export function createHostSpec(
   dirs: HostDirectories,
 ): HostSpec {
   const { appRoot, compiledArtifacts } = preparedHost;
-  const { manifest, paths } = preparedHost.compileResult;
-  // A workspace member without its own package.json shares the enclosing package.
+  const { graph, hostMetadata, paths } = preparedHost.compileResult;
   const packageRoot = findAuthoredPackageRoot(appRoot) ?? appRoot;
-  const development = mode.kind === "development";
-  const preset = mode.kind === "production" ? mode.preset : undefined;
+  const { preset } = mode;
   const instrumented = compiledArtifacts.instrumentationPluginPath !== undefined;
-  const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
+  const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
   const routes = createHostRouteTable({
-    manifest,
-    mode: mode.kind,
+    channelRoutes: rootNodeMeta.channelRoutes,
+    graph,
+    mode: "production",
     scheduleRegistrations: preparedHost.scheduleRegistrations,
     vercel: preset === "vercel",
-    vercelService: mode.kind === "production" && mode.vercelService === true,
+    vercelService: mode.vercelService === true,
   });
   const runtimePlugins: HostRuntimePlugin[] = [
-    ...(development ? [] : (["skill-files"] as const)),
+    "skill-files",
     ...(instrumented ? (["instrumentation"] as const) : []),
-    ...(development && usesLocalVercelSchedules(manifest) ? (["local-schedules"] as const) : []),
-    ...(!development &&
-    preset !== "vercel" &&
-    routes.scheduleTasks.some((task) => task.timezone !== undefined)
+    ...(preset !== "vercel" && routes.scheduleTasks.some((task) => task.timezone !== undefined)
       ? (["timezone-schedules"] as const)
       : []),
-    ...(development ? [] : (["sandbox-shutdown"] as const)),
-    // A Vercel function has no server of its own to close.
-    ...(!development && preset !== "vercel" ? (["connection-drain"] as const) : []),
+    "sandbox-shutdown",
+    ...(preset !== "vercel" ? (["connection-drain"] as const) : []),
   ];
 
   return {
-    agentName: manifest.config.name,
+    agentName: hostMetadata.agentName,
     authored: { packageRoot, tsconfig: resolveAuthoredTsConfigPath(packageRoot) },
-    development,
-    extensionMounts: nodes.flatMap((node) => node.extensionMounts),
-    extensionOverridePaths: extensionOverridePaths(manifest),
-    externals: createExternalsPolicy({ development, manifest, preset }),
-    instrumented,
+    extensionMounts: hostMetadata.extensionMounts,
+    extensionOverridePaths: extensionOverridePaths(hostMetadata),
+    externals: createExternalsPolicy({ hostMetadata, preset }),
     locations: {
       appRoot,
       buildDir: dirs.buildDir,
@@ -137,7 +106,7 @@ export function createHostSpec(
       outputDir: dirs.outputDir,
       skillsRoot: join(
         paths.compileDirectoryPath,
-        manifest.workspaceResourceRoot.logicalPath,
+        graph.root.agent.workspaceResourceRoot.logicalPath,
         "skills",
       ),
       workflowBuildDir: preparedHost.workflowBuildDir,
@@ -145,25 +114,24 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
-      localTracing: development && !instrumented,
-      workflowSandbox: hasWorkflowProgram(manifest),
+      workflowSandbox: hasWorkflowProgram(graph),
     },
     runtimePlugins,
-    skills: development ? [] : manifest.skills.map((skill) => skill.name),
+    skills: graph.root.agent.skills.map((skill) => skill.name),
     vercel: createEveVercelOptions({
-      agentName: manifest.config.name,
+      agentName: hostMetadata.agentName,
       enabled: preset === "vercel",
-      publicRoutePrefix: mode.kind === "production" ? mode.publicRoutePrefix : undefined,
+      publicRoutePrefix: mode.publicRoutePrefix,
       routeTable: routes,
-      workspaceMember: mode.kind === "production" ? mode.workspaceMember : undefined,
+      workspaceMember: mode.workspaceMember,
     }),
-    websocket: development || routes.routes.some((route) => route.method === "WEBSOCKET"),
-    world: manifest.config.experimental?.workflow?.world,
+    websocket: routes.routes.some((route) => route.method === "WEBSOCKET"),
   };
 }
 
-/** Whether any agent exposes a generated-program tool that needs the workflow sandbox runtime. */
-function hasWorkflowProgram(manifest: CompiledAgentManifest): boolean {
-  const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
-  return nodes.some((node) => node.tools.some((tool) => tool.workflowProgram !== undefined));
+function hasWorkflowProgram(graph: ResolvedAgentGraphBundle): boolean {
+  for (const node of graph.nodesByNodeId.values()) {
+    if (node.agent.tools.some((tool) => tool.workflowProgram !== undefined)) return true;
+  }
+  return false;
 }

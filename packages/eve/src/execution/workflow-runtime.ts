@@ -1,8 +1,9 @@
-import { durableRunEnded } from "#execution/hosts.js";
+import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { workflowEntryReference } from "#execution/workflow-references.js";
 import { installWorkflowHost, workflowHost } from "#execution/workflow-host/host.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
+import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { context, trace } from "#compiled/@opentelemetry/api/index.js";
 import {
@@ -16,6 +17,7 @@ import {
 import type {
   DispatchContinuationInput,
   DispatchSessionInput,
+  LineStreamOptions,
   SessionStreamOptions,
   RunHandle,
   RunInput,
@@ -26,10 +28,13 @@ import type {
 import {
   buildSessionAttributes,
   buildSubagentRootAttributes,
+  EVE_DIRECT_REPLY_ATTRIBUTE,
+  EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
   readParentLineage,
 } from "#execution/eve-workflow-attributes.js";
+import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
@@ -52,6 +57,8 @@ import {
   readSessionRecordHistory,
   readSessionRecords,
   readSessionStreamTailIndex,
+  readSessionStreamTailInfo,
+  readSessionStreamVersion,
 } from "#execution/session-event-stream.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
@@ -62,6 +69,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#internal/invocation/metadata.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
@@ -74,7 +82,11 @@ import {
   endStrandedSession,
   resolveStrandedSessionId,
 } from "#execution/session-inbox/end-stranded-session.js";
-import { waitForSessionHooksRelease } from "#execution/session-inbox/hook-release.js";
+import {
+  SessionHooksReleaseTimeoutError,
+  waitForSessionHooksRelease,
+} from "#execution/session-inbox/hook-release.js";
+import { isRunInactive } from "#shared/run-errors.js";
 import {
   AcceptedSessionIdentityError,
   resolveSessionInbox,
@@ -100,7 +112,6 @@ interface SessionInboxOwnerRecord extends WorkflowHookRecord {
   readonly sessionId: string;
 }
 
-/** Starts tried while each one finds an owner that ends before taking the delivery. */
 const CONTINUATION_START_ATTEMPTS = 3;
 
 function sessionHandle(
@@ -120,19 +131,18 @@ function sessionHandle(
   };
 }
 
-/**
- * Creates a workflow-backed runtime whose current owner executes turns and
- * whose original run retains the public event stream across owner handoffs.
- */
-export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
-  // A realm that runs sessions on Workflow reaches Workflow for what no host here holds.
+export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
-  /** `predecessor` is set only on a successor of a retired session that has just ended. */
   const startSession = async (
     input: RunInput,
     predecessor?: SessionPredecessor,
     attempt = 0,
   ): Promise<RunHandle> => {
+    if (config === undefined) {
+      throw new Error(
+        "Creating a workflow session requires a compiledArtifactsSource or agent config.",
+      );
+    }
     const prepared = await prepareInitialEntry(config, input, predecessor);
     input = prepared.input;
     const { agent, serializedContext } = prepared;
@@ -157,16 +167,16 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
           });
     const attributes = {
       ...sessionAttributes,
+      [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
+      [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
+      [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
       ...(input.externalInvocation === undefined
         ? {}
         : buildInvocationAttributes(input.externalInvocation)),
     };
 
     const { continuationToken } = input;
-    // The run claims one address as it is admitted. A continuation address
-    // tells the caller at once whether this run or an earlier one owns it.
-    // Without one, the session's own inbox takes commands before the run boots.
     assertStartClaims(await getWorld());
     const hasContinuation = continuationToken !== undefined && continuationToken !== "";
     const workflowInput: InitialWorkflowEntryInput = {
@@ -206,12 +216,6 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
     return sessionHandle(run.runId, input.delivery?.deliveryId, hasContinuation ? true : undefined);
   };
 
-  /**
-   * Another session already owned the address this start claimed, and no run
-   * was created. A send goes to that owner as the delivery the caller meant;
-   * any other start was a duplicate and names the owner. An owner that ended
-   * since leaves the address free, so the start is tried again.
-   */
   const joinContinuationOwner = async (
     input: RunInput,
     predecessor: SessionPredecessor | undefined,
@@ -244,7 +248,6 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
       if (command.kind !== "send" || successor === undefined) {
         return await settleStrandedCommand(continuationToken, command, error);
       }
-      // A successor has no request for these answers, so they cannot be delivered anywhere.
       if ((command.payload.answers?.length ?? 0) > 0) {
         throw sessionStrandedError(
           error,
@@ -281,7 +284,6 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
       sessionId: string,
       options?: SessionStreamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> {
-      // Recorded history needs no owner, so reading it never inspects the session's lifecycle.
       if (options?.follow === false)
         return readSessionEventHistory(sessionId, options.startIndex, options.signal);
       await assertFollowableSession(sessionId);
@@ -290,11 +292,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
 
     async getLineStream(
       sessionId: string,
-      options?: SessionStreamOptions,
+      options?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
-      if (options?.follow === false) return readSessionRecordHistory(sessionId, options.startIndex);
-      // Made before the session check, the stream starts reading alongside it, so its first line
-      // is on its way by the time the check passes instead of a round trip later.
+      if (options?.follow === false)
+        return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
       const records = readSessionRecords(sessionId, options?.startIndex);
       try {
         await assertFollowableSession(sessionId);
@@ -307,6 +308,14 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
 
     async getStreamTailIndex(sessionId: string): Promise<number> {
       return await readSessionStreamTailIndex(sessionId);
+    },
+
+    async getStreamTailInfo(sessionId: string) {
+      return await readSessionStreamTailInfo(sessionId);
+    },
+
+    async getStreamVersion(sessionId: string): Promise<string | undefined> {
+      return await readSessionStreamVersion(sessionId);
     },
 
     async readChildBinding(sessionId: string, childSessionId: string) {
@@ -324,6 +333,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
         if (error instanceof StrandedSessionOwnerError) return false;
         throw error;
       }
+    },
+
+    async prewarmSession(sessionId: string): Promise<PrewarmSessionResult> {
+      return await prewarmWorkflowSession(sessionId, await resolveCurrentPrewarmDeploymentId());
     },
 
     resolveContinuation,
@@ -350,9 +363,7 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
     startAddress = resumed.startAddress;
     hook = { runId: resumed.ownerRunId, sessionId: await resumed.sessionId };
   } catch (error) {
-    // Each entry point decides what a stranded owner means for its caller.
     if (error instanceof StrandedSessionOwnerError) throw error;
-    // A session's start claims its address, so a missing hook means it ended.
     if (isInactiveCommandTarget(error)) return inactiveCommandResult(command);
     const logicalToken = logicalSessionToken(token);
     log.error("failed to dispatch session command", {
@@ -363,15 +374,7 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   }
 
   if (command.kind === "reset") {
-    // A session that took the reset before booting holds only its start address yet.
-    await waitForSessionHooksRelease(
-      [
-        sessionCommandHookToken(hook.sessionId),
-        logicalSessionToken(token),
-        ...(startAddress === undefined ? [] : [startAddress]),
-      ],
-      { ownerRunId: hook.runId, sessionId: hook.sessionId },
-    );
+    await finishWorkflowReset(hook, logicalSessionToken(token), startAddress);
   }
 
   const result = activeCommandResult(command, hook.sessionId);
@@ -380,12 +383,35 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   ) as SessionCommandResult<TCommand>;
 }
 
-/**
- * What a command means for a stranded owner, which can run none. `reset` ends
- * the session. A send or `clear` needs the session to run, so it is refused
- * and the caller decides whether to reset. `cancel` and `compact` find no
- * active session.
- */
+async function finishWorkflowReset(
+  hook: SessionInboxOwnerRecord,
+  addressedToken: string,
+  startAddress: string | undefined,
+): Promise<void> {
+  const stableToken = sessionCommandHookToken(hook.sessionId);
+  const tokens = [stableToken, addressedToken];
+  if (startAddress !== undefined) tokens.push(startAddress);
+  const session = { ownerRunId: hook.runId, sessionId: hook.sessionId };
+  try {
+    await waitForSessionHooksRelease(tokens, session);
+    return;
+  } catch (error) {
+    if (!(error instanceof SessionHooksReleaseTimeoutError)) throw error;
+    const holder = await findSessionHookHolder(sessionInboxHookToken(stableToken));
+    if (holder !== undefined && holder.runId !== hook.runId) throw error;
+  }
+  log.warn("Session reset timed out; cancelling its workflow run", session);
+  try {
+    await workflowHost.cancelRun(
+      hook.runId,
+      "Session reset timed out waiting for command inbox release",
+    );
+  } catch (error) {
+    if (!isRunInactive(error)) throw error;
+  }
+  await waitForSessionHooksRelease(tokens, session);
+}
+
 async function settleStrandedCommand<TCommand extends SessionCommand>(
   address: string | SessionInboxAddress,
   command: TCommand,
@@ -404,13 +430,7 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-/**
- * An ended session has no inbox, and a dormant `eve dev` run may resume; either recorded stream
- * stays readable. Only a stranded owner refuses a follow.
- */
-async function assertFollowableSession(sessionId: string): Promise<void> {
-  // An ended session has no inbox, and a dormant `eve dev` run may resume; either recorded
-  // stream stays readable. Only a stranded owner, an unknown session, or expired history refuses.
+export async function assertFollowableSession(sessionId: string): Promise<void> {
   try {
     await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
@@ -422,7 +442,6 @@ async function assertFollowableSession(sessionId: string): Promise<void> {
   }
 }
 
-/** Public form of a stranded owner; `nextStep` replaces the default recovery instruction. */
 function sessionStrandedError(
   stranded: StrandedSessionOwnerError,
   nextStep?: string,
@@ -431,11 +450,6 @@ function sessionStrandedError(
   return new SessionStrandedError(owner, describeStrandedSession(owner, nextStep));
 }
 
-/**
- * Sends one command to a session through its stable command inbox. A caller
- * holding the session id asked for that exact session, so a send to a
- * stranded one is refused rather than replaced.
- */
 export async function dispatchWorkflowSessionCommand<TCommand extends SessionCommand>(
   input: DispatchSessionInput<TCommand>,
 ): Promise<SessionCommandResult<TCommand>> {
@@ -464,7 +478,6 @@ function isInactiveCommandTarget(error: unknown): boolean {
   return false;
 }
 
-/** The session holding a continuation token's inbox, if any does. */
 export async function resolveContinuation(
   continuationToken: string,
   options?: { readonly runnable?: boolean },
@@ -477,8 +490,6 @@ export async function resolveContinuation(
       return undefined;
     }
     let failure = error;
-    // An owner whose deployment was deleted is stranded like any other: its session still
-    // holds the address until a message replaces it or `end()` ends it.
     if (error instanceof StrandedSessionOwnerError) {
       if (options?.runnable === true) throw sessionStrandedError(error);
       try {
@@ -504,12 +515,10 @@ export async function resolveContinuation(
   return owner;
 }
 
-/** A run `start()` accepted may not be readable yet, which is not an ended run. */
 export async function hasRunEnded(runId: string): Promise<boolean> {
   return await durableRunEnded(workflowHost, runId);
 }
 
-/** Starts a workflow on the deployment executing this call. */
 export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], TResult>(
   workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
   args: TArgs,
@@ -523,19 +532,8 @@ export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], 
   );
 }
 
-/**
- * The hook the run holds from its admission, given the id of the run the
- * start creates. A run that already holds the token refuses the start with
- * `HookConflictError` naming that run, and no run is created. Requires a
- * World that passes {@link assertStartClaims}.
- */
 type StartClaim = (runId: string) => { readonly token: string; readonly metadata?: unknown };
 
-/**
- * Starts a run on an exact deployment. Every run eve starts records the eve
- * version that started it: ingress and the stranded replay guard read it to
- * decide whether this build can still execute the run.
- */
 export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult>(
   workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
   args: TArgs,
@@ -557,11 +555,10 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
     const pinned = pinRunId(await getWorld(), startOptions);
     const run = await start(workflow, args, {
       ...startOptions,
-      experimental_hook: claim(pinned.runId),
+      hook: claim(pinned.runId),
       world: pinned.world,
     });
     if (run.runId !== pinned.runId) {
-      // The hook's metadata names a run that does not exist; nothing may use it.
       await run.cancel().catch(() => {});
       throw new Error(
         `Workflow started run "${run.runId}" instead of the pinned "${pinned.runId}", so its claimed hook names the wrong run.`,
@@ -571,7 +568,7 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
   });
 }
 
-async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
+export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   const deploymentId =
     process.env.VERCEL_DEPLOYMENT_ID?.trim() || (await (await getWorld()).getDeploymentId());
   if (deploymentId.length === 0 || deploymentId === "latest") {
@@ -580,13 +577,27 @@ async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   return deploymentId;
 }
 
+async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
+  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  if (hosted !== undefined && hosted.length > 0) return hosted;
+  const world = await getWorld();
+  if (world.capabilities?.deploymentAffinity !== true) return undefined;
+  return (await world.getDeploymentId?.())?.trim() || undefined;
+}
+
 async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
-  // Agent parentage is reconstructed from Eve's serialized trace context. Only
-  // remove the ambient span marked by an agent boundary; the marker is not
-  // propagated into Workflow runs, so Workflow-to-Workflow traces stay intact.
   const activeContext = context.active();
   const workflowContext = isAgentTraceContext(activeContext)
     ? trace.deleteSpan(activeContext)
     : activeContext;
   return await context.with(workflowContext, callback);
 }
+
+registerDefaultSessionRuntimeFactory((options) =>
+  options?.compiledArtifactsSource === undefined
+    ? createWorkflowRuntime()
+    : createWorkflowRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      }),
+);

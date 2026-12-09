@@ -130,9 +130,7 @@ The provided `sleep` tool races its timer against the signal; see the example in
 
 ## What the model sees
 
-When the agent has an agent tool or a `task` or `serve` workflow tool, eve adds `eve__task_wait`
-and `eve__task_cancel`. It also adds a short system prompt block about tasks, which depends on who
-reads the session:
+When the agent has an agent tool, `bash`, or a `task` or `serve` workflow tool, eve adds `eve__task_wait` and `eve__task_cancel`. Once a session starts its first task, eve appends a short task-guidance note that depends on who reads the session:
 
 - **Root sessions:** a person reads each reply. The block tells the model to call `eve__task_wait`
   when it has nothing to say until a result arrives. It tells the model to reply now when the person
@@ -195,11 +193,11 @@ An `eve__reply` call made while tasks are working returns an error that names th
 ## Turns wait for their tasks
 
 No turn ends while any task is working. When the model ends a turn early, eve waits as
-`eve__task_wait` does. The turn waits until a task finishes or the turn's own caller steers it. eve
+`eve__task_wait` does. The turn waits until a task finishes or a steering message ends the wait. eve
 then adds the results and calls the model again in the same turn. No result ever starts a turn on
 its own. An idle resumable task doesn't hold the turn.
 
-A held turn keeps running while it waits on its tasks, and pauses only for questions and sign-ins. The next
+A held turn keeps running while it waits on its tasks, and pauses only for its own approvals, questions, and sign-ins. The next
 `model.requested` for the same `turnId` means the turn took its results, and `turn.settled` comes
 only when the turn ends. The model's text before the wait depends on the session:
 
@@ -209,21 +207,23 @@ only when the turn ends. The model's text before the wait depends on the session
 - **Child sessions and a schedule's sessions:** the held text completes as `phase: "narration"`, so
   channels post only the final reply.
 
-A question or sign-in from a task, such as an agent's question, pauses the turn on that request.
-The stream emits `interaction.opened`, then `turn.paused` awaiting it. The turn continues once the
-question is answered or sign-in completes.
+An approval, question, or sign-in from a task, such as a subagent's prompt, pauses that task rather
+than the parent turn's wait. The parent stream records `interaction.opened` for the relayed request,
+and emits `turn.paused` when no inline work is running. A timed `eve__task_wait` still wakes the
+parent model when its timer expires while the request stays open. Answering the request resumes the
+task; the parent waits until a task returns a result, a timer expires, or a message steers the turn.
 
 `send(...).result()` waits through task work for the final reply, but stops at a question or sign-in
 with `status: "awaiting-input"`. Answer through `respond()`; see
 [Aggregate a turn](/docs/guides/client/streaming#aggregate-a-turn).
 [Slack](/docs/channels/slack/reference#task-card) also shows task activity.
 
-A steering message from the turn's own caller, sent with `turnPolicy: "steer"` (the default),
-ends an `eve__task_wait`. It also aborts the `abortSignal` of any `execute` call the turn waits on,
-but it never interrupts a task. The model reads the message and decides what to do with each task.
-It can keep the task, correct an agent by calling it again with its `taskId`, or stop the task with
-`eve__task_cancel`. A `"queue"` message, or a message from another caller, waits for the turn to
-end.
+A steering message sent with `turnPolicy: "steer"` (the default) ends `eve__task_wait` and aborts
+the `abortSignal` of `execute` calls the turn waits on. Working tasks keep running, except a
+non-matching message from the turn's person steers and stops subagent tasks waiting on unanswered
+prompts (`superseded-by-message`), even with `turnPolicy: "queue"`. The model decides whether to
+keep, follow up by `taskId`, or cancel remaining tasks with `eve__task_cancel`. Otherwise a `"queue"`
+message, or a message from another caller under `principal: "match"`, waits for the turn to end.
 
 ## Cancel a task
 
@@ -276,8 +276,11 @@ each task's start and end instead. See
 - **Ownership.** Tasks belong to the session's open turn, not to the caller that started them. A
   session has at most one open turn, so `eve__task_wait`, `eve__task_cancel`, task results, and the
   `[Tasks]` note cover every task in the session. Any later turn can continue an idle resumable task
-  by its `taskId`, and that call runs with its own caller's auth. Only the turn's own caller steers
-  it; anonymous callers share one identity. eve doesn't check which caller started a task. In a session with several people, such as a
+  by its `taskId`, and that call runs with its own caller's auth. By default, only the turn's own
+  caller steers it. A channel can set `turnPolicy: { mode: "steer", principal: "retain" }` to let
+  another signed-in person's message steer while retaining the turn's caller.
+  See [A turn runs as one principal](/docs/concepts/security-model#a-turn-runs-as-one-principal).
+  Anonymous callers share one identity. eve doesn't check which caller started a task. In a session with several people, such as a
   shared Slack thread, the model working for one person can continue or `eve__task_cancel` another
   person's task. A continued `serve` task keeps the state its body built for earlier calls.
   [Key per-caller data on the caller's identity](/docs/tools/workflows#resumable-tasks-serve) and enforce

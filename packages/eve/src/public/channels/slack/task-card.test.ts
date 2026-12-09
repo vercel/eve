@@ -24,7 +24,6 @@ function harness(audience: "private" | "public" = "private") {
   const view = emptySessionView();
   let position = 0;
   const events = withTaskCards({}, renderDefaultSlackTaskCard);
-  /** Commits `facts` as the server does, then runs each through the channel with the view after. */
   async function commit(...facts: SessionEvent[]): Promise<SessionView> {
     foldLine(view, { at: `2026-10-13T00:00:${String(10 + position)}.000Z`, facts }, position, {
       retention: "operational",
@@ -144,5 +143,32 @@ describe("Slack task cards", () => {
     const shared = await asked("public");
     expect(shared).toContain("Waiting for a response");
     expect(shared).not.toContain("Which region?");
+  });
+
+  it("renders a superseded subagent task cancellation reason", async () => {
+    const { commit, requests } = harness("private");
+    await commit(
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+    );
+    await commit(
+      { data: { cause: { deliveryId: "d_0" }, follows: null, turnId }, type: "turn.started" },
+      { data: { owner: { turnId }, runId: "run_0" }, scope, type: "model.requested" },
+    );
+    await commit(requested("c_1"), ...started("c_1", "t_1"));
+    await commit(
+      {
+        data: { callId: "c_1", outcome: "interrupted", reason: "superseded-by-message" },
+        scope,
+        type: "call.settled",
+      },
+      {
+        data: { outcome: "cancelled", reason: "superseded-by-message", taskId: "t_1" },
+        type: "task.ended",
+      },
+    );
+    expect(JSON.stringify(requests.at(-1)?.body.blocks)).toContain(
+      "Stopped when a new message arrived",
+    );
   });
 });

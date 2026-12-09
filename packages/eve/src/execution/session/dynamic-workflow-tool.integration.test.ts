@@ -47,26 +47,18 @@ const DEPLOY_INPUT = {
   type: "object",
 } as const;
 
-// A task that keeps running after the turn that started it.
 const holdDeploy = defineWorkflowTool({
   description: "Start a deploy that keeps running in the background.",
   inputSchema: DEPLOY_INPUT,
   task: waitingForCleanupWorkflow as WorkflowTaskToolDefinition["task"],
 });
 
-// Declared outside the dynamic function, so the same compiled workflow backs every evaluation.
 const confirmDeploy = defineWorkflowTool({
   description: "Deploy a service once someone confirms.",
   execute: returnAskAnswerWorkflow as WorkflowExecuteToolDefinition["execute"],
   inputSchema: DEPLOY_INPUT,
 });
 
-/**
- * Starts a session whose agent has a static `read_notes` tool and a `defineDynamic()` that
- * returns the `confirm_deploy` workflow tool while `isOffered()` says so. The scripted model
- * calls `confirm_deploy` when the latest message names it and the call offers it, and records
- * the tools each call offered.
- */
 async function withDynamicRun(
   name: string,
   isOffered: () => boolean,
@@ -76,7 +68,6 @@ async function withDynamicRun(
     readonly answer: (stage: Stage) => Promise<Stage>;
     readonly send: (message: string) => Promise<Stage>;
     readonly first: () => Promise<Stage>;
-    /** Delivers a message without waiting for a turn to settle, as steering joins an open one. */
     readonly deliver: (message: string) => Promise<void>;
   }) => Promise<void>,
 ) {
@@ -104,30 +95,19 @@ async function withDynamicRun(
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
-        // Without the default `agent` tool, only the dynamic tool can start tasks.
         defaultTools: false,
         model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
       }),
       name,
     },
-    modules: [
-      {
-        logicalPath: "tools/support.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(() => (isOffered() ? { confirm_deploy: tool } : null)),
-        }),
-      },
-      {
-        logicalPath: "tools/read_notes.ts",
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Read the release notes.",
-            execute: () => "No notes.",
-            inputSchema: {},
-          }),
-        }),
-      },
-    ],
+    tools: {
+      support: defineDynamic(() => (isOffered() ? { confirm_deploy: tool } : null)),
+      read_notes: defineTool({
+        description: "Read the release notes.",
+        execute: () => "No notes.",
+        inputSchema: {},
+      }),
+    },
   });
   const continuationToken = `http:${name}`;
 
@@ -257,7 +237,6 @@ describe("dynamic workflow tools", () => {
       () => offeredNow,
       holdDeploy,
       async ({ deliver, offered }) => {
-        // The turn stays open while its task runs, so wait for the call after the task started.
         await vi.waitFor(() => expect(offered.length).toBeGreaterThanOrEqual(2), {
           timeout: 20_000,
         });

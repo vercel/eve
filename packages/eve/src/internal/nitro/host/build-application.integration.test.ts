@@ -138,7 +138,7 @@ const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
 async function createPreparedHost(appRoot: string): Promise<PreparedApplicationHost> {
   const agentRoot = join(appRoot, "agent");
-  const { manifest } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot,
     model: "openai/gpt-5.4",
@@ -147,7 +147,10 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
   return {
     appRoot,
     compileResult: {
-      manifest,
+      diagnostics: [],
+      graph,
+      hostMetadata,
+      metadata: {} as never,
       paths: {
         compileDirectoryPath: join(
           appRoot,
@@ -158,13 +161,13 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
           ".eve",
           "compile",
         ),
-      },
+      } as never,
       project: {
         agentRoot,
         appRoot,
         layout: "nested" as const,
       },
-    } as PreparedApplicationHost["compileResult"],
+    },
     compiledArtifacts: {
       bootstrapPath: join(appRoot, ".eve", "compile", "compiled-artifacts-bootstrap.mjs"),
       workflowWorldPluginPath: join(
@@ -180,7 +183,6 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
   };
 }
 
-/** The public route prefix the host bakes into its Vercel functions. */
 function publicRoutePrefixOf(spec: HostSpec): string | undefined {
   return Object.values(spec.vercel?.functionRules ?? {})[0]?.environment[
     EVE_PUBLIC_ROUTE_PREFIX_ENV
@@ -236,7 +238,6 @@ describe("buildApplication", () => {
     expect(createHostNitroMock).toHaveBeenCalledTimes(1);
     expect(createHostNitroMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        development: false,
         locations: expect.objectContaining({
           appRoot,
           buildDir: expect.stringContaining(join(appRoot, ".eve", "builds")),
@@ -835,5 +836,69 @@ describe("buildApplication", () => {
         "utf8",
       ),
     ).resolves.toContain("export default");
+  });
+
+  it("warns on Vercel service builds when a channel route is outside /eve/v1/*", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const appRoot = await createScratchDirectory("eve-build-application-unreachable-route-");
+    const agentRoot = join(appRoot, "agent");
+    const { defineChannel, POST } = await import("#public/definitions/channel.js");
+    const { eveChannel } = await import("#eve-channel/index.js");
+    const { none } = await import("#public/channels/auth.js");
+    const { graph, hostMetadata } = await compileFromMemory({
+      agentRoot,
+      appRoot,
+      model: "openai/gpt-5.4",
+      channels: {
+        eve: eveChannel({ auth: none() }),
+        custom: defineChannel({
+          routes: [
+            POST("/outside/wake", async () => new Response()),
+            POST("/eve/v1/inside/wake", async () => new Response()),
+            POST("/inside/wake", async () => new Response()),
+          ],
+        }),
+      },
+      name: "scenario-test-agent",
+    });
+
+    prepareProductionApplicationHostMock.mockImplementationOnce(
+      async (workspace: ApplicationBuildWorkspace) => {
+        await mkdir(join(workspace.compiler.artifactsDir, "compile"), { recursive: true });
+        const prepared = await createPreparedHost(workspace.appRoot);
+        return {
+          ...prepared,
+          compileResult: { ...prepared.compileResult, graph, hostMetadata },
+        };
+      },
+    );
+    createHostNitroMock.mockImplementationOnce(async (spec: HostSpec) =>
+      createNitroStub(spec.locations.outputDir),
+    );
+    await writeFile(
+      join(appRoot, "vercel.json"),
+      `${JSON.stringify(
+        {
+          experimentalServices: {
+            eve: { entrypoint: ".", framework: "eve", routePrefix: "/eve/v1" },
+            web: { entrypoint: ".", framework: "nextjs", routePrefix: "/" },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { buildApplication } = await import("#internal/nitro/host/build-application.js");
+      await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("POST /outside/wake"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("channels/custom.ts"));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

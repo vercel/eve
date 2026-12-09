@@ -5,7 +5,8 @@ import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index
 import type { CancelTurnResult } from "#protocol/cancel-turn.js";
 import type { ClearStatus } from "#protocol/clear-session.js";
 import type { CompactStatus } from "#protocol/compact-session.js";
-import type { TurnPolicy } from "#channel/types.js";
+import type { TurnMode } from "#channel/types.js";
+export type { TurnMode };
 import type { Answer } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolStub } from "#tool-stubs/types.js";
@@ -54,16 +55,8 @@ export type HeadersValue =
 export type ClientAuth =
   | { readonly basic: { readonly username: string; readonly password: TokenValue } }
   | { readonly bearer: TokenValue }
-  // The client-side mirror of the framework's server `vercelOidc()` channel
-  // auth: one token the client expands into both Vercel deployment-protection
-  // headers (Authorization and {@link VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER}).
   | { readonly vercelOidc: { readonly token: TokenValue } };
 
-/**
- * Vercel header that presents a trusted OIDC token as proof the caller is
- * authorized for a protected deployment. The client emits it alongside
- * `Authorization` for the {@link ClientAuth} `vercelOidc` variant.
- */
 export const VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER = "x-vercel-trusted-oidc-idp-token";
 
 /** Redirect modes supported by the configured fetch implementation. */
@@ -125,7 +118,7 @@ export interface CreateSessionOptions {
 /** Options shared by message sends and HITL responses on a client session. */
 export interface SendTurnOptions<TOutput = unknown> {
   /** Policy for a message sent while the fixed session has an active turn. */
-  readonly turnPolicy?: TurnPolicy;
+  readonly turnPolicy?: TurnMode;
 
   /**
    * Ephemeral client/page context for the current turn.
@@ -208,30 +201,23 @@ export interface ReconnectOptions {
 
 export type { SessionStreamOptions } from "#shared/session.js";
 
-/** Result of requesting cancellation for a client session's active turn. */
 export type CancelSessionResult = CancelTurnResult;
 
-/** Result of requesting a context clear for a client session. */
 export type ClearResult =
   | {
-      /** Session whose clear request was queued. */
       readonly sessionId: string;
       readonly status: Extract<ClearStatus, "accepted">;
     }
   | {
-      /** The fixed session ID was unknown or no longer active. */
       readonly status: Extract<ClearStatus, "no_active_session">;
     };
 
-/** Result of requesting context compaction for a client session. */
 export type CompactResult =
   | {
-      /** Session whose compaction request was queued. */
       readonly sessionId: string;
       readonly status: Extract<CompactStatus, "accepted">;
     }
   | {
-      /** The fixed session ID was unknown or no longer active. */
       readonly status: Extract<CompactStatus, "no_active_session">;
     };
 

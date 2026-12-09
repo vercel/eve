@@ -460,7 +460,6 @@ describe("decide tracing", () => {
   );
 });
 
-// AI SDK integrations such as Sentry's read content from the decision call, not from eve events.
 describe("decide AI SDK integration content", () => {
   const allowsContent: InstrumentationProviderDefinition = {
     name: "sentry",

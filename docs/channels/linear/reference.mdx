@@ -2,6 +2,9 @@
 title: "Linear Reference"
 description: "Linear channel options, credentials, webhook verification, Agent Activity delivery, human-in-the-loop, custom hooks, proactive sessions, and API helpers."
 type: reference
+related:
+  - /docs/channels
+  - /docs/connections/mcp
 ---
 
 This page documents every part of `linearChannel` from `eve/channels/linear`. For setup and common tasks, start with [Linear](/docs/channels/linear).
@@ -75,16 +78,16 @@ If a trusted gateway verifies Linear webhooks first, pass `credentials.webhookVe
 
 `linearChannel(config)` takes these options. All are optional.
 
-| Option           | Default                                                 | Description                                                                                     |
-| ---------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `credentials`    | `LINEAR_AGENT_ACCESS_TOKEN` and `LINEAR_WEBHOOK_SECRET` | From `connectLinearCredentials(...)`, or `{ accessToken, webhookSecret, webhookVerifier }`.     |
-| `route`          | `/eve/v1/linear`                                        | Webhook path.                                                                                   |
-| `maxSkewMs`      | `60000`                                                 | Allowed webhook timestamp age for the built-in verifier. A custom `webhookVerifier` ignores it. |
-| `api`            | `https://api.linear.app/graphql` and the global `fetch` | `{ apiBaseUrl, fetch }` for GraphQL calls.                                                      |
-| `turnPolicy`     | `"steer"`                                               | `"steer"` or `"queue"` for prompts that arrive during a turn.                                   |
-| `onAgentSession` | Dispatch `created` and `prompted` events                | `(ctx, event)` hook. See [Custom hooks](#custom-hooks).                                         |
-| `onDataWebhook`  | None                                                    | `(event)` handler for other Linear data webhooks delivered to the same route.                   |
-| `events`         | eve's default handlers                                  | Per-event handler overrides. See [Custom hooks](#custom-hooks).                                 |
+| Option           | Default                                                 | Description                                                                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `credentials`    | `LINEAR_AGENT_ACCESS_TOKEN` and `LINEAR_WEBHOOK_SECRET` | From `connectLinearCredentials(...)`, or `{ accessToken, webhookSecret, webhookVerifier }`.                                                                                                                        |
+| `route`          | `/eve/v1/linear`                                        | Webhook path.                                                                                                                                                                                                      |
+| `maxSkewMs`      | `60000`                                                 | Allowed webhook timestamp age for the built-in verifier. A custom `webhookVerifier` ignores it.                                                                                                                    |
+| `api`            | `https://api.linear.app/graphql` and the global `fetch` | `{ apiBaseUrl, fetch }` for GraphQL calls.                                                                                                                                                                         |
+| `turnPolicy`     | `"steer"`                                               | `"steer"` or `"queue"` for prompts that arrive during a turn. `{ mode: "steer", principal }` also decides whether another person's message joins. See [Overlapping messages](/docs/channels#overlapping-messages). |
+| `onAgentSession` | Dispatch `created` and `prompted` events                | `(ctx, event)` hook. See [Custom hooks](#custom-hooks).                                                                                                                                                            |
+| `onDataWebhook`  | None                                                    | `(event)` handler for other Linear data webhooks delivered to the same route.                                                                                                                                      |
+| `events`         | eve's default handlers                                  | Per-event handler overrides. See [Custom hooks](#custom-hooks).                                                                                                                                                    |
 
 The channel mounts `POST /eve/v1/linear`.
 
@@ -217,8 +220,3 @@ export default defineSchedule({
   },
 });
 ```
-
-## What to read next
-
-- [Channels overview](/docs/channels): the channel contract and every built-in channel
-- [MCP connections](/docs/connections/mcp): use the Linear MCP connection when the agent needs to inspect or edit Linear data from another channel

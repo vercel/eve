@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dispatchScheduleInDev } from "#internal/nitro/host/dispatch-schedule-in-dev.js";
+import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 
 const mocks = vi.hoisted(() => {
   const activeGeneration = {
-    appRoot: "/app/.eve/dev-runtime/snapshots/active/runtime",
+    appRoot: "/app",
     kind: "disk" as const,
     moduleMapLoaderPath: "/app/node_modules/eve/module-map-loader.js",
     sandboxAppRoot: "/app",
@@ -27,13 +28,8 @@ const mocks = vi.hoisted(() => {
       sessionIds: ["session-1"],
     })),
     loadResolvedCompiledSchedules: vi.fn(async () => []),
-    resolveNitroCompiledArtifactsSource: vi.fn(() => activeGeneration),
   };
 });
-
-vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
-  resolveNitroCompiledArtifactsSource: mocks.resolveNitroCompiledArtifactsSource,
-}));
 
 vi.mock("#runtime/schedules/register.js", () => ({
   createScheduleRegistrations: mocks.createScheduleRegistrations,
@@ -48,19 +44,26 @@ vi.mock("#internal/nitro/routes/schedule-task.js", () => ({
   dispatchScheduleTaskFromArtifacts: mocks.dispatchScheduleTaskFromArtifacts,
 }));
 
-const ARTIFACTS_CONFIG = {
+const ARTIFACTS_CONFIG: DevelopmentNitroArtifactsConfig = {
   appRoot: "/app",
-  devRuntimeArtifactsPointerPath: "/app/.eve/dev-runtime/current.json",
+  inProcess: {
+    getAgent: () =>
+      ({
+        compiled: {
+          compiledArtifactsSource: mocks.activeGeneration,
+        },
+      }) as never,
+    runtime: {} as never,
+  },
   kind: "development",
-  moduleMapLoaderPath: "/app/node_modules/eve/module-map-loader.js",
-} as const;
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe("dispatchScheduleInDev", () => {
-  it("pins schedule lookup and task dispatch to one active generation", async () => {
+  it("dispatches using the resolved in-process artifacts source without moduleMapLoaderPath", async () => {
     await expect(
       dispatchScheduleInDev({
         artifactsConfig: ARTIFACTS_CONFIG,
@@ -71,8 +74,6 @@ describe("dispatchScheduleInDev", () => {
       sessionIds: ["session-1"],
     });
 
-    expect(mocks.resolveNitroCompiledArtifactsSource).toHaveBeenCalledOnce();
-    expect(mocks.resolveNitroCompiledArtifactsSource).toHaveBeenCalledWith(ARTIFACTS_CONFIG);
     expect(mocks.loadResolvedCompiledSchedules).toHaveBeenCalledWith({
       compiledArtifactsSource: mocks.activeGeneration,
     });
@@ -81,5 +82,14 @@ describe("dispatchScheduleInDev", () => {
       mocks.activeGeneration,
     );
     expect(mocks.dispatchScheduleTask).not.toHaveBeenCalled();
+  });
+
+  it("rejects artifacts configs missing appRoot", async () => {
+    await expect(
+      dispatchScheduleInDev({
+        artifactsConfig: { ...ARTIFACTS_CONFIG, appRoot: "" },
+        scheduleId: "heartbeat",
+      }),
+    ).rejects.toThrow('Dev schedule dispatch requires "appRoot" in the artifacts config.');
   });
 });

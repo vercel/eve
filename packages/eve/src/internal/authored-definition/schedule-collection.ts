@@ -8,6 +8,7 @@ import type {
   ScheduleProvider,
 } from "#public/schedules/subscription.js";
 import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
+import { getStandardSchemaProperties } from "#tools/schema-emission.js";
 
 const SCHEDULE_OPERATIONS = [
   "create",
@@ -51,7 +52,6 @@ const DEFINITION_KEYS = [
   "approval",
 ] as const;
 
-// A path-derived name joins file segments with "/"; the rest is what a tool name accepts.
 const SCHEDULE_COLLECTION_ID_PATTERN = /^(?=.{1,64}$)[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/u;
 
 const SCHEDULE_SCOPE_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/u;
@@ -75,14 +75,9 @@ export function normalizeScheduleCollectionDefinition(
     (typeof record.description !== "string" || record.description.trim() === "")
   )
     throw new Error(`${message} "description" must be a non-empty string when provided.`);
-  const schema = expectObjectRecord(
-    record.inputSchema,
-    `${message} "inputSchema" is required and must be a Standard Schema.`,
-  );
-  const standard = expectObjectRecord(
-    schema["~standard"],
-    `${message} "inputSchema" must be a Standard Schema.`,
-  );
+  const standard = getStandardSchemaProperties(record.inputSchema);
+  if (standard === undefined)
+    throw new Error(`${message} "inputSchema" is required and must be a Standard Schema.`);
   if (typeof standard.validate !== "function")
     throw new Error(`${message} "inputSchema" must supply a Standard Schema validate function.`);
   if (record.preparePayload !== undefined && typeof record.preparePayload !== "function")

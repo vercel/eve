@@ -1,4 +1,4 @@
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 
@@ -50,7 +50,6 @@ type GitHubTurnEvent =
   | GitHubPullRequestReviewCommentEvent
   | GitHubPullRequestWebhookEvent;
 
-/** Dispatches a bot-directed issue or PR timeline comment into the runtime. */
 export async function dispatchIssueComment(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -75,7 +74,6 @@ export async function dispatchIssueComment(input: {
   });
 }
 
-/** Dispatches a bot-directed inline pull-request review comment. */
 export async function dispatchPullRequestReviewComment(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -100,7 +98,6 @@ export async function dispatchPullRequestReviewComment(input: {
   });
 }
 
-/** Dispatches an opt-in issue webhook event into the runtime. */
 export async function dispatchIssue(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -120,7 +117,6 @@ export async function dispatchIssue(input: {
   });
 }
 
-/** Dispatches an opt-in pull-request webhook event into the runtime. */
 export async function dispatchPullRequest(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -140,7 +136,6 @@ export async function dispatchPullRequest(input: {
   });
 }
 
-/** Dispatches an opt-in check-suite webhook event into the runtime. */
 export async function dispatchCheckSuite(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -156,7 +151,6 @@ export async function dispatchCheckSuite(input: {
   });
 }
 
-/** Dispatches an opt-in check-run webhook event into the runtime. */
 export async function dispatchCheckRun(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -172,7 +166,6 @@ export async function dispatchCheckRun(input: {
   });
 }
 
-/** Dispatches an opt-in workflow-run webhook event into the runtime. */
 export async function dispatchWorkflowRun(input: {
   readonly botName: GitHubBotNameResolver;
   readonly config: GitHubChannelConfig;
@@ -255,6 +248,7 @@ async function dispatchWebhookEventTurn(input: {
     history: result.history,
     state: input.state,
     title: result.title,
+    turnPolicy: result.turnPolicy,
   });
 }
 
@@ -287,6 +281,7 @@ async function dispatchCommentTurn(input: {
     event: input.event,
     isMentioned: trigger !== null,
     message,
+    typedText: trigger?.typedText,
     context: mergeGitHubContext({
       github: await buildPullRequestContext(input.config, input.state, input.event.delivery.id),
       hook: result.context,
@@ -295,6 +290,7 @@ async function dispatchCommentTurn(input: {
     history: result.history,
     state: input.state,
     title: result.title,
+    turnPolicy: result.turnPolicy,
   });
 }
 
@@ -325,6 +321,8 @@ async function sendGitHubTurn(input: {
   readonly history?: readonly SessionHistoryMessage[];
   readonly state: GitHubChannelState;
   readonly title: string | undefined;
+  readonly turnPolicy?: TurnPolicy;
+  readonly typedText?: string;
 }): Promise<void> {
   const contextBlock = formatGitHubContextBlock({
     botName: input.botName,
@@ -340,11 +338,13 @@ async function sendGitHubTurn(input: {
 
   try {
     await input.from(continuationTokenFromState(input.state)).send(input.message, {
+      answerText: input.typedText,
       auth: input.auth,
       context: [contextBlock, ...(input.context ?? [])],
       history: input.history,
       state: input.state,
       title: input.title,
+      ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
     });
   } catch (error) {
     logError(log, input.logMessage ?? "GitHub delivery failed", error, {

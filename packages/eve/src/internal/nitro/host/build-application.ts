@@ -4,10 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { build as buildNitro, copyPublicAssets, prepare, prerender } from "nitro/builder";
 import type { Nitro } from "nitro/types";
 
-import {
-  resolveInstalledPackageInfo,
-  resolvePackageSourceFilePath,
-} from "#internal/application/package.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
@@ -27,7 +24,11 @@ import { stageProductionCompilerArtifacts } from "#internal/application/producti
 import { stageBuildDeploymentId } from "#internal/nitro/host/stage-build-deployment-id.js";
 import { createHostNitro } from "#internal/nitro/host/create-host-nitro.js";
 import { createHostSpec } from "#internal/nitro/host/host-spec.js";
-import { normalizeVercelServiceOutput } from "#internal/nitro/host/vercel-output.js";
+import {
+  isForwardedVercelServiceRoute,
+  normalizeVercelServiceOutput,
+  stageVercelSandboxTemplates,
+} from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import { emitConnectManifest } from "#internal/external-resources.js";
 import { tryReadExtensionBuildConfig } from "#internal/nitro/host/build-extension.js";
@@ -39,7 +40,10 @@ import {
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { runVercelBuildPrewarm } from "#internal/nitro/host/vercel-build-prewarm.js";
 import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
-import type { ApplicationBuildOptions } from "#internal/nitro/host/types.js";
+import type {
+  ApplicationBuildOptions,
+  PreparedApplicationHost,
+} from "#internal/nitro/host/types.js";
 import { findClosestVercelOutputDirectory } from "#shared/vercel-output-directory.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
@@ -209,9 +213,6 @@ async function buildNitroOutput(
   return outputDirectory;
 }
 
-/**
- * Builds the production Nitro output for an eve application.
- */
 export async function buildApplication(
   rootDir: string,
   options: ApplicationBuildOptions,
@@ -220,8 +221,6 @@ export async function buildApplication(
     options.profileOutputPath === undefined ? undefined : resolve(options.profileOutputPath);
   const profiler = profileOutputPath === undefined ? undefined : new ApplicationBuildProfiler();
 
-  // Extension packages use `eve extension build`. Keep agent `eve build` agent-only
-  // so a mistaken run fails with a clear redirect instead of a half-Nitro path.
   const extensionBuild = await measureBuildPhase(profiler, "extension.check", () =>
     tryReadExtensionBuildConfig(rootDir),
   );
@@ -241,9 +240,6 @@ export async function buildApplication(
     ),
   );
 
-  // A recoverable publication failure leaves the lock journal pointing at
-  // staged artifacts inside this workspace; the next build's recovery
-  // consumes and then removes it. Deleting it now would strand the journal.
   let preserveWorkspaceForRecovery = false;
   let built: BuiltApplicationOutput;
   try {
@@ -294,8 +290,6 @@ async function buildApplicationInWorkspace(
         ),
       )
     : undefined;
-  // A service routed at the protocol path has no additional public mount.
-  // Keep servicePrefix intact for function-output routing below.
   const normalizedServicePrefix = normalizePublicRoutePrefix(servicePrefix);
   const inferredPublicRoutePrefix =
     normalizedServicePrefix === EVE_ROUTE_PREFIX ? undefined : normalizedServicePrefix;
@@ -309,14 +303,17 @@ async function buildApplicationInWorkspace(
     );
   }
   const publicRoutePrefix = options.publicRoutePrefix ?? inferredPublicRoutePrefix;
+  const vercelService = servicePrefix !== undefined || options.vercelServiceOutput !== undefined;
+  if (vercelService) {
+    warnUnreachableVercelServiceChannelRoutes(preparedHost.compileResult.hostMetadata);
+  }
   const sandboxScope = createProductionNitroArtifactsConfig(workspace.appRoot).sandboxScope;
   const spec = createHostSpec(
     preparedHost,
     {
-      kind: "production",
       preset: isVercelBuild ? "vercel" : undefined,
       publicRoutePrefix,
-      vercelService: servicePrefix !== undefined || options.vercelServiceOutput !== undefined,
+      vercelService,
       workspaceMember: options.workspaceMember,
     },
     { buildDir: workspace.nitro.buildDir, outputDir: workspace.publication.output.stagedDir },
@@ -324,24 +321,21 @@ async function buildApplicationInWorkspace(
   const nitro = await measureBuildPhase(profiler, "nitro.create", () => createHostNitro(spec));
 
   try {
-    // Complete sandbox preparation before bundling so runtime never needs to
-    // mutate or repair the prepared artifacts embedded in production output.
-    if (!options.skipSandboxPrewarm) {
+    const compiledArtifactsSource = options.skipSandboxPrewarm
+      ? undefined
+      : createDiskRuntimeCompiledArtifactsSource(workspace.compiler.rootDir, {
+          sandboxAppRoot: preparedHost.appRoot,
+          sandboxScope,
+        });
+    if (compiledArtifactsSource !== undefined) {
       const prewarmInput = {
         appRoot: preparedHost.appRoot,
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(
-          workspace.compiler.rootDir,
-          {
-            moduleMapLoaderPath: resolvePackageSourceFilePath(
-              "src/internal/authored-module-map-loader.ts",
-            ),
-            sandboxAppRoot: preparedHost.appRoot,
-            sandboxScope,
-          },
-        ),
+        compiledArtifactsSource,
+        loadAgentGraph: async () => preparedHost.compileResult.graph,
         log(message: string) {
           console.log(message);
         },
+        moduleGraph: preparedHost.moduleGraph,
       };
       await measureBuildPhase(profiler, "sandbox.prewarm", async () => {
         if (isVercelBuild) {
@@ -358,6 +352,15 @@ async function buildApplicationInWorkspace(
         normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
       );
     }
+    if (isVercelBuild && compiledArtifactsSource !== undefined) {
+      await measureBuildPhase(profiler, "vercel.sandbox-templates.stage", () =>
+        stageVercelSandboxTemplates({
+          appRoot: preparedHost.appRoot,
+          compiledArtifactsSource,
+          outputDir: workspace.publication.output.stagedDir,
+        }),
+      );
+    }
     const vercelServiceOutput = options.vercelServiceOutput;
     if (vercelServiceOutput !== undefined) {
       await measureBuildPhase(profiler, "vercel.host-middleware.copy", () =>
@@ -369,15 +372,17 @@ async function buildApplicationInWorkspace(
     }
     await measureBuildPhase(profiler, "agent-summary.emit", () =>
       emitVercelAgentSummary({
-        manifest: preparedHost.compileResult.manifest,
+        graph: preparedHost.compileResult.graph,
+        hostMetadata: preparedHost.compileResult.hostMetadata,
         outputPath: workspace.publication.summary.stagedPath,
+        publicRoutePrefix,
       }),
     );
     await measureBuildPhase(profiler, "connect-manifest.emit", () =>
       emitConnectManifest({
         appRoot: preparedHost.appRoot,
         generatorVersion: resolveInstalledPackageInfo().version,
-        manifest: preparedHost.compileResult.manifest,
+        graph: preparedHost.compileResult.graph,
         outputDirectory: workspace.publication.output.stagedDir,
         publicRoutePrefix,
       }),
@@ -418,4 +423,29 @@ async function publishCompletedApplicationBuild(
     stagedOutputDir: workspace.publication.output.stagedDir,
     stagedSummaryPath: workspace.publication.summary.stagedPath,
   });
+}
+
+function warnUnreachableVercelServiceChannelRoutes(
+  hostMetadata: PreparedApplicationHost["compileResult"]["hostMetadata"],
+): void {
+  const rootNode = hostMetadata.nodes["__root__"]!;
+  const effective = rootNode.channelRoutes.effective;
+  const effectiveBySourceAndMethod = new Set(
+    effective.map((route) => `${route.sourceId}\0${route.method}\0${route.urlPath}`),
+  );
+  const unreachable = effective.filter((route) => {
+    const binding = rootNode.bindings[route.sourceId];
+    if (binding?.owner.kind === "framework") return false;
+    if (isForwardedVercelServiceRoute(route.urlPath)) return false;
+    const prefixed = `${EVE_ROUTE_PREFIX}${route.urlPath.startsWith("/") ? route.urlPath : `/${route.urlPath}`}`;
+    if (effectiveBySourceAndMethod.has(`${route.sourceId}\0${route.method}\0${prefixed}`)) {
+      return false;
+    }
+    return true;
+  });
+  for (const route of unreachable) {
+    console.warn(
+      `[eve:build] Channel route ${route.method} ${route.urlPath} (from "${route.logicalPath}") is outside ${EVE_ROUTE_PREFIX}/* and won't be reached through a Vercel service or eve/next. Move it under ${EVE_ROUTE_PREFIX}/<namespace>/* so eve forwards it automatically.`,
+    );
+  }
 }

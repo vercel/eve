@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
-import { openInteractions, waiting } from "#protocol/session-projection/selectors.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
 
@@ -331,7 +332,6 @@ describe("announceWaiting", () => {
       interactions: [{ interactionId: "i_2" }],
       on: "interaction",
     });
-    // An admitted answer is not yet a settled interaction while the batch is weighed.
     expect(
       openInteractions(answered, { about: { callId: "c_1" } }).map((row) => row.interactionId),
     ).toEqual(["i_1", "i_2"]);

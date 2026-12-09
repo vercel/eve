@@ -1,0 +1,276 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+type Event = { type: string; data?: Record<string, unknown>; scope?: Record<string, string> };
+type StreamRecord =
+  | Event
+  | { at: string; facts: Event[] }
+  | { progress: Event }
+  | { $eve: string; next?: number };
+
+type RunOptions = {
+  readonly stream?: (startIndex: number) => StreamRecord[];
+  readonly env?: Record<string, string>;
+  readonly answerIsDirectory?: boolean;
+  readonly cut?: (startIndex: number) => boolean;
+  readonly wireVersion?: 27;
+  readonly requireBasicAuth?: boolean;
+};
+
+async function runRunner(events: StreamRecord[], options: RunOptions = {}) {
+  const root = await mkdtemp(join(tmpdir(), "eve-runner-result-"));
+  const streamRequests: number[] = [];
+  const authHeaders: string[] = [];
+  let endCalled = false;
+  const stream = options.stream ?? ((startIndex: number) => events.slice(startIndex));
+  const serverStarted = async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (
+        await access(join(root, "server-env.json")).then(
+          () => true,
+          () => false,
+        )
+      )
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  let ended = false;
+  const server = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/eve/v1/health")
+      return void serverStarted().then(() => res.end("{}"));
+    const auth = req.headers.authorization;
+    if (typeof auth === "string") authHeaders.push(auth);
+    if (options.requireBasicAuth && !auth?.startsWith("Basic ")) {
+      return void res.writeHead(401).end("Unauthorized");
+    }
+    if (req.method === "POST" && req.url === "/eve/v1/session") {
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify({ ok: true, sessionId: "test-session" }));
+    }
+    if (req.method === "POST" && req.url === "/eve/v1/session/test-session/end") {
+      endCalled = true;
+      ended = true;
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify({ ok: true, sessionId: "test-session", deliveryId: "d_end" }));
+    }
+    const url = new URL(req.url ?? "/", "http://fixture");
+    if (req.method === "GET" && url.pathname === "/eve/v1/session/test-session/stream") {
+      const startIndex = Number(url.searchParams.get("startIndex") ?? "0");
+      streamRequests.push(startIndex);
+      res.setHeader("content-type", "application/x-ndjson");
+      if (options.wireVersion) res.setHeader("x-eve-stream-version", String(options.wireVersion));
+      if (ended) {
+        return res.end(
+          `${JSON.stringify({ at: "now", facts: [{ type: "session.ended", data: { outcome: "completed" } }] })}\n`,
+        );
+      }
+      if (options.cut?.(startIndex)) {
+        res.flushHeaders();
+        return void setTimeout(() => req.socket.destroy(), 20);
+      }
+      return res.end(
+        stream(startIndex)
+          .map((event) => `${JSON.stringify(event)}\n`)
+          .join(""),
+      );
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  const projectDir = join(root, "app");
+  const workdir = join(root, "task");
+  const logsDir = join(root, "logs");
+  await mkdir(join(projectDir, ".output/server"), { recursive: true });
+  await mkdir(workdir, { recursive: true });
+  if (options.answerIsDirectory) await mkdir(join(workdir, "answer.json"));
+  await writeFile(
+    join(projectDir, ".output/server/index.mjs"),
+    `import { writeFileSync } from "node:fs";
+     writeFileSync(${JSON.stringify(join(root, "server-env.json"))}, JSON.stringify(process.env));
+     setInterval(() => {}, 1000);\n`,
+  );
+  await writeFile(join(root, "instruction.md"), "Solve the task.\n");
+  const runnerPath = fileURLToPath(new URL("./runner.mjs", import.meta.url));
+  const child = spawn(process.execPath, [runnerPath], {
+    env: {
+      PATH: process.env.PATH,
+      EVE_PROJECT_DIR: projectDir,
+      EVE_INSTRUCTION_PATH: join(root, "instruction.md"),
+      EVE_BENCH_TASK_WORKDIR: workdir,
+      EVE_AGENT_LOGS_DIR: logsDir,
+      EVE_PORT: String(address.port),
+      EVE_AGENT_TIMEOUT_MS: "5000",
+      ...options.env,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const [exitCode] = await once(child, "exit");
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const result = JSON.parse(await readFile(join(logsDir, "result.json"), "utf8"));
+  const serverEnv = JSON.parse(
+    await readFile(join(root, "server-env.json"), "utf8").catch(() => "{}"),
+  );
+  const answer = await readFile(join(workdir, "answer.json"), "utf8").catch(() => undefined);
+  await rm(root, { recursive: true, force: true });
+  return { exitCode, stderr, result, serverEnv, answer, streamRequests, authHeaders, endCalled };
+}
+
+const commit = (...facts: Event[]): StreamRecord => ({ at: "2026-01-01T00:00:00Z", facts });
+
+test("runner boots server in production mode with Basic auth, records usage, and ends session", async () => {
+  const { exitCode, result, serverEnv, answer, authHeaders, endCalled } = await runRunner(
+    [
+      commit({ type: "session.started", data: {} }),
+      commit({ type: "turn.started", data: { turnId: "t0" } }),
+      commit(
+        { type: "model.requested", data: { runId: "r0", owner: { turnId: "t0" } } },
+        { type: "model.started", data: { runId: "r0", modelId: "anthropic/claude-sonnet-5.5" } },
+      ),
+      commit(
+        { type: "model.settled", data: { runId: "r0", outcome: "completed" } },
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "r0" },
+            usage: {
+              inputTokens: 100,
+              outputTokens: 20,
+              cacheReadTokens: 50,
+              cacheWriteTokens: 0,
+              costUsd: 0.01,
+            },
+          },
+        },
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "delegated-late",
+            usage: {
+              inputTokens: 25,
+              outputTokens: 5,
+              cacheReadTokens: 10,
+              cacheWriteTokens: 0,
+              costUsd: 0.002,
+            },
+          },
+        },
+        {
+          type: "content.completed",
+          data: { partId: "p0", kind: "text", phase: "reply", value: "All done." },
+        },
+        { type: "turn.settled", data: { turnId: "t0", outcome: "completed", reply: ["p0"] } },
+      ),
+    ],
+    { wireVersion: 27, requireBasicAuth: true },
+  );
+  assert.equal(exitCode, 0);
+  assert.equal(serverEnv.EVE_DEV, undefined, "production mode by default");
+  assert.ok(serverEnv.EVE_BENCH_AUTH_TOKEN, "server receives ephemeral auth token");
+  const expectedAuth = `Basic ${Buffer.from(`eve-bench:${serverEnv.EVE_BENCH_AUTH_TOKEN}`).toString("base64")}`;
+  assert.ok(authHeaders.length >= 2 && authHeaders.every((header) => header === expectedAuth));
+  assert.equal(endCalled, true, "runner calls session end so HostSandbox cleans up");
+  assert.equal(result.message, "All done.");
+  assert.equal(result.failure, null);
+  assert.equal(result.reachedModel, true);
+  assert.deepEqual(result.usage, {
+    inputTokens: 125,
+    outputTokens: 25,
+    cachedTokens: 60,
+    costUsd: 0.012,
+  });
+  assert.deepEqual(result.models, { root: ["anthropic/claude-sonnet-5.5"], delegates: {} });
+  assert.deepEqual(result.overhead, { firstStepInputTokens: 100, modelSteps: 1, toolCalls: {} });
+  assert.equal(answer, "All done.");
+});
+
+test("runner resumes from committed cursor after a dropped stream", async () => {
+  const lines = [
+    commit({ type: "session.started", data: {} }),
+    commit({ type: "turn.started", data: { turnId: "t0" } }),
+    commit(
+      {
+        type: "content.completed",
+        data: { partId: "p0", kind: "text", phase: "reply", value: "Recovered" },
+      },
+      { type: "turn.settled", data: { turnId: "t0", outcome: "completed", reply: ["p0"] } },
+    ),
+  ];
+  let cuts = 0;
+  const { exitCode, result, streamRequests } = await runRunner(lines, {
+    wireVersion: 27,
+    cut: (startIndex) => startIndex === 0 && cuts++ === 0,
+  });
+  assert.equal(exitCode, 0);
+  assert.equal(result.message, "Recovered");
+  assert.deepEqual(streamRequests.slice(0, 2), [0, 0]);
+});
+
+test("runner rejects streams without x-eve-stream-version: 27", async () => {
+  const { exitCode, result } = await runRunner([commit({ type: "session.started", data: {} })]);
+  assert.notEqual(exitCode, 0);
+  assert.match(result.failure.message, /x-eve-stream-version: 27/u);
+});
+
+test("runner records agent.timeout and preserves partial usage when stream does not settle", async () => {
+  const { exitCode, result } = await runRunner(
+    [
+      commit({ type: "session.started", data: {} }),
+      commit(
+        { type: "model.started", data: { runId: "r0" } },
+        { type: "model.settled", data: { runId: "r0", outcome: "completed" } },
+        {
+          type: "usage.recorded",
+          data: {
+            kind: "model",
+            owner: { runId: "r0" },
+            usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          },
+        },
+      ),
+    ],
+    {
+      wireVersion: 27,
+      env: { EVE_AGENT_TIMEOUT_MS: "600" },
+    },
+  );
+  assert.notEqual(exitCode, 0);
+  assert.equal(result.failure.type, "agent.timeout");
+  assert.equal(result.reachedModel, true);
+  assert.deepEqual(result.usage, { inputTokens: 40, outputTokens: 10, cachedTokens: 0 });
+});
+
+test("unwritable answer.json logs a warning without failing a completed run", async () => {
+  const { exitCode, result, stderr } = await runRunner(
+    [
+      commit({ type: "session.started", data: {} }),
+      commit({ type: "turn.started", data: { turnId: "t0" } }),
+      commit(
+        {
+          type: "content.completed",
+          data: { partId: "p0", kind: "text", phase: "reply", value: "Done" },
+        },
+        { type: "turn.settled", data: { turnId: "t0", outcome: "completed", reply: ["p0"] } },
+      ),
+    ],
+    { wireVersion: 27, answerIsDirectory: true },
+  );
+  assert.equal(exitCode, 0);
+  assert.equal(result.message, "Done");
+  assert.match(stderr, /could not write .*answer\.json/u);
+});

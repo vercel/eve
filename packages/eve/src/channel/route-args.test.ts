@@ -11,7 +11,6 @@ import {
   readSkillFileSource,
 } from "#internal/nitro/routes/channel-route-context.js";
 
-/** A runtime whose only member in use is `createSession`. */
 function runtimeWith(createSession: Runtime["createSession"]): Runtime {
   return new Proxy<Runtime>(Object.create(null), {
     get: (_target, key) =>
@@ -37,6 +36,7 @@ function ports(createSession: Runtime["createSession"]): ChannelRoutePorts {
     },
     agentInfo: async () => Response.json({ ok: true }),
     agentName: "weather",
+    compiledArtifactsSource: () => ({ kind: "disk", appRoot: "/virtual/route-args" }),
     deliverySource: { channelKind: "http", channelName: "eve", requestId: "req_1" },
     params: { sessionId: "s_1" },
     requestIp: null,

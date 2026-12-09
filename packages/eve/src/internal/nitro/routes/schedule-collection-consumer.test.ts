@@ -18,10 +18,10 @@ vi.mock("#runtime/schedules/dispatch-occurrence.js", () => ({
   dispatchScheduledOccurrence: mocks.admit,
 }));
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: async () => ({ graph: { root: { channels: [] } } }),
-}));
-vi.mock("#runtime/loaders/manifest.js", () => ({
-  loadCompiledManifest: async () => ({ config: { name: "fixture" } }),
+  getCompiledRuntimeAgentBundle: async () => ({
+    graph: { root: { agent: { config: { name: "fixture" } }, channels: [] } },
+    resolvedAgent: { config: { name: "fixture" } },
+  }),
 }));
 vi.mock("#runtime/schedules/load-collection.js", () => ({
   ScheduleCollectionNotDeployedError: class extends Error {},

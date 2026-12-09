@@ -5,14 +5,13 @@ import { promptQueue } from "#channel/prompt-queue.js";
 import { nextPrompt } from "#protocol/session-projection/public-view.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 const at = "2026-10-09T00:00:00.000Z";
 const turnId = "turn_0";
 const runId = "run_0";
 const scope = { runId, turnId };
 
-/** A paused turn asking two approvals in one batch, and then `answers`' lines. */
 function viewWith(answers: readonly StoredLine[] = []) {
   const call = (callId: string) => ({
     data: { callId, capability: { kind: "tool", name: callId }, owner: { runId } },

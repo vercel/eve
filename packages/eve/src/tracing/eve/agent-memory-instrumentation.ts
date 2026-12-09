@@ -9,7 +9,7 @@ import { normalizeChannelAudience } from "#shared/channel-audience.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   resolveForwardedTraceSeed,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 import type { ConversationEnvironment } from "#shared/conversation-context.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
@@ -17,10 +17,6 @@ import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
 import { type AgentRun } from "#compiled/@vercel/agent-runs/index.js";
 import { activeTraceOperation } from "#compiled/@vercel/agent-runs/otel.js";
 
-/**
- * Names the memory store on the tool span a memory provider tool runs in, so a trace reader can
- * find the tool calls that read or wrote one scope the same way it finds recall and capture.
- */
 export function recordMemoryToolStore(storeId: string, slot: string): void {
   activeTraceOperation()?.memory?.store({ storeId, slot });
 }

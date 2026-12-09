@@ -22,10 +22,10 @@ interface SearchOutput {
   readonly unavailable?: readonly Record<string, unknown>[];
 }
 
-/** The step's `search` tool, run inside its session. */
 async function searchFor(
   tools: readonly HarnessToolDefinition[],
   options: {
+    readonly channels?: readonly unknown[];
     readonly connections?: readonly FakeConnection[];
     readonly skills?: readonly CatalogSkillSource[];
   } = {},
@@ -67,7 +67,6 @@ describe("search", () => {
   it("ranks tools and skills together by name before description", async () => {
     const output = await (await searchFor(tools, { skills }))({ query: "refund" });
 
-    // Equal matches sort by name, compared by code unit: `-` before `_`.
     expect(names(output)).toEqual([
       "refund-policy",
       "refund_invoice",
@@ -117,7 +116,6 @@ describe("search", () => {
   it("finds only deferred entries; direct tools and listed skills are already in context", async () => {
     const search = await searchFor(tools, { skills });
 
-    // Four deferred tools and agents, and one deferred skill.
     expect(await search({ query: "add" })).toEqual({ remaining: 0, results: [], searched: 5 });
     expect(names(await search({ query: "refund voice" }))).not.toContain("refund-voice");
   });
@@ -148,16 +146,13 @@ describe("search", () => {
     const search = await searchFor(many);
 
     const top = await search({ limit: 50, query: "report" });
-    // `searched` counts every entry, matching or not; `remaining` counts only matches.
     expect(top).toMatchObject({ remaining: 10, searched: 61 });
     expect(await search({ query: "ledger" })).toMatchObject({ remaining: 0, searched: 61 });
     const best = names(top);
     expect(best).toHaveLength(50);
-    // A smaller limit keeps the best matches, in rank order.
     expect(names(await search({ limit: 3, query: "report" }))).toEqual(best.slice(0, 3));
     expect(names(await search({ query: "report" }))).toEqual(best.slice(0, 10));
 
-    // The model's calls are checked against the schema, which caps limit at 50 and has no offset.
     const schema = (await catalogContext({ tools: many })).catalog.advertised.get(SEARCH_TOOL_NAME)!
       .inputSchema as StandardSchemaV1;
     expect(await schema["~standard"].validate({ limit: 51, query: "report" })).toEqual({
@@ -188,7 +183,6 @@ describe("search", () => {
         await searchFor(tools, { connections: [linear()] })
       )({ query: "issues" });
 
-      // The connection's description matches too, but weighs less than a tool's own name.
       expect(output.results).toEqual([
         {
           description: "list_issues description",
@@ -237,19 +231,58 @@ describe("search", () => {
         signature: "notion(input: {}): Promise<unknown>",
         tool: "notion",
       };
-      // Four deferred tools and agents, Linear's two tools, and Notion's sign-in
-      // entry, which stands in for the tools it can't list yet.
       expect(await search({ query: "notion" })).toEqual({
         remaining: 0,
         results: [signIn],
         searched: 7,
       });
-      // A namespace query counts only that namespace.
       expect(await search({ query: "linear__" })).toMatchObject({ searched: 2 });
-      // Found by the connection's description too, while its tools can't be listed.
       expect((await search({ query: "pages" })).results).toEqual([signIn]);
       expect(names(await search({ query: "notion__" }))).toEqual(["notion"]);
       expect(notion.signIns).toEqual([]);
+    });
+
+    it("answers a subscriptions__ search for a connection that needs sign-in with the sign-in result", async () => {
+      const notion = fakeConnection({
+        description: "Notion pages and databases",
+        events: ["page.updated"],
+        listing: "sign-in",
+        name: "notion",
+        signIn: true,
+        tools: [connectionTool("search_pages")],
+      });
+      const search = await searchFor(tools, { connections: [notion] });
+
+      const result = await search({ query: "subscriptions__notion__" });
+
+      expect(result.results).toEqual([
+        {
+          description: "Sign in to use the Notion tools: Notion pages and databases",
+          signature: "notion(input: {}): Promise<unknown>",
+          tool: "notion",
+        },
+      ]);
+      expect(notion.signIns).toEqual([]);
+    });
+
+    it("reports a subscriptions__ search for a connection that cannot start sign-in as unavailable, not as a sign-in tool", async () => {
+      const vault = fakeConnection({
+        events: ["secret.rotated"],
+        listing: "sign-in",
+        name: "vault",
+        tools: [],
+      });
+      const search = await searchFor(tools, { connections: [vault] });
+
+      const result = await search({ query: "subscriptions__vault__" });
+
+      expect(result.results).toEqual([]);
+      expect(result.unavailable).toEqual([
+        {
+          connection: "vault",
+          error: '"vault" requires authorization and cannot start interactive sign-in.',
+        },
+      ]);
     });
 
     it("reports a connection that cannot start sign-in, and one whose tools fail to load, as unavailable", async () => {
@@ -316,6 +349,103 @@ describe("search", () => {
         vi.useRealTimers();
         process.off("unhandledRejection", unhandled);
       }
+    });
+  });
+
+  describe("connection events", () => {
+    it("reports a connection whose event catalog does not list within 10 seconds as unavailable, while other results return", async () => {
+      vi.useFakeTimers();
+      try {
+        const slow = fakeConnection({ events: ["page.updated"], name: "notion", tools: [] });
+        vi.spyOn(slow.client.eventActions!, "getEvents").mockReturnValue(new Promise(() => {}));
+        const crm = fakeConnection({ name: "crm", tools: [connectionTool("list_issues")] });
+        const pending = (await searchFor(tools, { connections: [crm, slow] }))({
+          query: "issues",
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        const output = await pending;
+
+        expect(names(output)).toContain("crm__list_issues");
+        expect(output.unavailable).toEqual([
+          {
+            connection: "notion",
+            error: '"notion" did not list its events within 10s. Try again later.',
+          },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("subscription channels", () => {
+    const channel = (name: string, catalog: unknown) => ({
+      name,
+      definition: { onEvent: () => null, catalog },
+    });
+
+    it("reports a channel whose event catalog does not resolve within 10 seconds as unavailable, while other results return", async () => {
+      vi.useFakeTimers();
+      try {
+        const pending = (
+          await searchFor(tools, {
+            channels: [channel("github", () => new Promise(() => {}))],
+          })
+        )({ query: "refund" });
+        await vi.advanceTimersByTimeAsync(10_000);
+        const output = await pending;
+
+        expect(names(output)).toContain("refund_invoice");
+        expect(output.unavailable).toEqual([
+          {
+            connection: "github",
+            error: '"github" did not list its events within 10s. Try again later.',
+          },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("throws a source-without-events message for a subscriptions__ search on an empty channel", async () => {
+      const search = await searchFor(tools, { channels: [channel("github", () => [])] });
+
+      await expect(search({ query: "subscriptions__github__" })).rejects.toThrow(
+        'Subscription source "github" has no events.',
+      );
+    });
+
+    it("suggests the closest subscription source for a misspelled subscriptions__ namespace", async () => {
+      const search = await searchFor(tools, { channels: [channel("github", () => [])] });
+
+      await expect(search({ query: "subscriptions__githb__" })).rejects.toThrow(
+        "Closest subscription sources: subscriptions__github.",
+      );
+    });
+
+    it("reports a channel and connection sharing one name that both fail to list once in unavailable", async () => {
+      const github = fakeConnection({
+        listing: new Error("upstream returned 502"),
+        name: "github",
+        tools: [],
+      });
+      const search = await searchFor(tools, {
+        channels: [
+          channel("github", () => {
+            throw new Error("no events");
+          }),
+        ],
+        connections: [github],
+      });
+
+      const output = await search({ query: "github" });
+
+      expect(output.unavailable).toEqual([
+        {
+          connection: "github",
+          error: 'Failed to list the events of channel "github": no events',
+        },
+      ]);
     });
   });
 
@@ -525,7 +655,6 @@ describe("search", () => {
       );
       const search = await searchFor(
         [
-          // An extension mounted as `crm` adds a tool and a connection under its name.
           inlineTool("crm__export", { deferred: true, description: "Export CRM accounts." }),
           inlineTool("export_ledger", {
             deferred: true,
@@ -548,8 +677,6 @@ describe("search", () => {
         "crm__api__list_deals",
         "crm__export",
       ]);
-      // Connections that can't own the namespace aren't asked for their tools, so the
-      // failing one isn't reported either.
       expect(output.unavailable).toBeUndefined();
       for (const getToolMetadata of outside) expect(getToolMetadata).not.toHaveBeenCalled();
     });

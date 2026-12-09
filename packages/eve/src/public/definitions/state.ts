@@ -1,6 +1,7 @@
 import { ContextKey } from "#context/key.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import { isInWorkflowStep } from "#context/workflow-step.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 /**
  * Typed handle returned by {@link defineState}. Reads and updates a
@@ -52,7 +53,6 @@ export function defineState<T>(name: string, initial: () => T): StateHandle<T> {
   return createStateHandle(name, initial);
 }
 
-/** Internal registration of generated, mount-owned keys. */
 export function defineMountedState<T>(
   mountId: string,
   name: string,
@@ -61,7 +61,6 @@ export function defineMountedState<T>(
   return createStateHandle(mountedStateKeyName(mountId, name), initial);
 }
 
-/** Durable context key name of one mount's state slot. */
 export function mountedStateKeyName(mountId: string, name: string): string {
   return `eve:mount.v1:${encodeURIComponent(mountId)}:${encodeURIComponent(name)}`;
 }
@@ -71,22 +70,26 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
 
   return {
     get(): T {
-      return loadStateContext().ensure(key, initial);
+      return editableState(loadStateContext(), key, initial);
     },
 
     update(fn: (current: T) => T): void {
       const ctx = loadStateContext();
-      const current = ctx.ensure(key, initial);
+      const current = editableState(ctx, key, initial);
       ctx.set(key, fn(current));
     },
   };
 }
 
+function editableState<T>(ctx: AlsContext, key: ContextKey<T>, initial: () => T): T {
+  const current = ctx.ensure(key, initial);
+  return current !== null && typeof current === "object" && Object.isFrozen(current)
+    ? ctx.set(key, snapshotValue(current))
+    : current;
+}
+
 function loadStateContext(): AlsContext {
   if (isInWorkflowStep()) {
-    // A step's context is never saved to the session, so a read would see
-    // `initial()` and a write would be lost. `fatal` stops the Workflow SDK
-    // from retrying a misuse that would fail the same way.
     throw Object.assign(
       new Error(
         'defineState() get() and update() are unavailable inside a "use step" function. ' +

@@ -15,7 +15,7 @@ import {
   waitForParkedTurnStep,
 } from "#internal/testing/session-test-helpers.js";
 import { workflowEntry } from "#execution/session/entry.js";
-import { getWorld, resumeHook } from "#internal/workflow/runtime.js";
+import { getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -52,8 +52,6 @@ async function waitForPrewarmStep(runId: string): Promise<void> {
       const steps = await world.steps.list({ runId });
       const step = steps.data.find((entry) => entry.stepName.endsWith("//prewarmSessionStep"));
       expect(step?.status).toBe("completed");
-      // The World marks the step completed before its `step_completed` joins the event log, and
-      // a message delivered in between replays ahead of what the prewarm prepared.
       const events = await world.events.listByCorrelationId({
         correlationId: step!.stepId,
         resolveData: "none",
@@ -66,28 +64,23 @@ async function waitForPrewarmStep(runId: string): Promise<void> {
 }
 
 function sandboxHook() {
-  return {
-    logicalPath: "hooks/sandbox.ts",
-    loadNamespace: async () => ({
-      default: defineHook({
-        events: {
-          async "turn.started"(_event, ctx) {
-            await ctx.getSandbox();
-          },
-        },
-      }),
-    }),
-  };
+  return defineHook({
+    events: {
+      async "turn.started"(_event, ctx) {
+        await ctx.getSandbox();
+      },
+    },
+  });
 }
 
 describe("session prewarmers", () => {
   it.each([
-    { usage: "uses", modules: [sandboxHook()], expected: ["resume"] },
-    { usage: "never uses", modules: [], expected: [] },
-  ])("prewarms the sandbox before a turn that $usage it", async ({ modules, expected }) => {
+    { usage: "uses", hooks: { sandbox: sandboxHook() }, expected: ["resume"] },
+    { usage: "never uses", hooks: undefined, expected: [] },
+  ])("prewarms the sandbox before a turn that $usage it", async ({ hooks, expected }) => {
     const runtime = await createTestRuntime({
       agent: { name: "prewarm-sandbox" },
-      modules,
+      ...(hooks !== undefined && { hooks }),
     });
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
@@ -154,7 +147,6 @@ describe("session prewarmers", () => {
         expect(runtime.sandboxEvents).toEqual([`definition:${run.runId}`]);
 
         await resumeHook(token, { deliveryId: "reset-delivery", kind: "reset" });
-        // Cleanup that did not wait for the prewarm step would run while start is held.
         await vi
           .waitFor(() => expect(runtime.sandboxEvents).toContain(`end:${run.runId}`), {
             timeout: 2_000,
@@ -162,7 +154,6 @@ describe("session prewarmers", () => {
           .catch(() => undefined);
         started.resolve();
         await expect(run.returnValue).resolves.toEqual({ output: "" });
-        // Session end waited for the prewarm step, so its cleanup removed the started sandbox.
         expect(runtime.sandboxEvents).toEqual([
           `definition:${run.runId}`,
           `start:${run.runId}`,
@@ -208,7 +199,6 @@ describe("prewarm handoff while the prewarm step runs", () => {
           expectedOwnerRunId: run.runId,
           targetDeploymentId: "dpl_b",
         });
-        // Without the hold, the session moves within a few hundred milliseconds.
         const until = Date.now() + 2_000;
         while (Date.now() < until) {
           expect((await waitForHookOwner(token)).runId).toBe(run.runId);
@@ -277,7 +267,6 @@ describe("idle session prewarm handoff", () => {
       });
       try {
         await waitForHookOwner(token);
-        // A session moves only once its prewarm step has started the sandbox.
         await waitForPrewarmStep(anchor.runId);
         await resumeHook(token, {
           kind: "session-prewarm",
@@ -369,7 +358,6 @@ describe("idle session prewarm handoff", () => {
           );
           const preparedDeadline = await deadline(successorId!);
           if (conversation) {
-            // Completed turns extend the idle window; preparation itself must not renew it.
             expect(preparedDeadline.getTime()).toBeGreaterThanOrEqual(originalDeadline.getTime());
             const successor = await world.runs.get(successorId!);
             expect(preparedDeadline.getTime()).toBeLessThan(successor.createdAt.getTime() + 60_000);
@@ -389,7 +377,6 @@ describe("idle session prewarm handoff", () => {
               command: { kind: "clear", deliveryId: "before-first-message" },
             });
           }
-          // A retry inspected before handoff must not move the successor backwards.
           await resumeHook(token, {
             kind: "session-prewarm",
             expectedOwnerRunId: anchor.runId,
@@ -413,7 +400,6 @@ describe("idle session prewarm handoff", () => {
               data: expect.objectContaining({ value: expect.stringContaining("Alice confirms") }),
             }),
           );
-          // Publication and hook takeover precede the successor's durable turn commit.
           await waitForParkedTurnStep(successorId!);
           const states = await readTurnStepStates(successorId!);
           const userHistory = states
@@ -493,20 +479,21 @@ describe("first turn abort hooks", () => {
             })
           ).data;
           let abortHooks = 0;
+          const seenTurnSteps = new Set<string>();
           const abortHooksBeforeEachTurn: number[] = [];
           for (const event of events) {
             if (event.eventType === "hook_created" && event.eventData.token.startsWith("abrt_")) {
               abortHooks++;
             }
             if (
-              event.eventType === "step_created" &&
-              event.eventData.stepName.endsWith("turnStep")
+              (event.eventType === "step_created" || event.eventType === "step_started") &&
+              event.eventData?.stepName?.endsWith("turnStep") &&
+              !seenTurnSteps.has(event.correlationId)
             ) {
+              seenTurnSteps.add(event.correlationId);
               abortHooksBeforeEachTurn.push(abortHooks);
             }
           }
-          // The first turn uses the pair registered before its message, and a turn that ends
-          // without aborting them leaves them to the next: no turn registers its own.
           expect(abortHooksBeforeEachTurn).toEqual([2, 2]);
           expect(abortHooks).toBe(2);
         } finally {
@@ -536,10 +523,8 @@ describe("controls before a prewarmed session's first message", () => {
       const inboxToken = sessionInboxHookToken(sessionCommandHookToken(run.runId));
       try {
         await waitForHook({ runId: run.runId }, { token: inboxToken });
-        // Alice cancels, clears, and compacts before she has said anything.
         const controls = ["cancel", "clear", "compact"] as const;
         for (const kind of controls) await resumeHook(inboxToken, { deliveryId: kind, kind });
-        // A command from a newer eve fails, also only once the session has started.
         await resumeHook(inboxToken, { deliveryId: "unknown", kind: "from-the-future" });
         await resumeHook(inboxToken, handoffFollowUp("dpl_inline", "Say hello.", "first-message"));
         const settled = new Set<string>();
@@ -563,12 +548,87 @@ describe("controls before a prewarmed session's first message", () => {
             data: expect.objectContaining({ deliveryId: "unknown", outcome: "failed" }),
           }),
         );
-        // The early clear and compaction leave Alice's first turn alone.
         expect(events.some((event) => event.type === "context.started")).toBe(false);
       } finally {
         stream.dispose();
         await run.cancel();
       }
     });
+  });
+});
+
+describe("prewarm handoff channel address ordering", () => {
+  it("claims the channel alias before the stable inbox on the successor", async () => {
+    const output = captureConsoleOutput();
+    const runtime = await createTestRuntime({ agent: { name: "prewarm-alias-order" } });
+    await runtime.run(async () => {
+      const channelAddress = `custom:prewarm-order:${crypto.randomUUID()}`;
+      const aliasToken = sessionInboxHookToken(channelAddress);
+      const anchor = await startSessionOwner(workflowEntry, [
+        {
+          kind: "initial",
+          ownerDeploymentId: "dpl_a",
+          sessionTimeoutMs: false,
+          input: { message: "Alice opens a channel thread." },
+          serializedContext: buildSerializedContext({
+            acceptedDeploymentId: "dpl_a",
+            channelKind: "http",
+            continuationToken: channelAddress,
+          }),
+        },
+      ]);
+      const stream = captureTurnEvents(anchor);
+      const world = await getWorld();
+      const workflowRuntime = createWorkflowRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      const stableToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
+      let successorId: string | undefined;
+      try {
+        await stream.nextTurn();
+        await waitForParkedTurnStep(anchor.runId);
+        await waitForHook({ runId: anchor.runId }, { token: aliasToken });
+        await resumeHook(stableToken, {
+          kind: "session-prewarm",
+          expectedOwnerRunId: anchor.runId,
+          targetDeploymentId: "dpl_b",
+        });
+        await vi.waitFor(async () => {
+          const stableOwner = await waitForHookOwner(stableToken);
+          const aliasOwner = await waitForHookOwner(aliasToken);
+          expect(stableOwner.runId).not.toBe(anchor.runId);
+          expect(aliasOwner.runId).toBe(stableOwner.runId);
+          successorId = stableOwner.runId;
+        });
+        const events = (
+          await world.events.list({
+            pagination: { limit: 1000 },
+            resolveData: "all",
+            runId: successorId!,
+          })
+        ).data;
+        const successorClaimOrder = events.flatMap((event) =>
+          event.eventType === "hook_created" &&
+          (event.eventData.token === aliasToken || event.eventData.token === stableToken)
+            ? [event.eventData.token]
+            : [],
+        );
+        expect(successorClaimOrder).toEqual([aliasToken, stableToken]);
+        await workflowRuntime.dispatchSession({
+          command: { deliveryId: "reset-delivery", kind: "reset" },
+          sessionId: anchor.runId,
+        });
+        await anchor.returnValue;
+      } finally {
+        stream.dispose();
+        if (successorId !== undefined && (await world.runs.get(successorId)).status === "running") {
+          await getRun(successorId)
+            .cancel()
+            .catch(() => {});
+        }
+        if ((await world.runs.get(anchor.runId)).status === "running") await anchor.cancel();
+      }
+    });
+    expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
   });
 });

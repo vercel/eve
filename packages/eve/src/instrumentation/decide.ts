@@ -15,12 +15,11 @@ import {
   aiSdkCapture,
   getRegisteredTelemetryIntegrations,
 } from "#instrumentation/ai-sdk-telemetry.js";
-import { shouldCaptureInstrumentationContent } from "#shared/instrumentation-content.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/trace-decision.js";
+import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { applyLiveDeliveryAudienceCeiling } from "#shared/forwarded-trace-policy.js";
+import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
 import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import { withOperationTraceContext } from "#tracing/eve/conversation-context.js";
@@ -28,7 +27,6 @@ import { gatewayCostAttributes, readGatewayCostData } from "#tracing/eve/gateway
 import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
 import { resolveTraceRootSessionId } from "#shared/trace-root.js";
 
-/** Decision calls can run before a model attempt or outside an eve session. */
 export async function decideWithTracing<
   const Questions extends Readonly<Record<string, DecisionQuestion>>,
 >(options: DecisionOptions<Questions>, purpose: DecisionPurpose) {
@@ -37,13 +35,14 @@ export async function decideWithTracing<
   const ctx = contextStorage.getStore() ?? new ContextContainer();
   const session = readInstrumentationSessionContext(ctx);
   const agentName = ctx.get(SessionAgentKey)?.name ?? "eve";
-  const hooks = runtime.hooks.forTrace?.({ agentName, ...session.conversation }) ?? runtime.hooks;
+  const ceiling = session.forwardedTracePolicy?.ceiling;
+  const hooks =
+    runtime.hooks.forTrace?.({ agentName, ...session.conversation }, { ceiling }) ?? runtime.hooks;
   const settings = runtime.otelSettings;
   const traceDecision = runtime.decision;
   if (settings === undefined || traceDecision === undefined) {
-    const content = shouldCaptureInstrumentationContent(session.conversation);
     return decideWithMetadata(options, {
-      telemetry: aiSdkCapture({ recordInputs: content, recordOutputs: content }, hooks),
+      telemetry: aiSdkCapture(defaultContentCapture(session.conversation, ceiling), hooks),
     });
   }
   const sessionId = ctx.get(SessionIdKey);
@@ -96,7 +95,6 @@ export async function decideWithTracing<
     parent: turnContext ?? session.traceSeed,
     context: host,
   });
-  // eve owns this operation; the SDK integration would emit a second pair of spans.
   const telemetry = {
     integrations: [...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true })],
     ...aiSdkCapture(operation.capture, hooks),
@@ -116,8 +114,6 @@ export async function decideWithTracing<
     });
     return result;
   } catch (error) {
-    // A refusal is an answer, not a failed request. SDK errors can retain inputs and outputs on
-    // enumerable properties, so a failure records only its type.
     await operation.complete(
       DecisionRefusalError.isInstance(error)
         ? { output: decisionResults(options.questions, { refused: error.questionIds }) }

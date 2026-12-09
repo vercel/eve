@@ -1,9 +1,14 @@
+import { deserializeContext } from "#context/serialize.js";
+import { sessionAgent } from "#definitions/agent.js";
+import { resolveSessionSandboxTarget } from "#execution/coordination-dispatch-shared.js";
 import {
   readDurableSession,
   replaceDurableSessionSnapshot,
   type DurableSession,
   type DurableSessionState,
 } from "#execution/durable-session-store.js";
+import { cancelUndispatchedBashTasks } from "#execution/sandbox/bash-job-steps.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import {
   cancelTask,
   findTask,
@@ -42,26 +47,26 @@ import type {
 import { workflowToolRunFailureOutput } from "#execution/tools/workflow/owner-inbox.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { Transition } from "#harness/session-machine/commit.js";
-import { endTask, finishRun, settleTask } from "#harness/session-machine/transitions.js";
+import { endTask, settleTask } from "#harness/session-machine/host-transitions.js";
+import { finishRun } from "#harness/session-machine/transitions.js";
 import { lateTaskSpend, taskSpend } from "#harness/session-machine/runs.js";
-import { storedProjection, type SessionView } from "#harness/session-machine/view.js";
+import {
+  storedProjection,
+  suspendedSteps,
+  type SessionView,
+} from "#harness/session-machine/view.js";
 import { stopRuns, waitedCallRuns, type RunStopTarget } from "#execution/stop-runs.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { TaskCancelReason } from "#execution/tasks/table.js";
 
-/** The messages a task's run sends that change its record. */
 export type TaskRunMessage = Extract<
   WorkflowToolRunMessage,
   { readonly kind: "outcome" | "reply" | "started" | "usage" }
 >;
 
-const TASK_CANCEL_REASON = "The task was cancelled.";
+export const TASK_CANCEL_REASON = "The task was cancelled.";
 const TURN_CANCEL_REASON = "The turn that called the tool was cancelled.";
 
-/**
- * Applies one message from a task's run: started, a reply, usage no reply
- * carried, or the run's outcome. Call from a step and adopt the result.
- */
 export async function applyTaskRunMessage(
   input: SessionStepState & { readonly message: TaskRunMessage },
 ): Promise<PublishedSessionEvents> {
@@ -75,7 +80,6 @@ export async function applyTaskRunMessage(
   const cancelled = isCancelledTaskRun(table, taskId, message.from.runId);
   const ended = storedProjection(session.state).view?.tasks[taskId]?.status === "ended";
   if (cancelled && (message.kind === "usage" || message.kind === "outcome")) {
-    // The task already ended, so later spend counts without naming it again.
     const counted = countTaskRunUsage(table, taskId, message);
     table =
       message.kind === "outcome"
@@ -88,8 +92,6 @@ export async function applyTaskRunMessage(
     );
   }
   if (cancelled && message.kind === "started") {
-    // The run may not have existed when cancellation tried to stop it. Started follows
-    // registration of its control hook; keep its address until the outcome arrives.
     await ignoreGoneTarget(
       resumeRoutedHook(findTask(table, taskId)!.run!.hookToken, {
         kind: "end",
@@ -130,12 +132,9 @@ export async function applyTaskRunMessage(
       const record = findTask(table, taskId);
       const settled = settleRemainingTaskCalls(table, taskId, outcome);
       settles.push(...taskSettled(record, settled.settled, outcome));
-      // The run's final spend lands while its task is still open, before `task.ended`.
       if (spend !== undefined)
         settles.push(spent([...settles], message.from.callId, spend, taskId));
       spend = undefined;
-      // Nobody can answer what a finished run relayed, so channels stop offering it. The
-      // withdrawals commit first, so the task's own end leaves them alone.
       const requestIds = runRequestIds(session, message.from.runId);
       withdraws.push((view) => finishRun(view, { requestIds, taskId }));
       settles.push((view) => endTask(view, { outcome, taskId }));
@@ -152,16 +151,6 @@ export async function applyTaskRunMessage(
   });
 }
 
-/**
- * Cancels tasks, and the calls the turn waits on when `turnCalls` is set. The tasks' calls
- * settle as cancelled and the session publishes that first. A cancelled agent or `task()` task
- * ends now, without waiting for its run to finish cleanup. A resumable tool's run only stops its
- * current stretch.
- *
- * A `task()` run's cancel settles every request it relayed, so the session withdraws them in
- * the same step and accepts no answer after it. A `serve()` run withdraws its stretch's
- * questions itself, and the session decides each one.
- */
 export async function cancelTasksStep(
   input: SessionStepInput & TaskCancellationInput,
 ): Promise<SessionStateTransition> {
@@ -169,14 +158,13 @@ export async function cancelTasksStep(
   return await withSessionStateDelta(input, cancelTasks);
 }
 
-interface TaskCancellationInput {
+export interface TaskCancellationInput {
   readonly reason: TaskCancelReason;
   readonly taskIds: readonly string[];
-  /** Also stop the workflow tool runs the turn waits on. */
   readonly turnCalls?: boolean;
 }
 
-async function cancelTasks(
+export async function cancelTasks(
   input: SessionStepState & TaskCancellationInput,
 ): Promise<PublishedSessionEvents> {
   const session = readDurableSession(input.sessionState);
@@ -185,6 +173,7 @@ async function cancelTasks(
   const withdraws: Decision[] = [];
   const outcome: TaskOutcome = { reason: input.reason, status: "cancelled" };
   const targets: RunStopTarget[] = [];
+  const undispatchedTaskIds = new Set<string>();
   const calls = input.turnCalls === true ? waitedCallRuns(session) : [];
   for (const taskId of input.taskIds) {
     const record = findTask(table, taskId);
@@ -193,11 +182,14 @@ async function cancelTasks(
     settles.push(...taskSettled(record, cancelled.settled, outcome));
     if (record?.resumable === false || record?.kind === "agent")
       settles.push((view) => endTask(view, { outcome, taskId }));
-    if (cancelled.send === undefined) continue;
-    // A `task()` run's cancel settles what it relayed; a `serve()` run withdraws its own.
+    if (cancelled.send === undefined) {
+      if (record?.run === undefined) undispatchedTaskIds.add(taskId);
+      continue;
+    }
     if (record?.resumable === false || record?.kind === "agent") {
       const requestIds = runRequestIds(session, cancelled.send.run.runId);
-      withdraws.push((view) => finishRun(view, { requestIds, taskId }));
+      const reason = input.reason === "superseded-by-message" ? "superseded-by-message" : undefined;
+      withdraws.push((view) => finishRun(view, { reason, requestIds, taskId }));
     }
     targets.push({
       ends: record?.resumable === false || record?.kind === "agent",
@@ -209,6 +201,14 @@ async function cancelTasks(
     saveTable(input.sessionState, session, table),
     { settles, withdraws },
   );
+  const undispatchedTasks =
+    undispatchedTaskIds.size === 0
+      ? []
+      : suspendedSteps(session.state).flatMap((step) =>
+          step.tasks.filter(
+            (task) => "taskId" in task.entry && undispatchedTaskIds.has(task.entry.taskId),
+          ),
+        );
   const [cancelledOutright] = await Promise.all([
     stopRuns(
       targets.filter((target) => target.ends),
@@ -221,6 +221,13 @@ async function cancelTasks(
       { waitForEnd: false },
     ),
     stopRuns(calls, { kind: "cancel", reason: TURN_CANCEL_REASON }),
+    cancelUndispatchedBashTasks(undispatchedTasks, async () => {
+      const ctx = await deserializeContext(input.serializedContext);
+      return {
+        agent: sessionAgent(ctx),
+        ...resolveSessionSandboxTarget(ctx.get(ChannelKey)?.state, session),
+      };
+    }),
   ]);
   if (cancelledOutright.length === 0) return committed;
   const current = readDurableSession(committed.sessionState);
@@ -233,13 +240,8 @@ async function cancelTasks(
   return { ...committed, sessionState: saveTable(committed.sessionState, current, finished) };
 }
 
-/** A transition a task step decides against the session it commits to. */
 type Decision = (view: SessionView) => Transition;
 
-/**
- * Commits a task step's decisions to the session with its saved table: the requests it
- * withdraws, which this session relayed, and then its own `task.settled` events.
- */
 async function commitTaskDecisions(
   input: SessionStepState,
   sessionState: DurableSessionState,
@@ -257,7 +259,6 @@ async function commitTaskDecisions(
   );
 }
 
-/** The spend a task run's message reports, as a fact after the calls `settles` settle. */
 function spent(
   settles: readonly Decision[],
   sourceCallId: string | undefined,
@@ -273,7 +274,6 @@ function spent(
     });
 }
 
-/** Settles a task's settled calls; calls only settle on a known task. */
 function taskSettled(
   record: TaskRecord | undefined,
   calls: readonly TaskCall[],
@@ -283,10 +283,6 @@ function taskSettled(
   return [(view) => settleTask(view, { calls, outcome })];
 }
 
-/**
- * Sends commands to a task's run, in order. A run that already finished takes
- * none; its outcome settles any call still waiting.
- */
 export async function sendTaskRunCommands(commands: TaskRunCommands): Promise<void> {
   for (const command of commands.commands) {
     await ignoreGoneTarget(resumeRoutedHook(commands.run.hookToken, toControlMessage(command)));
@@ -321,12 +317,6 @@ function failureMessage(message: WorkflowToolRunOutcomeMessage): string {
   return typeof described === "string" ? described : JSON.stringify(output);
 }
 
-/**
- * The new spend the cumulative total a reply, usage report, or outcome carries adds to what was
- * recorded from its run, which the caller records as a fact; the task remembers the total. Only
- * while that run is the task's run: a redelivered outcome arrives after the run finished, and
- * adds nothing.
- */
 function countTaskRunUsage(
   table: TaskTable,
   taskId: string,
@@ -347,8 +337,7 @@ function countTaskRunUsage(
   };
 }
 
-/** The requests a run relayed: its own questions and those of the sessions it opened. */
-function runRequestIds(session: DurableSession, runId: string): readonly string[] {
+function runRequestIds(session: Pick<DurableSession, "state">, runId: string): readonly string[] {
   return [...readHitlState(session.state).relays]
     .filter(([, route]) => route.runId === runId)
     .map(([requestId]) => requestId);

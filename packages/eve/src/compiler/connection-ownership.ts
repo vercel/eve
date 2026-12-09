@@ -1,6 +1,16 @@
 import { assertNotConnectionOwned } from "#connections/ownership.js";
 
-/** Rejects static names that fall under a static connection's name or `__` prefix. */
+export function assertSubscriptionSourceNamesDistinct(input: {
+  readonly channelNames: ReadonlySet<string>;
+  readonly connectionNames: readonly string[];
+}): void {
+  const shared = input.connectionNames.filter((name) => input.channelNames.has(name));
+  if (shared.length > 0)
+    throw new Error(
+      `A channel and a connection are both named ${shared.map((name) => `"${name}"`).join(", ")} and both offer subscriptions, so a subscription's source name would be ambiguous. Rename one.`,
+    );
+}
+
 export function assertStaticConnectionOwnership(input: {
   readonly connectionNames: readonly string[];
   readonly subagentNames: readonly string[];
@@ -14,7 +24,6 @@ export function assertStaticConnectionOwnership(input: {
   ] as const;
   for (const [subject, names, remedy] of checks) {
     for (const name of names) {
-      // A connection owns its own name.
       const owners =
         names === connectionNames
           ? connectionNames.filter((other) => other !== name)
