@@ -1,4 +1,4 @@
-import type { DeliverHookPayload } from "#channel/types.js";
+import type { DeliverHookPayload, Runtime } from "#channel/types.js";
 import {
   logicalSessionToken,
   sessionInboxHookToken,
@@ -7,6 +7,7 @@ import {
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#execution/session-line-store.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
@@ -41,14 +42,57 @@ export interface DurableHost {
   readonly subscriptions: SubscriptionOwners;
 }
 
+export interface InProcessRunRecord {
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly createdAt: Date;
+  readonly expiredAt?: Date;
+  readonly runId: string;
+  readonly status: "completed" | "running";
+}
+
 interface Hosts {
   readonly routes: Set<HostedRoute>;
+  readonly remoteBindings: Map<string, unknown>;
+  readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
+  inProcessRuntime?: Runtime;
+  subscriptions?: SubscriptionOwners;
 }
 
 function hosts(): Hosts {
-  return eveGlobal("eve.hosts", () => ({ routes: new Set(), streams: new Map() }));
+  return eveGlobal("eve.hosts", () => ({
+    remoteBindings: new Map(),
+    routes: new Set(),
+    runs: new Map(),
+    streams: new Map(),
+  }));
+}
+
+export function registerInProcessRemoteBinding(
+  parentSessionId: string,
+  childSessionId: string,
+  binding: unknown,
+): void {
+  hosts().remoteBindings.set(`${parentSessionId}\0${childSessionId}`, binding);
+}
+
+export function readInProcessRemoteBinding<T = unknown>(
+  parentSessionId: string,
+  childSessionId: string,
+): T | undefined {
+  return hosts().remoteBindings.get(`${parentSessionId}\0${childSessionId}`) as T | undefined;
+}
+
+export function registerInProcessRun(runId: string, read: () => InProcessRunRecord): () => void {
+  hosts().runs.set(runId, read);
+  return () => {
+    if (hosts().runs.get(runId) === read) hosts().runs.delete(runId);
+  };
+}
+
+export function readInProcessRun(runId: string): InProcessRunRecord | undefined {
+  return hosts().runs.get(runId)?.();
 }
 
 export function registerHost(route: HostedRoute): () => void {
@@ -75,6 +119,79 @@ function durableHostFor(id: string): DurableHost {
 
 export function installedDurableHost(): DurableHost | undefined {
   return hosts().durable;
+}
+
+const IN_PROCESS_SUBSCRIPTIONS_SYMBOL = Symbol.for("eve.in-process-subscriptions");
+
+export function registerInProcessSubscriptions(owners: SubscriptionOwners): () => void {
+  const registry = hosts();
+  const previous = registry.subscriptions;
+  registry.subscriptions = owners;
+  (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = owners;
+  return () => {
+    if (registry.subscriptions === owners) {
+      registry.subscriptions = previous;
+      (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = previous;
+    }
+  };
+}
+
+export function installedSubscriptionOwners(): SubscriptionOwners | undefined {
+  const registry = hosts();
+  return registry.subscriptions ?? registry.durable?.subscriptions;
+}
+
+export interface ActiveSessionRuntimeOptions {
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+  readonly createRuntime?: CreateRuntime;
+  readonly nodeId?: string;
+}
+
+export type DefaultSessionRuntimeFactory = (options?: ActiveSessionRuntimeOptions) => Runtime;
+
+let defaultSessionRuntimeFactory: DefaultSessionRuntimeFactory | undefined;
+
+export function registerDefaultSessionRuntimeFactory(factory: DefaultSessionRuntimeFactory): void {
+  defaultSessionRuntimeFactory = factory;
+}
+
+export function registerInProcessRuntime(runtime: Runtime): () => void {
+  const registry = hosts();
+  const previous = registry.inProcessRuntime;
+  registry.inProcessRuntime = runtime;
+  return () => {
+    if (registry.inProcessRuntime === runtime) {
+      registry.inProcessRuntime = previous;
+    }
+  };
+}
+
+export function installedInProcessRuntime(): Runtime | undefined {
+  return hosts().inProcessRuntime;
+}
+
+export function activeSessionRuntime(options?: ActiveSessionRuntimeOptions): Runtime {
+  const inProcess = hosts().inProcessRuntime;
+  if (inProcess !== undefined) return inProcess;
+  if (options?.compiledArtifactsSource !== undefined) {
+    if (options.createRuntime !== undefined) {
+      return options.createRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      });
+    }
+    const durable = hosts().durable;
+    if (durable !== undefined) {
+      return durable.createRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      });
+    }
+  }
+  if (defaultSessionRuntimeFactory !== undefined) {
+    return defaultSessionRuntimeFactory(options);
+  }
+  throw new Error("No active session runtime is configured in this process.");
 }
 
 export function sessionSignInCallbacks(sessionId: string): SignInCallbacks | undefined {
@@ -187,10 +304,18 @@ export function registerSessionLineStore(sessionId: string, store: SessionLineSt
   };
 }
 
+export function hasSessionLineStore(sessionId: string): boolean {
+  return hosts().streams.has(sessionId);
+}
+
 export function sessionLineStore(sessionId: string): SessionLineStore {
   const registered = hosts().streams.get(sessionId);
   if (registered !== undefined) return registered;
   const { durable } = hosts();
-  if (durable === undefined) throw new Error(`No host in this realm holds session "${sessionId}".`);
+  if (durable === undefined) {
+    throw Object.assign(new Error(`No host in this realm holds session "${sessionId}".`), {
+      name: "WorkflowRunNotFoundError",
+    });
+  }
   return durable.lineStore;
 }

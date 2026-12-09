@@ -4,8 +4,8 @@ import {
   type HarnessModelMessage,
   turnAnchorOf,
 } from "#harness/messages.js";
-import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
-import type { AnchoredEntry, CallRecord } from "./definition.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
+import type { AnchoredEntry, CallRecord } from "./harness/stack.js";
 
 export function announce(
   draft: CallRecord,

@@ -29,6 +29,8 @@ export interface HarnessToolDefinition {
   readonly name: string;
   readonly approval?: Approval;
   readonly outputSchema?: FlexibleSchema;
+  readonly prewarm?: (options: { readonly abortSignal: AbortSignal }) => void | Promise<void>;
+  readonly prewarmKey?: string;
   readonly rootOnly?: boolean;
   readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;
   readonly version?: string;

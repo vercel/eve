@@ -26,6 +26,7 @@ import {
 } from "#public/schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
 import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
+import { captureLogRecords } from "#internal/testing/log-records.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
 import { z } from "#compiled/zod/index.js";
@@ -383,6 +384,7 @@ describe("ScheduleDispatcher", () => {
     });
 
     it("propagates registered background work failure", async () => {
+      const { records } = captureLogRecords();
       const { dispatcher, input } = setup();
       const definition = {
         ...input.definition,
@@ -392,6 +394,89 @@ describe("ScheduleDispatcher", () => {
       await expect(dispatcher.triggerCollection({ ...input, definition })).rejects.toThrow(
         "send failed",
       );
+      expect(records).toEqual([
+        expect.objectContaining({
+          fields: expect.objectContaining({
+            error: expect.objectContaining({
+              message: expect.stringContaining("send failed"),
+            }),
+            scheduleId: "requests",
+          }),
+          level: "error",
+          message: "schedule background task failed",
+          namespace: "schedule.dispatch",
+        }),
+      ]);
+    });
+
+    it("settles sibling and nested waitUntil tasks in collections and drains when run throws", async () => {
+      const { records } = captureLogRecords();
+      const { dispatcher, input } = setup();
+      const firstError = new Error("collection first failure");
+      const nestedError = new Error("collection nested failure");
+      let siblingCompleted = false;
+
+      let caught: unknown;
+      try {
+        await dispatcher.triggerCollection({
+          ...input,
+          definition: {
+            ...input.definition,
+            run: ({ waitUntil }: DynamicSchedulesRunArgs<unknown>) => {
+              waitUntil(Promise.reject(firstError));
+              waitUntil(
+                new Promise<void>((resolve) => setTimeout(resolve, 10)).then(() => {
+                  siblingCompleted = true;
+                  waitUntil(Promise.reject(nestedError));
+                }),
+              );
+            },
+          },
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(siblingCompleted).toBe(true);
+      expect(caught).toBeInstanceOf(AggregateError);
+      expect((caught as AggregateError).errors).toEqual([firstError, nestedError]);
+      expect(records).toHaveLength(2);
+
+      records.length = 0;
+      const runError = new Error("collection run threw");
+      const bgError = new Error("collection background failed");
+      let drainedAfterThrow = false;
+      await expect(
+        dispatcher.triggerCollection({
+          ...input,
+          definition: {
+            ...input.definition,
+            run: ({ waitUntil }: DynamicSchedulesRunArgs<unknown>) => {
+              waitUntil(Promise.reject(bgError));
+              waitUntil(
+                new Promise<void>((resolve) => setTimeout(resolve, 10)).then(() => {
+                  drainedAfterThrow = true;
+                }),
+              );
+              throw runError;
+            },
+          },
+        }),
+      ).rejects.toBe(runError);
+      expect(drainedAfterThrow).toBe(true);
+      expect(records).toEqual([
+        expect.objectContaining({
+          fields: expect.objectContaining({
+            error: expect.objectContaining({
+              message: expect.stringContaining("collection background failed"),
+            }),
+            scheduleId: "requests",
+          }),
+          level: "error",
+          message: "schedule background task failed",
+          namespace: "schedule.dispatch",
+        }),
+      ]);
     });
   });
 
@@ -413,7 +498,6 @@ describe("ScheduleDispatcher", () => {
       expect(SCHEDULE_ADAPTER.kind).toBe(SCHEDULE_ADAPTER_KIND);
       expect(result.sessions).toHaveLength(1);
       expect(result.sessions[0]!.sessionId).toBe("mock-session-id");
-      expect(result.waitUntilTasks).toHaveLength(0);
     });
     it("propagates runtime.createSession failures", async () => {
       const runtime = createMockRuntime();
@@ -457,18 +541,188 @@ describe("ScheduleDispatcher", () => {
         vi.unstubAllEnvs();
       }
     });
-    it("collects waitUntil promises", async () => {
+    it("awaits waitUntil promises without error logs when they resolve", async () => {
+      const { records } = captureLogRecords();
       const runtime = createMockRuntime();
+      const completed: Array<string | number> = [];
       const result = await new ScheduleDispatcher({ runtime, channels: [] }).trigger({
         scheduleId: "background-job",
         async run({ waitUntil }) {
-          waitUntil(Promise.resolve("done"));
-          waitUntil(Promise.resolve(42));
+          waitUntil(
+            Promise.resolve("done").then((value) => {
+              completed.push(value);
+            }),
+          );
+          waitUntil(
+            Promise.resolve(42).then((value) => {
+              completed.push(value);
+            }),
+          );
         },
       });
-      expect(result.waitUntilTasks).toHaveLength(2);
-      await expect(Promise.all(result.waitUntilTasks)).resolves.toEqual(["done", 42]);
+      expect(completed).toEqual(["done", 42]);
       expect(result.sessions).toHaveLength(0);
+      expect(records).toEqual([]);
+    });
+    it("logs and rejects without unhandledRejection when waitUntil rejects before run finishes", async () => {
+      const { records } = captureLogRecords();
+      const runtime = createMockRuntime();
+      const rejection = new Error("early waitUntil failure");
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        await expect(
+          new ScheduleDispatcher({ runtime, channels: [] }).trigger({
+            scheduleId: "early-reject",
+            async run({ waitUntil }) {
+              waitUntil(Promise.reject(rejection));
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            },
+          }),
+        ).rejects.toBe(rejection);
+        expect(unhandled).toEqual([]);
+        expect(records).toEqual([
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              error: expect.objectContaining({
+                message: expect.stringContaining("early waitUntil failure"),
+              }),
+              scheduleId: "early-reject",
+            }),
+            level: "error",
+            message: "schedule background task failed",
+            namespace: "schedule.dispatch",
+          }),
+        ]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+    it("settles sibling and nested waitUntil tasks before aggregating multiple failures", async () => {
+      const { records } = captureLogRecords();
+      const runtime = createMockRuntime();
+      const firstError = new Error("first waitUntil failed");
+      const nestedError = new Error("nested waitUntil failed");
+      let siblingCompleted = false;
+
+      let caught: unknown;
+      try {
+        await new ScheduleDispatcher({ runtime, channels: [] }).trigger({
+          scheduleId: "multi-reject",
+          async run({ waitUntil }) {
+            waitUntil(Promise.reject(firstError));
+            waitUntil(
+              new Promise<void>((resolve) => setTimeout(resolve, 10)).then(() => {
+                siblingCompleted = true;
+                waitUntil(Promise.reject(nestedError));
+              }),
+            );
+          },
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(siblingCompleted).toBe(true);
+      expect(caught).toBeInstanceOf(AggregateError);
+      expect((caught as AggregateError).errors).toEqual([firstError, nestedError]);
+      expect(records).toHaveLength(2);
+      expect(records.map((record) => record.fields?.error)).toEqual([
+        expect.objectContaining({ message: expect.stringContaining("first waitUntil failed") }),
+        expect.objectContaining({ message: expect.stringContaining("nested waitUntil failed") }),
+      ]);
+    });
+    it("settles and logs waitUntil work when run throws after registering tasks", async () => {
+      const { records } = captureLogRecords();
+      const runtime = createMockRuntime();
+      const runError = new Error("run threw");
+      const bgError = new Error("background failed after throw");
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      let siblingCompleted = false;
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        await expect(
+          new ScheduleDispatcher({ runtime, channels: [] }).trigger({
+            scheduleId: "run-throws",
+            async run({ waitUntil }) {
+              waitUntil(Promise.reject(bgError));
+              waitUntil(
+                new Promise<void>((resolve) => setTimeout(resolve, 10)).then(() => {
+                  siblingCompleted = true;
+                }),
+              );
+              throw runError;
+            },
+          }),
+        ).rejects.toBe(runError);
+        expect(siblingCompleted).toBe(true);
+        expect(unhandled).toEqual([]);
+        expect(records).toEqual([
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              error: expect.objectContaining({
+                message: expect.stringContaining("background failed after throw"),
+              }),
+              scheduleId: "run-throws",
+            }),
+            level: "error",
+            message: "schedule background task failed",
+            namespace: "schedule.dispatch",
+          }),
+        ]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+    it("warns and logs rejections when waitUntil is called after dispatch finishes", async () => {
+      const { records } = captureLogRecords();
+      const runtime = createMockRuntime();
+      const lateError = new Error("late waitUntil failure");
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      let capturedWaitUntil: ((task: Promise<unknown>) => void) | undefined;
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        await new ScheduleDispatcher({ runtime, channels: [] }).trigger({
+          scheduleId: "late-registration",
+          async run({ waitUntil }) {
+            capturedWaitUntil = waitUntil;
+          },
+        });
+        capturedWaitUntil!(Promise.reject(lateError));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(unhandled).toEqual([]);
+        expect(records).toEqual([
+          expect.objectContaining({
+            fields: { scheduleId: "late-registration" },
+            level: "warn",
+            message:
+              "schedule handler called waitUntil after dispatch finished; eve won't wait for it",
+            namespace: "schedule.dispatch",
+          }),
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              error: expect.objectContaining({
+                message: expect.stringContaining("late waitUntil failure"),
+              }),
+              scheduleId: "late-registration",
+            }),
+            level: "error",
+            message: "schedule background task failed",
+            namespace: "schedule.dispatch",
+          }),
+        ]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
     });
     it("scopes user-auth sessions started through waitUntil to the active schedule", async () => {
       const runtime = createMockRuntime();
@@ -498,7 +752,7 @@ describe("ScheduleDispatcher", () => {
             );
           },
         });
-        await Promise.all(result.waitUntilTasks);
+        expect(result.sessions).toHaveLength(1);
         expect(observed).toEqual(["dynamic-tasks"]);
         expect(contextStorage.getStore()?.get(ScheduleIdKey)).toBeUndefined();
       } finally {

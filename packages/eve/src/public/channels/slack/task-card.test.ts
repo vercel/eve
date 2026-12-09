@@ -144,4 +144,31 @@ describe("Slack task cards", () => {
     expect(shared).toContain("Waiting for a response");
     expect(shared).not.toContain("Which region?");
   });
+
+  it("renders a superseded subagent task cancellation reason", async () => {
+    const { commit, requests } = harness("private");
+    await commit(
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+    );
+    await commit(
+      { data: { cause: { deliveryId: "d_0" }, follows: null, turnId }, type: "turn.started" },
+      { data: { owner: { turnId }, runId: "run_0" }, scope, type: "model.requested" },
+    );
+    await commit(requested("c_1"), ...started("c_1", "t_1"));
+    await commit(
+      {
+        data: { callId: "c_1", outcome: "interrupted", reason: "superseded-by-message" },
+        scope,
+        type: "call.settled",
+      },
+      {
+        data: { outcome: "cancelled", reason: "superseded-by-message", taskId: "t_1" },
+        type: "task.ended",
+      },
+    );
+    expect(JSON.stringify(requests.at(-1)?.body.blocks)).toContain(
+      "Stopped when a new message arrived",
+    );
+  });
 });

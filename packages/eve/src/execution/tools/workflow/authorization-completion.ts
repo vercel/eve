@@ -1,9 +1,11 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import {
   getStepMetadata,
   getWorkflowMetadata,
   getWritable,
 } from "#compiled/@workflow/core/index.js";
-import { consumeAuthorizationResult, getAuthorizationResults } from "#harness/authorization.js";
+import { getAuthorizationResults } from "#harness/authorization.js";
+import { consumeAuthorizationResult } from "#harness/authorization-attempts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import {
   completeScopedAuthorization,
@@ -18,6 +20,10 @@ export async function completeWorkflowStepAuthorization(
   );
   if (result === undefined) {
     return false;
+  }
+
+  if (activeInProcessWorkflowShim() !== undefined) {
+    return await completeScopedAuthorization(scoped);
   }
 
   const { stepId, attempt } = getStepMetadata();

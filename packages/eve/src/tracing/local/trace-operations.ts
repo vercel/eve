@@ -28,7 +28,7 @@ export function localTraceOperations(spans: readonly LocalTraceSpan[]): LocalTra
       traceToolName(action) === traceToolName(span)
     ) {
       pairedActions.add(action.spanId);
-      operations.push({
+      const baseOperation = {
         category,
         span: {
           ...span,
@@ -37,10 +37,15 @@ export function localTraceOperations(spans: readonly LocalTraceSpan[]): LocalTra
           statusCode: action.statusCode === 2 ? action.statusCode : span.statusCode,
           statusMessage: action.statusCode === 2 ? action.statusMessage : span.statusMessage,
         },
-        ...(action.attributes["agent.action.kind"] === "subagent-call"
-          ? { actionDurationMs: Number(action.endTimeNs - action.startTimeNs) / 1_000_000 }
-          : {}),
-      });
+      };
+      operations.push(
+        action.attributes["agent.action.kind"] === "subagent-call"
+          ? {
+              ...baseOperation,
+              actionDurationMs: Number(action.endTimeNs - action.startTimeNs) / 1_000_000,
+            }
+          : baseOperation,
+      );
     } else {
       operations.push({ category, span });
     }

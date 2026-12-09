@@ -14,10 +14,7 @@ import {
   resolveWorkflowModulePath,
   WORKFLOW_MODULE_SPECIFIERS,
 } from "#internal/application/package.js";
-import {
-  createDevelopmentNitroArtifactsConfig,
-  createProductionNitroArtifactsConfig,
-} from "#internal/nitro/host/artifacts-config.js";
+import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { resolveRolldownPackageDir } from "#internal/bundler/rolldown.js";
 import { onVendoredDependencyLog } from "#internal/bundler/vendored-dependency-log.js";
 import { createHostNoExternals } from "#internal/nitro/host/externals-policy.js";
@@ -65,23 +62,16 @@ export async function createHostNitro(spec: HostSpec): Promise<Nitro> {
     extensionMounts: spec.extensionMounts,
     extensionOverridePaths: spec.extensionOverridePaths,
     outDir: locations.workflowBuildDir,
-    inlineSourcemap: spec.development,
+    inlineSourcemap: false,
     rootDir: resolvePackageRoot(),
   }).build();
-  const skillFilesPlugin = spec.runtimePlugins.includes("skill-files")
-    ? await writeSkillFilesPlugin({
-        skills: spec.skills,
-        skillsRoot: locations.skillsRoot,
-        stagingDirectory: join(locations.buildDir, "eve-skill-files"),
-      })
-    : undefined;
+  const skillFilesPlugin = await writeSkillFilesPlugin({
+    skills: spec.skills,
+    skillsRoot: locations.skillsRoot,
+    stagingDirectory: join(locations.buildDir, "eve-skill-files"),
+  });
   const routes = await renderHostRoutes(spec.routes, {
-    artifactsConfig: spec.development
-      ? createDevelopmentNitroArtifactsConfig({
-          appRoot: locations.appRoot,
-          configuredWorld: spec.world,
-        })
-      : createProductionNitroArtifactsConfig(locations.appRoot),
+    artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot),
     artifactsConfigPath: join(locations.buildDir, "eve-route-config.json"),
     workflowArtifacts,
     workflowWorldPluginPath: locations.compiledArtifacts.workflowWorldPluginPath,
@@ -123,7 +113,7 @@ function toNitroConfig(
   spec: HostSpec,
   built: {
     readonly routes: HostNitroRoutes;
-    readonly skillFilesPlugin: string | undefined;
+    readonly skillFilesPlugin: string;
     readonly timezoneSchedulesPlugin: string | undefined;
     readonly workflowArtifacts: WorkflowArtifacts;
   },
@@ -155,7 +145,6 @@ function toNitroConfig(
     buildPlugins: createHostPlugins({
       appRoot: locations.appRoot,
       authoredPackageRoot: spec.authored.packageRoot,
-      loadPackageModulesNatively: spec.development && !import.meta.url.endsWith(".ts"),
       externals: spec.externals,
       extensionMounts: spec.extensionMounts,
       extensionOverridePaths: spec.extensionOverridePaths,
@@ -167,13 +156,12 @@ function toNitroConfig(
     }),
     compatibilityDate: EVE_NITRO_COMPATIBILITY_DATE,
     deps: { install: false, paths: { rolldown: resolveRolldownPackageDir() } },
-    dev: spec.development,
+    dev: false,
     features: { websocket: spec.websocket },
     ...(instrumentationEntry && {
       inlineDynamicImports: instrumentationEntry.inlineDynamicImports,
     }),
-    logLevel: spec.development ? 1 : undefined,
-    logging: spec.development ? undefined : { compressedSizes: false },
+    logging: { compressedSizes: false },
     modules: instrumentationEntry ? [instrumentationEntry.module] : [],
     noExternals: createHostNoExternals(built.workflowArtifacts.stepTargets, spec.extensionMounts),
     output: { dir: locations.outputDir },
@@ -192,7 +180,7 @@ function toNitroConfig(
         define: { __dirname: "import.meta.dirname", __filename: "import.meta.filename" },
       },
       tsconfig: spec.authored.tsconfig,
-      ...(!spec.development && { experimental: { attachDebugInfo: "none" as const } }),
+      experimental: { attachDebugInfo: "none" as const },
     },
     rootDir: locations.appRoot,
     scanDirs: [],
@@ -207,16 +195,13 @@ function toNitroConfig(
       ...(built.timezoneSchedulesPlugin !== undefined && {
         [TIMEZONE_SCHEDULES_PLUGIN_ID]: built.timezoneSchedulesPlugin,
       }),
-      ...(built.skillFilesPlugin !== undefined && {
-        [SKILL_FILES_PLUGIN_ID]: built.skillFilesPlugin,
-      }),
+      [SKILL_FILES_PLUGIN_ID]: built.skillFilesPlugin,
     },
   };
 }
 
 const EVE_RUNTIME_PLUGIN_PATHS = {
   "connection-drain": "src/internal/nitro/host/connection-drain-plugin.ts",
-  "local-schedules": "src/internal/nitro/host/local-schedules-runtime-plugin.ts",
   "sandbox-shutdown": "src/internal/nitro/host/sandbox-shutdown-plugin.ts",
 } as const;
 

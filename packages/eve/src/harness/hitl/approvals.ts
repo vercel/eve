@@ -2,9 +2,9 @@ import { transition } from "#harness/session-machine/commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ModelMessage } from "ai";
 import {
+  type ApprovalDecisionRecord,
   type ApprovalMemory,
-  type RememberedApproval,
-  rememberDecision,
+  rememberDecisions,
 } from "#approval/evaluation.js";
 
 import { pendingApprovals } from "./approval-prompt.js";
@@ -14,9 +14,8 @@ import type { StoppedCall } from "#harness/inline-tool-authorization.js";
 import {
   signInAttemptKey,
   supersededChallenges,
-  waitingSignIn,
   withSignIns,
-  type CallsBack,
+  type SignInWaiter,
 } from "./sign-ins.js";
 import {
   failedCall,
@@ -38,6 +37,7 @@ import {
   signInInteractionId,
   signInOpened,
 } from "#harness/interaction-facts.js";
+import { isWorkApproved } from "#kernel/work-phase.js";
 import { interactionOwner } from "#protocol/session-projection/selectors.js";
 import { openRequests, SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
@@ -47,27 +47,31 @@ import type {
   ResponseRow,
   SessionView as PublicView,
 } from "#protocol/session-projection/tables.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import type { Answer } from "#shared/input.js";
 import type { Transition } from "#harness/session-machine/commit.js";
 import { isEmptyInput, type ResolvedStepInput } from "./delivery.js";
 import type {
   ApprovalAsk,
   ApprovedCall,
+  Batch,
   StepCoordinates,
-  SuspendedStep,
   TurnState,
 } from "#harness/session-machine/view.js";
+import { awaitSignIns, runnableCalls, settle } from "#harness/session-machine/transitions.js";
 import {
-  awaitSignIns,
-  runnableCalls,
-  settle,
-  withoutApproved,
-} from "#harness/session-machine/transitions.js";
-import { stepCallIds, suspend, withResult } from "#harness/session-machine/suspended-steps.js";
+  addBatch,
+  approvalHold,
+  batchApprovalAsks,
+  batchRunningTasks,
+  createBatch,
+  readyPhase,
+  setWorkPhase,
+  settledPhase,
+  workSignIns,
+} from "#harness/session-machine/suspended-steps.js";
 import {
   ownOpenRequestIds,
-  runningTasks,
   turnPosition,
   type SessionView,
 } from "#harness/session-machine/view.js";
@@ -76,28 +80,33 @@ export function askApprovals(
   view: SessionView,
   input: {
     readonly event: StepCoordinates;
+    readonly excludedTools?: Batch["excludedTools"];
     readonly messages: readonly ModelMessage[];
     readonly requests: readonly ApprovalAsk[];
     readonly tasks: readonly RuntimeWorkflowTaskRequest[];
-    readonly endsTurn?: SuspendedStep["endsTurn"];
-    readonly program?: SuspendedStep["program"];
+    readonly endsTurn?: Batch["endsTurn"];
+    readonly program?: { readonly callId: string };
     readonly responseAuthRequiredRequestIds?: readonly string[];
-    readonly requester?: SuspendedStep["requester"];
+    readonly requester?: Batch["requester"];
   },
 ): Transition {
   const requester = input.requester?.principalType === "anonymous" ? null : input.requester;
   const pendingStart = input.messages.findIndex((message) => message.role !== "tool");
   const committed = pendingStart === -1 ? input.messages : input.messages.slice(0, pendingStart);
-  const turn = suspend(view.turn, {
-    ...(input.endsTurn === true && { endsTurn: true }),
-    ...(input.program !== undefined && { program: input.program }),
-    event: input.event,
-    messages: input.messages.slice(committed.length),
-    requester,
-    requests: input.requests,
-    responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
-    tasks: input.tasks,
-  });
+  const turn = addBatch(
+    view.turn,
+    createBatch({
+      endsTurn: input.endsTurn,
+      event: input.event,
+      excludedTools: input.excludedTools,
+      messages: input.messages.slice(committed.length),
+      owner: input.program?.callId,
+      requester,
+      requests: input.requests,
+      responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
+      tasks: input.tasks,
+    }),
+  );
   return transition({
     history: { append: committed },
     events: input.tasks.length > 0 ? [] : input.requests.map((ask) => approvalOpened(ask)),
@@ -113,28 +122,28 @@ export function askRecheckedApprovals(
   },
 ): Transition {
   const events: SessionEvent[] = [];
-  const suspended = view.turn.suspended.map((step) => {
-    const calls = stepCallIds(step);
-    const asks = input.requests.filter((ask) => calls.has(ask.call.callId));
-    if (asks.length === 0) return step;
-    if (runningTasks(step).length === 0) events.push(...asks.map(approvalOpened));
-    const asked = new Set(asks.map((ask) => ask.interactionId));
-    const responseAuth = input.responseAuthRequiredRequestIds.filter((id) => asked.has(id));
-    const rest = withoutApproved(step, new Set(asks.map((ask) => ask.call.callId)));
-    return {
-      ...rest,
-      requests: [...rest.requests, ...asks],
-      ...(responseAuth.length > 0 && {
-        responseAuthRequiredRequestIds: [
-          ...(rest.responseAuthRequiredRequestIds ?? []),
-          ...responseAuth,
-        ],
-      }),
-    };
+  const responseAuth = new Set(input.responseAuthRequiredRequestIds);
+  const batches = view.turn.batches.map((batch) => {
+    const asks = input.requests.filter((ask) => Object.hasOwn(batch.work, ask.call.callId));
+    if (asks.length === 0) return batch;
+    if (batchRunningTasks(batch).length === 0) events.push(...asks.map(approvalOpened));
+    let next = batch;
+    for (const ask of asks) {
+      const { callId, ...call } = ask.call;
+      const { [callId]: _moved, ...rest } = next.work;
+      next = {
+        ...next,
+        work: {
+          ...rest,
+          [callId]: { call, phase: approvalHold(ask, responseAuth.has(ask.interactionId)) },
+        },
+      };
+    }
+    return next;
   });
   return transition({
     events,
-    turn: { ...view.turn, suspended },
+    turn: { ...view.turn, batches },
   });
 }
 
@@ -154,10 +163,10 @@ export function responsePolicyRequestIds(
 
 export function openDeferredApprovals(view: SessionView): Transition {
   const tables = view.projection.view;
-  const events = view.turn.suspended.flatMap((step) =>
-    runningTasks(step).length > 0
+  const events = view.turn.batches.flatMap((batch) =>
+    batchRunningTasks(batch).length > 0
       ? []
-      : step.requests
+      : batchApprovalAsks(batch)
           .filter((request) => tables.interactions[request.interactionId] === undefined)
           .map(approvalOpened),
   );
@@ -168,14 +177,20 @@ export function dispatch(
   view: SessionView,
   input: { readonly tasks: readonly RuntimeWorkflowTaskRequest[] },
 ): Transition {
-  const suspended = view.turn.suspended.map((step) => {
-    const calls = stepCallIds(step);
-    const tasks = input.tasks.filter((task) => calls.has(task.callId));
-    if (tasks.length === 0) return step;
-    const dispatched = withoutApproved(step, new Set(tasks.map((task) => task.callId)));
-    return { ...dispatched, tasks: [...step.tasks, ...tasks] };
+  const batches = view.turn.batches.map((batch) => {
+    const tasks = input.tasks.filter((task) => Object.hasOwn(batch.work, task.callId));
+    if (tasks.length === 0) return batch;
+    let next = batch;
+    for (const task of tasks) {
+      next = setWorkPhase(next, task.callId, () => ({ kind: "running_task", task }));
+    }
+    return next;
   });
-  return transition({ events: [], turn: { ...view.turn, suspended } });
+  return transition({ events: [], turn: { ...view.turn, batches } });
+}
+
+export function clearQueuedInput(view: SessionView): Transition {
+  return transition({ events: [], turn: { ...view.turn, queued: undefined } });
 }
 
 export function queueInput(view: SessionView, input: HarnessStepInput | undefined): Transition {
@@ -195,6 +210,8 @@ export function admitAnswers(
   input: {
     readonly delivery: ResolvedStepInput | undefined;
     readonly check: ResponderCheck;
+    readonly ignoredDeliveryIds?: readonly string[];
+    readonly responderContext?: Readonly<Record<string, readonly string[]>>;
   },
 ): Transition {
   const { check, delivery } = input;
@@ -221,9 +238,19 @@ export function admitAnswers(
       data: { deliveryId, outcome: "refused", reason: refusal },
       type: "delivery.settled",
     }));
+  const ignored: SessionEvent[] = [...new Set(input.ignoredDeliveryIds ?? [])]
+    .filter(
+      (deliveryId) =>
+        !refusedDeliveries.has(deliveryId) && tables.deliveries[deliveryId]?.status === "admitted",
+    )
+    .map((deliveryId) => ({
+      data: { deliveryId, outcome: "ignored" },
+      type: "delivery.settled",
+    }));
   return transition({
-    events: [...responses.facts(), ...refused],
+    events: [...responses.facts(), ...refused, ...ignored],
     responders: check.weigh,
+    ...(input.responderContext !== undefined && { responderContext: input.responderContext }),
     turn: view.turn,
   });
 }
@@ -247,7 +274,27 @@ function responseOf(interactionId: string, row: ResponseRow | undefined): Answer
 
 export interface RunnableCall {
   readonly approval: ApprovedCall;
-  readonly step: SuspendedStep;
+  readonly batch: Batch;
+}
+
+function settleInteraction(
+  responses: ReturnType<typeof responseLedger>,
+  interactionId: string,
+  outcome: InteractionOutcome,
+  options: {
+    readonly answer?: ResponseRow;
+    readonly reason?: string;
+    readonly response?: Answer;
+  } = {},
+): SessionEvent {
+  const { answer, reason, response } = options;
+  if (answer !== undefined) responses.settle(answer.responseId, "applied");
+  responses.closeOthers(interactionId, answer?.responseId);
+  return interactionSettled(interactionId, outcome, {
+    cause: answer === undefined ? undefined : { responseId: answer.responseId },
+    reason,
+    response,
+  });
 }
 
 export function settleApprovals(
@@ -255,67 +302,50 @@ export function settleApprovals(
   input: {
     readonly steer: boolean;
   },
-): Transition & { readonly approved: readonly RunnableCall[]; readonly answered: boolean } {
+): Transition & { readonly answered: boolean } {
   const tables = view.projection.view;
   const standing = standingAnswers(tables);
   const answerOf = (request: ApprovalAsk) =>
     responseOf(request.interactionId, standing.get(request.interactionId));
   const responses = responseLedger(tables);
-  const approved: RunnableCall[] = [];
   let answered = false;
   const events: SessionEvent[] = [];
-  const decisions: {
-    readonly at: number;
-    readonly request: ApprovalAsk;
-    readonly outcome: RememberedApproval["outcome"];
-  }[] = [];
+  const decisions: ApprovalDecisionRecord[] = [];
   const decide = (request: ApprovalAsk, outcome: InteractionOutcome, reason?: string) => {
     const answer = outcome === "withdrawn" ? undefined : standing.get(request.interactionId);
-    if (answer !== undefined) responses.settle(answer.responseId, "applied");
     if (answer !== undefined && (outcome === "accepted" || outcome === "declined"))
       decisions.push({ at: answer.introducedAt, outcome, request });
-    responses.closeOthers(request.interactionId, answer?.responseId);
     events.push(
-      interactionSettled(request.interactionId, outcome, {
-        cause: answer === undefined ? undefined : { responseId: answer.responseId },
+      settleInteraction(responses, request.interactionId, outcome, {
+        answer,
         reason,
         response: outcome === "withdrawn" ? undefined : answerOf(request),
       }),
     );
   };
-  const suspended = view.turn.suspended.map((step) => {
-    const pending = pendingApprovals(view, step).filter(
+  const batches = view.turn.batches.map((batch) => {
+    const pending = pendingApprovals(view, batch).filter(
       (request) => tables.interactions[request.interactionId] !== undefined,
     );
-    if (pending.length === 0) return step;
+    if (pending.length === 0) return batch;
     const complete = pending.every((request) => answerOf(request) !== undefined);
-    if (!input.steer && !complete) return step;
+    if (!input.steer && !complete) return batch;
     answered ||= complete;
-    let messages = step.messages;
+    let next = batch;
     for (const request of pending) {
       const { callId, toolName } = request.call;
       const { approved: approves, reason, status } = resolveApprovalOutcome(answerOf(request));
       if (approves) {
         const responder = view.responders[standing.get(request.interactionId)?.responseId ?? ""];
-        approved.push({
-          approval: {
-            call: request.call,
-            interactionId: request.interactionId,
-            ...(responder !== undefined && { responder: responder.responder }),
-          },
-          step,
-        });
+        next = setWorkPhase(next, callId, () =>
+          readyPhase({ interactionId: request.interactionId, responder: responder?.responder }),
+        );
         decide(request, "accepted");
         continue;
       }
       if (status === "ignored") decide(request, "withdrawn", SUPERSEDED_BY_MESSAGE);
       else decide(request, status === "invalid" ? "invalid" : "declined");
-      messages = withResult(messages, {
-        output: { reason, type: "execution-denied" },
-        toolCallId: callId,
-        toolName,
-        type: "tool-result",
-      });
+      next = setWorkPhase(next, callId, () => settledPhase({ reason, type: "execution-denied" }));
       const settled = callSettledFrom(
         {
           callId,
@@ -336,21 +366,13 @@ export function settleApprovals(
         data: { ...settled.data, cause: { interactionId: request.interactionId } },
       });
     }
-    return { ...step, messages };
+    return next;
   });
-  const declinedLast = (decision: (typeof decisions)[number]) =>
-    decision.outcome === "declined" ? 1 : 0;
-  const remembered = decisions
-    .sort((a, b) => a.at - b.at || declinedLast(a) - declinedLast(b))
-    .reduce(
-      (memory, decision) => rememberDecision(memory, decision.request, decision.outcome),
-      view.turn.remembered,
-    );
+  const remembered = rememberDecisions(view.turn.remembered, decisions);
   return transition({
     answered,
-    approved,
     events: [...responses.facts(), ...events],
-    turn: { ...view.turn, remembered, suspended },
+    turn: { ...view.turn, batches, remembered },
   });
 }
 
@@ -365,32 +387,32 @@ export function withdrawUnavailable(
   const responses = responseLedger(tables);
   const gone = new Set(input.interactionIds);
   const events: SessionEvent[] = [];
-  const suspended = view.turn.suspended.map((step) => {
-    let messages = step.messages;
-    for (const request of pendingApprovals(view, step)) {
+  const batches = view.turn.batches.map((batch) => {
+    let next = batch;
+    for (const request of pendingApprovals(view, batch)) {
       if (!gone.has(request.interactionId)) continue;
       const { callId, toolName } = request.call;
       const message = unavailableToolMessage(toolName, input.searchable);
       const failed = failedCall({ callId, message, toolName });
-      messages = withResult(messages, failed.part);
+      next = setWorkPhase(next, callId, () => settledPhase(failed.part.output));
       responses.closeOthers(request.interactionId, undefined);
       events.push(
         interactionSettled(request.interactionId, "withdrawn", { reason: message }),
         callSettledFrom(failed.result),
       );
     }
-    return messages === step.messages ? step : { ...step, messages };
+    return next;
   });
   return transition({
     events: [...responses.facts(), ...events],
-    turn: { ...view.turn, suspended },
+    turn: { ...view.turn, batches },
   });
 }
 
 export function approvalMemory(view: SessionView): ApprovalMemory {
   return {
-    pending: view.turn.suspended.flatMap((step) =>
-      pendingApprovals(view, step).flatMap((request) =>
+    pending: view.turn.batches.flatMap((batch) =>
+      pendingApprovals(view, batch).flatMap((request) =>
         request.remember === undefined ? [] : [request.remember.key],
       ),
     ),
@@ -441,27 +463,34 @@ export function settleLimit(view: SessionView): Transition & {
     responses.settle(answer.responseId, "refused", INVALID_BUDGET_ANSWER);
     return transition({ events: responses.facts(), turn: view.turn });
   }
-  responses.settle(answer.responseId, "applied");
-  responses.closeOthers(interactionId, answer.responseId);
+  const settled = settleInteraction(
+    responses,
+    interactionId,
+    granted.granted ? "accepted" : "declined",
+    { answer, response },
+  );
   return transition({
-    events: [
-      ...responses.facts(),
-      interactionSettled(interactionId, granted.granted ? "accepted" : "declined", {
-        cause: { responseId: answer.responseId },
-        response,
-      }),
-    ],
+    events: [...responses.facts(), settled],
     limit: granted,
     turn: view.turn,
   });
 }
 
-export function withdrawSignIns(view: SessionView, reason: string): Transition {
+export function withdrawSignIns(
+  view: SessionView,
+  reason: string,
+  continuations?: readonly import("#harness/session-machine/transitions.js").ContinuationTransitionHooks[],
+): Transition {
   const tables = view.projection.view;
-  const waiting = view.turn.suspended.flatMap((step) =>
-    (step.approved ?? []).filter((call) => !runnableCalls(view, step).includes(call)),
-  );
-  const withdrawn = [...view.signIns, ...waiting.flatMap((call) => call.signIns ?? [])];
+  const waiting = view.turn.batches.flatMap((batch) => {
+    const runnableIds = new Set(runnableCalls(view, batch).map((entry) => entry.call.callId));
+    return Object.entries(batch.work).flatMap(([callId, work]) =>
+      isWorkApproved(work) && !runnableIds.has(callId)
+        ? [{ callId, signIns: workSignIns(work), toolName: work.call.toolName }]
+        : [],
+    );
+  });
+  const withdrawn = [...view.signIns, ...waiting.flatMap((call) => call.signIns)];
   const events = [
     ...new Map(withdrawn.map((challenge) => [signInAttemptKey(challenge), challenge])).values(),
   ].flatMap((challenge) => {
@@ -470,11 +499,15 @@ export function withdrawSignIns(view: SessionView, reason: string): Transition {
       ? [interactionSettled(interactionId, "withdrawn", { reason })]
       : [];
   });
-  const settled = settle(view, {
-    results: waiting.map(({ call }) =>
-      failedCall({ callId: call.callId, message: reason, toolName: call.toolName }),
-    ),
-  });
+  const settled = settle(
+    view,
+    {
+      results: waiting.map(({ callId, toolName }) =>
+        failedCall({ callId, message: reason, toolName }),
+      ),
+    },
+    continuations,
+  );
   return transition({ ...settled, events: [...events, ...settled.events], signIns: [] });
 }
 
@@ -483,9 +516,9 @@ export function requireSignIn(
   input: {
     readonly challenges: readonly AuthorizationChallenge[];
     readonly calls?: readonly StoppedCall[];
-    readonly callsBack?: CallsBack;
+    readonly waitOn?: SignInWaiter;
     readonly queued?: HarnessStepInput;
-    readonly requester?: SuspendedStep["requester"];
+    readonly requester?: Batch["requester"];
   },
 ): Transition {
   const { turnId } = turnPosition(view.projection);
@@ -512,23 +545,23 @@ export function requireSignIn(
             ? { responseId: challenge.candidateId }
             : { turnId },
       });
-      return { ...opened, data: waitingSignIn(tables, opened.data, input.callsBack, superseded) };
+      return { ...opened, data: input.waitOn?.(tables, opened.data, superseded) ?? opened.data };
     }),
   ];
   const turn = withQueued(view.turn, input.queued);
   const signIns = withSignIns(view.signIns, input.challenges);
   const { calls } = input;
-  const suspended =
+  const batches =
     calls === undefined
-      ? turn.suspended
-      : turn.suspended.map((step) =>
-          awaitSignIns(step, {
+      ? turn.batches
+      : turn.batches.map((batch) =>
+          awaitSignIns(batch, {
             challenges: input.challenges,
             requester: input.requester,
             stopped: calls,
           }),
         );
-  return transition({ events, signIns, turn: { ...turn, suspended } });
+  return transition({ events, signIns, turn: { ...turn, batches } });
 }
 
 interface ResponseLedger {

@@ -167,4 +167,55 @@ describe("GitHub checkout", () => {
       }),
     ).rejects.toThrow("Verify the GitHub App installation has access to this repository");
   });
+
+  it("checks out a private repository with installationToken when installationId is absent", async () => {
+    const headSha = "d".repeat(40);
+    const fetchMock = vi.fn((_url: Request | URL | string, init?: RequestInit) => {
+      if (new Headers(init?.headers).get("authorization") !== "Bearer ghs_checkout") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }),
+        );
+      }
+      return Promise.resolve(jsonResponse({ default_branch: "main", id: 987 }));
+    });
+    const sandbox = mockSandbox({
+      run(options) {
+        if (options.command.includes("git rev-parse HEAD")) {
+          return { exitCode: 0, stderr: "", stdout: `${headSha}\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+
+    const checkout = await checkoutGitHubRepository(sandbox.session, {
+      api: { apiBaseUrl: "https://github.test", fetch: fetchMock },
+      credentials,
+      installationId: null,
+      owner: "acme",
+      repo: "private-web",
+    });
+
+    expect(checkout).toEqual({
+      baseRef: null,
+      path: "/workspace",
+      ref: "main",
+      sha: headSha,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://github.test/repos/acme/private-web");
+    expect(sandbox.commandLog).toContain(
+      "cd '/workspace' && GIT_TERMINAL_PROMPT=0 git fetch --depth 1 origin 'main'",
+    );
+
+    await expect(
+      checkoutGitHubRepository(sandbox.session, {
+        api: { apiBaseUrl: "https://github.test", fetch: fetchMock },
+        installationId: null,
+        owner: "acme",
+        repo: "private-web",
+      }),
+    ).rejects.toThrow(
+      "GitHub checkout requires a GitHub App installation id or installation token.",
+    );
+  });
 });

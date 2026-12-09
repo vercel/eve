@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -19,8 +20,26 @@ vi.mock("#internal/nitro/host/vercel-build-prewarm.js", () => ({
 }));
 
 const execFileAsync = promisify(execFile);
+const require = createRequire(import.meta.url);
 const createDirectory = useTemporaryDirectories();
 const createAppRoot = useTemporaryAppRoots();
+
+async function installMockOpentelemetryApi(appRoot: string, version: string): Promise<void> {
+  const sourceRoot = dirname(dirname(dirname(require.resolve("@opentelemetry/api"))));
+  const targetRoot = join(appRoot, "node_modules", "@opentelemetry", "api");
+  await mkdir(dirname(targetRoot), { recursive: true });
+  await cp(sourceRoot, targetRoot, { recursive: true });
+  const manifestPath = join(targetRoot, "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { version: string };
+  const previousVersion = manifest.version;
+  manifest.version = version;
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  for (const variant of ["esm", "esnext", "src"]) {
+    const versionFile = join(targetRoot, "build", variant, "version.js");
+    const source = await readFile(versionFile, "utf8");
+    await writeFile(versionFile, source.replaceAll(previousVersion, version));
+  }
+}
 const ENTRY_TARGETS = [
   "vercel-web",
   "vercel-node",
@@ -198,5 +217,83 @@ describe("instrumentation before the Nitro entry", () => {
         startup: ["setup", "instrumentation", "driver:true"],
       });
     }
+  });
+
+  it("shares an app's @opentelemetry/api 1.10 install across authored setup and eve's OTel pipeline", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    const { appRoot } = await createAppRoot("eve-instrumentation-otel-api-1-10-", {
+      files: {
+        "package.json": JSON.stringify({
+          name: "instrumentation-otel-api-1-10",
+          type: "module",
+          dependencies: { "@opentelemetry/api": "1.10.0" },
+        }),
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini" });',
+        "agent/instructions.md": "Help Alice check her notes.",
+        "agent/instrumentation/otel.mjs": [
+          'import { otel } from "eve/instrumentation/otel";',
+          "export default otel({});",
+        ].join("\n"),
+        "agent/instrumentation/collector.mjs": [
+          'import { otelIntegration } from "eve/instrumentation/otel";',
+          "export default otelIntegration({",
+          "  spanProcessors: [{",
+          "    forceFlush: async () => {},",
+          "    onEnd: (span) => { (globalThis.exportedSpans ??= []).push(span.name); },",
+          "    onStart: () => {},",
+          "    shutdown: async () => {},",
+          "  }],",
+          "});",
+        ].join("\n"),
+        "agent/instrumentation/startup.mjs": [
+          'import { DiagConsoleLogger, DiagLogLevel, diag, trace } from "@opentelemetry/api";',
+          'import { defineInstrumentation } from "eve/instrumentation";',
+          "export default defineInstrumentation({",
+          "  setup: () => {",
+          "    diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.WARN);",
+          '    globalThis.appTracer = trace.getTracer("app-startup");',
+          "  },",
+          "});",
+        ].join("\n"),
+      },
+    });
+    await installMockOpentelemetryApi(appRoot, "1.10.0");
+    const output = await buildApplication(appRoot, { skipSandboxPrewarm: false });
+    const neutralCwd = await createDirectory("eve-instrumentation-otel-cwd-");
+    const entry = pathToFileURL(join(output, "functions", "__server.func", "index.mjs")).href;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { default: server } = await import(${JSON.stringify(entry)});
+         const response = await server.fetch(new Request('http://localhost/eve/v1/health'), { waitUntil() {} });
+         if (response.status !== 200) throw new Error(await response.text());
+         const span = globalThis.appTracer.startSpan('app.work');
+         const recording = span.isRecording();
+         span.end();
+         const globalApi = globalThis[Symbol.for('opentelemetry.js.api.1')];
+         console.log(JSON.stringify({
+           status: response.status,
+           globalVersion: globalApi?.version,
+           recording,
+           exportedSpans: globalThis.exportedSpans ?? [],
+         }));
+         process.exit(0);`,
+      ],
+      {
+        cwd: neutralCwd,
+        env: { ...process.env, VERCEL_DEPLOYMENT_ID: "dpl_instrumentation_otel_1_10_test" },
+        timeout: 10_000,
+      },
+    );
+    expect(JSON.parse(stdout.trim())).toEqual({
+      status: 200,
+      globalVersion: "1.10.0",
+      recording: true,
+      exportedSpans: ["app.work"],
+    });
   });
 });

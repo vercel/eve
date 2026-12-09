@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import { getStepMetadata } from "#compiled/@workflow/core/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
@@ -19,12 +20,8 @@ import { withModelCall } from "#runtime/connections/identity-hold.js";
 import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import {
-  isAuthorizationSignal,
-  PendingAuthorizationResultKey,
-  AuthorizationHookKey,
-  CallbackBaseUrlKey,
-} from "#harness/authorization.js";
+import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { createAuthorizationContext } from "#runtime/authorization-context.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
@@ -45,7 +42,7 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
     invocation: WorkflowStepInvocation,
   ): Promise<unknown> {
     const { args, context: input } = invocation;
-    getStepMetadata();
+    if (activeInProcessWorkflowShim() === undefined) getStepMetadata();
     const context = new ContextContainer();
     const { steeredBy } = input.session.auth;
     context.set(AuthKey, input.session.auth.current);

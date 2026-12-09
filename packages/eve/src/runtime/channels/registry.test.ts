@@ -207,4 +207,22 @@ describe("deserializeRuntimeAdapter", () => {
 
     expect(second.state).toEqual({ items: [] });
   });
+
+  it("gives adapters editable copies of frozen nested stored state", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [makeChannelDefinition({ kind: "channel:test" })],
+    });
+    const frozen = Object.freeze({
+      nested: Object.freeze({ items: Object.freeze(["a"]) }),
+    });
+
+    const rehydrated = deserializeRuntimeAdapter(registry, {
+      kind: "channel:test",
+      state: frozen as Record<string, unknown>,
+    });
+    (rehydrated.state as { nested: { items: string[] } }).nested.items.push("b");
+
+    expect(rehydrated.state).toEqual({ nested: { items: ["a", "b"] } });
+    expect(frozen).toEqual({ nested: { items: ["a"] } });
+  });
 });

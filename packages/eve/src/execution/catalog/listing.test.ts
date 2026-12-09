@@ -88,6 +88,7 @@ describe("catalogAnnouncements", () => {
       [
         `You have more tools, agents, and skills ${HEADER_GUIDANCE} Call tools with eve__tool({ name, input }) and load skills with eve__skill({ name }).`,
         `${NAMESPACES} d0, index, sre, support`,
+        "Some entries have no namespace; search with words describing the capability you need.",
         CONNECTIONS,
         "- linear: Linear issues and projects",
         "- petstore: Pet store inventory API",
@@ -139,6 +140,28 @@ describe("catalogAnnouncements", () => {
     ],
   ])("names only the kinds present: %s", async (_case, state: CatalogState, header) => {
     expect((await baseline(state))?.split("\n")[0]).toBe(header);
+  });
+
+  it("hints at unnamespaced deferred entries only", async () => {
+    const hint =
+      "Some entries have no namespace; search with words describing the capability you need.";
+    expect(await baseline({ tools: [deferred("export_ledger")] })).toContain(hint);
+    expect(await baseline({ skills: [{ deferred: true, name: "pdf-forms" }] })).toContain(hint);
+    expect(await baseline({ tools: [deferred("ops__export"), inlineTool("add")] })).not.toContain(
+      hint,
+    );
+    expect(
+      await appended(
+        { tools: [deferred("ops__export")] },
+        { tools: [deferred("ops__export"), deferred("export_ledger")] },
+      ),
+    ).toContain(hint);
+    expect(
+      await appended(
+        { tools: [deferred("ops__export"), deferred("export_ledger")] },
+        { tools: [deferred("ops__export")] },
+      ),
+    ).not.toContain(hint);
   });
 
   it("lists the 20 largest namespaces by name, then 'and more', and a connection's namespace only as the connection", async () => {

@@ -110,40 +110,26 @@ describe("workflow hook cancellation", () => {
     const runtime = await createWorkflowToolRuntime({
       agentName: "workflow-tool-guarded-answer",
       execute: confirmDeployWorkflow,
-      modules: [
-        {
-          logicalPath: "hooks/guard.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "delivery.consumed"(event, ctx) {
-                  if (
-                    event.data.parts.some((part) => part.kind === "text" && part.text === "Deploy")
-                  )
-                    ctx.cancel();
-                },
-              },
-            }),
-          }),
-        },
-        {
-          logicalPath: "hooks/observe.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                async "delivery.consumed"(event) {
-                  if (
-                    !event.data.parts.some((part) => part.kind === "text" && part.text === "Deploy")
-                  )
-                    return;
-                  await Promise.resolve();
-                  hooksAfterCancel.push("Deploy");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        guard: defineHook({
+          events: {
+            "delivery.consumed"(event, ctx) {
+              if (event.data.parts.some((part) => part.kind === "text" && part.text === "Deploy"))
+                ctx.cancel();
+            },
+          },
+        }),
+        observe: defineHook({
+          events: {
+            async "delivery.consumed"(event) {
+              if (!event.data.parts.some((part) => part.kind === "text" && part.text === "Deploy"))
+                return;
+              await Promise.resolve();
+              hooksAfterCancel.push("Deploy");
+            },
+          },
+        }),
+      },
       toolName: "confirm_deploy",
     });
 
@@ -193,23 +179,16 @@ describe("workflow hook cancellation", () => {
     const runtime = await createWorkflowToolRuntime({
       agentName: "workflow-tool-guarded-answer-with-note",
       execute: confirmDeployWorkflow,
-      modules: [
-        {
-          logicalPath: "hooks/guard.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "delivery.consumed"(event, ctx) {
-                  if (
-                    event.data.parts.some((part) => part.kind === "text" && part.text === "Deploy")
-                  )
-                    ctx.cancel();
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        guard: defineHook({
+          events: {
+            "delivery.consumed"(event, ctx) {
+              if (event.data.parts.some((part) => part.kind === "text" && part.text === "Deploy"))
+                ctx.cancel();
+            },
+          },
+        }),
+      },
       toolName: "confirm_deploy",
     });
 
@@ -269,20 +248,15 @@ describe("workflow hook cancellation", () => {
     const runtime = await createWorkflowToolRuntime({
       agentName: "workflow-tool-guarded-progress",
       execute: reportingDeployWorkflow,
-      modules: [
-        {
-          logicalPath: "hooks/guard.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "call.progress"(_event, ctx) {
-                  ctx.cancel();
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        guard: defineHook({
+          events: {
+            "call.progress"(_event, ctx) {
+              ctx.cancel();
+            },
+          },
+        }),
+      },
       toolName: "deploy_service",
     });
 
@@ -334,23 +308,18 @@ describe("workflow typed answers", () => {
       const runtime = await createWorkflowToolRuntime({
         agentName: `workflow-tool-answer-auth-${label}`,
         execute: confirmDeployWorkflow,
-        modules: [
-          {
-            logicalPath: "hooks/observe.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "delivery.consumed"(event, ctx) {
-                    seen.push([event.type, ctx.session.auth.current?.attributes.msg]);
-                  },
-                  "turn.settled"(event, ctx) {
-                    seen.push([event.type, ctx.session.auth.current?.attributes.msg]);
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        hooks: {
+          observe: defineHook({
+            events: {
+              "delivery.consumed"(event, ctx) {
+                seen.push([event.type, ctx.session.auth.current?.attributes.msg]);
+              },
+              "turn.settled"(event, ctx) {
+                seen.push([event.type, ctx.session.auth.current?.attributes.msg]);
+              },
+            },
+          }),
+        },
         toolName: "confirm_deploy",
       });
 
@@ -428,23 +397,18 @@ describe("workflow typed answers", () => {
         agentName: `workflow-tool-foreign-answer-${toolName}`,
         execute,
         inputSchema,
-        modules: [
-          {
-            logicalPath: "hooks/observe.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "delivery.consumed"(event, ctx) {
-                    seen.push([event.type, ctx.session.auth.current?.principalId]);
-                  },
-                  "turn.settled"(event, ctx) {
-                    seen.push([event.type, ctx.session.auth.current?.principalId]);
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        hooks: {
+          observe: defineHook({
+            events: {
+              "delivery.consumed"(event, ctx) {
+                seen.push([event.type, ctx.session.auth.current?.principalId]);
+              },
+              "turn.settled"(event, ctx) {
+                seen.push([event.type, ctx.session.auth.current?.principalId]);
+              },
+            },
+          }),
+        },
         toolName,
       });
 

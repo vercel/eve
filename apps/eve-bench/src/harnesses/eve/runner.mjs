@@ -63,8 +63,8 @@ let wroteResult = false;
 try {
   await owned("benchmark.runner", async () => {
     await copyFile(
-      join(projectDir, ".output", ".eve", "compile", "compiled-agent-manifest.json"),
-      join(logsDir, "compiled-agent-manifest.json"),
+      join(projectDir, ".output", ".eve", "compile", "agent-entry.mjs"),
+      join(logsDir, "agent-entry.mjs"),
     ).catch((error) => {
       if (error?.code !== "ENOENT") throw error;
     });

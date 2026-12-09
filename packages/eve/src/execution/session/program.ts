@@ -7,6 +7,8 @@ import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import { runServingToolStubs, type ToolStubHost } from "#execution/tool-stub-host.js";
 import type { DeliverHookPayload, SessionCapabilities, TurnCaller } from "#channel/types.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import {
   notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
@@ -185,7 +187,10 @@ export async function failSession(input: {
 }): Promise<never> {
   let caller: TurnCaller | undefined;
   try {
-    caller = await resolveInitialTurnCallerStep({ serializedContext: input.serializedContext });
+    caller =
+      input.serializedContext[SESSION_CALLBACK_CONTEXT_KEY_NAME] !== undefined
+        ? await resolveInitialTurnCallerStep({ serializedContext: input.serializedContext })
+        : resolveLocalInitialTurnCaller(input.serializedContext);
   } catch {}
   await finalizeSession(
     { error: input.error, kind: "failed" },
@@ -240,6 +245,8 @@ async function runSessionLoop(
     sessionId: boot.sessionId,
   });
   const sessionTimeout = boot.sessionTimeoutControl;
+  let timerFailure: Promise<never> | undefined;
+  let timerError: { readonly error: unknown } | undefined;
   let prewarming: Promise<void> = Promise.resolve();
   let prewarmSettled = true;
   let awaitingFirstInput = false;
@@ -320,7 +327,8 @@ async function runSessionLoop(
     | { readonly kind: "transferred" }
   > => {
     while (true) {
-      const next = await nextTurnDelivery({
+      if (timerError !== undefined) throw timerError.error;
+      const delivery = nextTurnDelivery({
         cursor,
         hasWorkingTasks: () => workingTasks(sessionTaskTable(cursor)).length > 0,
         ignore,
@@ -328,6 +336,8 @@ async function runSessionLoop(
         queue,
         whileWaiting: stopSandboxOnceIdle,
       });
+      const next =
+        timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
@@ -412,7 +422,8 @@ async function runSessionLoop(
     const transfer = await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
     if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
-    return { action: await runTurn({ delivery: next.delivery }), kind: "action" };
+    const payload = next.context === undefined ? {} : { context: next.context };
+    return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
   };
   const settleCancelledTurn = async (reportUsage: boolean, control?: ControlDelivery) => {
     const settled = await cursor.advanceWithHistory((state) =>
@@ -494,14 +505,27 @@ async function runSessionLoop(
     }
   };
 
+  let timerStarted = false;
+  const armTimer = (): void => {
+    if (timerStarted || sessionTimeout === undefined) return;
+    timerStarted = true;
+    const failure = sessionTimeout.start().then(
+      () => {
+        if (timerFailure === failure) timerFailure = undefined;
+        return new Promise<never>(() => {});
+      },
+      (error: unknown) => {
+        if (timerFailure === failure) timerError = { error };
+        throw error;
+      },
+    );
+    failure.catch(() => undefined);
+    timerFailure = failure;
+  };
+
   try {
-    const [actionResult, timerResult] = await Promise.allSettled([
-      runInitialAction(),
-      sessionTimeout?.start(),
-    ]);
-    if (timerResult.status === "rejected") throw timerResult.reason;
-    if (actionResult.status === "rejected") throw actionResult.reason;
-    const initial = actionResult.value;
+    if (boot.start.kind !== "turn") armTimer();
+    const initial = await runInitialAction();
     if (initial.kind !== "action") return initial;
     let action = initial.action;
 
@@ -551,6 +575,8 @@ async function runSessionLoop(
 
       const transferred = await tryCompactionHandoff();
       if (transferred !== undefined) return transferred;
+
+      armTimer();
 
       turnControl ??= createTurnControl();
       const next = await nextParkedActivity();

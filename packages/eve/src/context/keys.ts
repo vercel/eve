@@ -1,8 +1,8 @@
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 
+import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
 import type {
   ChannelDeliveryMetadata,
-  ChannelInstrumentationProjection,
   SessionAuthContext,
   SessionCallback,
   SessionCapabilities,
@@ -10,9 +10,9 @@ import type {
   SessionTraceSeed,
   SessionTraceRoot,
   SessionTurn,
-} from "#channel/types.js";
+} from "#shared/session-types.js";
 import { ContextKey } from "#context/key.js";
-import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
+import type { StubScope } from "#shared/tool-stubs.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
@@ -20,16 +20,19 @@ import {
 import {
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
+  STUB_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
+import type {
+  DynamicRemoteAgentConfig,
+  DynamicSubagentAgentConfig,
+} from "#shared/dynamic-agent-config.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { SandboxAccess, SandboxSessionEndReason } from "#sandbox/state.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 
@@ -37,8 +40,9 @@ export type {
   SessionAuthContext,
   SessionParent,
   SessionTraceRoot,
+  SessionTraceSeed,
   SessionTurn,
-} from "#channel/types.js";
+} from "#shared/session-types.js";
 export type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 
 /**
@@ -71,7 +75,6 @@ export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
 export const InitiatorAuthKey = new ContextKey<SessionAuthContext | null>("eve.initiatorAuth");
 export const SteeredByKey = new ContextKey<readonly SessionAuthContext[]>("eve.steeredBy");
-export const DeferCallerSteeredClearKey = new ContextKey<boolean>("eve.deferCallerSteeredClear");
 export const SessionIdKey = new ContextKey<string>("eve.sessionId");
 export const ConversationIdKey = new ContextKey<string>("eve.conversationId");
 export const SessionInboxKey = new ContextKey<SessionInboxAddress>(SESSION_INBOX_CONTEXT_KEY);
@@ -120,7 +123,6 @@ export const SessionPredecessorKey = new ContextKey<SessionPredecessor>("eve.ses
 export const TraceRootKey = new ContextKey<SessionTraceRoot>("eve.traceRoot");
 export const ParentTraceContextKey = new ContextKey<SessionTraceSeed>("eve.parentTraceContext");
 
-export type { SessionTraceSeed } from "#channel/types.js";
 export const SessionTraceSeedKey = new ContextKey<SessionTraceSeed>("eve.sessionTraceSeed");
 export const OtelTraceEnabledKey = new ContextKey<boolean>("eve.otelTraceEnabled");
 

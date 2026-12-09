@@ -18,6 +18,7 @@ import type {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
+import { createLogger, logError } from "#internal/logging.js";
 import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
 import type {
   ScheduleDefinition,
@@ -39,6 +40,8 @@ import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 
+const log = createLogger("schedule.dispatch");
+
 export const SCHEDULE_ADAPTER_KIND = "schedule";
 
 export const SCHEDULE_ADAPTER: ChannelAdapter = {
@@ -51,7 +54,6 @@ export interface ScheduleDispatchInput {
 }
 export interface ScheduleDispatchResult {
   readonly sessions: readonly Delivery[];
-  readonly waitUntilTasks: readonly Promise<unknown>[];
 }
 export interface ScheduleCollectionDispatchInput {
   readonly collectionId: string;
@@ -76,7 +78,14 @@ export class ScheduleDispatcher {
   async trigger(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
     const scope = new ContextContainer();
     scope.set(ScheduleIdKey, input.scheduleId);
-    return await contextStorage.run(scope, () => this.triggerInScope(input));
+    return await contextStorage.run(scope, async () => {
+      if (input.run) return await this.runHandler(input.scheduleId, this.runtime, input.run);
+      if (input.markdown !== undefined)
+        return { sessions: [await this.runMarkdown(input.markdown)] };
+      throw new Error(
+        `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
+      );
+    });
   }
 
   async triggerCollection(input: ScheduleCollectionDispatchInput): Promise<ScheduleDispatchResult> {
@@ -153,68 +162,81 @@ export class ScheduleDispatcher {
         },
         createSession: async (run) => await this.runtime.createSession(freshRun(run)),
       };
-      const { args, sessions, waitUntilTasks } = this.createHandlerContext(runtime);
-      await definition.run({
-        payload,
-        occurrence,
-        auth,
-        schedule: input.schedule,
-        to: (channel, target) => ({
-          send: (message, options) =>
-            args.to(channel, target).send(message, {
-              ...options,
-              idempotencyKey: options?.idempotencyKey ?? occurrenceKey(channel, target, message),
-              auth,
-            }),
+      return await this.runHandler(input.collectionId, runtime, (args) =>
+        definition.run({
+          payload,
+          occurrence,
+          auth,
+          schedule: input.schedule,
+          to: (channel, target) => ({
+            send: (message, options) =>
+              args.to(channel, target).send(message, {
+                ...options,
+                idempotencyKey: options?.idempotencyKey ?? occurrenceKey(channel, target, message),
+                auth,
+              }),
+          }),
+          waitUntil: args.waitUntil,
         }),
-        waitUntil: args.waitUntil,
-      });
-      await Promise.all(waitUntilTasks);
-      return { sessions, waitUntilTasks };
+      );
     });
   }
 
-  private async triggerInScope(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
-    const { args, sessions, waitUntilTasks } = this.createHandlerContext();
-    if (input.run) await input.run(args);
-    else if (input.markdown !== undefined) sessions.push(await this.runMarkdown(input.markdown));
-    else
-      throw new Error(
-        `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
-      );
-    return { sessions, waitUntilTasks };
-  }
-
-  private createHandlerContext(runtime = this.runtime): {
-    args: ScheduleHandlerArgs;
-    sessions: Delivery[];
-    waitUntilTasks: Promise<unknown>[];
-  } {
+  private async runHandler(
+    scheduleId: string,
+    runtime: Runtime,
+    run: ScheduleRunHandler,
+  ): Promise<ScheduleDispatchResult> {
     const sessions: Delivery[] = [];
-    const waitUntilTasks: Promise<unknown>[] = [];
+    const pending: Promise<void>[] = [];
+    const rejections: unknown[] = [];
+    let settled = false;
     const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels), {
       acceptedDeploymentId: process.env.VERCEL_DEPLOYMENT_ID?.trim() || undefined,
     });
-    return {
-      args: {
-        appAuth: SCHEDULE_APP_AUTH,
-        to(channel, target) {
-          const destination = toChannel(channel, target);
-          return {
-            async send(message, options) {
-              const session = await destination.send(message, options);
-              sessions.push(session);
-              return session;
-            },
-          };
-        },
-        waitUntil(task) {
-          waitUntilTasks.push(task);
-        },
+    const args: ScheduleHandlerArgs = {
+      appAuth: SCHEDULE_APP_AUTH,
+      to(channel, target) {
+        const destination = toChannel(channel, target);
+        return {
+          async send(message, options) {
+            const session = await destination.send(message, options);
+            sessions.push(session);
+            return session;
+          },
+        };
       },
-      sessions,
-      waitUntilTasks,
+      waitUntil(task) {
+        const tracked = Promise.resolve(task).then(
+          () => {},
+          (reason: unknown) => {
+            if (!settled) rejections.push(reason);
+            logError(log, "schedule background task failed", reason, { scheduleId });
+          },
+        );
+        if (settled) {
+          log.warn(
+            "schedule handler called waitUntil after dispatch finished; eve won't wait for it",
+            { scheduleId },
+          );
+          return;
+        }
+        pending.push(tracked);
+      },
     };
+    try {
+      await run(args);
+    } finally {
+      while (pending.length > 0) await Promise.all(pending.splice(0));
+      settled = true;
+    }
+    if (rejections.length === 1) throw rejections[0];
+    if (rejections.length > 1)
+      throw new AggregateError(
+        rejections,
+        `Schedule "${scheduleId}" had ${rejections.length} failed waitUntil tasks.`,
+      );
+    return { sessions };
   }
 
   private async runMarkdown(markdown: string): Promise<Delivery> {

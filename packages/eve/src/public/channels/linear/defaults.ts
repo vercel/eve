@@ -1,6 +1,6 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { signInEndedText, signInOf } from "#channel/sign-in.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import { failureNotice } from "#public/channels/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";
@@ -18,6 +18,7 @@ import type {
   LinearInboundResult,
   LinearSessionContext,
 } from "#public/channels/linear/linearChannel.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 /** Default Linear auth projection for Agent Session webhook actors. */
 export function defaultLinearAuth(event: LinearAgentSessionEvent): SessionAuthContext {
@@ -77,8 +78,9 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
   const prompts = promptQueue(showPrompt);
 
   return {
-    async "turn.started"(_event, { channel }) {
+    async "turn.started"(event, { channel, view }) {
       channel.state.pendingToolCallMessage = null;
+      if (startsReplyTurn(event, view)) return;
       await postActivity(
         channel,
         options,

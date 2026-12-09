@@ -13,7 +13,7 @@ import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { DefaultSandbox, type DefaultSandboxSession } from "#sandbox/providers/default.js";

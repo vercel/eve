@@ -1,11 +1,11 @@
 import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { appendTaskContext, commitCallEntry } from "#execution/tasks/model-step.js";
 import { readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
-import { emitStreamContent } from "#harness/emission.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -129,5 +129,72 @@ describe("task results projected by toModelOutput", () => {
     });
 
     expect(seen).toEqual(["call-a", "call-b"]);
+  });
+
+  it("defers loading tools until unread task results exist", async () => {
+    const loadTools = vi.fn(async () => new Map<string, HarnessToolDefinition>());
+    await appendTaskContext({
+      messages: [],
+      outputContext: toolModelOutputContext,
+      session,
+      tools: loadTools,
+    });
+    expect(loadTools).not.toHaveBeenCalled();
+
+    const withResults = writeTaskTable(session, {
+      tasks: [
+        {
+          calls: [],
+          id: "lookup-1",
+          kind: "tool",
+          name: "lookup",
+          results: [{ output: "done", status: "completed" }],
+          resumable: false,
+        },
+      ],
+    });
+    await appendTaskContext({
+      messages: [],
+      outputContext: toolModelOutputContext,
+      session: withResults,
+      tools: loadTools,
+    });
+    expect(loadTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives toModelOutput an editable copy of frozen task output", async () => {
+    const frozenOutput = Object.freeze({ rows: Object.freeze(["b", "a"]) });
+    const withResults = writeTaskTable(session, {
+      tasks: [
+        {
+          calls: [],
+          id: "lookup-1",
+          kind: "tool",
+          name: "lookup",
+          results: [{ output: frozenOutput, status: "completed" }],
+          resumable: false,
+        },
+      ],
+    });
+    const definition: HarnessToolDefinition = {
+      description: "lookup",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "lookup",
+      toModelOutput: (output) => {
+        const { rows } = output as { rows: string[] };
+        rows.sort();
+        return { type: "text", value: rows.join(",") };
+      },
+    };
+
+    const delivered = await appendTaskContext({
+      messages: [],
+      outputContext: toolModelOutputContext,
+      session: withResults,
+      tools: new Map([["lookup", definition]]),
+    });
+
+    expect(delivered.messages[0]?.content).toContain("a,b");
+    expect(frozenOutput).toEqual({ rows: ["b", "a"] });
   });
 });

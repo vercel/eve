@@ -50,6 +50,13 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: true, registry: true, gallery: true },
   },
   {
+    slug: "assistant-ui",
+    name: "assistant-ui",
+    kind: "channel",
+    tagline: "Build a customizable React chat UI backed by your eve agent.",
+    surfaces: { scaffoldable: false, registry: false, gallery: true },
+  },
+  {
     slug: "slack",
     name: "Slack",
     kind: "channel",
@@ -241,6 +248,14 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "chat-sdk-inkbox",
+    name: "Inkbox",
+    kind: "channel",
+    tagline:
+      "Receive and reply to email, SMS/MMS, iMessage, Slack, and post-call follow-ups through Inkbox.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "agent-browser",
     name: "agent-browser",
     kind: "extension",
@@ -421,7 +436,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     name: "DataForSEO",
     kind: "connection",
     tagline: "Run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
-    surfaces: { scaffoldable: false, registry: true, gallery: false },
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
         "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
@@ -517,7 +532,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "agentcard",
     name: "Agentcard",
     kind: "connection",
-    tagline: "let agents buy online",
+    tagline: "Shop online and issue single-use virtual cards.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
@@ -606,7 +621,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "context",
     name: "context.dev",
     kind: "connection",
-    tagline: "search, scrape, extract, and monitor live web data.",
+    tagline: "Search, scrape, extract, and monitor live web data.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
@@ -660,6 +675,17 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "exa",
+    name: "Exa",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Exa's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+      mcp: { url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa" },
+    },
+  },
+  {
     slug: "firecrawl",
     name: "Firecrawl",
     kind: "connection",
@@ -679,6 +705,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Hugging Face: models, datasets, Spaces, and Gradio apps on the Hub.",
       mcp: { url: "https://huggingface.co/mcp?login&gradio=none" },
+    },
+  },
+  {
+    slug: "inkbox",
+    name: "Inkbox",
+    kind: "connection",
+    tagline: "Connect an eve agent to Inkbox email, phone, SMS, iMessage, and WhatsApp.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
+      mcp: { url: "https://inkbox.ai/mcp/vercel" },
     },
   },
   {
@@ -961,6 +999,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "tinyfish",
+    name: "TinyFish",
+    kind: "connection",
+    tagline:
+      "Search the web, fetch content, and run browser automation through TinyFish's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "TinyFish: search the web, fetch page content, and run browser automation and research.",
+      mcp: { url: "https://agent.tinyfish.ai/mcp" },
+    },
+  },
+  {
     slug: "todoist",
     name: "Todoist",
     kind: "connection",
@@ -969,6 +1020,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Todoist: search, complete, and manage tasks.",
       mcp: { url: "https://ai.todoist.net/mcp" },
+    },
+  },
+  {
+    slug: "upstash",
+    name: "Upstash",
+    kind: "connection",
+    tagline: "Manage and query Upstash Redis, QStash, Workflow, Vector, Search, Box, and Blob.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Upstash: manage and query Redis, QStash, Workflow, Vector, Search, Box, and Blob resources.",
+      mcp: { url: "https://mcp.upstash.com/mcp" },
     },
   },
   {

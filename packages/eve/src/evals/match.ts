@@ -1,6 +1,6 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Scope } from "#protocol/session-events/envelope.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { EveEvalSubagentCall, EveEvalToolCall } from "#evals/types.js";
 

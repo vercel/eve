@@ -140,7 +140,7 @@ test("reasoning defaults to high, accepts the shared levels, and reaches every h
   );
 });
 
-test("agent source is required with eve-family harnesses and rejected without them", () => {
+test("agent-paths is eve-only while repository and ref are optional store metadata for peer harnesses", () => {
   assert.equal(usesAgentSource(["pi", "opencode"]), false);
   assert.equal(usesAgentSource(["pi", "eve"]), true);
   const config = validateConfig(noAgent);
@@ -152,10 +152,26 @@ test("agent source is required with eve-family harnesses and rejected without th
   );
   assert.throws(
     () => validateConfig({ ...noAgent, agentRepository: "example/agents" }),
-    /agentRepository only applies to the eve harness/u,
+    /agent-repository and agent-ref must be provided together/u,
   );
-  const options = sandboxBackendOptions(config, "/tmp/action", {});
-  assert.equal(options.agentSource, undefined);
+  assert.throws(
+    () => validateConfig({ ...noAgent, agentRef: sha }),
+    /agent-repository and agent-ref must be provided together/u,
+  );
+  assert.throws(
+    () => validateConfig({ ...noAgent, agentPaths: '["agent"]' }),
+    /agentPaths only applies to the eve harness/u,
+  );
+  const peerWithStore = validateConfig({
+    ...noAgent,
+    agentRepository: "example/agents",
+    agentRef: sha,
+  });
+  assert.equal(peerWithStore.agentRepository, "example/agents");
+  assert.equal(peerWithStore.agentRef, sha);
+  assert.equal(peerWithStore.agentPath, undefined);
+  assert.equal(sandboxBackendOptions(config, "/tmp/action", {}).agentSource, undefined);
+  assert.equal(sandboxBackendOptions(peerWithStore, "/tmp/action", {}).agentSource, undefined);
   assert.equal(
     sandboxBackendOptions(validateConfig(base), "/tmp/action", {}).agentSource.repository,
     "example/agents",

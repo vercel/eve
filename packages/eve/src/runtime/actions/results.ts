@@ -1,4 +1,4 @@
-import type { RuntimeActionResult } from "#shared/action-types.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 
 export function resolveRuntimeActionResultsForCallIds<TResult extends RuntimeActionResult>(input: {
   readonly pendingCallIds: readonly string[];

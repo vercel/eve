@@ -6,7 +6,7 @@ import {
   taskCalls,
 } from "#client/conversation-state.js";
 import type { EveInteractionPart, EveToolPart, EveMessage } from "#client/message-types.js";
-import { activity, callOutputSource } from "#protocol/session-projection/selectors.js";
+import { activity, callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type { TaskRow, CallRow, SessionView } from "#protocol/session-projection/tables.js";
 import { stripTerminalControls } from "#cli/ui/terminal-text.js";
 import type { Block } from "./blocks.js";
@@ -510,9 +510,7 @@ export class ConversationTranscript {
     const live = part.state === "streaming" && working;
     const id = `${part.type}:${part.id ?? `${message.id}:${index}`}`;
     return this.#memoize(id, [body, live], () =>
-      part.type === "text"
-        ? { kind: "assistant", body, live }
-        : { kind: "reasoning", body, collapsed: false, live },
+      part.type === "text" ? { kind: "assistant", body, live } : { kind: "reasoning", body, live },
     );
   }
 

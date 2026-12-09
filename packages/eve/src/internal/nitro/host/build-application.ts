@@ -4,10 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { build as buildNitro, copyPublicAssets, prepare, prerender } from "nitro/builder";
 import type { Nitro } from "nitro/types";
 
-import {
-  resolveInstalledPackageInfo,
-  resolvePackageSourceFilePath,
-} from "#internal/application/package.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
@@ -30,6 +27,7 @@ import { createHostSpec } from "#internal/nitro/host/host-spec.js";
 import {
   isForwardedVercelServiceRoute,
   normalizeVercelServiceOutput,
+  stageVercelSandboxTemplates,
 } from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import { emitConnectManifest } from "#internal/external-resources.js";
@@ -307,13 +305,12 @@ async function buildApplicationInWorkspace(
   const publicRoutePrefix = options.publicRoutePrefix ?? inferredPublicRoutePrefix;
   const vercelService = servicePrefix !== undefined || options.vercelServiceOutput !== undefined;
   if (vercelService) {
-    warnUnreachableVercelServiceChannelRoutes(preparedHost.compileResult.manifest);
+    warnUnreachableVercelServiceChannelRoutes(preparedHost.compileResult.hostMetadata);
   }
   const sandboxScope = createProductionNitroArtifactsConfig(workspace.appRoot).sandboxScope;
   const spec = createHostSpec(
     preparedHost,
     {
-      kind: "production",
       preset: isVercelBuild ? "vercel" : undefined,
       publicRoutePrefix,
       vercelService,
@@ -324,19 +321,17 @@ async function buildApplicationInWorkspace(
   const nitro = await measureBuildPhase(profiler, "nitro.create", () => createHostNitro(spec));
 
   try {
-    if (!options.skipSandboxPrewarm) {
+    const compiledArtifactsSource = options.skipSandboxPrewarm
+      ? undefined
+      : createDiskRuntimeCompiledArtifactsSource(workspace.compiler.rootDir, {
+          sandboxAppRoot: preparedHost.appRoot,
+          sandboxScope,
+        });
+    if (compiledArtifactsSource !== undefined) {
       const prewarmInput = {
         appRoot: preparedHost.appRoot,
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(
-          workspace.compiler.rootDir,
-          {
-            moduleMapLoaderPath: resolvePackageSourceFilePath(
-              "src/internal/authored-module-map-loader.ts",
-            ),
-            sandboxAppRoot: preparedHost.appRoot,
-            sandboxScope,
-          },
-        ),
+        compiledArtifactsSource,
+        loadAgentGraph: async () => preparedHost.compileResult.graph,
         log(message: string) {
           console.log(message);
         },
@@ -357,6 +352,15 @@ async function buildApplicationInWorkspace(
         normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
       );
     }
+    if (isVercelBuild && compiledArtifactsSource !== undefined) {
+      await measureBuildPhase(profiler, "vercel.sandbox-templates.stage", () =>
+        stageVercelSandboxTemplates({
+          appRoot: preparedHost.appRoot,
+          compiledArtifactsSource,
+          outputDir: workspace.publication.output.stagedDir,
+        }),
+      );
+    }
     const vercelServiceOutput = options.vercelServiceOutput;
     if (vercelServiceOutput !== undefined) {
       await measureBuildPhase(profiler, "vercel.host-middleware.copy", () =>
@@ -368,15 +372,17 @@ async function buildApplicationInWorkspace(
     }
     await measureBuildPhase(profiler, "agent-summary.emit", () =>
       emitVercelAgentSummary({
-        manifest: preparedHost.compileResult.manifest,
+        graph: preparedHost.compileResult.graph,
+        hostMetadata: preparedHost.compileResult.hostMetadata,
         outputPath: workspace.publication.summary.stagedPath,
+        publicRoutePrefix,
       }),
     );
     await measureBuildPhase(profiler, "connect-manifest.emit", () =>
       emitConnectManifest({
         appRoot: preparedHost.appRoot,
         generatorVersion: resolveInstalledPackageInfo().version,
-        manifest: preparedHost.compileResult.manifest,
+        graph: preparedHost.compileResult.graph,
         outputDirectory: workspace.publication.output.stagedDir,
         publicRoutePrefix,
       }),
@@ -420,14 +426,15 @@ async function publishCompletedApplicationBuild(
 }
 
 function warnUnreachableVercelServiceChannelRoutes(
-  manifest: PreparedApplicationHost["compileResult"]["manifest"],
+  hostMetadata: PreparedApplicationHost["compileResult"]["hostMetadata"],
 ): void {
-  const effective = manifest.channelRoutes.effective;
+  const rootNode = hostMetadata.nodes["__root__"]!;
+  const effective = rootNode.channelRoutes.effective;
   const effectiveBySourceAndMethod = new Set(
     effective.map((route) => `${route.sourceId}\0${route.method}\0${route.urlPath}`),
   );
   const unreachable = effective.filter((route) => {
-    const binding = manifest.bindings[route.sourceId];
+    const binding = rootNode.bindings[route.sourceId];
     if (binding?.owner.kind === "framework") return false;
     if (isForwardedVercelServiceRoute(route.urlPath)) return false;
     const prefixed = `${EVE_ROUTE_PREFIX}${route.urlPath.startsWith("/") ? route.urlPath : `/${route.urlPath}`}`;

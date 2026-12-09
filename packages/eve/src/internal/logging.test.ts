@@ -8,12 +8,13 @@ import {
 } from "#compiled/@opentelemetry/api/index.js";
 import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
 
+import "#runtime/register-eve-host.js";
+import { recordErrorOnSpan } from "#tracing/eve/logging-telemetry-sink.js";
 import {
   createErrorId,
   createLogger,
   formatError,
   logError,
-  recordErrorOnSpan,
   setLogRecordSubscriber,
   type LogRecord,
 } from "#internal/logging.js";
@@ -113,6 +114,23 @@ describe("formatError", () => {
     expect(out.detail).toContain("upstream 400");
     expect(out.detail).toContain("responseBody");
     expect(out.detail).toContain("invalid input");
+  });
+
+  it("renders circular, aggregate, and oversized details within the byte budget", () => {
+    const loop: Record<string, unknown> = { label: "loop" };
+    loop.self = loop;
+    loop.payload = "é".repeat(20_000);
+    const error = new AggregateError([new Error("first child")], "batch failed", { cause: loop });
+
+    const detail = String(formatError(error).detail);
+
+    expect(detail).toContain("batch failed");
+    expect(detail).toContain("first child");
+    expect(detail).toContain("[Circular]");
+    expect(detail.endsWith("<…truncated>")).toBe(true);
+    expect(Buffer.byteLength(detail.slice(0, -"<…truncated>".length))).toBeLessThanOrEqual(
+      16 * 1024,
+    );
   });
 
   it("does not include name when the throwable is not an Error", () => {
@@ -338,5 +356,34 @@ describe("logError", () => {
         detail: expect.stringContaining("upstream"),
       },
     });
+  });
+
+  it("caps array entries when inspecting large error payloads", () => {
+    const logger = createLogger("ns");
+    const err = Object.assign(new Error("boom"), {
+      items: Array.from({ length: 150 }, (_, index) => index),
+    });
+    logError(logger, "model failed", err);
+
+    const detail = (errorSpy.mock.calls[0]?.[1] as { error?: { detail?: string } })?.error?.detail;
+    expect(detail).toContain("... 50 more");
+    expect(detail).not.toContain("149");
+  });
+
+  it("renders enumerable getters as [Getter] without invoking them", () => {
+    const logger = createLogger("ns");
+    const err = new Error("original failure");
+    Object.defineProperty(err, "detail", {
+      enumerable: true,
+      get() {
+        throw new Error("getter failed");
+      },
+    });
+
+    expect(() => logError(logger, "model failed", err)).not.toThrow();
+    const detail = (errorSpy.mock.calls[0]?.[1] as { error?: { detail?: string } })?.error?.detail;
+    expect(detail).toContain("original failure");
+    expect(detail).toContain("detail: [Getter]");
+    expect(detail).not.toContain("getter failed");
   });
 });

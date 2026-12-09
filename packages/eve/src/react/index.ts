@@ -7,11 +7,8 @@ export {
   type UseEveAgentStatus,
 } from "#react/use-eve-agent.js";
 
-export {
-  signInEnding,
-  type AskedCall,
-  type Interaction,
-} from "#protocol/session-projection/reader.js";
+export { type AskedCall } from "#protocol/session-projection/reader.js";
+export { signInEnding, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 export type {
   AgentObservation,

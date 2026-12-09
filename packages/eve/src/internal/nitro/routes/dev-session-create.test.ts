@@ -20,9 +20,7 @@ vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
 
 const DEV_CONFIG: NitroArtifactsConfig = {
   appRoot: "/tmp/eve-test",
-  devRuntimeArtifactsPointerPath: "/tmp/eve-test/.eve/dev-runtime/latest.json",
   kind: "development",
-  moduleMapLoaderPath: "/tmp/eve-test/module-map-loader.js",
 };
 
 const PROD_CONFIG: NitroArtifactsConfig = {

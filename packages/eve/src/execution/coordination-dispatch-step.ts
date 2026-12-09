@@ -40,7 +40,7 @@ import {
   startTask,
   type PendingDispatch,
   type TaskCallStart,
-} from "#harness/session-machine/transitions.js";
+} from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { RuntimeActionResult, RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { HarnessSessionBase } from "#harness/types.js";

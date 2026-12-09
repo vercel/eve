@@ -1,8 +1,29 @@
 import { posix } from "node:path";
 
 import { normalizeLogicalPath, stripLogicalPathExtension } from "#discover/filesystem.js";
-import { validateProgrammaticLogicalPathInternal } from "#compiler/source-graph-paths.js";
-export { validateProgrammaticLogicalPath } from "#compiler/source-graph-paths.js";
+import type {
+  AgentModuleBacking,
+  AgentModuleBinding,
+  AgentSourceBacking,
+  AgentSourceComposition,
+  AgentSourceCompositionEntry,
+  AgentSourceDescriptor,
+  AgentSourceForm,
+  AgentSourceLayer,
+} from "#shared/agent-source.js";
+
+export type {
+  AgentModuleBacking,
+  AgentModuleBinding,
+  AgentSourceBacking,
+  AgentSourceComposition,
+  AgentSourceCompositionEntry,
+  AgentSourceDescriptor,
+  AgentSourceForm,
+  AgentSourceLayer,
+  AgentSourceOwner,
+  CompiledModuleBinding,
+} from "#shared/agent-source.js";
 
 export type ProgrammaticModuleNamespace = Readonly<Record<string, unknown>>;
 
@@ -14,212 +35,43 @@ export function memoizeModuleNamespaceFactories(
       Object.entries(namespace).map(([exportName, exportValue]) => {
         if (typeof exportValue !== "function") return [exportName, exportValue];
         let invocation: Promise<unknown> | undefined;
-        const memoized = new Proxy(exportValue, {
-          apply(target, thisArgument, argumentsList) {
-            if (argumentsList.length > 0) {
-              return Reflect.apply(target, thisArgument, argumentsList);
-            }
-            invocation ??= Promise.resolve().then(() =>
-              Reflect.apply(target, thisArgument, argumentsList),
-            );
-            return invocation;
-          },
-        });
-        return [exportName, memoized];
+        return [
+          exportName,
+          new Proxy(exportValue, {
+            apply(target, thisArgument, argumentsList) {
+              if (argumentsList.length > 0)
+                return Reflect.apply(target, thisArgument, argumentsList);
+              invocation ??= Promise.resolve().then(() =>
+                Reflect.apply(target, thisArgument, argumentsList),
+              );
+              return invocation;
+            },
+          }),
+        ];
       }),
     ),
   );
 }
 
-export interface ProgrammaticAgentModule {
-  readonly exportName?: string;
-  readonly loadNamespace: () => Promise<ProgrammaticModuleNamespace>;
-  readonly logicalPath: string;
-  readonly semanticRevision?: string;
-}
+export const extensionMountId = (nodePath: string, namespace: string): string =>
+  posix.join(nodePath, "extensions", namespace);
 
-export interface ProgrammaticAgentSource {
-  readonly id: string;
-  readonly modules: readonly ProgrammaticAgentModule[];
-  readonly revision: string;
-}
-
-export interface AgentSourceRegistration {
-  readonly applyTo: "root" | "all-local-nodes";
-  readonly source: ProgrammaticAgentSource;
-}
-
-interface AgentSourceRegistryOptions {
-  readonly extensionDeclarations?: readonly ProgrammaticAgentSource[];
-}
-
-export interface AgentSourceRegistry {
-  readonly registrations: readonly AgentSourceRegistration[];
-  readonly sources: ReadonlyMap<string, ProgrammaticAgentSource>;
-}
-
-class ImmutableProgrammaticSourceMap<T> implements ReadonlyMap<string, T> {
-  readonly #values: ReadonlyMap<string, T>;
-
-  constructor(values: ReadonlyMap<string, T>) {
-    this.#values = new Map(values);
-    Object.freeze(this);
-  }
-
-  get size(): number {
-    return this.#values.size;
-  }
-
-  get [Symbol.toStringTag](): string {
-    return "ImmutableProgrammaticSourceMap";
-  }
-
-  [Symbol.iterator](): MapIterator<[string, T]> {
-    return this.#values[Symbol.iterator]();
-  }
-
-  entries(): MapIterator<[string, T]> {
-    return this.#values.entries();
-  }
-
-  forEach(
-    callbackfn: (value: T, key: string, map: ReadonlyMap<string, T>) => void,
-    thisArg?: unknown,
-  ): void {
-    this.#values.forEach((value, key) => callbackfn.call(thisArg, value, key, this));
-  }
-
-  get(key: string): T | undefined {
-    return this.#values.get(key);
-  }
-
-  has(key: string): boolean {
-    return this.#values.has(key);
-  }
-
-  keys(): MapIterator<string> {
-    return this.#values.keys();
-  }
-
-  values(): MapIterator<T> {
-    return this.#values.values();
-  }
-}
-
-export type AgentSourceOwner =
-  | { readonly kind: "application" }
-  | { readonly feature: string; readonly kind: "framework" }
-  | {
-      readonly kind: "extension";
-      readonly mountId: string;
-      readonly namespace: string;
-      readonly packageName: string;
-    };
-
-export function extensionMountId(nodePath: string, namespace: string): string {
-  return posix.join(nodePath, "extensions", namespace);
-}
-
-export type AgentSourceLayer =
-  | "framework-default"
-  | "extension-package"
-  | "extension-override"
-  | "application";
-
-export type AgentSourceForm = "derived" | "direct";
-
-export type AgentModuleBacking =
-  | {
-      readonly externalDependencies: readonly string[];
-      readonly mountId?: string;
-      readonly extensionScope?: {
-        readonly namespace: string;
-        readonly sourceRoot: string;
-      };
-      readonly kind: "filesystem";
-      readonly sourcePath: string;
-    }
-  | {
-      readonly mountId?: string;
-      readonly kind: "programmatic";
-      readonly moduleId: string;
-      readonly registryId: string;
-      readonly revision: string;
-      readonly semanticRevision?: string;
-    };
-
-export type AgentSourceBacking =
-  | AgentModuleBacking
-  | {
-      readonly kind: "resource";
-      readonly sourcePath: string;
-    };
-
-export interface AgentModuleCandidate {
+export interface AgentModuleCandidate extends AgentSourceDescriptor {
   readonly backing: AgentModuleBacking;
   readonly exportName?: string;
-  readonly form: AgentSourceForm;
-  readonly layer: AgentSourceLayer;
-  readonly logicalPath: string;
   readonly nodeId: string;
-  readonly owner: AgentSourceOwner;
-  readonly sourceId: string;
 }
 
-export interface AgentModuleBinding {
-  readonly backing: AgentModuleBacking;
-  readonly logicalPath: string;
-  readonly owner: AgentSourceOwner;
-}
-
-export interface CompiledModuleBinding extends AgentModuleBinding {
-  readonly usage: {
-    readonly compile: boolean;
-    readonly runtimeEntry: boolean;
-  };
-}
-
-export interface AgentSourceDescriptor {
-  readonly backing: AgentSourceBacking;
-  readonly form: AgentSourceForm;
-  readonly layer: AgentSourceLayer;
-  readonly logicalPath: string;
-  readonly owner: AgentSourceOwner;
-  readonly sourceId: string;
-}
-
-export interface AgentResourceCandidate {
+export interface AgentResourceCandidate extends AgentSourceDescriptor {
   readonly backing: Extract<AgentSourceBacking, { readonly kind: "resource" }>;
-  readonly form: AgentSourceForm;
-  readonly layer: AgentSourceLayer;
-  readonly logicalPath: string;
   readonly nodeId: string;
-  readonly owner: AgentSourceOwner;
-  readonly sourceId: string;
 }
 
 export type AgentSourceCandidate = AgentModuleCandidate | AgentResourceCandidate;
 
-export function isAgentModuleCandidate(
+export const isAgentModuleCandidate = (
   candidate: AgentSourceCandidate,
-): candidate is AgentModuleCandidate {
-  return candidate.backing.kind !== "resource";
-}
-
-export type AgentSourceCompositionEntry =
-  | {
-      readonly kind: "shadowed";
-      readonly source: AgentSourceDescriptor;
-      readonly winnerSourceId: string;
-    }
-  | {
-      readonly kind: "disabled";
-      readonly source: AgentSourceDescriptor;
-    };
-
-export interface AgentSourceComposition {
-  readonly entries: readonly AgentSourceCompositionEntry[];
-}
+): candidate is AgentModuleCandidate => candidate.backing.kind !== "resource";
 
 export interface ComposedAgentModuleCandidates {
   readonly composition: AgentSourceComposition;
@@ -233,122 +85,13 @@ const LAYER_PRECEDENCE: Readonly<Record<AgentSourceLayer, number>> = {
   application: 3,
 };
 
-const FORM_PRECEDENCE: Readonly<Record<AgentSourceForm, number>> = {
-  derived: 0,
-  direct: 1,
-};
-
-export function defineProgrammaticAgentSource(
-  input: ProgrammaticAgentSource,
-): ProgrammaticAgentSource {
-  return defineProgrammaticAgentSourceInternal(input, false);
-}
-
-function defineProgrammaticAgentSourceInternal(
-  input: ProgrammaticAgentSource,
-  allowExtensionMount: boolean,
-): ProgrammaticAgentSource {
-  const id = expectNonEmpty(input.id, "Programmatic agent source id");
-  const revision = expectNonEmpty(input.revision, `Programmatic agent source "${id}" revision`);
-  const logicalPaths = new Set<string>();
-  const modules = input.modules.map((module) => {
-    const logicalPath = validateProgrammaticLogicalPathInternal(
-      module.logicalPath,
-      allowExtensionMount,
-    );
-    if (logicalPaths.has(logicalPath)) {
-      throw new Error(
-        `Programmatic agent source "${id}" declares "${logicalPath}" more than once.`,
-      );
-    }
-    logicalPaths.add(logicalPath);
-    const semanticRevision =
-      module.semanticRevision === undefined
-        ? undefined
-        : expectNonEmpty(
-            module.semanticRevision,
-            `Programmatic module "${id}:${logicalPath}" semanticRevision`,
-          );
-    return Object.freeze({
-      exportName: module.exportName,
-      loadNamespace: module.loadNamespace,
-      logicalPath,
-      semanticRevision,
-    });
-  });
-
-  return Object.freeze({ id, modules: Object.freeze(modules), revision });
-}
-
-export function defineProgrammaticExtensionMountDeclaration(
-  input: ProgrammaticAgentSource,
-): ProgrammaticAgentSource {
-  return defineProgrammaticAgentSourceInternal(input, true);
-}
-
-export function createAgentSourceRegistry(
-  registrations: readonly AgentSourceRegistration[],
-  options: AgentSourceRegistryOptions = {},
-): AgentSourceRegistry {
-  const sources = new Map<string, ProgrammaticAgentSource>();
-  const addSource = (
-    inputSource: ProgrammaticAgentSource,
-    allowExtensionMount = false,
-  ): ProgrammaticAgentSource => {
-    const source = defineProgrammaticAgentSourceInternal(inputSource, allowExtensionMount);
-    if (sources.has(source.id)) {
-      throw new Error(`Programmatic agent source id "${source.id}" is registered more than once.`);
-    }
-    sources.set(source.id, source);
-    return source;
-  };
-  const frozenRegistrations = registrations.map((registration) => {
-    const source = addSource(registration.source);
-    return Object.freeze({ applyTo: registration.applyTo, source });
-  });
-  for (const declaration of options.extensionDeclarations ?? []) {
-    addSource(declaration, true);
-  }
-
-  return Object.freeze({
-    registrations: Object.freeze(frozenRegistrations),
-    sources: new ImmutableProgrammaticSourceMap(sources),
-  });
-}
-
-export function createProgrammaticModuleCandidates(input: {
-  readonly layer: AgentSourceLayer;
-  readonly nodeId: string;
-  readonly owner: AgentSourceOwner;
-  readonly registration: AgentSourceRegistration;
-}): readonly AgentModuleCandidate[] {
-  return input.registration.source.modules.map((module) => {
-    const sourceId = `${input.registration.source.id}:${module.logicalPath}`;
-    return Object.freeze({
-      backing: Object.freeze({
-        kind: "programmatic" as const,
-        moduleId: module.logicalPath,
-        registryId: input.registration.source.id,
-        revision: input.registration.source.revision,
-        semanticRevision: module.semanticRevision,
-      }),
-      exportName: module.exportName,
-      form: "direct" as const,
-      layer: input.layer,
-      logicalPath: module.logicalPath,
-      nodeId: input.nodeId,
-      owner: input.owner,
-      sourceId,
-    });
-  });
-}
+const FORM_PRECEDENCE: Readonly<Record<AgentSourceForm, number>> = { derived: 0, direct: 1 };
 
 export function composeAgentModuleCandidates(
   candidates: readonly AgentSourceCandidate[],
 ): ComposedAgentModuleCandidates {
-  const candidatesBySlot = new Map<string, AgentSourceCandidate[]>();
+  const bySlot = new Map<string, AgentSourceCandidate[]>();
   const sourceIds = new Set<string>();
-
   for (const candidate of candidates) {
     if (sourceIds.has(candidate.sourceId)) {
       throw new Error(
@@ -357,49 +100,40 @@ export function composeAgentModuleCandidates(
     }
     sourceIds.add(candidate.sourceId);
     const slot = canonicalSourceSlot(candidate.logicalPath);
-    const slotCandidates = candidatesBySlot.get(slot) ?? [];
-    slotCandidates.push(candidate);
-    candidatesBySlot.set(slot, slotCandidates);
+    const list = bySlot.get(slot);
+    if (list === undefined) bySlot.set(slot, [candidate]);
+    else list.push(candidate);
   }
 
   const selected = new Map<string, AgentSourceCandidate>();
   const entries: AgentSourceCompositionEntry[] = [];
-
-  for (const [slot, slotCandidates] of [...candidatesBySlot].sort(([left], [right]) =>
-    left.localeCompare(right),
-  )) {
-    const seenPrecedence = new Set<string>();
-    for (const candidate of slotCandidates) {
-      const precedence = `${candidate.layer}:${candidate.form}`;
-      if (seenPrecedence.has(precedence)) {
+  for (const [slot, slotCandidates] of [...bySlot].sort(([a], [b]) => a.localeCompare(b))) {
+    const seen = new Set<string>();
+    for (const c of slotCandidates) {
+      const key = `${c.layer}:${c.form}`;
+      if (seen.has(key)) {
         throw new Error(
-          `Agent source slot "${slot}" has more than one ${candidate.layer} ${candidate.form} candidate.`,
+          `Agent source slot "${slot}" has more than one ${c.layer} ${c.form} candidate.`,
         );
       }
-      seenPrecedence.add(precedence);
+      seen.add(key);
     }
-
     const ordered = [...slotCandidates].sort(
-      (left, right) =>
-        LAYER_PRECEDENCE[right.layer] - LAYER_PRECEDENCE[left.layer] ||
-        FORM_PRECEDENCE[right.form] - FORM_PRECEDENCE[left.form],
+      (a, b) =>
+        LAYER_PRECEDENCE[b.layer] - LAYER_PRECEDENCE[a.layer] ||
+        FORM_PRECEDENCE[b.form] - FORM_PRECEDENCE[a.form],
     );
-    const winner = ordered[0]!;
-    selected.set(slot, winner);
-
-    for (const loser of ordered.slice(1)) {
+    const [winner, ...losers] = ordered;
+    selected.set(slot, winner!);
+    for (const loser of losers) {
       entries.push({
         kind: "shadowed",
         source: describeAgentSourceCandidate(loser),
-        winnerSourceId: winner.sourceId,
+        winnerSourceId: winner!.sourceId,
       });
     }
   }
-
-  return {
-    composition: { entries: Object.freeze(entries) },
-    selected,
-  };
+  return { composition: { entries: Object.freeze(entries) }, selected };
 }
 
 export function disableComposedCandidate(input: {
@@ -432,53 +166,12 @@ export function disableComposedCandidate(input: {
   };
 }
 
-export function createAgentModuleBinding(candidate: AgentModuleCandidate): AgentModuleBinding {
-  return Object.freeze({
+export const createAgentModuleBinding = (candidate: AgentModuleCandidate): AgentModuleBinding =>
+  Object.freeze({
     backing: candidate.backing,
     logicalPath: candidate.logicalPath,
     owner: candidate.owner,
   });
-}
-
-export async function loadProgrammaticModuleNamespace(input: {
-  readonly backing: Extract<AgentModuleBacking, { readonly kind: "programmatic" }>;
-  readonly registries: readonly AgentSourceRegistry[];
-}): Promise<ProgrammaticModuleNamespace> {
-  const matchingSources = input.registries
-    .map((registry) => registry.sources.get(input.backing.registryId))
-    .filter((source): source is ProgrammaticAgentSource => source !== undefined);
-  if (matchingSources.length !== 1) {
-    throw new Error(
-      `Expected exactly one registered programmatic source "${input.backing.registryId}", found ${matchingSources.length}.`,
-    );
-  }
-  const source = matchingSources[0]!;
-  if (source.revision !== input.backing.revision) {
-    throw new Error(
-      `Programmatic source "${source.id}" revision mismatch: artifact requires "${input.backing.revision}", registry provides "${source.revision}".`,
-    );
-  }
-  const module = source.modules.find(
-    (candidate) => candidate.logicalPath === input.backing.moduleId,
-  );
-  if (module === undefined) {
-    throw new Error(
-      `Programmatic source "${source.id}" does not register module "${input.backing.moduleId}".`,
-    );
-  }
-  if (module.semanticRevision !== input.backing.semanticRevision) {
-    throw new Error(
-      `Programmatic module "${source.id}:${module.logicalPath}" semantic revision does not match the compiled binding.`,
-    );
-  }
-  const namespace = await module.loadNamespace();
-  if (namespace === null || typeof namespace !== "object") {
-    throw new Error(
-      `Programmatic module "${source.id}:${module.logicalPath}" loader must return a module namespace object.`,
-    );
-  }
-  return namespace;
-}
 
 export function canonicalSourceSlot(logicalPath: string): string {
   const normalized = normalizeLogicalPath(logicalPath);
@@ -491,24 +184,19 @@ export function canonicalSourceSlot(logicalPath: string): string {
   ) {
     throw new Error(`Agent source logical path "${logicalPath}" is invalid.`);
   }
-
-  const withoutExtension = stripLogicalPathExtension(normalized);
-
-  const connectionFolderMatch = withoutExtension.match(/^connections\/([^/]+)\/connection$/);
-  if (connectionFolderMatch !== null) return `connections/${connectionFolderMatch[1]!}`;
-
-  if (withoutExtension === "sandbox/sandbox") return "sandbox";
-
-  const skillPackageMatch = withoutExtension.match(/^skills\/([^/]+)\/SKILL$/);
-  if (skillPackageMatch !== null) return `skills/${skillPackageMatch[1]!}`;
-
-  return withoutExtension;
+  const stripped = stripLogicalPathExtension(normalized);
+  const connMatch = stripped.match(/^connections\/([^/]+)\/connection$/);
+  if (connMatch !== null) return `connections/${connMatch[1]!}`;
+  if (stripped === "sandbox/sandbox") return "sandbox";
+  const skillMatch = stripped.match(/^skills\/([^/]+)\/SKILL$/);
+  if (skillMatch !== null) return `skills/${skillMatch[1]!}`;
+  return stripped;
 }
 
-export function describeAgentSourceCandidate(
+export const describeAgentSourceCandidate = (
   candidate: AgentSourceCandidate,
-): AgentSourceDescriptor {
-  return Object.freeze({
+): AgentSourceDescriptor =>
+  Object.freeze({
     backing: candidate.backing,
     form: candidate.form,
     layer: candidate.layer,
@@ -516,9 +204,3 @@ export function describeAgentSourceCandidate(
     owner: candidate.owner,
     sourceId: candidate.sourceId,
   });
-}
-
-function expectNonEmpty(value: string, label: string): string {
-  if (value.trim().length === 0) throw new Error(`${label} must be non-empty.`);
-  return value;
-}

@@ -54,11 +54,14 @@ async function readLoginModel(agentRoot: string): Promise<LoginModel> {
   if (selection !== undefined)
     return { selection, external: parseModelHelper(selection) !== undefined };
   const inspection = await inspectApplication(agentRoot);
-  const model = inspection.compiledState?.manifest.config.model;
+  const config = inspection.compiledState?.graph.root.agent.config;
+  const model = config?.model;
   return {
     selection:
-      model?.routing.kind === "gateway" && model.source === undefined ? model.id : undefined,
-    external: model?.routing.kind === "external",
+      config?.modelRouting?.kind === "gateway" && model?.source === undefined
+        ? model?.id
+        : undefined,
+    external: config?.modelRouting?.kind === "external",
   };
 }
 

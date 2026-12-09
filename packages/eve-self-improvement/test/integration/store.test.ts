@@ -209,11 +209,11 @@ test("parallel coordinator/writer delegations cannot share the same fenced stage
     /already owns/,
   );
 });
-test("coordinator and analyst require the actual scheduled root and immediate parent", async () => {
+test("coordinator and analyst require the actual root and immediate parent", async () => {
   const db = makeStore(),
-    active = (await db.acquire("scheduled-root"))!;
+    active = (await db.acquire("cycle-root"))!;
   await db.save(active.lease, { ...experiment(), status: "analyzing" });
-  const app = { authenticator: "app", principalType: "runtime", principalId: "eve:app" };
+  const app = { authenticator: "basic", principalType: "user", principalId: "owner" };
   const ctx: any = {
     session: {
       id: "coordinator",
@@ -260,6 +260,14 @@ test("coordinator and analyst require the actual scheduled root and immediate pa
     },
   };
   await authorizeAnalyst(config(), analyst, db);
+  const visitor = { authenticator: "slack", principalType: "user", principalId: "visitor" };
+  await assert.rejects(
+    authorizeAnalyst(
+      config(),
+      { session: { ...analyst.session, auth: { current: app, steeredBy: [visitor] } } } as any,
+      db,
+    ),
+  );
   await assert.rejects(authorizeAnalyst(config(), ctx, db));
   await db.release(active.lease);
   await assert.rejects(authorizeAnalyst(config(), analyst, db));

@@ -7,6 +7,9 @@ import type { MDXComponents } from "mdx/types";
 import Link from "next/link";
 import { AgentRuntimeDiagram } from "./agent-runtime-diagram";
 import { AmbientListeningFlow } from "./ambient-listening-flow";
+import { CodeModeHarnessMatrix } from "./code-mode-harness-matrix";
+import { CodeModeLifecycleExplorer } from "./code-mode-lifecycle-explorer";
+import { CodeModeLoopCompare } from "./code-mode-loop-compare";
 import { EveBenchmark } from "./eve-benchmark";
 import { TabsWithChildren } from "./synced-tabs";
 import {
@@ -39,6 +42,9 @@ const localComponents: MDXComponents = {
   AmbientListeningFlow,
   Capabilities,
   Capability,
+  CodeModeHarnessMatrix,
+  CodeModeLifecycleExplorer,
+  CodeModeLoopCompare,
   EveBenchmark,
   Step,
   Steps,

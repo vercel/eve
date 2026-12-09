@@ -148,19 +148,20 @@ async function runBrowserOperationUnlocked<T>(
   }
   commitCaptchaQueue(runtime);
   scheduleIdleClose(sessionId, runtime);
-  return {
-    result,
-    workbench: {
-      browser: { ...runtime.state.browser },
-      traces: runtime.state.traces.slice(traceStart),
-      captcha: taskState.get().captcha,
-      ...(includeScreenshot && runtime.state.screenshot
-        ? {
-            screenshotDataUrl: `data:image/png;base64,${runtime.state.screenshot.toString("base64")}`,
-          }
-        : {}),
-    },
+  const workbench: {
+    browser: BrowserRuntime["state"]["browser"];
+    traces: BrowserRuntime["state"]["traces"];
+    captcha: ReturnType<typeof taskState.get>["captcha"];
+    screenshotDataUrl?: string;
+  } = {
+    browser: { ...runtime.state.browser },
+    traces: runtime.state.traces.slice(traceStart),
+    captcha: taskState.get().captcha,
   };
+  if (includeScreenshot && runtime.state.screenshot) {
+    workbench.screenshotDataUrl = `data:image/png;base64,${runtime.state.screenshot.toString("base64")}`;
+  }
+  return { result, workbench };
 }
 
 function commitCaptchaQueue(runtime: BrowserRuntime): void {

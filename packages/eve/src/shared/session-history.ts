@@ -3,13 +3,8 @@ import { describeFilePart } from "#internal/attachments/file-part.js";
 import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
 import type { ImportedMessage, ImportedPart } from "#protocol/session-events/families/delivery.js";
 import { isObject } from "#shared/guards.js";
-import {
-  checkJsonBounds,
-  parseJsonObject,
-  parseJsonValue,
-  type JsonObject,
-  type JsonValue,
-} from "#shared/json.js";
+import { checkJsonBounds } from "#shared/json-bounds.js";
+import { parseJsonObject, parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import type { MessageFilePart } from "#shared/message-content.js";
 
 /** A text block inside a structured {@link SessionHistoryMessage}. */

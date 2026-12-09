@@ -1,5 +1,50 @@
 # @eve/self-improvement
 
+## 0.3.0
+
+Released 2026-12-07 · [Compare with 0.2.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.2.0...%40eve%2Fself-improvement%400.3.0)
+
+### Features
+
+- Let hosts decide who may run self-improvement, so no person's identity has to be committed to source.
+  A new `authorize` callback replaces the single `owner` check for `self-improvement__cycle`, `status`, and `doctor`, in any conversation the host allows, and `owner` is now optional. `self-improvement__cycle` takes an `hours` window (default 24, up to the observation retention or 168), and reports include the analyzed `window`. Delegated coordinator, analyst, and maintainer sessions continue only for the person whose request started the cycle, the configured owner, or the app schedule.
+  `EVE_SELF_IMPROVEMENT_HMAC_SECRET` is now optional: without it or `privacy.hmacSecret`, the private store generates a random pseudonymization key on first use and keeps it with the ledger. `self-improvement__doctor` takes `checkout` for the repository checkout check; `sandbox` remains a deprecated alias.
+  While another participant's message is steering the caller's turn, `self-improvement__cycle`, `status`, `doctor`, and delegated sessions refuse without asking `authorize`. ([#7361](https://github.com/vercel/eve/pull/7361))
+- Give self-improvement richer, content-free evidence so the analyst can tell an agent bug from expected tool behavior.
+  Observations now keep a failed call's error class and code when they are short identifiers (never its message), content-free attributes such as a numeric `exitCode` and short `status`, and a `degraded` flag when a call returns a failure result such as a non-zero exit code; degraded calls count as failures and are written immediately. A new `telemetry.classify` option lets hosts add their own bounded attributes, such as a subcommand or error category, per tool.
+  A new opt-in `telemetry.traces` option reads the Agent Runs trace of recent runs with the configured Vercel credential and keeps only content-free aggregates: run, turn and tool-call statuses, error codes, finish reasons, step counts, tool-call bursts, decision outcomes, session-limit stops, durations, and token usage and cache hit ratio. Messages, reasoning, and tool inputs and outputs are discarded as each trace is read. Trace aggregates add findings, travel with the experiment, and appear in reports and `doctor`.
+  Tool calls in delegated subagent sessions are now observed with pseudonymous parent and root sessions, while the self-improvement coordinator, analyst, and maintainer exclude their own calls from analysis. Observations that cannot be written leave a `gap` record, so reports say when counts are lower bounds.
+  Each selected finding stores a pseudonymous roll-up with the experiment (counts and breakdowns only, no individual calls or timestamps; Agent Runs stays the durable record), and the analyst also receives an overview of every tool, turn outcomes, declined calls, and Agent Runs statuses. The analyst can close a finding with `{"decision":"no-action"}` instead of the run ending as `interrupted`, and `self-improvement__doctor` failures now name the failing step and the provider's HTTP status. Doctor's GitHub check now accepts a GitHub App installation token that reports `push: false` when the installation covers the configured repository. ([#7395](https://github.com/vercel/eve/pull/7395))
+
+### Dependencies
+
+- Updated eve to 1.10.0.
+
+## 0.2.0
+
+Released 2026-12-03 · [Compare with 0.1.3](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.3...%40eve%2Fself-improvement%400.2.0)
+
+### Features
+
+- Allow the authenticated configured owner to invoke `self-improvement__cycle` ad-hoc in a private direct conversation or from a personal schedule, add optional `timezone`, sub-daily cron analysis slots, prior-window baseline comparison, and host `signals` findings, include analyst hypotheses in reports, isolate observations to production deployments, count explicit `failure` feedback, and record delegated subagent calls in observation and feedback targets. ([#7242](https://github.com/vercel/eve/pull/7242))
+
+### Dependencies
+
+- Updated eve to 1.8.0.
+
+## 0.1.3
+
+Released 2026-12-03 · [Compare with 0.1.2](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.2...%40eve%2Fself-improvement%400.1.3)
+
+### Bug Fixes
+
+- Allow GitHub App installation tokens (which omit `repo.permissions` on `GET /repos`) to pass `doctor`'s GitHub source access check, and resolve candidate/PR tree entries non-recursively by path instead of fetching truncated recursive root trees on large monorepos. ([#7052](https://github.com/vercel/eve/pull/7052))
+- Harden `@eve/self-improvement` for high-traffic agents and monorepos: avoid reading live observation blobs during purge, tolerate individual Blob read/delete failures in purge and observation queries, scope `doctor` purge to control records, raise default Agent Runs pagination to 100 pages, preserve concrete failure/correction findings on partial observation windows, prevent `propose`-mode `update-branch` loops, filter subdirectory `pnpm` installs, bound check-run payloads, and log sanitized failure diagnostics. ([#7086](https://github.com/vercel/eve/pull/7086))
+
+### Dependencies
+
+- Updated eve to 1.7.0.
+
 ## 0.1.2
 
 Released 2026-12-01 · [Compare with 0.1.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.1...%40eve%2Fself-improvement%400.1.2)

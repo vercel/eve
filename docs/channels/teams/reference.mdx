@@ -2,6 +2,9 @@
 title: "Microsoft Teams Reference"
 description: "Teams channel options, credentials, dispatch, Connector security, delivery, Adaptive Card human-in-the-loop, sign-ins, and attachments."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `teamsChannel` from `eve/channels/teams`. For setup and common tasks, start with [Microsoft Teams](/docs/channels/teams).
@@ -74,6 +77,48 @@ export default teamsChannel({
 });
 ```
 
+### Session operations
+
+`onMessage` also gets the session operations of the message's chat or thread on `ctx`, the same ones Slack message hooks get:
+
+```ts
+async onMessage(ctx, message) {
+  // Independent examples; a handler normally calls one.
+  await ctx.send("Run a separate turn."); // the only call that can create a session
+  await ctx.respond(answers);
+  await ctx.cancel(); // stop the running turn without sending input
+  await ctx.compact();
+  await ctx.clear(); // keep the session, drop its model history
+  await ctx.end({ reason: "Start over" });
+  const session = await ctx.resolveSession(); // pin later work to the current session ID
+  return null;
+}
+```
+
+`ctx.send()` and `ctx.respond()` use the sender's `defaultTeamsAuth` unless you pass `auth`. Each operation returns a `Delivery` receipt. `ctx.cancel()` does nothing on an idle session and throws `SessionNotActiveError` in a chat or thread without a session.
+
+A personal chat keeps one session, so a reset command is how a person starts fresh there. `ctx.end()` ends the session, including any running turn, and the next message starts a new one with fresh history, state, and sandbox. It throws `SessionNotActiveError` when no session answers, so check `ctx.isSubscribed()` first:
+
+```ts title="agent/channels/teams.ts"
+import { defaultTeamsAuth, teamsChannel } from "eve/channels/teams";
+
+export default teamsChannel({
+  async onMessage(ctx, message) {
+    if (message.from.role === "bot" || message.from.id === message.recipient.id) return null;
+    if (message.scope !== "personal" && !message.isBotMentioned) return null;
+    if (message.text.trim() === "/new") {
+      if (await ctx.isSubscribed()) await ctx.end({ reason: "Teams user requested /new" });
+      await ctx.thread.post("Started a fresh conversation.");
+      return null;
+    }
+    return { auth: defaultTeamsAuth(message) };
+  },
+  onAnswers: (_ctx, activity) => ({ auth: defaultTeamsAuth(activity) }),
+});
+```
+
+Return `null` after `ctx.end()` to treat the message as a command, or `{ auth }` to make it the first turn of the new session.
+
 ## Delivery
 
 Replies post as Markdown (`textFormat: "markdown"`), and long text is split across messages. A typing indicator shows when a turn starts and on each tool call. `thread.mentionUser()` shows the display name, or the user ID, as literal text, while the mention still targets the original user.
@@ -137,8 +182,3 @@ export default teamsChannel({
 | `events`              | eve's default handlers                                                  | Per-event handler overrides.                                                                                                                                                                                        |
 
 The channel mounts `POST /eve/v1/teams`.
-
-## What to read next
-
-- [Channels overview](/docs/channels): what every channel shares, and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic

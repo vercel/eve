@@ -8,7 +8,7 @@ import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-san
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import { createStatefulMcpServer } from "#internal/testing/stateful-mcp-server.js";
 import {
   deployServiceBody,
@@ -106,23 +106,16 @@ function programModel(js: string, results: ProgramResults, toolName = "workflow"
   );
 }
 
-function moduleEntry(logicalPath: string, definition: unknown) {
-  return {
-    loadNamespace: async () => ({ default: definition }),
-    logicalPath,
-  };
-}
-
-function tool(name: string, definition: unknown) {
-  return moduleEntry(`tools/${name}.ts`, definition);
+function tool(name: string, definition: unknown): readonly [string, unknown] {
+  return [name, definition];
 }
 
 async function withProgramSession<T>(
   input: {
     readonly approval?: Parameters<typeof defineAgent>[0]["approval"];
+    readonly connections?: Readonly<Record<string, unknown>>;
     readonly js: string;
     readonly maxSubagents?: number;
-    readonly modules?: readonly ReturnType<typeof moduleEntry>[];
     readonly toolName?: string;
     readonly tools: readonly ReturnType<typeof tool>[];
     readonly workflows?: readonly WorkflowBody[];
@@ -144,18 +137,15 @@ async function withProgramSession<T>(
       }),
       name: "program-session",
     },
-    modules: [
-      tool(
-        toolName,
-        workflow({
-          ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
-          mode: "execute",
-          tools: true,
-        }),
-      ),
-      ...input.tools,
-      ...(input.modules ?? []),
-    ],
+    ...(input.connections !== undefined && { connections: input.connections }),
+    tools: {
+      [toolName]: workflow({
+        ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
+        mode: "execute",
+        tools: true,
+      }),
+      ...Object.fromEntries(input.tools),
+    },
   });
   return await test.run(async () => {
     const runtime = createTestInProcessRuntime({
@@ -235,16 +225,13 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
           console.log("top", found.results[0]?.tool);
           return { disputed: disputed[0].id, issues, note: note.note };
         `,
-        modules: [
-          moduleEntry(
-            "connections/tracker.ts",
-            defineMcpClientConnection({
-              description: "Issue tracker.",
-              toolCall: { toModelOutput: connectionToModelOutput },
-              url: "https://tracker.example.com/mcp",
-            }),
-          ),
-        ],
+        connections: {
+          tracker: defineMcpClientConnection({
+            description: "Issue tracker.",
+            toolCall: { toModelOutput: connectionToModelOutput },
+            url: "https://tracker.example.com/mcp",
+          }),
+        },
         toolName: "orchestrate",
         tools: [lookupOrder, readNotes],
       },
@@ -620,64 +607,61 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
       }),
     );
 
-    const apiConnection = moduleEntry(
-      "connections/petstore.ts",
-      defineOpenAPIConnection({
-        baseUrl: "https://petstore.example",
-        description: "Petstore API.",
-        spec: {
-          openapi: "3.0.3",
-          info: { title: "Petstore", version: "1.0.0" },
-          paths: {
-            "/ok": {
-              get: {
-                operationId: "getPet",
-                responses: {
-                  "200": {
-                    content: {
-                      "application/json": {
-                        schema: {
-                          properties: { id: { type: "integer" } },
-                          required: ["id"],
-                          type: "object",
-                        },
+    const apiConnection = defineOpenAPIConnection({
+      baseUrl: "https://petstore.example",
+      description: "Petstore API.",
+      spec: {
+        openapi: "3.0.3",
+        info: { title: "Petstore", version: "1.0.0" },
+        paths: {
+          "/ok": {
+            get: {
+              operationId: "getPet",
+              responses: {
+                "200": {
+                  content: {
+                    "application/json": {
+                      schema: {
+                        properties: { id: { type: "integer" } },
+                        required: ["id"],
+                        type: "object",
                       },
                     },
                   },
                 },
               },
             },
-            "/empty": {
-              get: {
-                operationId: "deletePet",
-                responses: {
-                  "200": {
-                    content: {
-                      "application/json": {
-                        schema: {
-                          properties: { id: { type: "integer" } },
-                          required: ["id"],
-                          type: "object",
-                        },
+          },
+          "/empty": {
+            get: {
+              operationId: "deletePet",
+              responses: {
+                "200": {
+                  content: {
+                    "application/json": {
+                      schema: {
+                        properties: { id: { type: "integer" } },
+                        required: ["id"],
+                        type: "object",
                       },
                     },
                   },
-                  "204": { description: "No content" },
                 },
+                "204": { description: "No content" },
               },
             },
-            "/missing": {
-              get: {
-                operationId: "getMissing",
-                responses: {
-                  "200": {
-                    content: {
-                      "application/json": {
-                        schema: {
-                          properties: { id: { type: "integer" } },
-                          required: ["id"],
-                          type: "object",
-                        },
+          },
+          "/missing": {
+            get: {
+              operationId: "getMissing",
+              responses: {
+                "200": {
+                  content: {
+                    "application/json": {
+                      schema: {
+                        properties: { id: { type: "integer" } },
+                        required: ["id"],
+                        type: "object",
                       },
                     },
                   },
@@ -686,8 +670,8 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
             },
           },
         },
-      }),
-    );
+      },
+    });
 
     await withProgramSession(
       {
@@ -702,7 +686,7 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
           const missing = await tools.petstore__getMissing({});
           return { invalid, emptyStatus: empty.status, emptyBody: empty.body, missingStatus: missing.status, missingBody: missing.body };
         `,
-        modules: [apiConnection],
+        connections: { petstore: apiConnection },
         tools: [],
       },
       async ({ alice, results, runtime }) => {
