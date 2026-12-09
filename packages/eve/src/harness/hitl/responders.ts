@@ -3,16 +3,14 @@ import {
   requesterOnlyResponse,
   sameResponder,
 } from "#approval/requester-only.js";
-import { isSteeredApprovalPolicy } from "#tools/approval/policies.js";
+import { isSteeredApprovalPolicy } from "#approval/steered-marker.js";
 import { transition } from "#harness/session-machine/commit.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import {
-  buildApprovalResponseAuth,
-  handleApprovalResponsePolicyError,
-} from "#execution/tool-auth.js";
+import { coreHost, type CoreHost } from "#execution/core-host.js";
+import type { ApprovalResponseAuth } from "#approval/definition.js";
 import {
   getAuthorizationResult,
   isAuthorizationSignal,
@@ -289,7 +287,7 @@ async function weigh(input: {
     }
     const outcome = await withTimeout(
       policy({
-        auth: buildApprovalResponseAuth({
+        auth: responseAuthHost().buildApprovalResponseAuth({
           responder: input.pending.responder,
           scope: input.responseId,
         }),
@@ -307,11 +305,35 @@ async function weigh(input: {
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };
     return { kind: "allowed" };
   } catch (error) {
-    const authorization = await handleApprovalResponsePolicyError(error).catch(() => undefined);
+    const authorization = await responseAuthHost()
+      .handleApprovalResponsePolicyError(error)
+      .catch(() => undefined);
     if (isAuthorizationSignal(authorization))
       return { challenges: authorization.challenges, kind: "sign-in" };
     return { kind: "failed", reason: FAILED_REASON };
   }
+}
+
+type ResponseAuthHost = Pick<
+  NonNullable<CoreHost["hitlExtras"]>,
+  "buildApprovalResponseAuth" | "handleApprovalResponsePolicyError"
+>;
+
+const STANDALONE_RESPONSE_AUTH_MESSAGE =
+  "Responder OAuth tokens need the full eve host; this approval response policy can only read the responder's identity.";
+
+const STANDALONE_RESPONSE_AUTH: ResponseAuthHost = {
+  buildApprovalResponseAuth: (): ApprovalResponseAuth => ({
+    getToken: () => Promise.reject(new Error(STANDALONE_RESPONSE_AUTH_MESSAGE)),
+    requireAuth: () => {
+      throw new Error(STANDALONE_RESPONSE_AUTH_MESSAGE);
+    },
+  }),
+  handleApprovalResponsePolicyError: async (error) => error,
+};
+
+function responseAuthHost(): ResponseAuthHost {
+  return coreHost().hitlExtras ?? STANDALONE_RESPONSE_AUTH;
 }
 
 function currentResponder(): SessionAuthContext | null {

@@ -18,7 +18,7 @@ import { defineAgent } from "#public/definitions/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
-import { toolOutput } from "#tools/model-output.js";
+import { toolOutput } from "#tools/model-output-builders.js";
 import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 

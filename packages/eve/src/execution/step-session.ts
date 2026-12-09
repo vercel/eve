@@ -12,6 +12,7 @@ import { DefinitionFailedError } from "#definitions/kernel.js";
 import { isDynamicModelSelectionError } from "#definitions/model.js";
 import { evaluateStepValues, type StepSource } from "#definitions/step.js";
 import { runnableProgram } from "#execution/code-mode/programs.js";
+import { resolvedCoreHost, type ResolvedCoreHost } from "#execution/core-host.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import {
@@ -68,6 +69,7 @@ export interface StepRuntime {
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
   readonly hasDelegatedCaller: boolean;
+  readonly hostPorts: ResolvedCoreHost;
   readonly instrumentation: StepInstrumentation | undefined;
   readonly runStep: StepFn;
   readonly setFrameworkTools: (names: ReadonlySet<string>) => void;
@@ -134,6 +136,7 @@ export function createStepRuntimeAndStore(input: {
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
     finalReplyOnly: hasDelegatedCaller || ctx?.get(ScheduleIdKey) !== undefined,
     hasDelegatedCaller,
+    hostPorts: resolvedCoreHost(),
     instrumentation: input.instrumentation,
     isFrameworkTool: input.isFrameworkTool,
     runStep: input.runStep,

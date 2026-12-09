@@ -4,10 +4,9 @@ import {
 } from "#execution/tool-port/tool-call-input-errors.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolResult } from "ai";
 
-import { isWorkflowTool } from "#execution/tasks/model-step.js";
+import { isProgramTool, isWorkflowTool } from "#execution/tasks/tool-entry-point.js";
 import { historyCallNames } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { isProgramTool } from "#execution/code-mode/program-calls.js";
 import type { InlineCallResults } from "#execution/tool-port/call-executor.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { isRunnableTool } from "#harness/tools.js";

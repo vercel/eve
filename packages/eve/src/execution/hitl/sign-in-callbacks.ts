@@ -1,15 +1,24 @@
-import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
+import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { vercelConnectCallbackUrl } from "#shared/authorization-callback-url.js";
 import type { SessionStore } from "#execution/step-session.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import { vercelConnectCallbackUrl } from "#runtime/connections/scoped-authorization.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { ModelMessage } from "ai";
 import type { Transition } from "#harness/session-machine/commit.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SignInChallenge } from "#protocol/session-events/families/interaction.js";
-import { SIGN_IN_DECLINED, sameRelayedSignIn, type CallsBack } from "#harness/hitl/sign-ins.js";
+import {
+  SIGN_IN_DECLINED,
+  samePrincipal,
+  sameSignIn,
+  type SignInIdentity,
+  type SignInWaiter,
+} from "#harness/hitl/sign-ins.js";
+import { activeTurnIdOf, type SessionProjection } from "#protocol/session-projection.js";
+import { interactionOwner } from "#protocol/session-projection/selectors.js";
+import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 
 export interface OwnCallbacks {
   readonly origin: string;
@@ -52,9 +61,11 @@ function stepCallbacks(ctx: ContextReader, sessionId: string): OwnCallbacks | un
   return baseUrl === undefined ? undefined : ownCallbacks(sessionId, baseUrl);
 }
 
-export function stepCallsBack(ctx: ContextReader, sessionId: string): CallsBack | undefined {
+export function stepSignInWaiter(ctx: ContextReader, sessionId: string): SignInWaiter | undefined {
   const own = stepCallbacks(ctx, sessionId);
-  return own === undefined ? undefined : callsBackFor(own);
+  if (own === undefined) return undefined;
+  const callsBack = callsBackFor(own);
+  return (view, data, closing) => waitingSignIn(view, data, callsBack, closing);
 }
 
 export async function applyEndingSignIns(
@@ -146,4 +157,101 @@ export function signInsAnswered(
     const callback = localSignInCallback(row, own);
     return callback === undefined ? [] : [{ callback, params }];
   });
+}
+
+export function terminalSignInFailure(
+  projection: SessionProjection,
+  challenge: SignInIdentity,
+): InteractionRow | undefined {
+  const turnId = activeTurnIdOf(projection);
+  if (turnId === undefined) return undefined;
+  const view = projection.view;
+  return Object.values(view.interactions).find((row) => {
+    const signIn = row.request.signIn;
+    if (signIn === undefined) return false;
+    return (
+      interactionOwner(view, row).turnId === turnId &&
+      rulesOutReasking(row) &&
+      sameSignIn(
+        {
+          candidateId: "responseId" in row.subject ? row.subject.responseId : undefined,
+          grant: signIn.grant,
+          name: signIn.name,
+          principal: signIn.principal,
+        },
+        challenge,
+      )
+    );
+  });
+}
+
+function rulesOutReasking(row: InteractionRow): boolean {
+  const { outcome } = row;
+  switch (outcome) {
+    case undefined:
+    case "accepted":
+    case "invalid":
+      return false;
+    case "failed":
+      return row.response?.retryable === false;
+    case "declined":
+    case "withdrawn":
+    case "interrupted":
+    case "abandoned":
+    case "expired":
+      return true;
+    default: {
+      const _exhaustive: never = outcome;
+      return _exhaustive;
+    }
+  }
+}
+
+export function sameRelayedSignIn(left: SignInChallenge, right: SignInChallenge): boolean {
+  return (
+    left.grant !== undefined &&
+    left.grant === right.grant &&
+    samePrincipal(left.principal, right.principal) &&
+    callbackOrigin(left.callbackUrl) !== undefined &&
+    callbackOrigin(left.callbackUrl) === callbackOrigin(right.callbackUrl)
+  );
+}
+
+export function waitingSignIn(
+  view: SessionView,
+  data: InteractionOpenedData,
+  callsBack: CallsBack | undefined,
+  closing: ReadonlySet<string> = new Set(),
+): InteractionOpenedData {
+  const signIn = data.request.signIn;
+  if (
+    signIn === undefined ||
+    signIn.waitsOn !== undefined ||
+    "responseId" in data.subject ||
+    callsBack === undefined ||
+    !callsBack(data)
+  )
+    return data;
+  const shown = Object.values(view.interactions).find(
+    (row) =>
+      row.status === "open" &&
+      !closing.has(row.interactionId) &&
+      !("responseId" in row.subject) &&
+      row.request.signIn !== undefined &&
+      row.request.signIn.waitsOn === undefined &&
+      sameRelayedSignIn(row.request.signIn, signIn),
+  );
+  return shown === undefined
+    ? data
+    : {
+        ...data,
+        request: { ...data.request, signIn: { ...signIn, waitsOn: shown.interactionId } },
+      };
+}
+
+export type CallsBack = (row: Pick<InteractionRow, "origin" | "request">) => boolean;
+
+function callbackOrigin(url: string | undefined): string | undefined {
+  if (url === undefined || !URL.canParse(url)) return undefined;
+  return new URL(url).origin;
 }

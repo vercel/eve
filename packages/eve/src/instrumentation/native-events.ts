@@ -23,7 +23,7 @@ import { cascade } from "#harness/session-machine/cascade.js";
 import { currentView, enteredView } from "#harness/session-machine/current.js";
 import { isTerminalType } from "#protocol/session-events/catalog.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
-import { decidingAnswer, responderOf } from "#protocol/session-projection/reader.js";
+import { decidingAnswer, responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";

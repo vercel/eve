@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 

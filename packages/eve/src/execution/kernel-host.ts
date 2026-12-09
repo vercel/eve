@@ -18,8 +18,7 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/step-session.js";
-import { workingTaskIds } from "#execution/tasks/model-step.js";
-import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
+import { withCoreHost } from "#execution/core-host.js";
 import { workflowToolContinuations } from "#execution/tools/workflow/runs.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
@@ -126,60 +125,63 @@ export function createKernel(config: KernelConfig, observer?: KernelRunObserver)
     initialSession: Readonly<Parameters<StepFn>[0]>,
     input?: HarnessStepInput,
   ): Promise<StepResult> {
-    const executeStep = async (instrumentation?: StepInstrumentation) => {
-      const current = instrumentation?.session ?? initialSession;
-      const ctx: AlsContext | undefined = contextStorage.getStore();
-      if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
-      const live = stepProjection(ctx, current.state);
-      const generation = new GenerationSteering({
-        abortSignal: config.abortSignal,
-        outputStarted: turnPosition(live.read()).assistantOutputStarted,
-        steeringSignal: config.steeringSignal,
-      });
-      let frameworkTools: ReadonlySet<string> = new Set();
-      const isFrameworkTool = (name: string) => frameworkTools.has(name);
-      const emit =
-        instrumentation?.createHandleEvent({
-          handleEvent: config.handleEvent,
+    const run = async (): Promise<StepResult> => {
+      const executeStep = async (instrumentation?: StepInstrumentation) => {
+        const current = instrumentation?.session ?? initialSession;
+        const ctx: AlsContext | undefined = contextStorage.getStore();
+        if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
+        const live = stepProjection(ctx, current.state);
+        const generation = new GenerationSteering({
+          abortSignal: config.abortSignal,
+          outputStarted: turnPosition(live.read()).assistantOutputStarted,
+          steeringSignal: config.steeringSignal,
+        });
+        let frameworkTools: ReadonlySet<string> = new Set();
+        const isFrameworkTool = (name: string) => frameworkTools.has(name);
+        const emit =
+          instrumentation?.createHandleEvent({
+            handleEvent: config.handleEvent,
+            isFrameworkTool,
+          }) ?? config.handleEvent;
+        const publish: Publish = async (publication, messages) => {
+          for (const event of eventsOf(publication)) generation.beforeEvent(event);
+          if (emit !== undefined) await emit(publication, messages);
+          else live.record(publication);
+        };
+        const { runtime, store } = createStepRuntimeAndStore({
+          config,
+          consumeDeferCallerSteeredClear,
+          ctx,
+          emit,
+          instrumentation,
           isFrameworkTool,
-        }) ?? config.handleEvent;
-      const publish: Publish = async (publication, messages) => {
-        for (const event of eventsOf(publication)) generation.beforeEvent(event);
-        if (emit !== undefined) await emit(publication, messages);
-        else live.record(publication);
+          live,
+          publish,
+          runStep,
+          session: current,
+          setFrameworkTools: (names) => {
+            frameworkTools = names;
+          },
+        });
+        try {
+          const result = await withUsageSink(publish, () =>
+            driveKernel(runtime, store, input, generation, observer),
+          );
+          return { ...result, session: saveProjection(result.session, live.read()) };
+        } finally {
+          generation.dispose();
+        }
       };
-      const { runtime, store } = createStepRuntimeAndStore({
-        config,
-        consumeDeferCallerSteeredClear,
-        ctx,
-        emit,
-        instrumentation,
-        isFrameworkTool,
-        live,
-        publish,
-        runStep,
-        session: current,
-        setFrameworkTools: (names) => {
-          frameworkTools = names;
-        },
-      });
-      try {
-        const result = await withUsageSink(publish, () =>
-          driveKernel(runtime, store, input, generation, observer),
-        );
-        return { ...result, session: saveProjection(result.session, live.read()) };
-      } finally {
-        generation.dispose();
-      }
+      const hasInput =
+        input !== undefined && (input.message !== undefined || (input.answers?.length ?? 0) > 0);
+      return (
+        config.instrumentation?.runStep(
+          { environment, eveVersion, hasInput, session: initialSession },
+          executeStep,
+        ) ?? executeStep()
+      );
     };
-    const hasInput =
-      input !== undefined && (input.message !== undefined || (input.answers?.length ?? 0) > 0);
-    return (
-      config.instrumentation?.runStep(
-        { environment, eveVersion, hasInput, session: initialSession },
-        executeStep,
-      ) ?? executeStep()
-    );
+    return config.hostPorts === undefined ? run() : withCoreHost(config.hostPorts, run);
   }
 
   return runStep;
@@ -258,7 +260,7 @@ async function driveKernel(
       hasQueuedClientContext: readClientContext(view.turn.queued) !== undefined,
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: workingTaskIds(session),
+      workingTaskIds: runtime.hostPorts.backgroundTasks.workingTaskIds(session),
     };
   };
 
@@ -364,10 +366,7 @@ async function driveKernel(
       await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
       return {
         next: null,
-        session: writeTaskTable(
-          store.session(),
-          takeTaskResults(readTaskTable(store.session().state)).table,
-        ),
+        session: runtime.hostPorts.backgroundTasks.clearTaskResults(store.session()),
       };
     }
     case "compact_history":

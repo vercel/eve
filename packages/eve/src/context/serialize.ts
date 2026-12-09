@@ -1,17 +1,14 @@
-import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { resolveKey } from "#context/key.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { mountedStateKeyName } from "#public/definitions/state.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { coreHost } from "#execution/core-host.js";
+import { createLogger, logError } from "#internal/logging.js";
 import {
-  type CompiledBundle,
   readAgentReference,
-  resolveSessionAgent,
   SessionAgentKey,
   writeAgentReference,
-} from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+} from "#runtime/sessions/session-agent-key.js";
+import { resolveHeldSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 const log = createLogger("context.serialize");
 const STATE_LAYOUT_KEY = "eve.stateLayout";
@@ -61,9 +58,23 @@ export async function deserializeContext(
   }
   const reference = readAgentReference(data);
   if (reference !== undefined) {
-    const agent = await resolveSessionAgent(reference);
-    if (agent.compiled !== undefined && data[STATE_LAYOUT_KEY] === undefined) {
-      data = await adoptLegacyStateLayout(data, agent.compiled);
+    const resolver = coreHost().sessionAgentResolver;
+    const agent =
+      resolver !== undefined
+        ? await resolver.resolveSessionAgent(reference)
+        : reference.kind === "runtime"
+          ? resolveHeldSessionAgent(reference.id)
+          : (() => {
+              throw new Error(
+                "Deserializing a compiled bundle agent requires CoreHost.sessionAgentResolver (import #runtime/register-eve-host.js).",
+              );
+            })();
+    if (
+      agent.compiled !== undefined &&
+      data[STATE_LAYOUT_KEY] === undefined &&
+      resolver !== undefined
+    ) {
+      data = await resolver.adoptLegacyStateLayout(data, agent.compiled);
     }
     ctx.set(SessionAgentKey, agent);
   }
@@ -84,46 +95,6 @@ export async function deserializeContext(
     }
   }
   return ctx;
-}
-
-async function adoptLegacyStateLayout(
-  data: Record<string, unknown>,
-  bundle: CompiledBundle,
-): Promise<Record<string, unknown>> {
-  const mounts =
-    bundle.extensionMounts ??
-    bundle.hostMetadata?.extensionMounts ??
-    bundle.agentGraph?.extensionMounts ??
-    (await loadHostMetadata({ compiledArtifactsSource: bundle.compiledArtifactsSource }))
-      .extensionMounts;
-  const adopted: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(data)) {
-    if (value === undefined) continue;
-    if (AGENT_FIELDS.has(name) || resolveKey(name) !== undefined) {
-      adopted[name] = value;
-      continue;
-    }
-    const owners = mounts.flatMap((mount) => {
-      const prefix = `${legacyPackageStateNamespace(mount.packageName)}.`;
-      if (!name.startsWith(prefix)) return [];
-      const mounted = mountedStateKeyName(mount.mountId, name.slice(prefix.length));
-      return resolveKey(mounted) === undefined ? [] : [mounted];
-    });
-    if (owners.length > 1 || (owners.length === 0 && name.startsWith("eve."))) {
-      throw new IncompatibleStateLayoutError(name);
-    }
-    adopted[owners[0] ?? name] = value;
-  }
-  return adopted;
-}
-
-function legacyPackageStateNamespace(packageName: string): string {
-  return (
-    packageName
-      .replace(/^@/, "")
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "extension"
-  );
 }
 
 export class IncompatibleStateLayoutError extends Error {

@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";

@@ -1,6 +1,7 @@
 import type { BashInput } from "#execution/sandbox/bash.js";
 import { frameworkTool, promotesToTask } from "./framework-tool.js";
-import { toolOutput, type ToolModelOutput } from "#tools/model-output.js";
+import { toolOutput } from "#tools/model-output-builders.js";
+import type { ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";

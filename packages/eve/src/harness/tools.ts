@@ -5,10 +5,7 @@ import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import {
-  resolveWebSearchBackend,
-  resolveWebSearchProviderTool,
-} from "#execution/model-port/provider-tools.js";
+import { resolvedCoreHost } from "#execution/core-host.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
@@ -137,7 +134,8 @@ export async function buildToolSetWithProviderTools(input: {
       definition.execute === undefined &&
       !disabled?.has(definition.name)
     ) {
-      const backend = resolveWebSearchBackend(input.profile, handling);
+      const { webSearchProvider } = resolvedCoreHost();
+      const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {
           gateway: input.profile.gateway,
@@ -147,7 +145,7 @@ export async function buildToolSetWithProviderTools(input: {
         });
         delete tools[definition.name];
       } else {
-        tools[definition.name] = await resolveWebSearchProviderTool(backend);
+        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(backend);
       }
     }
   }

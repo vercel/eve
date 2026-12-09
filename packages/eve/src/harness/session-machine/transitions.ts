@@ -65,12 +65,8 @@ import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Commit } from "#harness/types.js";
 import { commitOf, transition, type Transition } from "./commit.js";
 import type { HistoryChange } from "./history.js";
-import {
-  SIGN_IN_DECLINED,
-  signInAttemptKey,
-  waitingSignIn,
-  type CallsBack,
-} from "#harness/hitl/sign-ins.js";
+import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { waitingSignIn, type CallsBack } from "#execution/hitl/sign-in-callbacks.js";
 import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";

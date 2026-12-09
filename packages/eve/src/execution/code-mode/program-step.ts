@@ -45,8 +45,8 @@ import {
   collectProgramWorkflowCalls,
   programCallKind,
   splitProgramAgentInput,
-  withoutModelOutput,
 } from "#execution/code-mode/program-calls.js";
+import { withoutModelOutput } from "#execution/tasks/tool-entry-point.js";
 import { requestCall, settleCall, startCall } from "#harness/session-machine/calls.js";
 import {
   batchCall,

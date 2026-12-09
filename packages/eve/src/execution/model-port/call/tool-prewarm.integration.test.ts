@@ -109,7 +109,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
         [
@@ -186,7 +186,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
         [
@@ -264,7 +264,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map(),
     });
@@ -355,7 +355,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
       const runStep = createTestKernel({
         agent: { model: { id: "m" } },
-        handleEvent: async (pub) => foldPublication(ctx, pub),
+        handleEvent: async (pub) => void foldPublication(ctx, pub),
         resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
         tools,
       });
@@ -386,7 +386,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
     const runStep = createTestKernel({
       abortSignal: abortController.signal,
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
         [

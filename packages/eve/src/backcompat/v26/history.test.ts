@@ -20,7 +20,7 @@ import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { idle, waiting } from "#protocol/session-projection/selectors.js";
+import { idle, waiting } from "#protocol/session-projection/ui-selectors.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 
 function read(records: readonly unknown[]) {

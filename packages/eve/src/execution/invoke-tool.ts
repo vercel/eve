@@ -6,8 +6,8 @@ import type { InvokeToolOptions, InvokeToolResult } from "#channel/invoke-tool.j
 import {
   compiledToolOwner,
   type CompiledToolBindings,
-  isInvocableCompiledTool,
   type InvocableToolCandidate,
+  isInvocableCompiledTool,
 } from "#channel/tool-eligibility.js";
 import { isAnonymousPrincipal } from "#channel/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
@@ -17,12 +17,8 @@ import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from 
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import {
-  AuthorizationHookKey,
-  CallbackBaseUrlKey,
-  isAuthorizationSignal,
-  modelFacingAuthorizationOutput,
-} from "#harness/authorization.js";
+import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";
+import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";

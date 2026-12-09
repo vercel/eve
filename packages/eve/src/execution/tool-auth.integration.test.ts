@@ -9,11 +9,8 @@ import {
 import { evictScopedToken, resolveScopedToken } from "#runtime/connections/scoped-authorization.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import {
-  CallbackBaseUrlKey,
-  PendingAuthorizationResultKey,
-  isAuthorizationSignal,
-} from "#harness/authorization.js";
+import { PendingAuthorizationResultKey, isAuthorizationSignal } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import type { ToolContext } from "#tools/definition.js";

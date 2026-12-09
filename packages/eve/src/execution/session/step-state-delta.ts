@@ -18,7 +18,7 @@ import {
   diffValue,
   snapshotMutableParts,
   type ValueDelta,
-} from "#shared/value-delta.js";
+} from "#execution/session/value-delta.js";
 
 const SESSION_VALUE_KEYS = ["serializedContext", "sessionState", "history"] as const;
 

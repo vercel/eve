@@ -6,19 +6,12 @@ import {
   emptySessionView,
   emptyPreviews,
   copyView,
-  foldEvents,
   foldLines,
   type ReceivedEvent,
 } from "#protocol/session-projection/fold.js";
-import {
-  activeTurn,
-  idle,
-  openInteractions,
-  openWork,
-  queue,
-  reply,
-  waiting,
-} from "#protocol/session-projection/selectors.js";
+import { foldEvents } from "#protocol/session-projection/fold-events.js";
+import { activeTurn, openInteractions, openWork } from "#protocol/session-projection/selectors.js";
+import { idle, queue, reply, waiting } from "#protocol/session-projection/ui-selectors.js";
 
 const at = "2026-10-09T00:00:00.000Z";
 const spent = { inputTokens: 10, outputTokens: 2 };

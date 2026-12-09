@@ -1,5 +1,6 @@
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
-import { activeTurn, waiting } from "#protocol/session-projection/selectors.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
 export function stepDisagreement(result: DurableStepResult, view: SessionView): string | undefined {

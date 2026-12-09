@@ -1,4 +1,5 @@
 // @linux-only: logger-to-span policy
+import "#runtime/register-eve-host.js";
 import { context, trace } from "@opentelemetry/api";
 import {
   BasicTracerProvider,

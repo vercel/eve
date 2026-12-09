@@ -14,9 +14,8 @@ import type { StoppedCall } from "#harness/inline-tool-authorization.js";
 import {
   signInAttemptKey,
   supersededChallenges,
-  waitingSignIn,
   withSignIns,
-  type CallsBack,
+  type SignInWaiter,
 } from "./sign-ins.js";
 import {
   failedCall,
@@ -504,7 +503,7 @@ export function requireSignIn(
   input: {
     readonly challenges: readonly AuthorizationChallenge[];
     readonly calls?: readonly StoppedCall[];
-    readonly callsBack?: CallsBack;
+    readonly waitOn?: SignInWaiter;
     readonly queued?: HarnessStepInput;
     readonly requester?: SuspendedStep["requester"];
   },
@@ -533,7 +532,7 @@ export function requireSignIn(
             ? { responseId: challenge.candidateId }
             : { turnId },
       });
-      return { ...opened, data: waitingSignIn(tables, opened.data, input.callsBack, superseded) };
+      return { ...opened, data: input.waitOn?.(tables, opened.data, superseded) ?? opened.data };
     }),
   ];
   const turn = withQueued(view.turn, input.queued);

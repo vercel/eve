@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { authHookToken } from "#harness/authorization.js";
+import { authHookToken } from "#harness/authorization-attempts.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { localSignInCallback, ownCallbacks } from "#execution/hitl/sign-in-callbacks.js";
 import { signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
-import { signInsAnswered } from "#harness/hitl/index.js";
+import { signInsAnswered } from "#execution/hitl/sign-in-callbacks.js";
 
 const OWN = "https://v.example";
 const PARENT = { origin: OWN, sessionId: "parent" };

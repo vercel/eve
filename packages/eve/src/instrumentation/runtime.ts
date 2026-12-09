@@ -29,7 +29,8 @@ import {
   type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
 import type { HandleEventFn } from "#harness/types.js";
-import { recordErrorOnSpan } from "#internal/logging.js";
+import { recordErrorOnSpan } from "#tracing/eve/logging-telemetry-sink.js";
+import "#runtime/register-eve-host.js";
 import {
   prepareTurnTraceContext,
   type PrepareTurnTraceContextInput,

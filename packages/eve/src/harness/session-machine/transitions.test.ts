@@ -32,7 +32,7 @@ import {
   stopInterruptedSteps,
 } from "#harness/session-machine/transitions.js";
 import { sessionEndedFacts } from "#harness/facts.js";
-import { authHookToken } from "#harness/authorization.js";
+import { authHookToken } from "#harness/authorization-attempts.js";
 import { callsBackFor, signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
 import {
   forwardAgentSessionRequest,
