@@ -17,9 +17,9 @@ import {
   evaluationError,
   definitionSession,
 } from "#testing/definition-session.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { readDynamicSubagentSelections } from "./subagents.js";
 
 const analyst = (description = "Analyzes the books.") =>

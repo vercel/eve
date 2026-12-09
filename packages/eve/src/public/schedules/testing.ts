@@ -1,4 +1,4 @@
 export {
   inMemoryScheduleProvider,
   type InMemoryScheduleProviderOptions,
-} from "#public/schedules/providers/in-memory.js";
+} from "#schedules/providers/in-memory.js";

@@ -13,9 +13,9 @@ import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, type CapturedTurnStream } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook, type HookContext, type HookDefinition } from "#public/definitions/hook.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook, type HookContext, type HookDefinition } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 
 const ALICE = {
   attributes: {},

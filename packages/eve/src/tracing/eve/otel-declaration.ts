@@ -1,5 +1,5 @@
 import { PROVIDER, type InstrumentationProvider } from "#instrumentation/provider.js";
-import type { InstrumentationModelStartedInput } from "#public/instrumentation/index.js";
+import type { InstrumentationModelStartedInput } from "#instrumentation/public-types.js";
 import type { JsonObject } from "#shared/json.js";
 import { batchSpanProcessor } from "#tracing/eve/batch-span-processor.js";
 import { contentFilteringProcessor } from "#tracing/eve/content-span-processor.js";

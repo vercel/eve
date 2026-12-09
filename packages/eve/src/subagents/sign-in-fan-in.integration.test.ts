@@ -20,7 +20,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";

@@ -1,5 +1,5 @@
 import { z } from "#compiled/zod/index.js";
-import type { ScheduleEnvelope } from "#public/schedules/subscription.js";
+import type { ScheduleEnvelope } from "#schedules/subscription.js";
 
 const referenceSchema = z.string().min(1).max(2048);
 const principalReferenceSchema = z

@@ -26,8 +26,8 @@ import {
 import { captureLogRecords } from "#testing/log-records.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
-import type { HookContext } from "#public/definitions/hook.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
+import type { HookContext } from "#definitions/authoring/hook.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import {
   ChannelKey,

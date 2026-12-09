@@ -1,5 +1,5 @@
 import { isObject } from "#shared/guards.js";
-import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
+import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import { authJson } from "./vercel.js";
 import { resolveModelApiKey } from "./transport.js";
 

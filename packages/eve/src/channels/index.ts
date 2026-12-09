@@ -72,7 +72,7 @@ export {
   type ChannelCommitHandler,
   type ChannelEventContext,
   type CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 export { attachmentError } from "#channels/attachment-error.js";
 export { publicRoutePath } from "#channels/public-route-path.js";
 export type {
@@ -92,7 +92,7 @@ export {
 } from "#channel/websocket-upgrade-server.js";
 
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
-import type { Channel, InferChannelMetadata } from "#public/definitions/channel.js";
+import type { Channel, InferChannelMetadata } from "#definitions/authoring/channel.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 export type {
   InstrumentationChannel,

@@ -4,7 +4,7 @@ import type {
   ChannelEventContext,
   ChannelEventOf,
   CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
 
@@ -26,9 +26,9 @@ import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
+import type { SessionContext } from "#definitions/authoring/callback-context.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
 import { maxBytesOf } from "#internal/attachments/limited-read.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -140,7 +140,7 @@ import {
   type UndeliveredReplyState,
   withUndeliveredReplyNote,
 } from "#channels/undelivered-reply.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type {
   ConversationSpaceType,

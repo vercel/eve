@@ -14,7 +14,7 @@ import { createStreamChecker, type Violation } from "#protocol/session-events/ch
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";

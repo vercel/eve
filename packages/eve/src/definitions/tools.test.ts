@@ -10,11 +10,11 @@ import {
 } from "#testing/definition-session.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { keptAnnouncements } from "#harness/announcements.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { toolResultFrom, type ToolResultSource } from "#public/tools/result.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { toolResultFrom, type ToolResultSource } from "#tools/result.js";
 import type { JsonValue } from "#shared/json.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";

@@ -12,7 +12,7 @@ import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { defineState } from "#public/definitions/state.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 

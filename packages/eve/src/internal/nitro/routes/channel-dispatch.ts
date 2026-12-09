@@ -6,7 +6,7 @@ import {
   trace as otelTrace,
   type SpanContext,
 } from "#compiled/@opentelemetry/api/index.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";

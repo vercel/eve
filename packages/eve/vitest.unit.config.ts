@@ -15,7 +15,7 @@ function isolatedFiles(): string[] {
     "src/execution/hosts.test.ts",
     "src/hosts/workflow/runtime/workflow-runtime-host.test.ts",
     "src/hosts/workflow/runtime/builtins-host.test.ts",
-    "src/public/memory/index.test.ts",
+    "src/memory/index.test.ts",
     "src/hosts/workflow/runtime/emit-attributes.drift.test.ts",
     "src/setup/package-manager.test.ts",
   ]);

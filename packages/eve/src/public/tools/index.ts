@@ -33,7 +33,7 @@ export {
   type MatchedToolResult,
   type ToolResultFromFn,
   type ToolResultSource,
-} from "#public/tools/result.js";
+} from "#tools/result.js";
 
 export {
   defineWorkflowTool,

@@ -15,7 +15,7 @@ import {
   type IMessageTapbackResult,
   type IMessageTapbackToolInput,
 } from "#channels/imessage-tapbacks.js";
-import type { ToolDefinition } from "#public/tools/index.js";
+import type { ToolDefinition } from "#tools/definition.js";
 import type { Adapter, Message, StateAdapter, Thread } from "#compiled/chat/index.js";
 import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
 import {

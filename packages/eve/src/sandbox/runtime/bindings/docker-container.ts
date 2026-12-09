@@ -3,7 +3,7 @@ import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
 import type { ResolvedDockerSandboxOptions } from "#sandbox/runtime/bindings/docker-options.js";
 import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { withDevelopmentSandboxTags } from "#sandbox/runtime/development-run.js";
-import type { DockerSandboxNetworkPolicy } from "#public/sandbox/docker-sandbox.js";
+import type { DockerSandboxNetworkPolicy } from "#sandbox/contracts/docker-sandbox.js";
 import { SANDBOX_AGENT_ENV } from "#public/sandbox/provider.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 

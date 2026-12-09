@@ -1,4 +1,4 @@
-import type { ScheduleRecord } from "#public/schedules/subscription.js";
+import type { ScheduleRecord } from "#schedules/subscription.js";
 
 export function scheduleDisplayName(name: string): string {
   return name.replace(

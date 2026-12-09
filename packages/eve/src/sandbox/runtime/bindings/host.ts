@@ -13,7 +13,7 @@ import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
-} from "#public/sandbox/host-sandbox.js";
+} from "#sandbox/contracts/host-sandbox.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,

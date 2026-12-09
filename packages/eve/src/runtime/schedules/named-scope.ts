@@ -1,7 +1,4 @@
-import type {
-  DynamicSchedulesDefinition,
-  ScheduleNamedScope,
-} from "#public/schedules/subscription.js";
+import type { DynamicSchedulesDefinition, ScheduleNamedScope } from "#schedules/subscription.js";
 
 type AnyDefinition = DynamicSchedulesDefinition<any, any, any>;
 

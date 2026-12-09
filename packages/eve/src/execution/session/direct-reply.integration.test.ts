@@ -18,8 +18,8 @@ import { delivery } from "#protocol/session-projection/public-view.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const REPLY = "Bob from support here: your refund went out today.";

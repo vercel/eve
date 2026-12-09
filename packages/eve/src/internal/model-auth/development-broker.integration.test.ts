@@ -23,7 +23,7 @@ vi.mock("#internal/development-environment.js", () => ({
 }));
 vi.mock("./gateway-credential.js", () => ({ resolveGatewayModelCredential: mocks.gateway }));
 vi.mock("./api-key.js", () => ({ resolveModelApiKey: mocks.key }));
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({ getToken: mocks.chatgpt }),
 }));
 import { generateText } from "ai";
@@ -37,7 +37,7 @@ import {
   localGatewayDecisionModel,
   localGatewayModel,
 } from "./transport.js";
-import { createCodexFetch } from "#public/models/openai/chatgpt/transport.js";
+import { createCodexFetch } from "#models/openai/chatgpt/transport.js";
 
 const origin = "http://localhost:4567";
 const secret = "fixture-transport-secret-that-is-not-a-model-token";

@@ -63,7 +63,7 @@ import {
   POST,
   PUT,
   type RouteContext,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import {
   checkUploadPolicy,
   createSessionStreamResponse,

@@ -36,7 +36,7 @@ export {
 
 export { isTerminal, isCompleted } from "#protocol/session-events/guards.js";
 
-export { createStreamChecker } from "./stream-checker.js";
+export { createStreamChecker } from "#protocol/stream-checker.js";
 
 export type { StreamChecker, Violation, ViolationRule } from "#protocol/session-events/checker.js";
 

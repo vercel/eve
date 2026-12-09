@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
-import { defineDynamicSchedules } from "#public/schedules/subscription.js";
-import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
+import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import {
   createScheduleCollectionClient,
   type ScheduleBoundCallContext,

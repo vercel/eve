@@ -3,7 +3,7 @@ import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
 
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import { buildAuthorizationCallbackPage } from "#runtime/connections/authorization-callback-page.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 

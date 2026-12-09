@@ -9,7 +9,7 @@ import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { ChannelRoutePlan } from "#compiler/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,

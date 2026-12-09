@@ -15,7 +15,7 @@ import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpe
 import { filterEventsByType } from "#testing/events.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";

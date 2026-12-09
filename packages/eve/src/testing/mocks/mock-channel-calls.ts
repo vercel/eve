@@ -7,7 +7,7 @@ import { SessionKey } from "#context/keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { RouteHandlerArgs } from "#public/definitions/channel.js";
+import type { RouteHandlerArgs } from "#definitions/authoring/channel.js";
 
 export function compiledChannel<TState = unknown>(channel: unknown): CompiledChannel<TState> {
   if (!isCompiledChannel(channel)) throw new Error("Expected a CompiledChannel.");

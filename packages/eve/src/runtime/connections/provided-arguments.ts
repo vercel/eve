@@ -1,5 +1,5 @@
 import { buildConnectionCallbackContext } from "#runtime/connections/approval-scope.js";
-import type { ProvidedArgumentContext } from "#public/definitions/connections/tool-call.js";
+import type { ProvidedArgumentContext } from "#definitions/authoring/connections/tool-call.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";

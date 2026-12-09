@@ -22,13 +22,13 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
 import { sandboxPrepareWorkflow } from "#testing/workflow-tool-fixtures.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { defineHook, type HookDefinition } from "#public/definitions/hook.js";
+import { defineHook, type HookDefinition } from "#definitions/authoring/hook.js";
 
 const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
 

@@ -18,8 +18,8 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 

@@ -1,0 +1,59 @@
+import {
+  createLocalTracesProcessor,
+  resolveLocalTracesExportPolicy,
+} from "#tracing/local/traces.js";
+import {
+  agentRunsIntegration,
+  managedOtelIntegration,
+  type ManagedTraceOptions,
+  type OtelIntegration,
+} from "#tracing/eve/otel-declaration.js";
+
+export {
+  otel,
+  otelIntegration,
+  type OtelDeclaration,
+  type OtelIntegration,
+  type OtelIntegrationOptions,
+  type OtelOptions,
+  type ManagedTraceOptions,
+  type SpanAttributeDecision,
+  type SpanExportAttributeValue,
+  type SpanExportContext,
+  type SpanExportDecision,
+  type SpanExportPolicy,
+  type TraceCaptureContext,
+  type TraceCapturePolicy,
+  type TracePolicyDecision,
+} from "#tracing/eve/otel-declaration.js";
+
+export type {
+  SpanExporter,
+  SpanProcessor,
+  SpanProcessorOrName,
+} from "#tracing/eve/otel-configuration.js";
+
+/**
+ * Vercel Agent Runs, enabled by default in preview and production deployments.
+ *
+ * Export it from `agent/instrumentation/agent-runs.ts` to configure export, or
+ * export `disableInstrumentation()` from that file to turn it off.
+ */
+export function agentRuns(options: ManagedTraceOptions = {}): OtelIntegration {
+  return agentRunsIntegration(options);
+}
+
+/**
+ * The local trace spool `eve dev` reads, as a destination.
+ *
+ * Export it from `agent/instrumentation/local.ts` to keep it alongside a hosted
+ * backend, or export `disableInstrumentation()` from that file to turn it off.
+ * Omitting the file leaves eve's default in place.
+ */
+export function localTraces(options: ManagedTraceOptions = {}): OtelIntegration {
+  return managedOtelIntegration({
+    ...options,
+    exportPolicy: resolveLocalTracesExportPolicy(options.exportPolicy),
+    spanProcessors: [createLocalTracesProcessor()],
+  });
+}

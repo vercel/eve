@@ -15,7 +15,7 @@ import {
 } from "#execution/agent-sessions/remote.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { digestOf } from "#definitions/memo-version.js";

@@ -23,7 +23,7 @@ import {
   type UploadPolicy,
   type UploadPolicyInput,
 } from "#channel/upload-policy.js";
-import { defineChannel, GET, OPTIONS, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, GET, OPTIONS, POST, type Channel } from "#definitions/authoring/channel.js";
 
 export type { A2aAgentCardOptions, A2aAgentSkill } from "#internal/a2a/agent-card.js";
 export type { A2aFailure } from "#internal/a2a/task-projection.js";

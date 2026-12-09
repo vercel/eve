@@ -3,7 +3,7 @@ import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { CONNECTION_SLUG_PATTERN } from "#discover/grammar.js";
-import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
+import { readStampedConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";

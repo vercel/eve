@@ -38,10 +38,10 @@ import {
 } from "#discover/manifest.js";
 import { createDiskProjectSource } from "#discover/project-source.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { readExtensionSourceRoot, readMountedExtensionConfig } from "#shared/extension-source.js";
 import { INSTRUCTIONS_BRAND } from "#shared/instructions-definition.js";

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { assertFixedPartFits } from "#public/experimental/compaction/budget.js";
+import { assertFixedPartFits } from "#execution/compaction/strategies/budget.js";
 
 describe("assertFixedPartFits", () => {
   it("passes when the fixed part leaves room, even a little (9,970 of 10,000)", () => {

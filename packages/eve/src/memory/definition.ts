@@ -16,11 +16,7 @@ import {
 } from "#instrumentation/memory.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#internal/logging.js";
-import {
-  defaultNamespace,
-  type MemoryScope,
-  type MemoryTurnContext,
-} from "#public/memory/index.js";
+import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";
 import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
@@ -46,7 +42,7 @@ import {
 import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
 import { toolsLayer } from "#definitions/tools.js";
-import type { MemoryToolsContext } from "#public/memory/index.js";
+import type { MemoryToolsContext } from "#memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#tracing/eve/agent-memory-instrumentation.js";
 

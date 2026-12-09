@@ -63,11 +63,14 @@ import {
 import { isRuntimeLanguageModel } from "#internal/runtime-model.js";
 import { isDefinedModel } from "#models/definition.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import { type ChannelRouteMethod, isDisabledRouteSentinel } from "#public/definitions/channel.js";
-import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
-import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
-import type { DynamicSchedulesDefinition } from "#public/schedules/subscription.js";
+import {
+  type ChannelRouteMethod,
+  isDisabledRouteSentinel,
+} from "#definitions/authoring/channel.js";
+import { readStampedConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
+import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
+import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import { registerLiveRuntimeModel } from "#runtime/agent/resolve-model.js";
 import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
 import {

@@ -5,7 +5,7 @@ import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.
 import { createTestRuntime } from "#testing/app-harness.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 describe("answerText", () => {

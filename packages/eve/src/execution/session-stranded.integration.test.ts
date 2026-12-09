@@ -44,9 +44,9 @@ import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
 import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { sessions } from "#public/server/index.js";
-import { defineDynamic, defineInstructions } from "#public/definitions/instructions.js";
+import { defineDynamic, defineInstructions } from "#definitions/authoring/instructions.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const PREVIOUS_EVE_VERSION = "0.0.1";

@@ -8,7 +8,7 @@ import {
   TOOL_SLUG_RULE,
 } from "#shared/grammar.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 import { lowerInstructionsMarkdown } from "#internal/helpers/markdown.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import {

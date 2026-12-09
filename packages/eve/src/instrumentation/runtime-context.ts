@@ -25,7 +25,7 @@ import { createLogger, formatError } from "#internal/logging.js";
 import type {
   InstrumentationRuntimeContext,
   InstrumentationModelStartedInput,
-} from "#public/instrumentation/index.js";
+} from "#instrumentation/public-types.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
 const log = createLogger("harness.instrumentation-runtime-context");

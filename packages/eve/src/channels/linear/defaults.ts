@@ -10,7 +10,7 @@ import { createLinearAgentActivity, type LinearApiOptions } from "#channels/line
 import type { LinearChannelCredentials } from "#channels/linear/auth.js";
 import { linearInteractionSignal, renderLinearInteractions } from "#channels/linear/hitl.js";
 import type { LinearAgentSessionEvent, LinearUser } from "#channels/linear/inbound.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
+import type { SessionContext } from "#definitions/authoring/callback-context.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type {
   LinearChannelEvents,

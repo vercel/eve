@@ -35,7 +35,7 @@ import {
   isSandboxRefUrl,
   type SandboxRef,
 } from "#internal/attachments/sandbox-refs.js";
-import type { SandboxSession } from "#public/definitions/sandbox.js";
+import type { SandboxSession } from "#definitions/authoring/sandbox.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 
 const ATTACHMENTS_ROOT = ".eve/attachments";

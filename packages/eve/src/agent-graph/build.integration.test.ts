@@ -15,12 +15,12 @@ import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
-import { defineExtension } from "#public/definitions/extension.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
-import { defineSchedule } from "#public/definitions/schedule.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineExtension } from "#definitions/authoring/extension.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSchedule } from "#definitions/authoring/schedule.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import { attachExtensionSourceRoot } from "#shared/extension-source.js";
 import { defineTool, defineWorkflowTool, disableTool } from "#public/tools/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -499,7 +499,7 @@ export default defineHook({ events: { "turn.started": async () => {} } });
     const extModule = (await import(pathToFileURL(join(extRoot, "extension.ts")).href)) as {
       default: (cfg: {
         readonly region: string;
-      }) => import("#public/definitions/extension.js").MountedExtension;
+      }) => import("#definitions/authoring/extension.js").MountedExtension;
     };
 
     const prompts: string[] = [];
@@ -685,7 +685,7 @@ export default defineHook({ events: { "turn.started": async () => {} } });
     await writeFile(
       extPath,
       [
-        `import { defineExtension } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "src/public/definitions/extension.ts")).href)};`,
+        `import { defineExtension } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "src/definitions/authoring/extension.ts")).href)};`,
         `export default defineExtension();`,
       ].join("\n"),
       "utf8",

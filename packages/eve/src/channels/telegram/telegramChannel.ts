@@ -1,6 +1,6 @@
 import type { TelegramChannelCredentials } from "#channels/telegram/credentials.js";
 export type { TelegramChannelCredentials } from "#channels/telegram/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TelegramInstrumentationMetadata } from "#channels/telegram/index.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
@@ -11,7 +11,7 @@ import {
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
 import type { DeliverPayload, SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
@@ -72,7 +72,7 @@ import {
   telegramUserName,
 } from "#channels/telegram/state.js";
 import { verifyTelegramRequest } from "#channels/telegram/verify.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { telegramInstrumentation } from "#channels/telegram/audience.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 

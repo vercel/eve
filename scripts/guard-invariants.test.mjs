@@ -504,6 +504,11 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
     ["public/channels/index.ts", 'export type { Adapter } from "#channel/adapter.js";', undefined],
     ["public/channels/index.ts", "export const implementedHere = () => true;", 82],
     ["public/channels/index.ts", 'export * from "#internal/channel.js";', 82],
+    ["public/memory/index.ts", "export const implementedHere = () => true;", 82],
+    ["public/memory/index.ts", 'export * from "#memory/index.js";', undefined],
+    ["runtime/example.ts", 'import("#public/memory/index.js");', 82],
+    ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', undefined],
+    ["tools/provided/sleep.ts", 'import("#public/tools/index.js");', undefined],
     ["react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
     ["react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
   ];

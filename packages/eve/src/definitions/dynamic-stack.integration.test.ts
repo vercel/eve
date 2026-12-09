@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 
 import { defineDynamic } from "#dynamic/definition.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { attachClientContext } from "#internal/client-context.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -20,9 +20,9 @@ import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers
 import { captureTurnEvents } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";

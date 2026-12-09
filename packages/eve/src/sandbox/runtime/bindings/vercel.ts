@@ -24,7 +24,7 @@ import type {
   VercelSandboxMountMode,
   VercelSandboxMounts,
   VercelSandboxRuntimeOptions,
-} from "#public/sandbox/vercel-sandbox.js";
+} from "#sandbox/contracts/vercel-sandbox.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
 import {
   VERCEL_EVE_GIT_SANDBOX_IMAGE,

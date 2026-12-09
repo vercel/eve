@@ -3,9 +3,9 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import type { SessionParent } from "#context/keys.js";
 import { defineDynamic as defineDynamicConnections } from "#public/connections/index.js";
 
-import { defineAgent, defineDynamic as defineDynamicAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineAgent, defineDynamic as defineDynamicAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
 import { assertDynamicSentinelKeys, dynamicEvaluate, isDynamicSentinel } from "./definition.js";
 

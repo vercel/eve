@@ -87,8 +87,8 @@ import { isMockModel } from "#internal/mock-model-identity.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { formatLanguageModelGatewayId, isRuntimeLanguageModel } from "#internal/runtime-model.js";
 import { isDefinedModel } from "#models/definition.js";
-import { isDefinedAgent } from "#public/definitions/agent.js";
-import { workspaceSubagentName } from "#public/definitions/workspace-agent.js";
+import { isDefinedAgent } from "#definitions/authoring/agent.js";
+import { workspaceSubagentName } from "#definitions/authoring/workspace-agent.js";
 import { bindLiveRuntimeModelsToOwner } from "#runtime/agent/resolve-model.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import {

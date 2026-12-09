@@ -13,7 +13,7 @@ import {
   reportingDeployBody,
   reportingDeployWorkflow,
 } from "#testing/workflow-tool-fixtures.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { ASK_QUESTION_INPUT_SCHEMA } from "#tools/provided/ask-question.js";
 import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
 import {

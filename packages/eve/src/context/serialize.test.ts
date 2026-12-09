@@ -4,7 +4,7 @@ import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
-import { defineMountedState, defineState } from "#public/definitions/state.js";
+import { defineMountedState, defineState } from "#definitions/authoring/state.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
 import {

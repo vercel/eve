@@ -842,7 +842,7 @@ describe("buildApplication", () => {
     vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-unreachable-route-");
     const agentRoot = join(appRoot, "agent");
-    const { defineChannel, POST } = await import("#public/definitions/channel.js");
+    const { defineChannel, POST } = await import("#definitions/authoring/channel.js");
     const { eveChannel } = await import("#eve-channel/index.js");
     const { none } = await import("#channels/auth.js");
     const { graph, hostMetadata } = await compileFromMemory({

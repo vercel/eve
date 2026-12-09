@@ -9,7 +9,7 @@ import { loadOptionalEnginePackage } from "#internal/application/optional-packag
 import type {
   JustBashFilesystem,
   JustBashSandboxCreateOptions,
-} from "#public/sandbox/just-bash-sandbox.js";
+} from "#sandbox/contracts/just-bash-sandbox.js";
 import { SANDBOX_AGENT_ENV, type SandboxConnection } from "#public/sandbox/provider.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import { isObject } from "#shared/guards.js";

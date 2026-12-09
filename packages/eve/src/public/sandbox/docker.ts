@@ -7,5 +7,5 @@ export type {
   DockerSandboxNetworkPolicy,
   DockerSandboxPullPolicy,
   DockerSandboxSession,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 export { DEFAULT_EVE_GIT_SANDBOX_IMAGE } from "#sandbox/runtime/bindings/eve-image.js";

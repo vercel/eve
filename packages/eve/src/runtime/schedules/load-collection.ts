@@ -1,4 +1,4 @@
-import type { DynamicSchedulesDefinition } from "#public/schedules/subscription.js";
+import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
 

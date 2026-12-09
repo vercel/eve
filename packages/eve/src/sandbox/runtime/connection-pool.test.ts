@@ -17,7 +17,7 @@ import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";

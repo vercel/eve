@@ -16,12 +16,12 @@ import {
   isApprovalRecheck,
   scopeApprovalEvaluation,
 } from "#approval/evaluation.js";
-import { bindScheduleCollection, schedules } from "#public/schedules/client.js";
+import { bindScheduleCollection, schedules } from "#schedules/client.js";
 import type {
   DefinedDynamicSchedules,
   DynamicSchedulesDefinition,
   ScheduleCreateApproval,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import type { PreparedScheduleWrite } from "#runtime/schedules/collection-client.js";
 import { turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import { scheduleDisplayName } from "#runtime/schedules/record.js";
