@@ -324,15 +324,25 @@ type Note = 'request from "./not-an-import"';`,
     await mkdir(dirname(peerRoot), { recursive: true });
     await cp(sourceRoot, peerRoot, { recursive: true });
     const manifestPath = join(peerRoot, "package.json");
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { version: string };
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+      exports?: unknown;
+      version: string;
+    };
     const previousVersion = manifest.version;
-    manifest.version = "1.10.0";
-    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     for (const variant of ["esm", "esnext", "src"]) {
       const versionFile = join(peerRoot, "build", variant, "version.js");
       const source = await readFile(versionFile, "utf8");
       await writeFile(versionFile, source.replaceAll(previousVersion, "1.10.0"));
     }
+    // 1.10 ships separate CommonJS and ESM builds; a second physical copy behind
+    // the import condition reproduces the two module instances.
+    await cp(join(peerRoot, "build", "src"), join(peerRoot, "esm-build"), { recursive: true });
+    await writeFile(join(peerRoot, "index.mjs"), 'export * from "./esm-build/index.js";\n');
+    manifest.version = "1.10.0";
+    manifest.exports = {
+      ".": { require: "./build/src/index.js", default: "./index.mjs" },
+    };
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
     const apiUrl = pathToFileURL(
       join(COMPILED_VENDOR_ROOT, "@opentelemetry", "api", "index.js"),
@@ -351,6 +361,8 @@ type Note = 'request from "./not-an-import"';`,
           `const appRequire = createRequire(${JSON.stringify(join(appDir, "package.json"))});`,
           'const appApi = appRequire("@opentelemetry/api");',
           "appApi.diag.setLogger(new appApi.DiagConsoleLogger(), appApi.DiagLogLevel.WARN);",
+          'const appEsmApi = await import("@opentelemetry/api");',
+          'const cachedTracer = appEsmApi.trace.getTracer("cached-before-registration");',
           `const vendoredApi = await import(${JSON.stringify(apiUrl)});`,
           `const { registerOTel } = await import(${JSON.stringify(vercelOtelUrl)});`,
           "const endedSpans = [];",
@@ -363,10 +375,14 @@ type Note = 'request from "./not-an-import"';`,
           'const span = appApi.trace.getTracer("app").startSpan("app-span");',
           "const recording = span.isRecording();",
           "span.end();",
+          'const cachedSpan = cachedTracer.startSpan("cached-span");',
+          "const cachedRecording = cachedSpan.isRecording();",
+          "cachedSpan.end();",
           'vendoredApi.trace.getTracer("eve").startSpan("eve-span").end();',
           "process.stdout.write(JSON.stringify({",
           "  globalVersion: globalThis[Symbol.for('opentelemetry.js.api.1')]?.version,",
           "  recording,",
+          "  cachedRecording,",
           "  endedSpans,",
           "}));",
         ].join("\n"),
@@ -379,7 +395,8 @@ type Note = 'request from "./not-an-import"';`,
     expect(JSON.parse(peerStdout)).toEqual({
       globalVersion: "1.10.0",
       recording: true,
-      endedSpans: ["app-span", "eve-span"],
+      cachedRecording: true,
+      endedSpans: ["app-span", "cached-span", "eve-span"],
     });
 
     const isolatedDir = await createTemporaryDirectory("eve-otel-fallback-runtime-");

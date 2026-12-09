@@ -16,19 +16,57 @@ function findInstalledPackage(startDirectory, fs, path) {
   }
 }
 
-function hasSupportedPackageVersion(packageRoot, fs, path) {
+function readSupportedManifest(packageRoot, fs, path) {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
-    return (
-      manifest !== null &&
+    return manifest !== null &&
       typeof manifest === "object" &&
       manifest.name === "@opentelemetry/api" &&
       typeof manifest.version === "string" &&
       isSupportedMajorOneVersion(manifest.version)
-    );
+      ? manifest
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+const IMPORT_CONDITIONS = new Set(["node", "import", "module-sync", "default"]);
+
+function resolveConditionalTarget(target) {
+  if (typeof target === "string") return target;
+  if (Array.isArray(target)) {
+    for (const entry of target) {
+      const resolved = resolveConditionalTarget(entry);
+      if (resolved !== undefined) return resolved;
+    }
+    return undefined;
+  }
+  if (target === null || typeof target !== "object") return undefined;
+  for (const [condition, value] of Object.entries(target)) {
+    if (!IMPORT_CONDITIONS.has(condition)) continue;
+    const resolved = resolveConditionalTarget(value);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
+}
+
+// Since 1.10 the package ships separate ESM and CommonJS builds. Requiring the
+// specifier would load the CommonJS copy, whose tracer proxies never receive a
+// provider registered through the ESM copy the app's own imports load.
+function importEntryRequest(packageRoot, manifest, path) {
+  const exportsField = manifest.exports;
+  const rootTarget =
+    exportsField !== null &&
+    typeof exportsField === "object" &&
+    !Array.isArray(exportsField) &&
+    Object.keys(exportsField).some((key) => key.startsWith("."))
+      ? exportsField["."]
+      : exportsField;
+  const target = resolveConditionalTarget(rootTarget);
+  return typeof target === "string" && target.startsWith("./")
+    ? path.join(packageRoot, target)
+    : "@opentelemetry/api";
 }
 
 function isCompatibleApi(candidate) {
@@ -98,10 +136,11 @@ function resolveInstalledApi() {
     try {
       const installed = findInstalledPackage(startDirectory, fsBuiltin, pathBuiltin);
       if (installed === undefined) continue;
-      if (!hasSupportedPackageVersion(installed.packageRoot, fsBuiltin, pathBuiltin)) continue;
+      const manifest = readSupportedManifest(installed.packageRoot, fsBuiltin, pathBuiltin);
+      if (manifest === undefined) continue;
       const candidate = moduleBuiltin.createRequire(
         pathBuiltin.join(installed.directory, "package.json"),
-      )("@opentelemetry/api");
+      )(importEntryRequest(installed.packageRoot, manifest, pathBuiltin));
       if (isCompatibleApi(candidate)) return candidate;
     } catch {}
   }
