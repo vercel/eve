@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { coreHost, registerCoreHost } from "#execution/core-host.js";
+import { withCoreHost } from "#execution/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -437,14 +437,10 @@ it("lets a response policy approve on the responder's identity when no full eve 
     sessionId: "session-1",
     turn: { id: "turn-0", sequence: 0 },
   });
-  const registered = coreHost().hitlExtras;
-  registerCoreHost({ hitlExtras: undefined });
-  try {
-    const weighed = await contextStorage.run(ctx, () =>
+  const weighed = await withCoreHost({}, () =>
+    contextStorage.run(ctx, () =>
       weighResponders(view, { now: 100, tools: async () => new Map([["deploy", definition]]) }),
-    );
-    expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
-  } finally {
-    registerCoreHost({ hitlExtras: registered });
-  }
+    ),
+  );
+  expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
 });

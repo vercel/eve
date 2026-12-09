@@ -9,7 +9,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import { coreHost, type CoreHost } from "#execution/core-host.js";
+import { coreHost } from "#execution/core-host.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import {
   getAuthorizationResult,
@@ -260,6 +260,7 @@ async function weigh(input: {
   const policy =
     approval !== undefined && typeof approval !== "function" ? approval.response : undefined;
   if (policy === undefined) return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
+  const authorization = coreHost().authorization;
   try {
     const context = buildCallbackContext();
     const requestContext = {
@@ -287,10 +288,11 @@ async function weigh(input: {
     }
     const outcome = await withTimeout(
       policy({
-        auth: responseAuthHost().buildApprovalResponseAuth({
-          responder: input.pending.responder,
-          scope: input.responseId,
-        }),
+        auth:
+          authorization?.buildApprovalResponseAuth({
+            responder: input.pending.responder,
+            scope: input.responseId,
+          }) ?? STANDALONE_RESPONSE_AUTH,
         request: requestContext,
         response: responseContext,
         session: {
@@ -305,36 +307,24 @@ async function weigh(input: {
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };
     return { kind: "allowed" };
   } catch (error) {
-    const authorization = await responseAuthHost()
-      .handleApprovalResponsePolicyError(error)
-      .catch(() => undefined);
-    if (isAuthorizationSignal(authorization))
-      return { challenges: authorization.challenges, kind: "sign-in" };
+    const result =
+      authorization === undefined
+        ? error
+        : await authorization.handleAuthorizationError(error).catch(() => undefined);
+    if (isAuthorizationSignal(result)) return { challenges: result.challenges, kind: "sign-in" };
     return { kind: "failed", reason: FAILED_REASON };
   }
 }
 
-type ResponseAuthHost = Pick<
-  NonNullable<CoreHost["hitlExtras"]>,
-  "buildApprovalResponseAuth" | "handleApprovalResponsePolicyError"
->;
-
 const STANDALONE_RESPONSE_AUTH_MESSAGE =
   "Responder OAuth tokens need the full eve host; this approval response policy can only read the responder's identity.";
 
-const STANDALONE_RESPONSE_AUTH: ResponseAuthHost = {
-  buildApprovalResponseAuth: (): ApprovalResponseAuth => ({
-    getToken: () => Promise.reject(new Error(STANDALONE_RESPONSE_AUTH_MESSAGE)),
-    requireAuth: () => {
-      throw new Error(STANDALONE_RESPONSE_AUTH_MESSAGE);
-    },
-  }),
-  handleApprovalResponsePolicyError: async (error) => error,
+const STANDALONE_RESPONSE_AUTH: ApprovalResponseAuth = {
+  getToken: () => Promise.reject(new Error(STANDALONE_RESPONSE_AUTH_MESSAGE)),
+  requireAuth: () => {
+    throw new Error(STANDALONE_RESPONSE_AUTH_MESSAGE);
+  },
 };
-
-function responseAuthHost(): ResponseAuthHost {
-  return coreHost().hitlExtras ?? STANDALONE_RESPONSE_AUTH;
-}
 
 function currentResponder(): SessionAuthContext | null {
   const context = contextStorage.getStore();

@@ -1,6 +1,6 @@
 import { jsonSchema, type JSONSchema7, type ToolSet } from "ai";
 
-import { resolvedCoreHost } from "#execution/core-host.js";
+import { builtinProviderTools } from "#execution/model-port/builtin-provider-tools.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
@@ -65,7 +65,7 @@ function resolveNativeWebSearchBackend(profile: ModelProfile): NativeWebSearchBa
   return profile.provider as NativeWebSearchBackend;
 }
 
-type NativeWebSearchBackend = "anthropic" | "google" | "openai";
+type NativeWebSearchBackend = keyof typeof builtinProviderTools;
 
 const NATIVE_WEB_SEARCH_BACKENDS: ReadonlySet<string> = new Set<NativeWebSearchBackend>([
   "anthropic",
@@ -76,10 +76,6 @@ const NATIVE_WEB_SEARCH_BACKENDS: ReadonlySet<string> = new Set<NativeWebSearchB
 export async function resolveWebSearchProviderTool(
   backend: WebSearchBackend,
 ): Promise<ToolSet[string]> {
-  const registered = resolvedCoreHost().providerTools.get(backend);
-  if (registered !== undefined) {
-    return await registered.createTool();
-  }
   switch (backend) {
     case "browserbase": {
       const { gateway } = await import("ai");
@@ -109,9 +105,7 @@ export async function resolveWebSearchProviderTool(
     case "openai":
     case "anthropic":
     case "google":
-      throw new Error(
-        `Provider web-search backend "${backend}" requires CoreHost provider tool adapters (import #runtime/register-eve-host.js).`,
-      );
+      return await builtinProviderTools[backend]();
   }
 }
 

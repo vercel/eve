@@ -16,6 +16,53 @@ import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("createCoreSession", () => {
+  it("rejects invalid raw JSON Schema tool input and runs the corrected call without a host", async () => {
+    const received: unknown[] = [];
+    const scripted = createScriptedModel([
+      { toolCall: { id: "invalid", input: { quantity: "two" }, name: "quote" } },
+      { toolCall: { id: "corrected", input: { quantity: 2 }, name: "quote" } },
+      "The quote is ready.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          quote: defineTool({
+            description: "Quote an order quantity.",
+            inputSchema: {
+              properties: { quantity: { type: "integer" } },
+              required: ["quantity"],
+              type: "object",
+            },
+            execute(input) {
+              received.push(input);
+              return { quoted: true };
+            },
+          }),
+        },
+      },
+      storage: memory(),
+    });
+
+    const result = await session.send("Quote two items.");
+
+    expect(result.settledTurn?.output).toBe("The quote is ready.");
+    expect(received).toEqual([{ quantity: 2 }]);
+    expect(scripted.calls[1]?.prompt).toContainEqual(
+      expect.objectContaining({
+        role: "tool",
+        content: expect.arrayContaining([
+          expect.objectContaining({
+            toolCallId: "invalid",
+            output: { type: "error-text", value: expect.stringMatching(/expected .*integer/i) },
+          }),
+        ]),
+      }),
+    );
+    session.close();
+  });
+
   it("runs multi-turn tool + approval + durable sleep flows through memory() with zero in-process Workflow runtime", async () => {
     let clock = 1_000;
     const { model } = createScriptedModel([

@@ -12,7 +12,6 @@ import {
 import { announce, placeAnchored } from "#definitions/messages.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import type { Route, StepCatalog } from "#execution/catalog/step-catalog.js";
-import { coreHost } from "#execution/core-host.js";
 import type { WrittenEvent } from "#execution/publish-session-events.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -59,6 +58,10 @@ import {
 const log = createLogger("harness.step");
 
 export type ModelChoice = LiveDynamicModelSelection;
+type ResolvedModelChoice = { readonly choice: ModelChoice; readonly live?: ModelChoice };
+type ResolveHarnessModel = (
+  result: PublicAgentDynamicModelResult,
+) => ResolvedModelChoice | Promise<ResolvedModelChoice>;
 export const ChosenModelKey = new ContextKey<{ readonly reference: RuntimeModelReference }>(
   "eve.model",
 );
@@ -297,7 +300,12 @@ const ctxFor = (
     tools: overrides?.tools ?? run.tools,
   });
 
-function publicLayer(definition: HarnessDefinition, label: string, index: number): HarnessLayer {
+function publicLayer(
+  definition: HarnessDefinition,
+  label: string,
+  index: number,
+  resolveModel: ResolveHarnessModel,
+): HarnessLayer {
   const id = definition.name ?? `harness:${label}:${index}`;
   const { tools, instructions, context, model } = definition;
   return {
@@ -340,7 +348,8 @@ function publicLayer(definition: HarnessDefinition, label: string, index: number
       resolveContext: (run, below) => layerContext(id, label, run, context, below),
     }),
     ...(typeof model === "function" && {
-      resolveModel: (run, below) => layerModel(`${id}:model`, `${label}#model`, run, model, below),
+      resolveModel: (run, below) =>
+        layerModel(`${id}:model`, `${label}#model`, run, model, below, resolveModel),
     }),
   };
 }
@@ -359,6 +368,7 @@ const hasActiveStage = (definition: HarnessDefinition): boolean =>
 
 export function stackOf(
   entries: readonly { readonly harness: Harness; readonly label: string }[],
+  resolveModel: ResolveHarnessModel = resolveCoreModel,
 ): HarnessStack {
   type Entry = {
     readonly definition: HarnessDefinition;
@@ -444,7 +454,7 @@ export function stackOf(
   }
   return {
     layers: resolved.map(({ definition, label }, i) =>
-      publicLayer(definition, label, resolved.length - 1 - i),
+      publicLayer(definition, label, resolved.length - 1 - i, resolveModel),
     ),
     naked,
   };
@@ -964,12 +974,7 @@ function mergeModelOptions(
   return under.model === undefined ? { reference } : { model: under.model, reference };
 }
 
-async function resolveCoreModel(
-  result: unknown,
-  container: ContextReader,
-): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
-  const resolveHost = coreHost().resolveDynamicModel;
-  if (resolveHost !== undefined) return await resolveHost(result, container);
+function resolveCoreModel(result: PublicAgentDynamicModelResult): ResolvedModelChoice {
   if (typeof result === "string") return { choice: { reference: { id: result } } };
   if (typeof result === "object" && result !== null && "modelId" in result) {
     const choice: ModelChoice = {
@@ -978,13 +983,12 @@ async function resolveCoreModel(
     };
     return { choice, live: choice };
   }
-  if (isSelection(result as PublicAgentDynamicModelResult)) {
-    const sel = result as PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>;
-    const merged = mergeModelOptions((await resolveCoreModel(sel.model, container)).choice, sel);
+  if (isSelection(result)) {
+    const merged = mergeModelOptions(resolveCoreModel(result.model).choice, result);
     return merged.model === undefined ? { choice: merged } : { choice: merged, live: merged };
   }
   throw new Error(
-    "Resolving non-string dynamic model selections requires CoreHost.resolveDynamicModel.",
+    "An embedded harness model must return a model ID, a language model, or options for one.",
   );
 }
 
@@ -994,6 +998,7 @@ async function layerModel(
   run: InternalLayerRun,
   model: NonNullable<HarnessDefinition["model"]>,
   below: () => Promise<ModelChoice | undefined>,
+  resolveModel: ResolveHarnessModel,
 ): Promise<ModelChoice | undefined> {
   const loadBelow = once(below);
   const sessionId = run.container.get(SessionIdKey);
@@ -1027,7 +1032,7 @@ async function layerModel(
         isSelection(chosen) &&
         chosen.model === (under.model ?? under.reference.id)
           ? { choice: mergeModelOptions(under, chosen), live: mergeModelOptions(under, chosen) }
-          : await resolveCoreModel(chosen, run.container));
+          : await resolveModel(chosen));
     }
     (run.container as ContextContainer).set(ModelCacheKey, {
       ...(run.container.get(ModelCacheKey) ?? {}),

@@ -232,6 +232,7 @@
       "tags": ["ci"]
     },
     "//#guard:eve-core": {
+      "dependsOn": ["eve#build:compiled"],
       "inputs": ["packages/eve/src/**", "packages/eve/package.json", "scripts/guard-eve-core.mjs"],
       "tags": ["ci"]
     },

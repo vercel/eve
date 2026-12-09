@@ -1,5 +1,4 @@
 import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
-import { resolveEveDynamicModel } from "#definitions/compiled-stack.js";
 import {
   hydrateSandboxAttachments,
   moveToolResultFilesToUserMessages,
@@ -8,8 +7,7 @@ import {
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
 import { registerCoreHost } from "#execution/core-host.js";
-import { applyEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
-import { builtinProviderTools } from "#execution/model-port/builtin-provider-tools.js";
+import { settleEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
 import { credentialedModel } from "#execution/model-port/call/credential.js";
 import {
   failModelCredential,
@@ -29,15 +27,11 @@ import { dispatchCalls } from "#execution/tasks/dispatch.js";
 import { appendTaskContext, workingTaskIds } from "#execution/tasks/model-step.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
-import {
-  buildApprovalResponseAuth,
-  handleApprovalResponsePolicyError,
-} from "#execution/tool-auth.js";
-import { decideWithTracing } from "#instrumentation/decide.js";
+import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
+import { handleAuthorizationError } from "#runtime/connections/scoped-authorization.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
 import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
-import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import { eveLoggingTelemetrySink } from "#tracing/eve/logging-telemetry-sink.js";
 
 let registered = false;
@@ -65,11 +59,10 @@ export function ensureEveCoreHostRegistered(): void {
       renderFinalOutputWhileWorkingError,
       workingTaskIds,
     },
-    decideRunner: (options, purpose) => decideWithTracing(options as never, purpose as never),
-    hitlExtras: {
-      applyEndingSignIns,
+    authorization: {
+      settleEndingSignIns,
       buildApprovalResponseAuth,
-      handleApprovalResponsePolicyError,
+      handleAuthorizationError,
       stepSignInWaiter,
     },
     modelCredentials: {
@@ -77,9 +70,6 @@ export function ensureEveCoreHostRegistered(): void {
       failModelCredential,
       pauseForModelSignIn,
     },
-    providerTools: builtinProviderTools,
-    rawJsonSchemaValidator: createCfworkerJsonSchemaValidator,
-    resolveDynamicModel: resolveEveDynamicModel,
     sessionAgentResolver: {
       adoptLegacyStateLayout,
       resolveSessionAgent: (reference) => runtimeContextKeys.resolveSessionAgent(reference),

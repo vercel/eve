@@ -43,7 +43,6 @@ describe("resolveCoreHost fail-closed defaults", () => {
         provider: "openai",
       } as never),
     ).toThrow(CoreHostNotRegisteredError);
-    expect(() => host.decideRunner({}, "custom")).toThrow(CoreHostNotRegisteredError);
     expect(() =>
       host.backgroundTasks.dispatchCalls({} as never, {
         calls: [{ input: {}, toolCallId: "call-1", toolName: "deploy" }],
