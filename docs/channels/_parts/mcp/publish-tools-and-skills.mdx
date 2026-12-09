@@ -144,19 +144,19 @@ export default mcpChannel({
 
 The channel declares the `io.modelcontextprotocol/skills` extension and serves the methods below. Every caller that the channel's `auth` accepts can read every served skill.
 
-| Method                      | Returns                                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `skills/list`, `skills/get` | Each skill's entry, `skill://<name>/SKILL.md`, with `resources` listing every file's `size` in bytes and `sha256:` digest |
-| `resources/list`            | One resource per skill, its `SKILL.md`                                                                                    |
-| `resources/directory/read`  | Every directory of a skill, including empty ones                                                                          |
-| `resources/templates/list`  | Always empty                                                                                                              |
-| `resources/read`            | UTF-8 text as `text`, anything else, such as images or Latin-1 files, as a base64 `blob`                                  |
+| Method                      | Returns                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skills/list`, `skills/get` | Each skill's entry, `skill://<name>/SKILL.md`, where an extension skill `<extension>__<skill>` is served as `<extension>-<skill>`, with `resources` listing every file's `size` in bytes and `sha256:` digest |
+| `resources/list`            | One resource per skill, its `SKILL.md`                                                                                                                                                                        |
+| `resources/directory/read`  | Every directory of a skill, including empty ones                                                                                                                                                              |
+| `resources/templates/list`  | Always empty                                                                                                                                                                                                  |
+| `resources/read`            | UTF-8 text as `text`, anything else, such as images or Latin-1 files, as a base64 `blob`                                                                                                                      |
 
 Every skill and resource method carries the same private, 5-minute cache hint as `tools/list`. The `resources` capability declares `listChanged: false`, so clients re-read after the hint expires. A file removed after eve indexed the skill is an unknown resource (`-32602`).
 
 eve serves a skill whole or not at all. It leaves out a skill, and logs a warning with the reason, when:
 
-- Its `SKILL.md` frontmatter doesn't meet the Agent Skills format. The `name` must be up to 64 lowercase letters, digits, and single hyphens, and the `description` 1 to 1024 characters.
+- Its name or its `SKILL.md` frontmatter doesn't meet the Agent Skills format, or its served name collides with another skill's. The `name` must be up to 64 lowercase letters, digits, and single hyphens, and the `description` 1 to 1024 characters.
 - It has more than 512 files or more than 16 MiB in total.
 - Any of its files is over 512 KiB, unreadable, or has a path that can't be a `skill://` URI.
 
