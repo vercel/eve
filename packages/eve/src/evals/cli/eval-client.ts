@@ -6,7 +6,6 @@ import {
   resolveVerifiedRemoteDevelopmentClient,
   type VerifiedRemoteDevelopmentClientDeps,
 } from "#setup/verified-remote-client.js";
-import type { VercelDeploymentResolution } from "#setup/vercel-deployment.js";
 
 import { runUntilAborted } from "#evals/abort.js";
 import { validateEvalTargetAuth } from "#evals/define-eval-config.js";
@@ -144,38 +143,23 @@ export async function createEvalClient(
     workspaceRoot: options.workspaceRoot,
     deps: options.deps,
   });
-  if (deploymentResolution !== undefined) {
-    const warning = formatDeploymentResolutionWarning(target.url, deploymentResolution);
-    if (warning !== undefined) options.onWarning?.(warning);
+  if (deploymentResolution?.kind === "forbidden") {
+    options.onWarning?.(
+      `Warning: Vercel deployment verification for ${new URL(target.url).origin} was forbidden; continuing without ambient Vercel credentials. ` +
+        "Run `vercel login` or set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly.",
+    );
+  } else if (deploymentResolution?.kind === "failed") {
+    const { failure } = deploymentResolution;
+    if (failure.cause !== "vercel" || failure.failure.errno !== "ENOENT") {
+      const reason = failure.cause === "vercel" ? "request failed" : "invalid deployment response";
+      options.onWarning?.(
+        `Warning: Could not verify Vercel deployment for ${new URL(target.url).origin} (${reason}); continuing without ambient Vercel credentials. ` +
+          "Set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly.",
+      );
+    }
   }
   return new Client({
     ...base,
     ...verified,
   });
-}
-
-function formatDeploymentResolutionWarning(
-  url: string,
-  resolution: VercelDeploymentResolution,
-): string | undefined {
-  if (resolution.kind === "forbidden") {
-    return (
-      `Warning: Vercel deployment verification for ${url} was forbidden; continuing without ambient Vercel credentials. ` +
-      "Run `vercel login` or set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly."
-    );
-  }
-  if (resolution.kind === "failed") {
-    if (resolution.failure.cause === "vercel" && resolution.failure.failure.errno === "ENOENT") {
-      return undefined;
-    }
-    const detail =
-      resolution.failure.cause === "vercel"
-        ? resolution.failure.failure.message
-        : resolution.failure.message;
-    return (
-      `Warning: Could not verify Vercel deployment for ${url} (${detail}); continuing without ambient Vercel credentials. ` +
-      "Set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly."
-    );
-  }
-  return undefined;
 }

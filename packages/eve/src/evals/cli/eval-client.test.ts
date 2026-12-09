@@ -6,6 +6,7 @@ import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-targe
 import type { DevelopmentOidcTokenResolution } from "#services/dev-client/request-headers.js";
 import {
   resolveVercelDeployment,
+  type VercelDeploymentResolution,
   type VercelDeploymentResolutionDeps,
 } from "#setup/vercel-deployment.js";
 
@@ -462,83 +463,63 @@ describe("remote eval project verification", () => {
     expect(resolveDevelopmentOidcToken).not.toHaveBeenCalled();
   });
 
-  it("warns with remediation when Vercel deployment verification fails or is forbidden", async () => {
-    const warnings: string[] = [];
-
-    await createEvalClient(
-      { kind: "remote", url: "https://preview.vercel.app" },
-      {
-        workspaceRoot: "/workspace",
-        onWarning: (message) => warnings.push(message),
-        deps: {
-          resolveVercelDeployment: async () => ({
-            kind: "failed",
-            failure: {
-              cause: "vercel",
-              failure: {
-                code: 1,
-                stdout: "",
-                stderr: "HTTP 429 Too Many Requests",
-                message: "vercel api timed out.",
-              },
-            },
-          }),
-          resolveDevelopmentOidcToken,
+  it.each<{ resolution: VercelDeploymentResolution; warning: string | undefined }>([
+    {
+      resolution: {
+        kind: "failed",
+        failure: {
+          cause: "vercel",
+          failure: {
+            code: 1,
+            stdout: "",
+            stderr: "HTTP 429 Too Many Requests",
+            message: "provider-secret",
+          },
         },
       },
-    );
-
-    await createEvalClient(
-      { kind: "remote", url: "https://preview.vercel.app" },
-      {
-        workspaceRoot: "/workspace",
-        onWarning: (message) => warnings.push(message),
-        deps: {
-          resolveVercelDeployment: async () => ({ kind: "forbidden" }),
-          resolveDevelopmentOidcToken,
+      warning: "Could not verify",
+    },
+    { resolution: { kind: "forbidden" }, warning: "was forbidden" },
+    { resolution: { kind: "not-found" }, warning: undefined },
+    {
+      resolution: {
+        kind: "failed",
+        failure: {
+          cause: "vercel",
+          failure: {
+            errno: "ENOENT",
+            stdout: "",
+            stderr: "",
+            message: "Vercel CLI not found.",
+          },
         },
       },
-    );
+      warning: undefined,
+    },
+  ])(
+    "reports verification failures without exposing secrets ($resolution.kind, $warning)",
+    async ({ resolution, warning }) => {
+      const onWarning = vi.fn<(message: string) => void>();
+      const url = "https://user:password@preview.vercel.app/private?token=query-secret#fragment";
 
-    await createEvalClient(
-      { kind: "remote", url: "https://custom.example.com" },
-      {
-        workspaceRoot: "/workspace",
-        onWarning: (message) => warnings.push(message),
-        deps: {
-          resolveVercelDeployment: async () => ({ kind: "not-found" }),
-          resolveDevelopmentOidcToken,
+      await createEvalClient(
+        { kind: "remote", url },
+        {
+          workspaceRoot: "/workspace",
+          onWarning,
+          deps: { resolveVercelDeployment: async () => resolution, resolveDevelopmentOidcToken },
         },
-      },
-    );
+      );
 
-    await createEvalClient(
-      { kind: "remote", url: "https://self-hosted.example.com" },
-      {
-        workspaceRoot: "/workspace",
-        onWarning: (message) => warnings.push(message),
-        deps: {
-          resolveVercelDeployment: async () => ({
-            kind: "failed",
-            failure: {
-              cause: "vercel",
-              failure: {
-                errno: "ENOENT",
-                stdout: "",
-                stderr: "",
-                message: "Vercel CLI not found.",
-              },
-            },
-          }),
-          resolveDevelopmentOidcToken,
-        },
-      },
-    );
-
-    expect(warnings).toHaveLength(2);
-    expect(warnings[0]).toContain("vercel api timed out.");
-    expect(warnings[0]).toContain("EVE_EVAL_OIDC_TOKEN");
-    expect(warnings[1]).toContain("was forbidden");
-    expect(warnings[1]).toContain("EVE_EVAL_OIDC_TOKEN");
-  });
+      if (warning === undefined) {
+        expect(onWarning).not.toHaveBeenCalled();
+      } else {
+        expect(onWarning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(warning));
+        const message = onWarning.mock.calls[0]?.[0];
+        expect(message).toContain("https://preview.vercel.app");
+        expect(message).toContain("EVE_EVAL_OIDC_TOKEN");
+        expect(message).not.toMatch(/password|private|query-secret|fragment|provider-secret/);
+      }
+    },
+  );
 });

@@ -1,13 +1,12 @@
-import { captureVercel, type VercelCaptureFailure } from "#setup/primitives/index.js";
+import {
+  captureVercel,
+  type VercelCaptureFailure,
+  type VercelCaptureResult,
+} from "#setup/primitives/index.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { z } from "#compiled/zod/index.js";
 
-import {
-  isForbiddenApiFailure,
-  isNotFoundApiFailure,
-  isRetryableVercelApiFailure,
-  normalizeVercelApiResult,
-} from "./vercel-api-failure.js";
+import { classifyVercelApiFailure, normalizeVercelApiResult } from "./vercel-api-failure.js";
 
 const VercelDeploymentSchema = z.object({
   ownerId: z.string().min(1),
@@ -113,23 +112,8 @@ export async function resolveVercelDeployment(
     "--raw",
   ];
 
-  let result = normalizeVercelApiResult(
-    await deps.captureVercel(args, {
-      cwd: input.workspaceRoot,
-      nonInteractive: true,
-      signal: input.signal,
-      timeoutMs: DEPLOYMENT_LOOKUP_TIMEOUT_MS,
-    }),
-  );
-
-  for (const delayMs of DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS) {
-    if (result.ok) break;
-    if (input.signal?.aborted === true || result.failure.errno === "ABORT_ERR") {
-      return { kind: "cancelled" };
-    }
-    if (!isRetryableVercelApiFailure(result.failure)) break;
-    const waited = await waitForRetry(delayMs, input.signal);
-    if (!waited) return { kind: "cancelled" };
+  let result: VercelCaptureResult;
+  for (let attempt = 0; ; attempt++) {
     result = normalizeVercelApiResult(
       await deps.captureVercel(args, {
         cwd: input.workspaceRoot,
@@ -138,15 +122,18 @@ export async function resolveVercelDeployment(
         timeoutMs: DEPLOYMENT_LOOKUP_TIMEOUT_MS,
       }),
     );
-  }
-
-  if (!result.ok) {
-    if (input.signal?.aborted === true || result.failure.errno === "ABORT_ERR") {
+    if (result.ok) break;
+    const { failure } = result;
+    if (input.signal?.aborted === true || failure.errno === "ABORT_ERR") {
       return { kind: "cancelled" };
     }
-    if (isNotFoundApiFailure(result.failure)) return { kind: "not-found" };
-    if (isForbiddenApiFailure(result.failure)) return { kind: "forbidden" };
-    return { kind: "failed", failure: { cause: "vercel", failure: result.failure } };
+    const kind = classifyVercelApiFailure(failure);
+    if (kind === "not-found" || kind === "forbidden") return { kind };
+    const delayMs = DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS[attempt];
+    if (kind !== "retryable" || delayMs === undefined) {
+      return { kind: "failed", failure: { cause: "vercel", failure } };
+    }
+    if (!(await waitForRetry(delayMs, input.signal))) return { kind: "cancelled" };
   }
 
   let payload: unknown;

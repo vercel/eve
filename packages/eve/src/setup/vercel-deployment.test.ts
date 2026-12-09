@@ -139,6 +139,7 @@ describe("resolveVercelDeployment", () => {
         deps: { captureVercel },
       }),
     ).resolves.toEqual({ kind: "forbidden" });
+    expect(captureVercel).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a deployment from a different project under the same owner", async () => {
@@ -231,7 +232,7 @@ describe("resolveVercelDeployment", () => {
     });
   });
 
-  it("retries transient rate-limit, server, and timeout failures before resolving", async () => {
+  it("retries transient rate-limit and timeout failures before resolving", async () => {
     vi.useFakeTimers();
     const captureVercel = vi
       .fn<VercelDeploymentResolutionDeps["captureVercel"]>()
@@ -263,29 +264,28 @@ describe("resolveVercelDeployment", () => {
     expect(captureVercel).toHaveBeenCalledTimes(3);
   });
 
-  it("returns failed after exhausting retries on persistent transient errors", async () => {
+  it.each([
+    "HTTP 503: upstream host not found for preview-404.sso.example.com",
+    "Error: request_failed\nError: 503 Service Unavailable",
+    "Error: service_unavailable",
+    "Error: AggregateError [ECONNRESET]",
+  ])("returns failed after exhausting retries on %s", async (stderr) => {
     vi.useFakeTimers();
     const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(async () => ({
       ok: false,
-      failure: {
-        code: 1,
-        stdout: "",
-        stderr: "HTTP 503 Service Unavailable",
-        message: "vercel api exited with code 1.",
-      },
+      failure: { code: 1, stdout: "", stderr, message: "vercel api exited with code 1." },
     }));
 
     const pending = resolveVercelDeployment({
       workspaceRoot: "/repo",
-      host: "inbound.example.com",
-      source: { orgId: "team_a", projectId: "prj_target" },
+      host: "preview-404.sso.example.com",
       deps: { captureVercel },
     });
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toMatchObject({
       kind: "failed",
-      failure: { cause: "vercel", failure: { stderr: "HTTP 503 Service Unavailable" } },
+      failure: { cause: "vercel", failure: { stderr } },
     });
     expect(captureVercel).toHaveBeenCalledTimes(3);
   });
@@ -311,49 +311,45 @@ describe("resolveVercelDeployment", () => {
     expect(captureVercel).toHaveBeenCalledTimes(1);
   });
 
-  it("does not retry permanent lookup errors or missing Vercel CLI", async () => {
-    for (const response of [
-      {
-        ok: true as const,
-        stdout: JSON.stringify({ error: { code: "not_found", message: "missing" } }),
+  it.each([
+    {
+      label: "the Vercel CLI is missing",
+      failure: { errno: "ENOENT", stdout: "", stderr: "", message: "Vercel CLI not found." },
+    },
+    {
+      label: "only the command contains 503",
+      failure: {
+        code: 1,
+        stdout: JSON.stringify({ error: { code: "bad_request", message: "invalid host" } }),
+        stderr: "",
+        message: "vercel api /v13/deployments/checkout-503.example.com exited with code 1.",
       },
-      {
-        ok: false as const,
-        failure: {
-          code: 1,
-          stdout: JSON.stringify({ error: { code: "forbidden", message: "SSO required" } }),
-          stderr: "",
-          message: "vercel api exited with code 1.",
-        },
+    },
+    {
+      label: "the API message echoes a hostname containing 503",
+      failure: {
+        code: 1,
+        stdout: JSON.stringify({
+          error: { code: "bad_request", message: "invalid host checkout-503.example.com" },
+        }),
+        stderr: "",
+        message: "vercel api exited with code 1.",
       },
-      {
-        ok: false as const,
-        failure: {
-          errno: "ENOENT",
-          stdout: "",
-          stderr: "",
-          message: "Vercel CLI not found.",
-        },
-      },
-      {
-        ok: false as const,
-        failure: {
-          code: 1,
-          stdout: JSON.stringify({ error: { code: "bad_request", message: "invalid host" } }),
-          stderr: "",
-          message: "vercel api /v13/deployments/checkout-503.example.com exited with code 1.",
-        },
-      },
-    ]) {
-      const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(
-        async () => response,
-      );
-      await resolveVercelDeployment({
-        workspaceRoot: "/repo",
-        host: "inbound.example.com",
-        deps: { captureVercel },
-      });
-      expect(captureVercel).toHaveBeenCalledTimes(1);
-    }
+    },
+  ])("does not retry when $label", async ({ failure }) => {
+    vi.useFakeTimers();
+    const captureVercel = vi.fn<VercelDeploymentResolutionDeps["captureVercel"]>(async () => ({
+      ok: false,
+      failure,
+    }));
+    const pending = resolveVercelDeployment({
+      workspaceRoot: "/repo",
+      host: "checkout-503.example.com",
+      deps: { captureVercel },
+    });
+    await vi.runAllTimersAsync();
+
+    await expect(pending).resolves.toMatchObject({ kind: "failed" });
+    expect(captureVercel).toHaveBeenCalledTimes(1);
   });
 });
