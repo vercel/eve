@@ -1,3 +1,4 @@
+import type { Client } from "#client/client.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createEvalClient } from "#evals/cli/eval-client.js";
 import { executeEval } from "#evals/runner/execute-eval.js";
@@ -6,6 +7,7 @@ import type { EveEval, EveEvalResult } from "#evals/types.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export interface InProcessEvalHarness {
+  readonly client: Client;
   readonly url: string;
   run(
     evaluation: Omit<EveEval, "id"> & { readonly id?: string },
@@ -38,6 +40,7 @@ export async function createInProcessEvalHarness(
     });
     const activeServer = server;
     return {
+      client,
       async close() {
         try {
           await activeServer.close();
