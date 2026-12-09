@@ -1,0 +1,9 @@
+{
+  "id": "21-core-host-fail-closed-web-search",
+  "invariant": "An unregistered webSearchProvider port fails closed with CoreHostNotRegisteredError instead of silently disabling web search.",
+  "file": "packages/eve/src/execution/core-host.ts",
+  "find": "resolveWebSearchBackend: () => failClosed(\"webSearchProvider\", WEB_SEARCH_UNREGISTERED),",
+  "replace": "resolveWebSearchBackend: () => null,",
+  "test": "src/execution/core-host.test.ts",
+  "filter": "fails closed on contract ports when full eve host is not registered"
+}

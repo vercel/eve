@@ -1,0 +1,9 @@
+{
+  "id": "20-subagent-cancel-charges-usage",
+  "invariant": "Cancelling a subagent still charges the child's incurred token usage to the parent session budget.",
+  "file": "packages/eve/src/hosts/fenced/core-subagents.ts",
+  "find": "usage = positiveUsageOf(await child.getRecord(cid));",
+  "replace": "usage = undefined;",
+  "test": "src/hosts/fenced/core-subagents.test.ts",
+  "filter": "charges incurred child token usage to the parent budget when cancelling a sleeping subagent"
+}

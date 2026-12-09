@@ -6,7 +6,7 @@ const WORKFLOW_IMPORT = new RegExp(
 );
 
 const WORKFLOW_TEST_FILE =
-  /(?:channel-conformance\/(?:conformance-workflow|harness)\.integration\.test\.ts$|\/session-host\/workflow\.integration\.test\.ts$)/;
+  /(?:channel-conformance\/(?:conformance-workflow|harness)\.integration\.test\.ts$|\/session-host\/(?:workflow|differential-workflow)\.integration\.test\.ts$)/;
 
 export function isWorkflowIntegrationTest(file: string, source: string): boolean {
   return WORKFLOW_TEST_FILE.test(file) || WORKFLOW_IMPORT.test(source);
