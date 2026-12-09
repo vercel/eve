@@ -373,7 +373,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
       if (guard === "pending sign-in") {
         expect(ctx.get(PendingAuthorizationResultKey)).toHaveLength(1);
       }
-      expect(step.settledTurn?.isError).not.toBe(true);
+      expect(step.outcome).not.toMatchObject({ kind: "settled", turn: { isError: true } });
     },
   );
 

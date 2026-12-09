@@ -86,33 +86,27 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly deliveries?: readonly ConsumedDelivery[];
 }
 
-export interface StepDone {
-  readonly done: true;
-  readonly output: unknown;
-  readonly isError?: boolean;
-}
-
-export type StepNext = StepDone | StepFn | null;
-
 export interface SettledTurn {
   readonly output: unknown;
   readonly isError?: boolean;
   readonly usage?: TokenUsage;
 }
 
-export interface StepResult {
-  readonly steered?: true;
-  readonly next: StepNext;
-  readonly session: HarnessSession;
-  readonly settledTurn?: SettledTurn;
-  readonly held?: TurnHold;
-  readonly checkpoint?: true;
-  readonly wakeAt?: number;
-}
-
-export type TurnHold =
+type TurnHold =
   | { readonly kind: "tasks"; readonly taskIds: readonly string[] }
   | { readonly kind: "request" };
+
+export type StepOutcome =
+  | { readonly kind: "continue"; readonly checkpoint?: true }
+  | { readonly kind: "waiting"; readonly hold?: TurnHold; readonly wakeAt?: number }
+  | { readonly kind: "settled"; readonly turn?: SettledTurn }
+  | { readonly kind: "idle" }
+  | { readonly kind: "ended"; readonly output: unknown; readonly isError?: boolean };
+
+export interface StepResult {
+  readonly session: HarnessSession;
+  readonly outcome: StepOutcome;
+}
 
 export type StepFn = (session: HarnessSession, input?: HarnessStepInput) => Promise<StepResult>;
 
@@ -157,10 +151,16 @@ export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
   readonly capabilities?: SessionCapabilities;
+  readonly checkpoint?: (session: HarnessSession) => Promise<void>;
   readonly continuations?: readonly import("#execution/continuation-driver.js").ContinuationDriver[];
+  readonly now?: () => number;
+  readonly environment?: string;
+  readonly eveVersion?: string;
   readonly sessionUsageLimit?: SessionUsageLimit;
-  readonly clearOnly?: boolean;
-  readonly compactOnly?: boolean;
+  readonly control?: (
+    runtime: import("#execution/step-session.js").StepRuntime,
+    store: import("#execution/step-session.js").SessionStore,
+  ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;
   readonly handleEvent?: HandleEventFn;

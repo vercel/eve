@@ -260,12 +260,11 @@ export async function handleStepResult(
         }),
       );
     }
-    return { next: runtime.runStep, session: store.session() };
+    return { outcome: { kind: "continue" }, session: store.session() };
   }
   if (decision.kind === "hold_tasks") {
     return {
-      held: { kind: "tasks", taskIds: [...decision.taskIds] },
-      next: null,
+      outcome: { kind: "waiting", hold: { kind: "tasks", taskIds: [...decision.taskIds] } },
       session: store.session(),
     };
   }
@@ -425,7 +424,10 @@ export async function settleTurn(
 
   if (schema === undefined) {
     await store.apply(complete(store.view()), store.session().history);
-    return { next: null, session: store.session(), settledTurn: { output: stepOutput ?? "" } };
+    return {
+      outcome: { kind: "settled", turn: { output: stepOutput ?? "" } },
+      session: store.session(),
+    };
   }
 
   const structured = result === undefined ? undefined : extractFinalOutput(result);
@@ -433,13 +435,18 @@ export async function settleTurn(
     store.setSession({ ...store.session(), outputSchema: undefined });
     await store.apply(fail(store.view(), OUTPUT_SCHEMA_NOT_FULFILLED));
     return {
-      next: null,
+      outcome: {
+        kind: "settled",
+        turn: { isError: true, output: OUTPUT_SCHEMA_NOT_FULFILLED.message },
+      },
       session: store.session(),
-      settledTurn: { isError: true, output: OUTPUT_SCHEMA_NOT_FULFILLED.message },
     };
   }
 
   store.setSession({ ...store.session(), outputSchema: undefined });
   await store.apply(complete(store.view()), store.session().history);
-  return { next: null, session: store.session(), settledTurn: { output: structured } };
+  return {
+    outcome: { kind: "settled", turn: { output: structured } },
+    session: store.session(),
+  };
 }

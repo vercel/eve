@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+
+import type { ContinuationSummary } from "#kernel/continuation.js";
+import { dueContinuations, sessionWait, type WaitFacts } from "#kernel/wait.js";
+import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
+
+const facts: WaitFacts = {
+  activeTurnId: "turn_0",
+  hasQueuedTurnInput: false,
+  hasSignIns: false,
+  ownOpenRequestIds: new Set(),
+  taskCallIds: [],
+  tables: emptySessionView(),
+};
+const nap: ContinuationSummary = {
+  callId: "nap",
+  kind: "builtin-durable",
+  onSteer: "keep",
+  version: 1,
+  waiting: { wakeAt: 5_000 },
+};
+
+describe("sessionWait", () => {
+  it("treats a sleep whose wakeAt has passed as runnable work", () => {
+    expect(sessionWait(facts, 5_000, [nap])).toEqual({
+      continuation: { callId: "nap", kind: "builtin-durable", onSteer: "keep", version: 1 },
+      kind: "runnable",
+    });
+    expect(dueContinuations([nap], 4_999)).toEqual([nap]);
+  });
+
+  it("parks a hook wait without scheduling a timer", () => {
+    const hook: ContinuationSummary = {
+      callId: "workflow-call",
+      kind: "workflow-tool",
+      onSteer: "keep",
+      version: 1,
+      waiting: { hookTokens: ["hook-1"] },
+    };
+    expect(sessionWait(facts, 5_000, [hook])).toEqual({
+      kind: "waiting",
+      reasons: ["continuation"],
+    });
+  });
+
+  it("keeps a message queued behind a pending keep continuation instead of spinning", () => {
+    expect(sessionWait({ ...facts, hasQueuedTurnInput: true }, 1_000, [nap])).toEqual({
+      kind: "waiting",
+      reasons: ["continuation"],
+      wakeAt: 5_000,
+    });
+  });
+
+  it("lets a queued message steer past a cancelable continuation or a person wait", () => {
+    const program = { ...nap, onSteer: "cancel" as const };
+    const queued = { ...facts, hasQueuedTurnInput: true };
+    expect(sessionWait(queued, 1_000, [program])).toEqual({ kind: "runnable" });
+    expect(sessionWait({ ...queued, ownOpenRequestIds: new Set(["ask-1"]) }, 1_000, [])).toEqual({
+      kind: "runnable",
+    });
+    expect(sessionWait({ ...facts, ownOpenRequestIds: new Set(["ask-1"]) }, 1_000, [])).toEqual({
+      kind: "waiting",
+      reasons: ["person"],
+    });
+  });
+
+  it("holds a message while a budget question waits for its answer", () => {
+    const tables = emptySessionView();
+    foldLines(
+      tables,
+      [
+        {
+          at: "2026-12-06T00:00:00Z",
+          facts: [
+            {
+              data: {
+                interactionId: "budget-1",
+                request: { kind: "budget", options: [], prompt: "Keep going?" },
+                subject: { turnId: "turn_0" },
+              },
+              type: "interaction.opened",
+            },
+          ],
+        },
+      ],
+      0,
+    );
+    expect(
+      sessionWait(
+        {
+          ...facts,
+          hasQueuedTurnInput: true,
+          ownOpenRequestIds: new Set(["budget-1"]),
+          tables,
+        },
+        1_000,
+        [],
+      ),
+    ).toEqual({ kind: "waiting", reasons: ["person"] });
+  });
+
+  it("reports idle only between turns with nothing queued", () => {
+    expect(sessionWait({ ...facts, activeTurnId: undefined }, 1_000, [])).toEqual({
+      kind: "idle",
+    });
+    expect(sessionWait(facts, 1_000, [])).toEqual({ kind: "runnable" });
+    expect(sessionWait({ ...facts, taskCallIds: ["task-1"] }, 1_000, [])).toEqual({
+      kind: "waiting",
+      reasons: ["tasks"],
+    });
+  });
+});

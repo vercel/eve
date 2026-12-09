@@ -4,7 +4,7 @@ import { jsonSchema, type LanguageModel } from "ai";
 import { describe, expect, it } from "vitest";
 
 import { createTestKernel } from "#internal/testing/kernel.js";
-import type { HarnessSession, StepResult } from "#harness/types.js";
+import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 
 function sseResponse(events: readonly Readonly<Record<string, unknown>>[]): Response {
   const payload = events
@@ -21,9 +21,9 @@ function sseResponse(events: readonly Readonly<Record<string, unknown>>[]): Resp
   );
 }
 
-async function untilStopped(result: StepResult): Promise<StepResult> {
-  for (let steps = 0; typeof result.next === "function" && steps < 5; steps += 1) {
-    result = await result.next(result.session);
+async function untilStopped(runStep: StepFn, result: StepResult): Promise<StepResult> {
+  for (let steps = 0; result.outcome.kind === "continue" && steps < 5; steps += 1) {
+    result = await runStep(result.session);
   }
   return result;
 }
@@ -200,10 +200,12 @@ describe("Anthropic mixed provider and local tool replay", () => {
     };
 
     const finalResult = await untilStopped(
+      runStep,
       await runStep(session, { message: "Search tech news and count words." }),
     );
 
-    expect(finalResult.settledTurn?.isError).not.toBe(true);
+    expect(finalResult.outcome).toMatchObject({ kind: "settled" });
+    expect(finalResult.outcome).not.toMatchObject({ turn: { isError: true } });
     expect(requestBodies).toHaveLength(2);
     const secondMessages = requestBodies[1]!.messages as Array<{
       role: string;

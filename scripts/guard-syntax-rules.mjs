@@ -1228,7 +1228,7 @@ export function checkRule71(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/kernel/") || file.posix.endsWith(".test.ts")) return;
   const ast = file.getAst();
   const msg =
-    "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a `KernelEffect` and execute I/O in `execution/kernel-host.ts`.";
+    "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a decision and execute I/O in `execution/kernel-host.ts`.";
   walkAst(ast, (node) => {
     if (ts.isAwaitExpression(node)) push(violations, 71, file, ast, node, msg);
     else if (ts.isForOfStatement(node) && node.awaitModifier !== undefined)
@@ -1249,7 +1249,7 @@ export function checkRule71(file, violations) {
   });
 }
 
-// ---------- Rule 72 & 73: server runtime routing & backcompat quarantine ----------
+// ---------- Rule 72 & 73: host dispatch and backcompat boundaries ----------
 
 const PUBLIC_SERVER_FORBIDDEN_IMPORTS = new Set([
   "#execution/workflow-runtime.js",

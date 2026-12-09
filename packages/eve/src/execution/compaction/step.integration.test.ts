@@ -144,7 +144,7 @@ const overThresholdAgent = {
 
 async function untilTurnEnds(kernel: StepFn, session: HarnessSession, message: string) {
   let stepped = await kernel(session, { message });
-  while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+  while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
   return stepped;
 }
 
@@ -226,7 +226,7 @@ describe("compaction summary call", () => {
     expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
       data: { outcome: "failed" },
     });
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
   });
 
   it("doesn't resolve compaction.model when the strategy keeps the history", async () => {
@@ -296,7 +296,7 @@ describe("compaction summary call", () => {
     );
 
     expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120, outputTokens: 8 });
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
     expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
       data: { outcome: "failed", error: { code: "MODEL_CALL_FAILED", message: error.message } },
     });
@@ -447,7 +447,7 @@ describe("compaction summary call", () => {
       data: { outcome: "completed" },
     });
     expect(events.some((event) => event.type === "session.ended")).toBe(false);
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
   });
 
   it("fails only the turn when the provider rejects the request as too long", async () => {
@@ -491,8 +491,8 @@ describe("compaction summary call", () => {
 
     expect(summaries).not.toHaveBeenCalled();
     expect(turnCalls).toBe(2);
-    expect(rejected.next).toBeNull();
-    expect(followUp.next).toBeNull();
+    expect(rejected.outcome.kind).not.toBe("continue");
+    expect(followUp.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       {
         data: {
@@ -552,8 +552,8 @@ describe("compaction summary call", () => {
 
     expect(summaries).toHaveBeenCalledTimes(1);
     expect(turnCalls).toBe(3);
-    expect(rejected.next).toBeNull();
-    expect(followUp.next).toBeNull();
+    expect(rejected.outcome.kind).not.toBe("continue");
+    expect(followUp.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       {
         data: {
@@ -613,7 +613,7 @@ describe("compaction summary call", () => {
 
     expect(summaries).toHaveBeenCalledTimes(1);
     expect(turnCalls).toBe(2);
-    expect(recovered.next).toBeNull();
+    expect(recovered.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       { data: { outcome: "completed" } },
     ]);
@@ -662,7 +662,7 @@ describe("compaction summary call", () => {
     );
 
     expect(turnCalls).toBe(2);
-    expect(completed.next).toBeNull();
+    expect(completed.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       { data: { outcome: "completed" } },
     ]);
@@ -713,7 +713,7 @@ describe("compaction summary call", () => {
     );
 
     expect(summaryCaps).toEqual([8_192, 4_096]);
-    expect(completed.next).toBeNull();
+    expect(completed.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       { data: { outcome: "completed" } },
     ]);
@@ -744,12 +744,14 @@ describe("compaction summary call", () => {
     const events: SessionEvent[] = [];
 
     const result = await contextStorage.run(new ContextContainer(), async () => {
-      let stepped = await createTestKernel({
+      const stepKernel = createTestKernel({
         agent: { model: { contextWindowTokens: 2_000, id: "step-model" }, thresholdPercent: 1 },
         handleEvent: foldingHandler(async (event) => void events.push(event)),
         resolveModel: async () => model,
         tools: new Map(),
-      })(
+      });
+
+      let stepped = await stepKernel(
         {
           compaction: {},
           continuationToken: "http:rate-limited-compaction",
@@ -758,12 +760,12 @@ describe("compaction summary call", () => {
         },
         { message: "Which sources back the second claim?" },
       );
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      while (stepped.outcome.kind === "continue") stepped = await stepKernel(stepped.session);
       return stepped;
     });
 
     expect(turnCalls).not.toHaveBeenCalled();
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
     expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
       data: { outcome: "failed", error: { code: "MODEL_CALL_FAILED" } },
     });
@@ -813,7 +815,7 @@ describe("compaction summary call", () => {
       },
     });
     expect(events.some((event) => event.type === "session.ended")).toBe(false);
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
   });
 
   it("settles a failed manual compaction and its summary run exactly once", async () => {
@@ -1050,13 +1052,15 @@ describe("announcements after a compaction during a turn", () => {
     ]);
 
     await contextStorage.run(new ContextContainer(), async () => {
-      let stepped = await createTestKernel({
+      const stepKernel = createTestKernel({
         agent: { model: { contextWindowTokens: 2_000, id: "step-model" }, thresholdPercent: 1 },
         handleEvent: foldingHandler(),
         resolveModel: async () => model,
         tools,
-      })(session, { message: question });
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      });
+
+      let stepped = await stepKernel(session, { message: question });
+      while (stepped.outcome.kind === "continue") stepped = await stepKernel(stepped.session);
     });
 
     const catalog = expect.stringContaining("eve__search");
@@ -1869,7 +1873,7 @@ describe("an authored compaction strategy", () => {
 
     await contextStorage.run(new ContextContainer(), async () => {
       const fold = foldingHandler();
-      let stepped = await createTestKernel({
+      const stepKernel = createTestKernel({
         agent: {
           compactionStrategy: dropQuestion,
           instructions: "You help Alice.",
@@ -1881,8 +1885,10 @@ describe("an authored compaction strategy", () => {
         },
         resolveModel: async () => model,
         tools: new Map([["lookup", lookupTool]]),
-      })(session, { message: "Which sources back the second claim?" });
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      });
+
+      let stepped = await stepKernel(session, { message: "Which sources back the second claim?" });
+      while (stepped.outcome.kind === "continue") stepped = await stepKernel(stepped.session);
     });
 
     expect(events.filter((event) => event.type === "context.settled")).toMatchObject([
@@ -1915,7 +1921,7 @@ describe("an authored compaction strategy", () => {
     let stepped: Awaited<ReturnType<StepFn>> | undefined;
     await contextStorage.run(new ContextContainer(), async () => {
       const fold = foldingHandler();
-      stepped = await createTestKernel({
+      const stepKernel = createTestKernel({
         agent: {
           compactionStrategy: strategy,
           instructions: system,
@@ -1927,8 +1933,10 @@ describe("an authored compaction strategy", () => {
         },
         resolveModel: async () => model,
         tools: new Map([["lookup", lookupTool]]),
-      })(session, { message: "Which sources back the second claim?" });
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      });
+
+      stepped = await stepKernel(session, { message: "Which sources back the second claim?" });
+      while (stepped.outcome.kind === "continue") stepped = await stepKernel(stepped.session);
     });
     return { events, issues, requests, session: stepped!.session };
   }
@@ -2137,7 +2145,7 @@ describe("a request over the model's context window", () => {
     });
     const events: SessionEvent[] = [];
     const result = await contextStorage.run(new ContextContainer(), async () => {
-      let stepped = await createTestKernel({
+      const stepKernel = createTestKernel({
         agent: {
           compactionStrategy: input.compactionStrategy ?? defaultCompaction(),
           instructions: "You help Alice.",
@@ -2146,7 +2154,9 @@ describe("a request over the model's context window", () => {
         handleEvent: foldingHandler(async (event) => void events.push(event)),
         resolveModel: async () => model,
         tools: new Map(),
-      })(
+      });
+
+      let stepped = await stepKernel(
         {
           compaction: {},
           continuationToken: "http:overflow",
@@ -2155,7 +2165,7 @@ describe("a request over the model's context window", () => {
         },
         { message: "Is it done yet?" },
       );
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      while (stepped.outcome.kind === "continue") stepped = await stepKernel(stepped.session);
       return stepped;
     });
     return { events, result };
@@ -2905,7 +2915,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
     expect(run.compactions).toBe(1);
     expect(turnCalls).toBe(1);
     expect(evaluate).toHaveBeenCalledTimes(3);
-    expect(run.result.next).toBeNull();
+    expect(run.result.outcome.kind).not.toBe("continue");
     expect(run.events.filter((event) => event.type === "model.settled").at(-1)).toMatchObject({
       data: {
         error: { code: "REACTION_FAILED" },

@@ -494,7 +494,9 @@ async function parkProgram(
     signInInterrupt === undefined
       ? parkSession(runtime, store)
       : await stopForSignIn(runtime, store, signInInterrupt);
-  return { ...result, checkpoint: true };
+  return result.outcome.kind === "continue"
+    ? { ...result, outcome: { kind: "continue", checkpoint: true } }
+    : result;
 }
 
 async function finishProgram(
@@ -546,7 +548,7 @@ async function finishProgram(
     type: "tool-result",
   };
   await store.apply(settle(store.view(), { results: [{ part }] }, runtime.config.continuations));
-  return { checkpoint: true, next: runtime.runStep, session: store.session() };
+  return { outcome: { kind: "continue", checkpoint: true }, session: store.session() };
 }
 
 function modelOutput(output: JsonObject, failed: boolean): ToolResultPart["output"] {

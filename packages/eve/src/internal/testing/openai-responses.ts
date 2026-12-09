@@ -166,7 +166,7 @@ const HISTORY: HarnessModelMessage[] = [
 
 export async function turn(kernel: StepFn, session: HarnessSession, message: string) {
   let stepped = await kernel(session, { message });
-  while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+  while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
   return stepped.session;
 }
 

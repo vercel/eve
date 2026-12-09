@@ -8,7 +8,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     return workflowToolContinuations(store.session().state, activeTurnId);
   },
   async resume(_runtime, store) {
-    return { next: null, session: store.session() };
+    return { outcome: { kind: "waiting" }, session: store.session() };
   },
   async cancel() {},
 };

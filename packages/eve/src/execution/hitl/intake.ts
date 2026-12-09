@@ -206,7 +206,7 @@ export async function admitHumanInput(
       ? preserveClientContext(compactInput(withoutResponses(answered)), priorQueued)
       : compactInput(withoutResponses(answered));
     await store.apply(queueInput(store.view(), queued));
-    return { kind: "stop", result: { next: runtime.runStep, session: store.session() } };
+    return { kind: "stop", result: { outcome: { kind: "continue" }, session: store.session() } };
   }
   if (runtime.consumeDeferCallerSteeredClear()) {
     if (!consumedMessage && messaged) clearSteeredBy(runtime);
@@ -627,7 +627,7 @@ export async function enforceBudget(
       terminal: true,
     }),
   );
-  return { next: { done: true, output: "" }, session: store.session() };
+  return { outcome: { kind: "ended", output: "" }, session: store.session() };
 }
 
 export function humanInputContext(store: Pick<SessionStore, "view">): {

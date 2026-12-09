@@ -8,7 +8,6 @@ import {
 } from "#execution/hitl/sign-in-callbacks.js";
 import "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
-import { checksSessionEvents } from "#shared/dev-checks.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
 import { bindTurnCallerContext } from "#subagents/parent-notification.js";
@@ -113,8 +112,6 @@ import {
   readInterruptedAttempt,
   recoverInterruptedStep,
 } from "#execution/session/interrupted-step.js";
-import { stepDisagreement } from "#execution/session/step-decision-check.js";
-import { createLogger } from "#internal/logging.js";
 import {
   appendTurnDeliveryIds,
   replaceTurnDeliveryIds,
@@ -129,14 +126,17 @@ import { createTurnEventHandler } from "#execution/session/turn-event-handler.js
 import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
 import { forgetSessionLive } from "#definitions/state.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
-import { CallbackBaseUrlKey, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import {
   createDurableSessionValues,
   readDurableSession,
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
-import { createKernel } from "#execution/kernel-host.js";
+import { clearSession, createKernel } from "#execution/kernel-host.js";
+import { compactHistory } from "#execution/compaction/step.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   buildRuntimeIdentity,
   createNodeHarnessTools,
@@ -148,7 +148,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
 import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
-import { canContinueModelCallBatch, runModelCallBatch } from "#execution/model-call-batching.js";
+import { canContinueModelCallBatch, runSlice } from "#execution/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,
@@ -161,8 +161,6 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export type { TurnStepInput };
-
-const log = createLogger("execution.turn-step");
 
 interface PendingStepAttributes {
   lastWritten?: Record<string, EveAttributeValue>;
@@ -720,11 +718,17 @@ async function runSessionStepBody(
       const step = createKernel({
         abortSignal,
         capabilities,
-        clearOnly: input.input?.control === "clear",
-        compactOnly: input.input?.control === "compact",
+        control:
+          input.input?.control === "clear"
+            ? clearSession
+            : input.input?.control === "compact"
+              ? compactHistory
+              : undefined,
         continuations: defaultContinuationDrivers(),
         controlDelivery: input.input?.controlDelivery,
         deferCallerSteeredClear,
+        environment: process.env.NODE_ENV ?? "unknown",
+        eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
@@ -805,11 +809,11 @@ async function runSessionStepBody(
           }
         }
       }
-      stepResult = await runModelCallBatch({
+      const slice = await runSlice({
         steeringSignal: input.steeringSignal,
         initialInput: resolved,
         initialSession,
-        modelCallsPerStep,
+        maxSteps: modelCallsPerStep,
         runStep: async ({ firstCall, lastCall, session, stepInput }) => {
           const result = await runStep(
             ctx,
@@ -863,13 +867,14 @@ async function runSessionStepBody(
             },
             { drain: publisher.drain },
           );
-          if (result.settledTurn === undefined) throwIfTurnAborted(abortSignal);
+          if (result.outcome.kind !== "settled") throwIfTurnAborted(abortSignal);
           const saved = { ...result, session: saveSessionProjection(result.session, ctx) };
           recordAppliedSession(ctx, saved.session);
           completedModelCall = { result: saved, serializedContext: serializeContext(ctx) };
           return saved;
         },
       });
+      stepResult = slice;
     } catch (error) {
       void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
@@ -905,11 +910,6 @@ async function runSessionStepBody(
     stepResult = { ...stepResult, session: aliased };
 
     const durableResult = resolveSessionStepResult(stepResult, nextSerializedContext);
-    if (checksSessionEvents()) {
-      const disagreement = stepDisagreement(durableResult, currentProjection(ctx).view);
-      if (disagreement !== undefined && disagreement !== "dispatch-deferred")
-        log.warn("a turn step's decision disagrees with the session's tables", { disagreement });
-    }
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
@@ -941,8 +941,10 @@ function dropClosedSignInResults(ctx: ContextContainer): void {
 }
 
 function stoppedForPerson(result: StepResult): boolean {
-  if (result.held !== undefined) return result.held.kind === "request";
-  return result.next === null && result.settledTurn === undefined;
+  return (
+    result.outcome.kind === "idle" ||
+    (result.outcome.kind === "waiting" && result.outcome.hold?.kind !== "tasks")
+  );
 }
 
 function ignoreTurnCancellation(error: unknown): void {
