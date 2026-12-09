@@ -235,7 +235,7 @@ test("Blob purge skips unknown index files and removes orphan markers while pres
   const { db, objects } = fixture();
   await db.observe(observation(1, { at: epoch }));
   await db.observe(observation(2, { at: epoch }));
-  const body = `${db.prefix}observations/${digest(observation(2).id)}.json`;
+  const body = `${db.prefix}observations/${digest(["batch", observation(2).id])}.json`;
   objects.values.delete(body);
   assert.equal((await db.observations(0, epoch + 1)).complete, false);
   const unknown = `${db.prefix}index/unknown.json`;
@@ -288,10 +288,10 @@ test("Blob paginated windows cap real samples and report truncation honestly", a
   for (let i = 0; i < 10001; i++) {
     const value = observation(i, { at: epoch - i }),
       expiresAt = epoch + DAY;
-    const index = `${db.prefix}index/2026-11-15/${epoch - i}_${expiresAt}_${digest(value.id)}.json`;
+    const index = `${db.prefix}index/2026-11-15/${epoch - i}_${expiresAt}_${digest(["batch", value.id])}.json`;
     objects.values.set(index, { text: "{}", etag: String(++objects.version) });
-    objects.values.set(`${db.prefix}observations/${digest(value.id)}.json`, {
-      text: JSON.stringify({ value, expiresAt, index }),
+    objects.values.set(`${db.prefix}observations/${digest(["batch", value.id])}.json`, {
+      text: JSON.stringify({ values: [value], expiresAt, index }),
       etag: String(++objects.version),
     });
   }
@@ -390,10 +390,11 @@ test("Blob purge tolerates individual read and delete failures without aborting 
   await db.observe(observation(1, { at: epoch }));
   await db.observe(observation(2, { at: epoch }));
   await db.observe(observation(3, { at: epoch }));
-  const obs1Path = `${db.prefix}observations/${digest(observation(1).id)}.json`;
-  const obs3Path = `${db.prefix}observations/${digest(observation(3).id)}.json`;
+  const obs1Path = `${db.prefix}observations/${digest(["batch", observation(1).id])}.json`;
+  const obs3Path = `${db.prefix}observations/${digest(["batch", observation(3).id])}.json`;
   const obs3Marker = [...objects.values.keys()].find(
-    (path) => path.includes("/index/") && path.endsWith(`_${digest(observation(3).id)}.json`),
+    (path) =>
+      path.includes("/index/") && path.endsWith(`_${digest(["batch", observation(3).id])}.json`),
   )!;
   objects.values.delete(obs3Marker);
   time(epoch + 8 * DAY);
@@ -448,8 +449,8 @@ test("Blob observations retries transient GET failures and degrades cleanly on p
   await db.observe(observation(1, { at: epoch }));
   await db.observe(observation(2, { at: epoch }));
   await db.observe(observation(3, { at: epoch }));
-  const obs2Path = `${db.prefix}observations/${digest(observation(2).id)}.json`;
-  const obs3Path = `${db.prefix}observations/${digest(observation(3).id)}.json`;
+  const obs2Path = `${db.prefix}observations/${digest(["batch", observation(2).id])}.json`;
+  const obs3Path = `${db.prefix}observations/${digest(["batch", observation(3).id])}.json`;
 
   const originalRead = objects.read.bind(objects);
   let transientFailures = 1;

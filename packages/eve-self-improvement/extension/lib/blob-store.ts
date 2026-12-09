@@ -113,11 +113,6 @@ interface Control {
   experiment: Experiment | null;
   records: Record<string, Entry>;
 }
-interface Sample {
-  value: Observation;
-  expiresAt: number;
-  index: string;
-}
 interface Batch {
   values: Observation[];
   expiresAt: number;
@@ -139,24 +134,21 @@ function parseIndexPath(path: string): { at: number; expiry: number; hash: strin
     return null;
   return { at, expiry, hash };
 }
-function parseSample(text: string): Batch | null {
+function parseBatch(text: string): Batch | null {
   try {
-    const parsed = JSON.parse(text) as Partial<Sample & Batch> | null;
+    const parsed = JSON.parse(text) as Partial<Batch> | null;
     if (
       !parsed ||
       typeof parsed !== "object" ||
       typeof parsed.expiresAt !== "number" ||
       !Number.isFinite(parsed.expiresAt) ||
-      typeof parsed.index !== "string"
+      typeof parsed.index !== "string" ||
+      !Array.isArray(parsed.values) ||
+      !parsed.values.length ||
+      parsed.values.some((value) => !value || typeof value !== "object")
     )
       return null;
-    const values = Array.isArray(parsed.values)
-      ? parsed.values
-      : parsed.value && typeof parsed.value === "object"
-        ? [parsed.value]
-        : null;
-    if (!values?.length || values.some((value) => !value || typeof value !== "object")) return null;
-    return { values, expiresAt: parsed.expiresAt, index: parsed.index };
+    return parsed as Batch;
   } catch {
     return null;
   }
@@ -328,12 +320,6 @@ export class BlobStore implements Storage {
         }
       : null;
   }
-  private samplePath(id: string) {
-    return `${this.prefix}observations/${digest(id)}.json`;
-  }
-  private indexPath(value: Observation, expiresAt: number) {
-    return `${this.prefix}index/${new Date(value.at).toISOString().slice(0, 10)}/${value.at}_${expiresAt}_${digest(value.id)}.json`;
-  }
   private ttl(expiresAt: number) {
     return Math.max(1, Math.ceil((expiresAt - this.now()) / DAY) + 1);
   }
@@ -342,18 +328,7 @@ export class BlobStore implements Storage {
       await this.objects.write(sample.index, "{}", null, this.ttl(sample.expiresAt) + 1);
   }
   async observe(value: Observation): Promise<void> {
-    const sample: Sample = { value, expiresAt: value.at + this.retentionDays * DAY, index: "" };
-    if (sample.expiresAt <= this.now()) return;
-    const path = this.samplePath(value.id);
-    sample.index = this.indexPath(value, sample.expiresAt);
-
-    if (await this.objects.write(path, JSON.stringify(sample), null, this.ttl(sample.expiresAt))) {
-      await this.index(sample);
-      return;
-    }
-    const saved = await this.objects.read(path);
-    if (!saved) throw new Error("Observation write was not confirmed");
-    await this.index(JSON.parse(saved.text) as Sample);
+    await this.observeMany([value]);
   }
   async observeMany(values: readonly Observation[]): Promise<void> {
     const hours = new Map<number, Observation[]>();
@@ -381,7 +356,7 @@ export class BlobStore implements Storage {
           return;
         }
         const saved = await this.objects.read(path);
-        const parsed = saved && parseSample(saved.text);
+        const parsed = saved && parseBatch(saved.text);
         if (!parsed) throw new Error("Observation batch write was not confirmed");
         await this.index(parsed);
       }),
@@ -447,7 +422,7 @@ export class BlobStore implements Storage {
         chunk.map(async (marker) => {
           const object = await this.readWithRetry(`${this.prefix}observations/${marker.hash}`);
           if (!object) return fail("missing body");
-          const sample = parseSample(object.text);
+          const sample = parseBatch(object.text);
           if (!sample || sample.index !== marker.path) return fail("unmatched body");
           return sample;
         }),
@@ -575,7 +550,7 @@ export class BlobStore implements Storage {
 
     await runBatches(takeBudget(markersToCheck), async ({ hash, markers }) => {
       const body = await this.objects.read(`${this.prefix}observations/${hash}`);
-      const sample = body ? parseSample(body.text) : null;
+      const sample = body ? parseBatch(body.text) : null;
       const canonical = sample && sample.expiresAt > now ? sample.index : null;
       for (const marker of markers)
         if (marker.path !== canonical)
@@ -589,7 +564,7 @@ export class BlobStore implements Storage {
     await runBatches(takeBudget(unindexedBodies), async (item) => {
       const object = await this.objects.read(item.path);
       if (!object) return;
-      const sample = parseSample(object.text);
+      const sample = parseBatch(object.text);
       if (sample && sample.expiresAt <= now && (await this.objects.remove(item.path, object.etag)))
         removed++;
     });

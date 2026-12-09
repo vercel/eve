@@ -72,17 +72,7 @@ export class PostgresStore implements Storage {
     );
   }
   async observe(observation: Observation): Promise<void> {
-    await this.init();
-    await this.sql.query(
-      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) VALUES($1,$2,$3,to_timestamp($5/1000.0)+$4*interval '1 day') ON CONFLICT DO NOTHING`,
-      [
-        this.scope,
-        `observation:${observation.id}`,
-        JSON.stringify(observation),
-        this.retentionDays,
-        observation.at,
-      ],
-    );
+    await this.observeMany([observation]);
   }
   async observeMany(observations: readonly Observation[]): Promise<void> {
     if (!observations.length) return;
