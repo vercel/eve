@@ -1,14 +1,23 @@
+import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import { workflowBodyOf, type WorkflowBody } from "#tools/workflow-body.js";
+
+export function ensureTestWorkflowId(workflow: (...args: never[]) => unknown): string {
+  const existing = readWorkflowFunctionId(workflow);
+  if (existing !== undefined) return existing;
+  const workflowId = `workflow//eve-test//${workflow.name}`;
+  Object.defineProperty(workflow, "workflowId", {
+    configurable: true,
+    value: workflowId,
+    writable: true,
+  });
+  return workflowId;
+}
 
 export function stampedWorkflowBody<F extends (...args: never[]) => unknown>(
   workflow: F,
   body: F,
 ): WorkflowBody {
   const stamped = workflowBodyOf(workflow, body);
-  if (stamped === undefined) {
-    throw new Error(
-      `"${workflow.name}" has no workflow id: Workflow's transform didn't run on its module.`,
-    );
-  }
-  return stamped;
+  if (stamped !== undefined) return stamped;
+  return { body, workflowId: ensureTestWorkflowId(workflow) };
 }

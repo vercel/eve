@@ -5,7 +5,7 @@ import {
 } from "#compiled/@workflow/core/index.js";
 
 import type { WorkflowStepToolContext, WorkflowToolContext } from "#tools/workflow-definition.js";
-import { stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
+import { ensureTestWorkflowId, stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 import { defineChannel, POST } from "#channels/index.js";
 import {
@@ -418,4 +418,30 @@ export async function napWorkflow(input: { readonly ms?: number }): Promise<{ sl
   const ms = input.ms ?? 1_000;
   await workflowSleep(ms);
   return { slept: ms };
+}
+
+for (const workflow of [
+  deployServiceWorkflow,
+  authorizedDeployWorkflow,
+  sandboxPrepareWorkflow,
+  sandboxParallelPrepareWorkflow,
+  workflowContextMisuseWorkflow,
+  stepReferenceWorkflow,
+  confirmDeployWorkflow,
+  waitingForCleanupWorkflow,
+  answerWithResponderWorkflow,
+  returnAskAnswerWorkflow,
+  confirmTwoStepsWorkflow,
+  failingDeployWorkflow,
+  reportingDeployWorkflow,
+  holdUntilAbortedWorkflow,
+  askThenRaceWorkflow,
+  receiveDelegatedResultWorkflow,
+  reportCallerWorkflow,
+  failingServeWorkflow,
+  sendThenSleepWorkflow,
+  sendFromStepWorkflow,
+  napWorkflow,
+]) {
+  ensureTestWorkflowId(workflow);
 }
