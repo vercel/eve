@@ -138,8 +138,9 @@ test("readTraces reads the newest runs with bounded concurrency and reports fail
     peak = Math.max(peak, active);
     await new Promise((resolve) => setTimeout(resolve, 5));
     active--;
-    if (url.pathname.includes("forbidden")) return new Response("PRIVATE", { status: 403 });
-    if (url.pathname.includes("empty")) return Response.json({ trace: null, meta: {} });
+    const id = url.searchParams.get("runId");
+    if (id === "forbidden") return new Response("PRIVATE", { status: 403 });
+    if (id === "empty") return Response.json({ trace: null, meta: {} });
     return Response.json(trace([failingTurn]));
   });
   const runs = [
@@ -153,9 +154,10 @@ test("readTraces reads the newest runs with bounded concurrency and reports fail
   const insights = await readTraces(c, runs, { from: 1, to: 2 }, request);
   assert.equal(seen.length, 4);
   assert.ok(peak <= 2);
-  assert.ok(!seen.some((url) => url.pathname.includes("/old/")));
-  const withSession = seen.find((url) => url.pathname.includes("/a/"))!;
-  assert.equal(withSession.pathname, "/api/observability/agent-runs/a/trace");
+  assert.ok(!seen.some((url) => url.searchParams.get("runId") === "old"));
+  const withSession = seen.find((url) => url.searchParams.get("runId") === "a")!;
+  assert.equal(withSession.pathname, "/api/observability/agent-runs");
+  assert.equal(withSession.searchParams.get("trace"), "1");
   assert.equal(withSession.searchParams.get("sessionId"), "session-a");
   assert.equal(withSession.searchParams.get("project"), "prj_fixture");
   assert.equal(withSession.searchParams.get("environment"), "production");
@@ -173,4 +175,40 @@ test("readTraces reads the newest runs with bounded concurrency and reports fail
     },
   );
   assert.ok(!JSON.stringify(insights).includes("PRIVATE"));
+});
+
+test("readTraces reads a trace too large to return whole by turn", async () => {
+  const seen: URL[] = [];
+  const request = requestFixture((url) => {
+    seen.push(url);
+    const params = url.searchParams;
+    if (params.get("turnIndex") === "1")
+      return Response.json({
+        turnIndex: {
+          runId: "big",
+          sessionId: "session-big",
+          contentOmitted: false,
+          chunks: [
+            { turnIds: ["turn-1"], from: 10, to: 20, contextFrom: 5 },
+            { turnIds: ["turn-2"], from: 20, to: null, contextFrom: 15 },
+          ],
+        },
+      });
+    if (params.get("turnChunk") === "1") {
+      const [id] = JSON.parse(params.get("turnIds")!) as string[];
+      return Response.json(trace([{ ...failingTurn, id }]));
+    }
+    return Response.json({ code: "trace_too_large" }, { status: 413 });
+  });
+  const c = config({ telemetry: { traces: { maxRuns: 1, concurrency: 1 } } });
+  const insights = await readTraces(c, [run("big")], { from: 1, to: 2 }, request);
+  assert.equal(insights.coverage.read, 1);
+  assert.equal(insights.coverage.failed, 0);
+  assert.equal(insights.turns.total, 2);
+  const chunks = seen.filter((url) => url.searchParams.get("turnChunk") === "1");
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]!.searchParams.get("sessionId"), "session-big");
+  assert.equal(chunks[0]!.searchParams.get("turnTo"), "20");
+  assert.equal(chunks[1]!.searchParams.has("turnTo"), false);
+  assert.ok(seen.every((url) => url.pathname === "/api/observability/agent-runs"));
 });
