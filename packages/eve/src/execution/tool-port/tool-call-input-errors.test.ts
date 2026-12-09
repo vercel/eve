@@ -1,4 +1,4 @@
-import { InvalidToolInputError, JSONParseError } from "ai";
+import { InvalidToolInputError, JSONParseError, NoSuchToolError } from "ai";
 import { expect, it } from "vitest";
 
 import { createRejectedToolCallError } from "#execution/tool-port/tool-call-input-errors.js";
@@ -19,5 +19,27 @@ it.each([
     type: "tool-call",
   });
 
-  expect(rejected.error).toHaveProperty("message", "Tool input is not valid JSON.");
+  expect(rejected.error).toMatchObject({
+    message: "Tool input is not valid JSON.",
+    name: "AI_InvalidToolInputError",
+  });
+  expect(rejected.error).not.toHaveProperty("cause");
+  expect(JSON.stringify(rejected)).not.toContain(secret);
+});
+
+it("preserves the SDK error name for an unknown tool", () => {
+  const rejected = createRejectedToolCallError({
+    dynamic: true,
+    error: new NoSuchToolError({ toolName: "read_note" }),
+    input: {},
+    invalid: true,
+    toolCallId: "call-unknown",
+    toolName: "read_note",
+    type: "tool-call",
+  });
+
+  expect(rejected.error).toMatchObject({
+    message: "Unknown tool: read_note.",
+    name: "AI_NoSuchToolError",
+  });
 });

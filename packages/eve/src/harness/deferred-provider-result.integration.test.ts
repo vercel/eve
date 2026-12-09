@@ -39,6 +39,7 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
     [
       { input: '{"command":"ls"}', toolCallId: "toolu_bash", toolName: "bash", type: "tool-call" },
       {
+        dynamic: true,
         input: '{"query":"weather"}',
         providerExecuted: true,
         toolCallId: searchId,

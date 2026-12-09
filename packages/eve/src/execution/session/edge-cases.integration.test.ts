@@ -717,10 +717,17 @@ describe("tools that go wrong", () => {
     {
       call: { input: { town: 3 }, toolName: "weather" },
       error: /city/,
+      errorName: "AI_InvalidToolInputError",
       name: "input the tool's schema rejects",
     },
-    { call: { toolName: "teleport" }, error: /teleport/, name: "a tool the agent doesn't have" },
-  ])("tells the model about a call with $name, and runs nothing", async ({ call, error }) => {
+    {
+      call: { toolName: "teleport" },
+      error: /teleport/,
+      errorName: "AI_NoSuchToolError",
+      name: "a tool the agent doesn't have",
+    },
+  ])("tells the model about a call with $name, and runs nothing", async (testCase) => {
+    const { call, error, errorName } = testCase;
     const told: unknown[] = [];
     const { events, ran } = await withSession(
       `edge-unrunnable-${call.toolName}`,
@@ -740,7 +747,21 @@ describe("tools that go wrong", () => {
 
     expect(ran).toEqual([]);
     expect(JSON.stringify(told)).toMatch(error);
-    expect(ofType(events, "call.requested")).toEqual([]);
+    expect(ofType(events, "call.requested").map((event) => event.data)).toEqual([
+      expect.objectContaining({
+        callId: "call_bad",
+        capability: { kind: "tool", name: call.toolName },
+        inputError: { code: "INVALID_TOOL_INPUT", message: expect.stringMatching(error) },
+      }),
+    ]);
+    expect(ofType(events, "call.started")).toEqual([]);
+    expect(ofType(events, "call.settled").map((event) => event.data)).toEqual([
+      expect.objectContaining({
+        callId: "call_bad",
+        error: expect.objectContaining({ name: errorName, message: expect.stringMatching(error) }),
+        outcome: "failed",
+      }),
+    ]);
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
   });
 
@@ -2492,10 +2513,11 @@ describe("work delegated to a child session", () => {
           "child approval opened",
           (event) => event.type === "interaction.opened",
         );
-        await session.until(
-          "parent replied to steering note",
-          (event) => event.type === "content.completed" && event.data.value === "Noted X.",
-        );
+        const isSteeringReply = (event: SessionStreamEvent) =>
+          event.type === "content.completed" && event.data.value === "Noted X.";
+        if (!session.events().some(isSteeringReply)) {
+          await session.until("parent replied to steering note", isSteeringReply);
+        }
         expect(ofType(session.events(), "task.ended")).toEqual([]);
         await session.answer(session.approvals()[0]!, "approve", ALICE);
         await session.until(

@@ -1,16 +1,14 @@
-import {
-  JSONParseError,
-  NoSuchToolError,
-  type ToolSet,
-  type TypedToolCall,
-  type TypedToolError,
-} from "ai";
+import { AISDKError, JSONParseError, NoSuchToolError, type ToolSet, type TypedToolCall } from "ai";
 
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   type RuntimeActionRequestProjection,
 } from "#execution/tool-port/action-presentation.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import {
+  resolveToolCallInputObject,
+  type CoordinationToolCall,
+} from "#execution/tool-port/coordination.js";
+import type { ToolCallError } from "#harness/action-result-helpers.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
@@ -21,55 +19,21 @@ export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {
   return toolCall.invalid === true;
 }
 
-export function createInvalidToolCallInputError(input: {
-  readonly error: unknown;
-  readonly toolCall: TypedToolCall<ToolSet>;
-}): TypedToolError<ToolSet> {
-  const { toolCall } = input;
-
-  const toolError: {
-    dynamic?: true;
-    error: unknown;
-    input: unknown;
-    providerExecuted?: true;
-    providerMetadata?: TypedToolCall<ToolSet>["providerMetadata"];
-    toolCallId: string;
-    toolMetadata?: TypedToolCall<ToolSet>["toolMetadata"];
-    toolName: string;
-    type: "tool-error";
-  } = {
-    type: "tool-error",
-    toolCallId: toolCall.toolCallId,
-    toolName: toolCall.toolName,
-    input: toolCall.input,
-    error: input.error,
-  };
-
-  if (toolCall.dynamic === true) {
-    toolError.dynamic = true;
-  }
-  if (toolCall.providerExecuted === true) {
-    toolError.providerExecuted = true;
-  }
-  if (toolCall.providerMetadata !== undefined) {
-    toolError.providerMetadata = toolCall.providerMetadata;
-  }
-  if (toolCall.toolMetadata !== undefined) {
-    toolError.toolMetadata = toolCall.toolMetadata;
-  }
-
-  return toolError as TypedToolError<ToolSet>;
+export function createInvalidToolCallInputError(
+  { toolCallId, toolName }: Omit<ToolCallError, "error">,
+  error: unknown,
+): ToolCallError {
+  return { error, toolCallId, toolName };
 }
 
-export function createRejectedToolCallError(
-  toolCall: TypedToolCall<ToolSet>,
-): TypedToolError<ToolSet> {
+export function createRejectedToolCallError(toolCall: TypedToolCall<ToolSet>): ToolCallError {
   const { error } = toolCall;
   const message = NoSuchToolError.isInstance(error)
     ? `Unknown tool: ${toolCall.toolName}.`
     : rejectionReason(error);
   const rejected = new Error(message.slice(0, MAX_REJECTION_MESSAGE_LENGTH));
-  return createInvalidToolCallInputError({ error: rejected, toolCall });
+  if (AISDKError.isInstance(error)) rejected.name = error.name;
+  return createInvalidToolCallInputError(toolCall, rejected);
 }
 
 function rejectionReason(error: unknown): string {
@@ -82,8 +46,10 @@ function rejectionReason(error: unknown): string {
       issues = cause.issues ?? (Array.isArray(cause.cause) ? cause.cause : issues);
     }
   }
-  const messages = Array.isArray(issues) ? issues.flatMap(formatIssue) : [];
-  return messages.length === 0 ? "Tool input failed validation." : messages.join("\n");
+  return (
+    (Array.isArray(issues) && issues.flatMap(formatIssue).join("\n")) ||
+    "Tool input failed validation."
+  );
 }
 
 function formatIssue(issue: unknown): string[] {
@@ -95,48 +61,28 @@ function formatIssue(issue: unknown): string[] {
 }
 
 export function resolveProviderToolCallRequest(
-  toolCall: {
-    readonly input?: unknown;
-    readonly toolCallId: string;
-    readonly toolName: string;
-  },
+  toolCall: CoordinationToolCall,
   tools: HarnessToolLookup,
 ):
   | { readonly request: RuntimeActionRequestProjection; readonly toolError?: undefined }
-  | { readonly request?: undefined; readonly toolError: TypedToolError<ToolSet> } {
+  | { readonly request?: undefined; readonly toolError: ToolCallError } {
   try {
     return {
-      request: createPresentedRuntimeActionRequestFromToolCall({
-        toolCall: {
-          ...toolCall,
-          providerExecuted: true,
-          type: "tool-call",
-        } as TypedToolCall<ToolSet>,
-        tools,
-      }),
+      request: createPresentedRuntimeActionRequestFromToolCall({ toolCall, tools }),
     };
   } catch (error) {
     if (!(error instanceof TypeError)) {
       throw error;
     }
     return {
-      toolError: createInvalidToolCallInputError({
-        error,
-        toolCall: {
-          input: toolCall.input,
-          providerExecuted: true,
-          toolCallId: toolCall.toolCallId,
-          toolName: toolCall.toolName,
-          type: "tool-call",
-        } as TypedToolCall<ToolSet>,
-      }),
+      toolError: createInvalidToolCallInputError(toolCall, error),
     };
   }
 }
 
 export function getInvalidToolCallInputError(input: {
   readonly toolCall: TypedToolCall<ToolSet>;
-}): TypedToolError<ToolSet> | undefined {
+}): ToolCallError | undefined {
   const { toolCall } = input;
 
   if (isInvalidToolCall(toolCall)) {
@@ -151,7 +97,7 @@ export function getInvalidToolCallInputError(input: {
     return undefined;
   } catch (error) {
     if (error instanceof TypeError) {
-      return createInvalidToolCallInputError({ error, toolCall });
+      return createInvalidToolCallInputError(toolCall, error);
     }
     throw error;
   }
