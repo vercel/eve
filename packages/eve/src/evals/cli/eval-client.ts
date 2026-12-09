@@ -137,12 +137,27 @@ export async function createEvalClient(
   const projectSource =
     orgId && projectId ? { orgId, projectId } : await readVercelProjectLink(options.workspaceRoot);
 
-  const { options: verified } = await resolveVerifiedRemoteDevelopmentClient({
+  const { options: verified, deploymentResolution } = await resolveVerifiedRemoteDevelopmentClient({
     projectSource,
     serverUrl: target.url,
     workspaceRoot: options.workspaceRoot,
     deps: options.deps,
   });
+  if (deploymentResolution?.kind === "forbidden") {
+    options.onWarning?.(
+      `Warning: Vercel deployment verification for ${new URL(target.url).origin} was forbidden; continuing without ambient Vercel credentials. ` +
+        "Run `vercel login` or set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly.",
+    );
+  } else if (deploymentResolution?.kind === "failed") {
+    const { failure } = deploymentResolution;
+    if (failure.cause !== "vercel" || failure.failure.errno !== "ENOENT") {
+      const reason = failure.cause === "vercel" ? "request failed" : "invalid deployment response";
+      options.onWarning?.(
+        `Warning: Could not verify Vercel deployment for ${new URL(target.url).origin} (${reason}); continuing without ambient Vercel credentials. ` +
+          "Set EVE_EVAL_OIDC_TOKEN to pass a Vercel OIDC token directly.",
+      );
+    }
+  }
   return new Client({
     ...base,
     ...verified,
