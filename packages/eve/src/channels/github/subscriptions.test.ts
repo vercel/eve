@@ -500,6 +500,52 @@ describe("GitHub channel subscriptions", () => {
     expect(emit).not.toHaveBeenCalled();
   });
 
+  it("rejects an event type the channel does not declare before parsing its body", async () => {
+    const emit = vi.fn<EmitChannelEventFn>().mockResolvedValue(true);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await emitGitHubWebhook({
+        body: JSON.stringify(checkSuite("failure", [7])),
+        contentType: "application/json",
+        headers: new Headers({ "x-github-delivery": "d1", "x-github-event": "check_suite" }),
+        appSlug: async () => undefined,
+        declaredEvents: githubEventDefinitions(["pull_request"]),
+        emit,
+      });
+      expect(parse).not.toHaveBeenCalled();
+
+      await emitGitHubWebhook({
+        body: JSON.stringify(checkSuite("failure", [7])),
+        contentType: "application/json",
+        headers: new Headers({ "x-github-delivery": "d1", "x-github-event": "check_suite" }),
+        appSlug: async () => undefined,
+        declaredEvents: githubEventDefinitions(["check_suite.completed"]),
+        emit,
+      });
+      expect(parse).toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+    expect(emit).toHaveBeenCalled();
+  });
+
+  it("skips the account-wide scope when subscriptions require a repo", async () => {
+    const emit = vi.fn<EmitChannelEventFn>().mockResolvedValue(true);
+    await emitGitHubWebhook({
+      body: JSON.stringify(checkSuite("failure", [7])),
+      contentType: "application/json",
+      headers: new Headers({ "x-github-delivery": "d1", "x-github-event": "check_suite" }),
+      appSlug: async () => undefined,
+      declaredEvents: githubEventDefinitions(),
+      requireRepo: true,
+      emit,
+    });
+    expect(scopesOf(emit)).toEqual([
+      ["check_suite.completed", { owner: "vercel", repo: "eve" }],
+      ["check_suite.completed", { owner: "vercel", repo: "eve", number: 7 }],
+    ]);
+  });
+
   it("emits nothing for a ping", async () => {
     expect(
       (await deliver({ event: "ping", body: payload({ zen: "x", hook: {} }) })).mock.calls,

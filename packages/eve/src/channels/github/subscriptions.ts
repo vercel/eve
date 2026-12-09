@@ -236,14 +236,21 @@ export async function emitGitHubWebhook(input: {
   readonly headers: Headers;
   readonly appSlug: GitHubBotNameResolver;
   readonly declaredEvents: readonly ChannelEventDefinition[];
+  readonly requireRepo?: boolean;
   readonly emit: EmitChannelEventFn;
 }): Promise<void> {
+  const header = input.headers.get("x-github-event")?.trim();
+  if (header && !input.declaredEvents.some((declared) => declared.name.split(".")[0] === header))
+    return;
   const occurrence = parseGitHubWebhookOccurrence(input);
   if (occurrence === null) return;
   if (!input.declaredEvents.some((declared) => declared.name === occurrence.name)) return;
   if (occurrence.authored && (await isOwnApp(occurrence, input.appSlug))) return;
+  const scopes = input.requireRepo
+    ? occurrence.scopes.filter((scope) => scope.repo !== undefined)
+    : occurrence.scopes;
   await Promise.all(
-    occurrence.scopes.map((scope) =>
+    scopes.map((scope) =>
       input.emit(occurrence.name, scope, { id: occurrence.id, data: occurrence.data }),
     ),
   );

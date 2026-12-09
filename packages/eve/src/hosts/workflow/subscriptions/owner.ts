@@ -9,6 +9,7 @@ import {
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { forgetStaleKey, indexedActiveKeys } from "#hosts/workflow/subscriptions/key-index.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import {
   readPublishedOutcome,
@@ -17,6 +18,7 @@ import {
 import {
   SUBSCRIPTION_OUTCOME_NAMESPACE,
   sourceRef,
+  subscriptionKeyHookToken,
   type OpenedSubscription,
   type SubscriptionBinding,
   type SubscriptionEvent,
@@ -102,10 +104,15 @@ export async function emitSubscriptionEvent(
   occurrence: SubscriptionOccurrence,
   source: RuntimeCompiledArtifactsSource,
 ): Promise<boolean> {
-  const runId = await resumeKey({ kind: "channel", name: channelName }, key, {
+  const keySource = { kind: "channel", name: channelName } as const;
+  const token = subscriptionKeyHookToken(keySource, key);
+  const indexed = await indexedActiveKeys([token]);
+  if (indexed?.tokens.length === 0) return false;
+  const runId = await resumeKey(keySource, key, async () => ({
     kind: "emit",
     event: await eventFrom(occurrence, source),
-  });
+  }));
+  if (runId === undefined && indexed !== undefined) forgetStaleKey(indexed.index, token);
   return runId !== undefined;
 }
 

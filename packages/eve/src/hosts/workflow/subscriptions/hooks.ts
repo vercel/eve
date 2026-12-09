@@ -33,13 +33,12 @@ export async function resumeOwner(
 export async function resumeKey(
   source: SubscriptionKeySource,
   key: string,
-  message: SubscriptionKeyMessage,
+  message: SubscriptionKeyMessage | (() => Promise<SubscriptionKeyMessage>),
 ): Promise<string | undefined> {
-  const token = subscriptionKeyHookToken(source, key);
   try {
-    const { runId } = await getHookByToken(token);
-    await resumeHook(token, message);
-    return runId;
+    const hook = await getHookByToken(subscriptionKeyHookToken(source, key));
+    await resumeHook(hook, typeof message === "function" ? await message() : message);
+    return hook.runId;
   } catch (error) {
     if (HookNotFoundError.is(error)) return undefined;
     throw error;
