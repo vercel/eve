@@ -8,7 +8,10 @@ on:
       - ".github/actions/sandbox-image/**"
       - ".github/workflows/bundle-analysis.yml"
       - ".nvmrc"
+      - "apps/docs/lib/evals/eve-benchmark.json"
+      - "apps/docs/lib/evals/eve-format.ts"
       - "apps/fixtures/weather-agent/**"
+      - "docs/**"
       - "e2e/fixtures/agent-tools-sandbox/**"
       - "e2e/fixtures/e2e-config/**"
       - "package.json"
@@ -22,8 +25,12 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.json"
       - "turbo.json"
+      - "scripts/init-install-report.mjs"
       - "scripts/build-profile-report.mjs"
+      - "scripts/nitro-bundle-report-compare.mjs"
+      - "scripts/nitro-bundle-report-budget.mjs"
       - "scripts/nitro-bundle-report.mjs"
+      - "scripts/package-publish-report.mjs"
       - "scripts/sandbox-image-tag.mjs"
   pull_request:
     types:
@@ -61,8 +68,8 @@ on:
       - "scripts/sandbox-image-tag.mjs"
 
 concurrency:
-  group: weather-agent-bundle-analysis-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: weather-agent-bundle-analysis-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read

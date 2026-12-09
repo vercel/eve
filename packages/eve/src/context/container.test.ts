@@ -178,4 +178,31 @@ describe("createFallbackScopeStorage", () => {
     expect(seen).toEqual([childCtx, parentCtx]);
     expect(fallback.getStore()).toBeUndefined();
   });
+
+  it("does not restore suspended frames that already settled while suspended", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const ctxA = new ContextContainer();
+    const ctxB = new ContextContainer();
+    let releaseInner!: () => void;
+    let suspendedPromise!: Promise<void>;
+
+    await fallback.run({ context: ctxA }, async () => {
+      suspendedPromise = fallback.suspend!(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseInner = resolve;
+          }),
+      );
+    });
+
+    releaseInner();
+    await suspendedPromise;
+
+    expect(fallback.getStore()).toBeUndefined();
+    const after = await fallback.run({ context: ctxB }, async () => {
+      await Promise.resolve();
+      return fallback.getStore()?.context;
+    });
+    expect(after).toBe(ctxB);
+  });
 });

@@ -138,6 +138,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
       const frame = { id: (nextId += 1), pending: false, store };
       stack.push(frame);
       const pop = () => {
+        frame.pending = false;
         const index = stack.lastIndexOf(frame);
         if (index !== -1) stack.splice(index, 1);
       };
@@ -154,7 +155,9 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
     suspend(fn) {
       const saved = stack.splice(0, stack.length);
       const restore = () => {
-        stack.push(...saved);
+        for (const frame of saved) {
+          if (frame.pending) stack.push(frame);
+        }
       };
       let asyncResult = false;
       try {
