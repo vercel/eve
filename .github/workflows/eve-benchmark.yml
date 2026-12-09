@@ -22,8 +22,31 @@ permissions:
   contents: read
 
 jobs:
+  wait:
+    name: Wait for TB2.1 A/B run #48419125509
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 240
+    steps:
+      - name: Poll run #48419125509 until completed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          while true; do
+            status=$(gh run view 48419125509 -R "$GITHUB_REPOSITORY" --json status -q .status)
+            echo "$(date -u +%H:%M:%SZ) run 48419125509 status=$status"
+            if [ "$status" = "completed" ]; then
+              break
+            fi
+            sleep 60
+          done
+
   benchmark:
-    name: TB2.1 A/B ${{ matrix.label }} (${{ matrix.arm }})
+    name: TB2.1 Peers/Scale ${{ matrix.label }} (${{ matrix.arm }})
+    needs: [wait]
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -31,44 +54,52 @@ jobs:
         include:
           - label: claude-opus-5.5
             model: anthropic/claude-opus-5.5
-            arm: stock
-            agent_path: '["apps/bench-agent"]'
-            eve_version: ""
-          - label: claude-opus-5.5
-            model: anthropic/claude-opus-5.5
-            arm: freehand
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
-          - label: claude-sonnet-5.5
-            model: anthropic/claude-sonnet-5.5
-            arm: stock
-            agent_path: '["apps/bench-agent"]'
-            eve_version: ""
-          - label: claude-sonnet-5.5
-            model: anthropic/claude-sonnet-5.5
-            arm: freehand
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
-          - label: gpt-6.2-sol
-            model: openai/gpt-6.2-sol
-            arm: stock
-            agent_path: '["apps/bench-agent"]'
+            arm: peers
+            harness: claude-code,opencode,pi
+            agent_path: ""
             eve_version: ""
           - label: gpt-6.2-sol
             model: openai/gpt-6.2-sol
-            arm: freehand
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
-          - label: gemini-4-carbon
-            model: google/gemini-4-carbon
+            arm: peers
+            harness: codex,opencode,pi
+            agent_path: ""
+            eve_version: ""
+          - label: claude-haiku-5.5
+            model: anthropic/claude-haiku-5.5
             arm: stock
+            harness: eve
             agent_path: '["apps/bench-agent"]'
             eve_version: ""
-          - label: gemini-4-carbon
-            model: google/gemini-4-carbon
+          - label: claude-haiku-5.5
+            model: anthropic/claude-haiku-5.5
             arm: freehand
+            harness: eve
             agent_path: '["apps/templates/eve-freehand-template"]'
             eve_version: "1.10.0"
+          - label: claude-haiku-5.5
+            model: anthropic/claude-haiku-5.5
+            arm: claude-code
+            harness: claude-code
+            agent_path: ""
+            eve_version: ""
+          - label: gpt-6-astra
+            model: openai/gpt-6-astra
+            arm: stock
+            harness: eve
+            agent_path: '["apps/bench-agent"]'
+            eve_version: ""
+          - label: gpt-6-astra
+            model: openai/gpt-6-astra
+            arm: freehand
+            harness: eve
+            agent_path: '["apps/templates/eve-freehand-template"]'
+            eve_version: "1.10.0"
+          - label: gpt-6-astra
+            model: openai/gpt-6-astra
+            arm: codex
+            harness: codex
+            agent_path: ""
+            eve_version: ""
     runs-on: ubuntu-latest
     environment:
       name: eve-bench
@@ -76,17 +107,17 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Run tb21-23 A/B arm
+      - name: Run tb21-23 arm
         uses: ./apps/eve-bench
         with:
-          harness: eve
+          harness: ${{ matrix.harness }}
           agent-repository: vercel/eve
           agent-paths: ${{ matrix.agent_path }}
           agent-ref: ${{ github.sha }}
@@ -95,10 +126,10 @@ jobs:
           model: ${{ matrix.model }}
           reasoning: high
           attempts: "2"
-          concurrency: "8"
+          concurrency: "12"
           native-build: "false"
           publish: "false"
-          artifact-name: freehand-tb21-${{ matrix.label }}-${{ matrix.arm }}
+          artifact-name: tb21-peers-${{ matrix.label }}-${{ matrix.arm }}
           gateway-key: ${{ secrets.AI_GATEWAY_API_KEY }}
           github-token: ${{ github.token }}
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
@@ -106,7 +137,7 @@ jobs:
           vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
 
   summary:
-    name: Summarize TB2.1 Freehand A/B results
+    name: Summarize TB2.1 Peers & Scale results
     needs: [benchmark]
     if: always()
     runs-on: ubuntu-latest
@@ -114,7 +145,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - name: Download all TB2.1 A/B artifacts and print comparison table
+      - name: Download artifacts and print table
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -125,35 +156,30 @@ jobs:
             const fs = require("node:fs");
             const path = require("node:path");
             const root = process.env.RUNNER_TEMP + "/ab";
-            const models = ["claude-opus-5.5", "claude-sonnet-5.5", "gpt-6.2-sol", "gemini-4-carbon"];
+            const dirs = fs.existsSync(root) ? fs.readdirSync(root).sort() : [];
             const lines = [
-              "## Freehand vs Stock eve A/B — `tb21-23` (23 Terminal-Bench 2.1 tasks × 2 attempts, reasoning: high)",
+              "## TB2.1 Peers & Capability-Scale Results (`tb21-23`, 23 tasks × 2 attempts, reasoning: high)",
               "",
-              "| Model | Arm | Resolved | Rate | Cost ($) | $/Resolved | p50 Latency | 1st-Step In | Steps (med) | Tools (med) |",
-              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+              "| Artifact | Harness | Resolved | Rate | Cost ($) | p50 Latency | 1st-Step In | Steps (med) |",
+              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
             ];
-            for (const model of models) {
-              for (const arm of ["stock", "freehand"]) {
-                const file = path.join(root, `freehand-tb21-${model}-${arm}`, "report.json");
-                if (!fs.existsSync(file)) {
-                  lines.push(`| ${model} | ${arm} | missing | — | — | — | — | — | — | — |`);
-                  continue;
-                }
-                const report = JSON.parse(fs.readFileSync(file, "utf8"));
-                const h = report.results?.eve;
-                const oh = report.overhead?.eve ?? {};
-                const resolved = h?.summary?.resolved ?? "?";
-                const attempts = h?.summary?.attempts ?? 46;
-                const rate = typeof resolved === "number" ? `${((resolved / attempts) * 100).toFixed(1)}%` : "—";
+            for (const d of dirs) {
+              const file = path.join(root, d, "report.json");
+              if (!fs.existsSync(file)) continue;
+              const report = JSON.parse(fs.readFileSync(file, "utf8"));
+              for (const name of report.harnesses ?? []) {
+                const h = report.results?.[name];
+                const oh = report.overhead?.[name] ?? {};
+                const res = h?.summary?.resolved ?? "?";
+                const att = h?.summary?.attempts ?? 46;
+                const rate = typeof res === "number" ? `${((res / att) * 100).toFixed(1)}%` : "—";
                 const cost = h?.usage?.costUsd;
                 const costStr = typeof cost === "number" ? `$${cost.toFixed(2)}` : "—";
-                const perRes = typeof cost === "number" && typeof resolved === "number" && resolved > 0 ? `$${(cost / resolved).toFixed(2)}` : "—";
                 const p50 = h?.latency?.p50Ms;
-                const p50Str = typeof p50 === "number" ? `${(p50 / 60000).toFixed(1)}m` : "—";
+                const p50Str = typeof p50 === "number" ? `${(p50 / 60000).toFixed(2)}m` : "—";
                 const firstIn = oh.firstStepInputTokens?.median != null ? Math.round(oh.firstStepInputTokens.median) : "—";
                 const steps = oh.modelSteps?.median ?? "—";
-                const tools = oh.toolCalls?.median ?? "—";
-                lines.push(`| ${model} | ${arm} | ${resolved}/${attempts} | ${rate} | ${costStr} | ${perRes} | ${p50Str} | ${firstIn} | ${steps} | ${tools} |`);
+                lines.push(`| ${d} | ${name} | ${res}/${att} | ${rate} | ${costStr} | ${p50Str} | ${firstIn} | ${steps} |`);
               }
             }
             const md = lines.join("\n") + "\n";
