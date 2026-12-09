@@ -5,7 +5,6 @@ import type { MessageFilePart } from "#shared/message-content.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { describe, expect, it } from "vitest";
 import {
-  coalesceDeliveries,
   coalesceTurnInputs,
   createFrameworkUserMessage,
   createUserMessage,
@@ -17,9 +16,9 @@ import {
   normalizeModelMessages,
   normalizeMessage,
   resolveAssistantStepText,
-  selectDeliveryPayloads,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
+import { coalesceDeliveries, selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import type { StepInput } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
 

@@ -21,8 +21,8 @@ import {
   storedProjection,
   suspendedSteps,
   turnPosition,
+  type Batch,
   type StepCoordinates,
-  type SuspendedStep,
   type TurnPosition,
 } from "#harness/session-machine/view.js";
 import type {
@@ -93,7 +93,7 @@ export function withParkedStep(
     readonly requests?: readonly ApprovalAsk[];
     readonly tasks?: readonly RuntimeWorkflowTaskRequest[];
     readonly responseAuthRequiredRequestIds?: readonly string[];
-    readonly requester?: SuspendedStep["requester"];
+    readonly requester?: Batch["requester"];
   },
 ): HarnessSession {
   const event = step.event ?? { sequence: 1, stepIndex: 0, turnId: "turn-1" };
@@ -165,7 +165,7 @@ export function withQueuedInput<T extends Pick<HarnessSession, "state">>(
   return writeTurnState(session, { ...readTurnState(session.state), queued: input });
 }
 
-export function parkedSteps(session: Pick<HarnessSession, "state">): readonly SuspendedStep[] {
+export function parkedSteps(session: Pick<HarnessSession, "state">): readonly Batch[] {
   return suspendedSteps(session.state);
 }
 

@@ -1,6 +1,6 @@
 import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
-import { coalesceDeliveries } from "#harness/messages.js";
+import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
 import {
   canCoalesceFollowup,
   isSteeringDelivery,

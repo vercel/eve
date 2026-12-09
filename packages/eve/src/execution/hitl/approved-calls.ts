@@ -3,34 +3,26 @@ import type { ModelMessage, TelemetryOptions } from "ai";
 
 import type { SessionAuthContext } from "#channel/types.js";
 
+import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import {
-  approvalAsk,
-  type CallOutcome,
-  executeToolCall,
+  executeCalls,
+  type CallBatch,
   type CallResult,
   type ToolSignIn,
 } from "#execution/tool-port/call-executor.js";
-import {
-  changedSinceOffered,
-  changedToolMessage,
-  failedCall,
-  unavailableToolMessage,
-} from "#harness/approval-outcome.js";
-import { isRunnableTool } from "#harness/tools.js";
 import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
-import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { settleCall } from "#harness/session-machine/calls.js";
-import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
+import { isConnectionAuthorizationFailedError } from "#shared/authorization-errors.js";
 import { callSignInsSettledCommit } from "#harness/session-machine/transitions.js";
-import type { ApprovalAsk, ApprovedCall, SessionView } from "#harness/session-machine/view.js";
+import type {
+  ApprovalAsk,
+  ApprovedCall,
+  SessionView,
+  StepCoordinates,
+} from "#harness/session-machine/view.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import {
-  cancelPromotedTasks,
-  withTaskPromotionAllowed,
-  type PromotedTaskCall,
-} from "#tools/task-handoff.js";
+import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
@@ -95,6 +87,9 @@ export function signInReports(input: {
 export async function runApprovedCalls(input: {
   readonly allowTaskPromotion?: boolean;
   readonly approvals: readonly ApprovedCall[];
+  readonly continuations?: readonly ContinuationDriver[];
+  readonly event?: StepCoordinates;
+  readonly excludedTools?: readonly string[];
   readonly tools: HarnessToolLookup;
   readonly approvalMemory?: ApprovalMemory;
   readonly messages: readonly ModelMessage[];
@@ -104,71 +99,47 @@ export async function runApprovedCalls(input: {
   readonly responderOf?: (approval: ApprovedCall) => SessionAuthContext | undefined;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
-}): Promise<{
-  readonly approvals: readonly ApprovalAsk[];
-  readonly promotedTasks: readonly PromotedTaskCall[];
-  readonly settled: readonly CallResult[];
-  readonly signIns: readonly ToolSignIn[];
-}> {
-  const reportSignIns = (input.signIns ?? signInReports(input)).report;
-  const executed = await withTaskPromotionAllowed(input.allowTaskPromotion === true, () =>
-    Promise.allSettled(
-      input.approvals.map(async (approval): Promise<CallOutcome & { ask?: ApprovalAsk }> => {
-        const { call } = approval;
-        const { callId, toolName } = call;
-        const definition = input.tools.get(toolName);
-        if (changedSinceOffered(call, definition)) {
-          const message = changedToolMessage(toolName);
-          const failed = failedCall({ callId, message, toolName });
-          await reportSignIns(approval);
-          await input.publish(settleCall(failed.result));
-          return { settled: [{ part: failed.part }], toolResults: [] };
-        }
-        if (isRunnableTool(definition)) {
-          const responder = input.responderOf?.(approval);
-          const outcome = await executeToolCall(
-            call,
-            {
-              ...input,
-              definition,
-              ...(responder !== undefined && { responder }),
-              beforeResult: ({ failure, invoked }) =>
-                reportSignIns(approval, invoked ? failure : undefined),
-            },
-            "recheck",
-          );
-          if (outcome.awaitsApproval !== true) return outcome;
-          const ask = approvalAsk(
-            { input: call.input, toolCallId: callId, toolName },
-            definition,
-            outcome,
-          );
-          return { ...outcome, ask };
-        }
-        const searchable = input.tools.get(SEARCH_TOOL_NAME) !== undefined;
-        const message = unavailableToolMessage(toolName, searchable);
-        const failed = failedCall({ callId, message, toolName });
-        await reportSignIns(approval);
-        await input.publish(settleCall(failed.result));
-        return { settled: [{ part: failed.part }], toolResults: [] };
-      }),
-    ),
-  );
-  const completed = executed.flatMap((call) => (call.status === "fulfilled" ? [call.value] : []));
-  const promotedTasks = completed.flatMap((call) =>
-    call.promoted === undefined ? [] : [call.promoted],
-  );
-  const failed = executed.find((call) => call.status === "rejected");
-  if (failed?.status === "rejected" && input.abortSignal?.aborted !== true) {
-    await cancelPromotedTasks(promotedTasks);
-    throw failed.reason;
+}): Promise<
+  Pick<CallBatch, "clearances" | "continuations" | "workflow"> & {
+    readonly approvals: readonly ApprovalAsk[];
+    readonly promotedTasks: readonly PromotedTaskCall[];
+    readonly settled: readonly CallResult[];
+    readonly signIns: readonly ToolSignIn[];
   }
-  const aborted = input.abortSignal?.aborted === true;
-  if (aborted) await cancelPromotedTasks(promotedTasks);
+> {
+  const reportSignIns = (input.signIns ?? signInReports(input)).report;
+  const batch = await executeCalls(
+    input.approvals.map((approval) => {
+      const responder = input.responderOf?.(approval);
+      return {
+        ...approval.call,
+        ...(responder !== undefined && { responder }),
+        beforeResult: ({ failure, invoked }) =>
+          reportSignIns(approval, invoked ? failure : undefined),
+      };
+    }),
+    {
+      abortSignal: input.abortSignal,
+      allowTaskPromotion: input.allowTaskPromotion === true,
+      approvalMemory: input.approvalMemory,
+      ...(input.continuations !== undefined && { continuations: input.continuations }),
+      ...(input.event !== undefined && { event: input.event }),
+      ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
+      messages: input.messages,
+      mode: "recheck",
+      publish: input.publish,
+      telemetry: input.telemetry,
+      tools: input.tools,
+      view: input.view,
+    },
+  );
   return {
-    approvals: completed.flatMap((call) => (call.ask === undefined ? [] : [call.ask])),
-    promotedTasks: aborted ? [] : promotedTasks,
-    settled: completed.flatMap((call) => call.settled),
-    signIns: completed.flatMap((call) => (call.signIn === undefined ? [] : [call.signIn])),
+    approvals: batch.asks,
+    clearances: batch.clearances,
+    continuations: batch.continuations,
+    promotedTasks: batch.promoted,
+    settled: [...batch.settled, ...batch.denied],
+    signIns: batch.signIns,
+    workflow: batch.workflow,
   };
 }

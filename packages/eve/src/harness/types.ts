@@ -22,6 +22,11 @@ import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
+export interface SignInCompletions {
+  readonly challenges: readonly AuthorizationChallenge[];
+  readonly declined: ReadonlySet<string>;
+}
+
 export interface PromptMeasurement {
   readonly inputTokens: number;
   readonly promptMessageCount: number;
@@ -152,6 +157,7 @@ export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
   readonly capabilities?: SessionCapabilities;
+  readonly continuations?: readonly import("#execution/continuation-driver.js").ContinuationDriver[];
   readonly sessionUsageLimit?: SessionUsageLimit;
   readonly clearOnly?: boolean;
   readonly compactOnly?: boolean;
@@ -161,7 +167,7 @@ export interface KernelConfig {
   readonly hostPorts?: import("#execution/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
-  readonly signInCompletions?: readonly AuthorizationChallenge[];
+  readonly signInCompletions?: SignInCompletions;
   readonly typedAnswers?: boolean;
   readonly resolveModel: (reference: RuntimeModelReference) => Promise<RuntimeModel>;
   readonly runtimeIdentity?: RuntimeIdentity;

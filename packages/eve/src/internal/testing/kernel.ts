@@ -1,6 +1,7 @@
 import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";
 import { createKernel } from "#execution/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
@@ -19,7 +20,11 @@ export interface TestKernelConfig extends KernelConfig {
 }
 
 export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn {
-  const step = createKernel(config);
+  const effectiveConfig: KernelConfig = {
+    continuations: defaultContinuationDrivers(),
+    ...config,
+  };
+  const step = createKernel(effectiveConfig);
   const run: StepFn = async (session, input) => {
     const ctx = contextStorage.getStore();
     if (ctx !== undefined) {
@@ -33,7 +38,7 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
     own.set(SessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
-      ...config,
+      ...effectiveConfig,
       handleEvent: async (publication, messages) => {
         foldPublication(own, publication);
         await config.handleEvent?.(publication, messages);

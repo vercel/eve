@@ -1,9 +1,8 @@
-import type { ModelMessage } from "ai";
-
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { PendingResponder } from "#harness/hitl/index.js";
-import { pendingTaskToolCalls, type TaskToolCall } from "#execution/tasks/calls.js";
+import type { TaskToolCall } from "#execution/tasks/calls.js";
 import type { SessionStateMap, HarnessStepInput } from "#harness/types.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import {
   initialSessionProjection,
@@ -16,25 +15,40 @@ import { interactionOwner } from "#protocol/session-projection/selectors.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import {
   readTurnState,
+  type Batch,
   type StepCoordinates,
-  type SuspendedStep,
   type TurnState,
+  type Work,
 } from "./state.js";
+import {
+  batchApprovalAsks,
+  batchContinuations,
+  batchPendingTaskToolCalls,
+  batchRunningTasks,
+} from "./suspended-steps.js";
+
+export { batchApprovalAsks, batchContinuations };
 
 export type {
   ApprovalAsk,
   ApprovedCall,
+  Batch,
   StepCoordinates,
-  SuspendedStep,
   TurnState,
+  Work,
+  WorkPhase,
 } from "./state.js";
 
 import { SESSION_PROJECTION_STATE_KEY } from "#kernel/projection.js";
 
 export { SESSION_PROJECTION_STATE_KEY };
 
+export type TurnView = TurnState & {
+  readonly continuations?: readonly ToolContinuation[];
+};
+
 export interface SessionView {
-  readonly turn: TurnState;
+  readonly turn: TurnView;
   readonly projection: SessionProjection;
   readonly relayedRequestIds: ReadonlySet<string>;
   readonly responders: Readonly<Record<string, PendingResponder>>;
@@ -93,25 +107,13 @@ export function queuedInput(state: SessionStateMap | undefined): HarnessStepInpu
   return readTurnState(state).queued;
 }
 
-export function suspendedSteps(state: SessionStateMap | undefined): readonly SuspendedStep[] {
-  return readTurnState(state).suspended;
-}
-
-export function answeredCallIds(messages: readonly ModelMessage[]): ReadonlySet<string> {
-  const answered = new Set<string>();
-  for (const message of messages) {
-    if (message.role !== "tool" && message.role !== "assistant") continue;
-    if (typeof message.content === "string") continue;
-    for (const part of message.content) {
-      if (part.type === "tool-result") answered.add(part.toolCallId);
-    }
-  }
-  return answered;
-}
-
-export function runningTasks(step: SuspendedStep): readonly RuntimeWorkflowTaskRequest[] {
-  const answered = answeredCallIds(step.messages);
-  return step.tasks.filter((task) => !answered.has(task.callId));
+export function suspendedSteps(
+  state: SessionStateMap | undefined,
+): readonly (Batch & { readonly tasks: readonly RuntimeWorkflowTaskRequest[] })[] {
+  return readTurnState(state).batches.map((batch) => ({
+    ...batch,
+    tasks: batchRunningTasks(batch),
+  }));
 }
 
 export interface RuntimeWait {
@@ -122,10 +124,12 @@ export interface RuntimeWait {
 }
 
 export function runtimeWait(state: SessionStateMap | undefined): RuntimeWait | undefined {
-  const waiting = suspendedSteps(state).flatMap((step) => {
-    const tasks = runningTasks(step);
-    const taskToolCalls = pendingTaskToolCalls(step.messages);
-    return tasks.length === 0 && taskToolCalls.length === 0 ? [] : [{ step, tasks, taskToolCalls }];
+  const waiting = readTurnState(state).batches.flatMap((batch) => {
+    const tasks = batchRunningTasks(batch);
+    const taskToolCalls = batchPendingTaskToolCalls(batch);
+    return tasks.length === 0 && taskToolCalls.length === 0
+      ? []
+      : [{ batch, tasks, taskToolCalls }];
   });
   const first = waiting[0];
   if (first === undefined) return undefined;
@@ -133,19 +137,27 @@ export function runtimeWait(state: SessionStateMap | undefined): RuntimeWait | u
   const taskToolCalls = waiting.flatMap((entry) => entry.taskToolCalls);
   return {
     callIds: [...tasks.map((task) => task.callId), ...taskToolCalls.map((call) => call.callId)],
-    event: first.step.event,
+    event: first.batch.key,
     taskToolCalls,
     tasks,
   };
 }
 
-export function stepForRequest(
+export function batchForRequest(
   view: SessionView,
   interactionId: string,
-): SuspendedStep | undefined {
-  return view.turn.suspended.find((step) =>
-    step.requests.some((request) => request.interactionId === interactionId),
-  );
+): { readonly batch: Batch; readonly callId: string; readonly work: Work } | undefined {
+  for (const batch of view.turn.batches) {
+    for (const [callId, work] of Object.entries(batch.work)) {
+      if (
+        work.phase.kind === "awaiting_approval" &&
+        work.phase.approval.interactionId === interactionId
+      ) {
+        return { batch, callId, work };
+      }
+    }
+  }
+  return undefined;
 }
 
 export function ownOpenRequestIds(view: Omit<SessionView, "turn">): ReadonlySet<string> {
@@ -163,36 +175,16 @@ export function ownOpenRequestIds(view: Omit<SessionView, "turn">): ReadonlySet<
 
 export function endingStepKeys(view: SessionView): ReadonlySet<string> {
   return new Set(
-    view.turn.suspended.flatMap((parked) =>
-      parked.endsTurn === true ? [stepCoordinatesKey(parked.event)] : [],
+    view.turn.batches.flatMap((batch) =>
+      batch.endsTurn === true ? [stepCoordinatesKey(batch.key)] : [],
     ),
   );
 }
 
 export function committedEndingStep(view: SessionView, ending: ReadonlySet<string>): boolean {
   if (ending.size === 0) return false;
-  const waiting = new Set(view.turn.suspended.map((parked) => stepCoordinatesKey(parked.event)));
+  const waiting = new Set(view.turn.batches.map((batch) => stepCoordinatesKey(batch.key)));
   return [...ending].some((key) => !waiting.has(key));
-}
-
-export function parkedCallsAnswered(
-  suspended: readonly SuspendedStep[],
-  settledIds: ReadonlySet<string>,
-): boolean {
-  return suspended.every((parked) => {
-    const answered = answeredCallIds(parked.messages);
-    return parked.messages.every(
-      ({ content, role }) =>
-        role !== "assistant" ||
-        typeof content === "string" ||
-        content.every(
-          (part) =>
-            part.type !== "tool-call" ||
-            answered.has(part.toolCallId) ||
-            (part.providerExecuted !== true && settledIds.has(part.toolCallId)),
-        ),
-    );
-  });
 }
 
 function stepCoordinatesKey(event: StepCoordinates): string {

@@ -52,7 +52,7 @@ export interface CoordinationDispatchResult {
   readonly pending: PendingDispatch;
 }
 
-import type { PendingDispatch } from "#harness/session-machine/transitions.js";
+import type { PendingDispatch } from "#harness/session-machine/host-transitions.js";
 export type { PendingDispatch };
 
 export interface PreparedCoordinationDispatch<PlanEntry = RuntimeWorkflowTaskRequest> {

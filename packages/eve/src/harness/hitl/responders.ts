@@ -19,11 +19,12 @@ import {
 import { responseAdmitted, responseSettled } from "#harness/interaction-facts.js";
 import type { Transition } from "#harness/session-machine/commit.js";
 import {
-  stepForRequest,
+  batchForRequest,
   type ApprovalAsk,
+  type Batch,
   type SessionView,
-  type SuspendedStep,
 } from "#harness/session-machine/view.js";
+import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -70,9 +71,8 @@ export function checkResponders(
     if (seen.has(responseId)) continue;
     seen.add(responseId);
     if (view.projection.view.responses[responseId] !== undefined) continue;
-    const step = stepForRequest(view, response.interactionId);
-    const request = step?.requests.find((asked) => asked.interactionId === response.interactionId);
-    if (step === undefined || request === undefined) {
+    const found = batchForRequest(view, response.interactionId);
+    if (found?.work.phase.kind !== "awaiting_approval") {
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }
@@ -81,10 +81,10 @@ export function checkResponders(
       refused.push({ reason: INVALID_FEEDBACK, responseId });
       continue;
     }
-    const gated = step.responseAuthRequiredRequestIds?.includes(request.interactionId) === true;
+    const gated = found.work.phase.approval.responseAuth === true;
     if (!gated) {
       const responder = auth !== undefined ? auth : currentResponder();
-      const requester = step.requester ?? null;
+      const requester = found.batch.requester ?? null;
       if (requester !== null && responder === null) {
         refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
         continue;
@@ -145,16 +145,16 @@ export async function weighResponders(
       !pending.challenges!.some((challenge) => getAuthorizationResult(challenge.name) !== undefined)
     )
       continue;
-    const step = stepForRequest(view, row.interactionId);
-    const request = step?.requests.find((asked) => asked.interactionId === row.interactionId);
+    const found = batchForRequest(view, row.interactionId);
+    const request = found === undefined ? undefined : workApprovalAsk(found.callId, found.work);
     const decision = row.value?.optionId === "approve" ? "approve" : "deny";
-    if (step === undefined || request === undefined) continue;
+    if (found === undefined || request === undefined) continue;
     const weighed = await weigh({
+      batch: found.batch,
       decision,
       pending,
       request,
       responseId,
-      step,
       tools: input.tools,
     });
     switch (weighed.kind) {
@@ -238,11 +238,11 @@ type Weighed =
   | { readonly kind: "sign-in"; readonly challenges: readonly AuthorizationChallenge[] };
 
 async function weigh(input: {
+  readonly batch: Batch;
   readonly decision: "approve" | "deny";
   readonly pending: PendingResponder;
   readonly request: ApprovalAsk;
   readonly responseId: string;
-  readonly step: SuspendedStep;
   readonly tools: () => Promise<HarnessToolLookup>;
 }): Promise<Weighed> {
   let tools: HarnessToolLookup;
@@ -265,7 +265,7 @@ async function weigh(input: {
     const requestContext = {
       callId: input.request.call.callId,
       interactionId: input.request.interactionId,
-      principal: input.step.requester ?? null,
+      principal: input.batch.requester ?? null,
       toolInput: snapshotValue(input.request.call.input),
       toolName: input.request.call.toolName,
     };

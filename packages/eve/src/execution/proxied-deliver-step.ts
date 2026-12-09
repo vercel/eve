@@ -1,6 +1,6 @@
 import { userPartsOf } from "#execution/attachments/user-parts.js";
-import { selectDeliveryPayloads } from "#harness/messages.js";
-import { routeAnswer } from "#harness/session-machine/transitions.js";
+import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
+import { routeAnswer } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { principalOf } from "#execution/session/delivery-facts.js";
 import { activeTurn, interactionOwner } from "#protocol/session-projection/selectors.js";
@@ -48,7 +48,8 @@ import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol
 import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
 import { resumeRoutedSessionInbox } from "#execution/hosts.js";
 import { sendWorkflowAskAnswers } from "#execution/tools/workflow/answer.js";
-import { forwardedShareId, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
+import type { Relay, WorkflowAskRoute } from "#harness/hitl/relays.js";
+import { forwardedShareId } from "#harness/session-machine/host-transitions.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { commitSessionStep, publishSessionEvents } from "#execution/publish-session-events.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
@@ -561,10 +562,9 @@ async function deliverChannelAnswers(
   }
   if (!mapped) return input;
 
-  const session = await deserializeContext(input.serializedContext);
-  setChannelContext(session, { ...adapter, state });
+  setChannelContext(ctx, { ...adapter, state });
   return {
     delivery: { ...input.delivery, payloads },
-    serializedContext: serializeContext(session),
+    serializedContext: serializeContext(ctx),
   };
 }

@@ -1,3 +1,12 @@
+import {
+  callsBackFor,
+  ownCallbacks,
+  settleSignIns,
+  type SignInAnswer,
+  type SignInEnding,
+  signInsAnswered,
+  signInsEnded,
+} from "#execution/hitl/sign-in-callbacks.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
   commitSessionStep,
@@ -10,16 +19,7 @@ import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
-import {
-  callsBackFor,
-  ownCallbacks,
-  settleSignIns,
-  signInsAnswered,
-  signInsEnded,
-  type SignInAnswer,
-  type SignInEnding,
-} from "#harness/hitl/index.js";
-import { relay, relayedMirror } from "#harness/session-machine/transitions.js";
+import { relay, relayedMirror } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionSignInCallbacks, signInDelivery } from "#execution/hosts.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
