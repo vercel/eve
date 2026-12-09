@@ -1173,7 +1173,7 @@ describe("principal policy", () => {
     );
   }, 60_000);
 
-  it("the caller's answer to their own question counts as the caller speaking again", async () => {
+  it("the caller's answer to their own question keeps another person's steering", async () => {
     const holdOpenCalls = new Set<string>();
     await withSteeringRun(
       "principal-policy-question-answered-by-caller",
@@ -1187,9 +1187,14 @@ describe("principal policy", () => {
         )!;
 
         await answerAs(run.commandInbox, ALICE, question.data.interactionId, "Team");
-        const turn = await run.next("turn after the caller answered");
+        const paused = await run.next("turn after the caller answered");
+        expect(run.reports).toEqual([]);
+        const approval = filterEventsByType(paused, "interaction.opened").find(
+          (event) => event.data.request.kind === "approval",
+        );
+        expect(approval).toBeDefined();
 
-        expect(filterEventsByType(turn, "interaction.opened")).toEqual([]);
+        await run.answer(ALICE, approval!.data.interactionId);
         expect(run.reports).toEqual([
           { caller: "alice", reason: undefined, steeredBy: undefined, token: "token-for-alice" },
         ]);
