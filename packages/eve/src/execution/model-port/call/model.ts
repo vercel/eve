@@ -8,7 +8,7 @@ import {
   type StepSource,
   type ValueRun,
 } from "#definitions/harness/stack.js";
-import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 

@@ -1,5 +1,5 @@
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { ApprovalAsk, SessionView, StepCoordinates } from "#harness/session-machine/view.js";
 import {
@@ -14,7 +14,7 @@ import {
   type TypedToolResult,
 } from "ai";
 
-import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
+import type { SkillLoadResultPart } from "#shared/step-catalog.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
   type AuthorizationSignal,
@@ -404,7 +404,7 @@ export async function executeToolCall(
         ? (
             executeOptions as Record<
               symbol,
-              import("#execution/catalog/skills.js").SkillLoadProvenance | undefined
+              import("#shared/step-catalog.js").SkillLoadProvenance | undefined
             >
           )[Symbol.for("eve.skill-load-provenance")]
         : undefined;

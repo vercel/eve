@@ -1,7 +1,10 @@
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { isDefinedAgent } from "#public/definitions/agent.js";
 import type { ContextAccessor } from "#context/key.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type {
+  DynamicSubagentAgentConfig,
+  DynamicSubagentModelReference,
+} from "#shared/dynamic-agent-config.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { currentModel } from "#definitions/harness/stack.js";
 import { inheritsParentModel } from "#runtime/subagents/inherit-parent-model.js";
@@ -10,24 +13,14 @@ import { resolveRuntimeModelSelection } from "#runtime/agent/resolve-model.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import {
   isDynamicModelDefinition,
-  type AgentLimitsDefinition,
   type AgentReasoningDefinition,
   type AgentToolExposure,
 } from "#shared/agent-definition.js";
 
-export interface DynamicSubagentAgentConfig {
-  readonly compaction?: {
-    readonly model?: DynamicSubagentModelReference;
-    readonly thresholdPercent?: number;
-  };
-  readonly description: string;
-  readonly limits?: Pick<AgentLimitsDefinition, "sessionTimeoutMs">;
-  readonly model: DynamicSubagentModelReference;
-  readonly reasoning?: AgentReasoningDefinition;
-  readonly tool?: AgentToolExposure;
-}
-
-export type DynamicSubagentModelReference = RuntimeModelReference;
+export type {
+  DynamicSubagentAgentConfig,
+  DynamicSubagentModelReference,
+} from "#shared/dynamic-agent-config.js";
 
 export function assertDynamicSubagentConfigSelected(
   configResolver: boolean | undefined,

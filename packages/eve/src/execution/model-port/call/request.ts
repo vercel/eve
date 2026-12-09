@@ -1,6 +1,6 @@
 import type { ModelMessage, PrepareStepFunction, SystemModelMessage, ToolSet } from "ai";
 
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, type HistoryState } from "#context/keys.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";

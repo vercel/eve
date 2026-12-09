@@ -47,7 +47,7 @@ import { createLogger } from "#internal/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { SessionCapabilities } from "#channel/types.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = createLogger("execution.core-step");
 

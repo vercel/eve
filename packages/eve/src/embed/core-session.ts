@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { SessionCapabilities } from "#channel/types.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 import { createCoreAgent, type CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import type { HostPorts } from "#execution/core-host.js";

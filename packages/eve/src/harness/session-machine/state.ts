@@ -1,13 +1,13 @@
 import type { ModelMessage } from "ai";
 import type { RememberedApproval, RememberRequest } from "#approval/evaluation.js";
-import type { SessionAuthContext } from "#channel/types.js";
-import type { SkillLoadProvenance } from "#execution/catalog/skills.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { HarnessStepInput, SessionStateMap } from "#harness/types.js";
 import type { GenericWorkPhase, WorkPhaseKind } from "#kernel/work-phase.js";
 import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import type { JsonObject } from "#shared/json.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];

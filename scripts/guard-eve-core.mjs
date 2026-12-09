@@ -319,7 +319,7 @@ for (const chunk of unmin.chunks) {
 
 bannedTypeEdges.sort();
 
-const MAX_BANNED_TYPE_EDGES = 63;
+const MAX_BANNED_TYPE_EDGES = 0;
 if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   violations.push(
     `Core type-only edges into BANNED_PREFIXES (${bannedTypeEdges.length}) exceed ratcheted ceiling (${MAX_BANNED_TYPE_EDGES}). Move shared types into core instead of raising the ceiling:\n    ${bannedTypeEdges.join("\n    ")}`,

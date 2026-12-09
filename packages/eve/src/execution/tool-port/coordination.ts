@@ -4,7 +4,7 @@ import type {
   RuntimeActionRequest,
   RuntimeActionResult,
   RuntimeToolCallActionRequest,
-} from "#shared/action-types.js";
+} from "#shared/runtime-action-types.js";
 import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";

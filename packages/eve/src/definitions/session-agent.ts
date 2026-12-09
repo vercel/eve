@@ -1,5 +1,5 @@
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
+import type { AgentNodeBundle } from "#runtime/graph-types.js";
 import type {
   SessionAgent,
   SessionAgentReference,

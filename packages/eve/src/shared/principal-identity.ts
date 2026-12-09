@@ -1,4 +1,4 @@
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 
 export function principalIdentity(auth: SessionAuthContext): readonly string[] {
   return [

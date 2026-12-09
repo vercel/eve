@@ -1,4 +1,4 @@
-import type { RelayRoute } from "#channel/types.js";
+import type { RelayRoute } from "#shared/session-types.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";

@@ -1,6 +1,6 @@
 import type { ToolSet } from "ai";
 
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { buildFinalOutputTool } from "#harness/final-output.js";

@@ -1,7 +1,7 @@
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import type { SessionAuthContext } from "#context/keys.js";
-import type { ConnectionAuthorizationChallenge } from "#connections/errors.js";
+import type { ConnectionAuthorizationChallenge } from "#shared/connection-errors.js";
 import type { AuthorizationCallback, ConnectionPrincipal } from "#shared/connection-types.js";
 import type { JsonValue } from "#shared/json.js";
 

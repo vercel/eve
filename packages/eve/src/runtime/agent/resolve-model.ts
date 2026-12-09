@@ -7,6 +7,7 @@ import {
   isRuntimeLanguageModel,
   isAgentReasoningDefinition,
   toAiSdkLanguageModel,
+  type RuntimeModel,
 } from "#internal/runtime-model.js";
 import type {
   RuntimeDynamicModelReference,
@@ -72,7 +73,7 @@ export interface RuntimeModelResolutionScope {
   readonly nodeId: string | undefined;
 }
 
-export type RuntimeModel = LanguageModel | DefinedModel;
+export type { RuntimeModel } from "#internal/runtime-model.js";
 
 const liveRuntimeModels = eveGlobal(
   "eve.runtime.live-models",

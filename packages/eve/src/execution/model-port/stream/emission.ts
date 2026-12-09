@@ -39,7 +39,7 @@ import { isProgressType } from "#protocol/session-events/catalog.js";
 import type { Progress } from "#protocol/session-events/facts.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
 import type { JsonObject } from "#shared/json.js";
 
 type InlineToolResultPart = Extract<

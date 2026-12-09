@@ -51,7 +51,7 @@ import {
   type SessionProjection,
 } from "#protocol/session-projection.js";
 import type { SessionView as PublicView } from "#protocol/session-projection/tables.js";
-import type { RuntimeActionResult } from "#shared/action-types.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Commit } from "#harness/types.js";
 import { commitOf, transition, type Transition } from "./commit.js";
@@ -59,10 +59,10 @@ import type { HistoryChange } from "./history.js";
 import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
 import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
-import type { SkillLoadProvenance } from "#execution/catalog/skills.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import type { ApprovedCall, Batch, StepCoordinates, TurnState, Work } from "./state.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 
 export interface StoppedBatchCall {
   readonly approved?: boolean;

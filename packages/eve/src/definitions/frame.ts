@@ -9,7 +9,7 @@ import {
 } from "#context/keys.js";
 import { sessionAuthSummary } from "#context/turn-authority.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-import type { SessionFrame } from "#dynamic/definition.js";
+import type { SessionFrame } from "#dynamic/session-frame.js";
 import { currentView } from "#harness/session-machine/current.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";

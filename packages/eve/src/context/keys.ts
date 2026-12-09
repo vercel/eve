@@ -1,8 +1,8 @@
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 
+import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
 import type {
   ChannelDeliveryMetadata,
-  ChannelInstrumentationProjection,
   SessionAuthContext,
   SessionCallback,
   SessionCapabilities,
@@ -10,9 +10,9 @@ import type {
   SessionTraceSeed,
   SessionTraceRoot,
   SessionTurn,
-} from "#channel/types.js";
+} from "#shared/session-types.js";
 import { ContextKey } from "#context/key.js";
-import type { StubScope } from "#tool-stubs/types.js";
+import type { StubScope } from "#shared/tool-stubs.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
@@ -25,12 +25,14 @@ import {
 import type { HandleEventFn } from "#harness/types.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
+import type {
+  DynamicRemoteAgentConfig,
+  DynamicSubagentAgentConfig,
+} from "#shared/dynamic-agent-config.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { SandboxAccess, SandboxSessionEndReason } from "#sandbox/state.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 
@@ -40,7 +42,7 @@ export type {
   SessionTraceRoot,
   SessionTraceSeed,
   SessionTurn,
-} from "#channel/types.js";
+} from "#shared/session-types.js";
 export type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 
 /**

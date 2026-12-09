@@ -1,7 +1,7 @@
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import type { ModelMessage, TelemetryOptions } from "ai";
 
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import {

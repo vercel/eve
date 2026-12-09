@@ -1,7 +1,7 @@
 import { ContextKey, type ContextReader } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
+import type { AgentNodeBundle } from "#runtime/graph-types.js";
 import type {
   BundleReference,
   SessionAgent,
