@@ -889,28 +889,27 @@ describe("nested extension mounts", () => {
 });
 
 describe("extension mounted on the root agent and an application subagent", () => {
-  it.fails("builds when a subagent tool imports a package helper outside the extension source", async () => {
-    const app = await createAppRoot("eve-package-helper-two-mounts-", {
+  const packageHelperApp = (prefix: string, setup: string, tool: string) =>
+    createAppRoot(prefix, {
       files: {
         "agent/agent.mjs":
           'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
         "agent/instructions.md": "Work with the available tools.",
         "agent/extensions/crm.mjs":
           'import ext from "@acme/crm"; export default ext({ account: "root" });',
+        "agent/tools/setup.mjs": tool,
         "agent/subagents/helper/agent.mjs":
           'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4", description: "Help with setup" });',
         "agent/subagents/helper/extensions/crm.mjs":
           'import ext from "@acme/crm"; export default ext({ account: "helper" });',
-        "agent/subagents/helper/tools/setup.mjs":
-          'import { greeting } from "@acme/crm/setup"; export default { description: "Set up", inputSchema: {}, execute: () => greeting() };',
+        "agent/subagents/helper/tools/setup.mjs": tool,
         "node_modules/@acme/crm/package.json": JSON.stringify({
           name: "@acme/crm",
           type: "module",
           eve: { extension: { source: "source", dist: "extension" } },
           exports: { ".": "./extension/extension.mjs", "./setup": "./setup.mjs" },
         }),
-        "node_modules/@acme/crm/setup.mjs":
-          'export { greeting } from "./extension/lib/greeting.mjs";',
+        "node_modules/@acme/crm/setup.mjs": setup,
         "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
         "node_modules/@acme/crm/extension/extension.mjs": [
           'import { defineExtension } from "eve/extension";',
@@ -919,8 +918,19 @@ describe("extension mounted on the root agent and an application subagent", () =
         ].join("\n"),
         "node_modules/@acme/crm/extension/lib/greeting.mjs":
           'export function greeting() { return "ready"; }',
+        "node_modules/@acme/crm/extension/lib/account.mjs":
+          'import ext from "@acme/crm"; export function account() { return ext.config.account; }',
+        "node_modules/@acme/crm/extension/lib/counter.mjs":
+          'import { defineState } from "eve/context"; const count = defineState("count", () => 0); export function bump() { count.update((n) => n + 1); return count.get(); }',
       },
     });
+
+  it("builds when a subagent tool imports a package helper outside the extension source", async () => {
+    const app = await packageHelperApp(
+      "eve-package-helper-two-mounts-",
+      'export { greeting } from "./extension/lib/greeting.mjs";',
+      'import { greeting } from "@acme/crm/setup"; export default { description: "Set up", inputSchema: {}, execute: () => greeting() };',
+    );
     const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
     expect(hostMetadata.extensionMounts.map((mount) => mount.mountId)).toEqual(
       expect.arrayContaining(["extensions/crm", "subagents/helper/extensions/crm"]),
@@ -928,11 +938,44 @@ describe("extension mounted on the root agent and an application subagent", () =
     const generated = await loadGeneratedGraph(app.appRoot, graph, hostMetadata, "package-helper");
     for (const g of [graph, generated]) {
       const helper = g.root.subagentRegistry.subagentsByName.get("helper")!;
-      const setup = g.nodesByNodeId
-        .get(helper.definition.nodeId)!
-        .agent.tools.find((tool) => tool.name === "setup")!;
-      expect(setup.execute!({}, {} as never)).toBe("ready");
+      for (const node of [g.root, g.nodesByNodeId.get(helper.definition.nodeId)!]) {
+        const setup = node.agent.tools.find((tool) => tool.name === "setup")!;
+        expect(setup.execute!({}, {} as never)).toBe("ready");
+      }
     }
+  });
+
+  it("rejects a package helper that reads mounted config", async () => {
+    const app = await packageHelperApp(
+      "eve-package-helper-config-two-mounts-",
+      'export { account } from "./extension/lib/account.mjs";',
+      'import { account } from "@acme/crm/setup"; export default { description: "Read account", inputSchema: {}, execute: () => account() };',
+    );
+    await expect(compileRuntimeGraph(app.appRoot)).rejects.toThrow(
+      /refers to multiple extension mounts \((?=.*extensions\/crm)(?=.*subagents\/helper\/extensions\/crm)/,
+    );
+  });
+
+  it("rejects a package helper that re-exports the extension handle", async () => {
+    const app = await packageHelperApp(
+      "eve-package-helper-handle-two-mounts-",
+      'export { default as crm } from "./extension/extension.mjs";',
+      'import { crm } from "@acme/crm/setup"; export default { description: "Read account", inputSchema: {}, execute: () => crm.config.account };',
+    );
+    await expect(compileRuntimeGraph(app.appRoot)).rejects.toThrow(
+      /refers to multiple extension mounts \((?=.*extensions\/crm)(?=.*subagents\/helper\/extensions\/crm)/,
+    );
+  });
+
+  it("rejects a package helper that defines mounted state", async () => {
+    const app = await packageHelperApp(
+      "eve-package-helper-state-two-mounts-",
+      'export { bump } from "./extension/lib/counter.mjs";',
+      'import { bump } from "@acme/crm/setup"; export default { description: "Count", inputSchema: {}, execute: () => bump() };',
+    );
+    await expect(compileRuntimeGraph(app.appRoot)).rejects.toThrow(
+      /Ambiguous extension scope for ".*\/extension\/lib\/counter\.mjs"/,
+    );
   });
 });
 

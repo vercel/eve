@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
 import type { Plugin, PluginContext } from "rolldown";
@@ -189,6 +189,20 @@ export function createExtensionMountPlugin(
       canonicalPaths.set(path, canonicalPath);
     }
     return canonicalPath;
+  };
+  const packageDirectories = new Map<string, string | null>();
+  const packageDirectory = (directory: string): string | null => {
+    let found = packageDirectories.get(directory);
+    if (found === undefined) {
+      const parent = dirname(directory);
+      found = existsSync(join(directory, "package.json"))
+        ? directory
+        : parent === directory
+          ? null
+          : packageDirectory(parent);
+      packageDirectories.set(directory, found);
+    }
+    return found;
   };
   const roots = mounts.map((mount) => ({ ...mount, root: canonical(mount.sourceRoot) }));
   const declarationPaths = new Map<string, (typeof roots)[number][]>();
@@ -392,12 +406,22 @@ export function createExtensionMountPlugin(
         (owner) => !roots.some((other) => owner.mountId.startsWith(`${other.mountId}/`)),
       );
       const candidates = applicationOwners.length > 0 ? applicationOwners : owners;
-      if (candidates.length > 1) {
-        throw new Error(
-          `Import "${source}" from "${importer}" refers to multiple extension mounts (${candidates.map((owner) => owner.mountId).join(", ")}). Import it from an owned mount or contribution instead.`,
+      if (candidates.length === 1) return await tagTarget(candidates[0]!, false, false);
+      if (candidates.length === 0) return undefined;
+      const importerPackage =
+        importerPath === undefined ? null : packageDirectory(dirname(importerPath));
+      if (
+        importerPackage !== null &&
+        candidates.every((owner) => packageDirectory(owner.root) === importerPackage)
+      ) {
+        const reachesHandle = await Promise.all(
+          candidates.map((owner) => isHandleFile(path, owner.root)),
         );
+        if (!reachesHandle.includes(true)) return undefined;
       }
-      return candidates.length === 1 ? await tagTarget(candidates[0]!, false, false) : undefined;
+      throw new Error(
+        `Import "${source}" from "${importer}" refers to multiple extension mounts (${candidates.map((owner) => owner.mountId).join(", ")}). Import it from an owned mount or contribution instead.`,
+      );
     },
     load: {
       filter: { id: loadFilter },
