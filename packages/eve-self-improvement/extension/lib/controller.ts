@@ -288,9 +288,13 @@ export async function prepare(
     evidence.observationsComplete = observations.complete && observations.values.length > 0;
     if (!observations.complete) {
       evidence.reasons.push(
-        observations.values.length > 0
-          ? "Turn telemetry query was partial or truncated"
-          : "Turn telemetry query was truncated",
+        ...(observations.reasons?.length
+          ? observations.reasons
+          : [
+              observations.values.length > 0
+                ? "Turn telemetry query was partial or truncated"
+                : "Turn telemetry query was truncated",
+            ]),
       );
     }
     let baseline: Evidence | undefined;

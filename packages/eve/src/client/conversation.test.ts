@@ -11,7 +11,7 @@ import { Conversation, conversationOf } from "#client/conversation.js";
 import type { EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { InteractionOrigin } from "#protocol/session-events/families/interaction.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 
 const turnId = "turn_0";

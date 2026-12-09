@@ -13,7 +13,7 @@ import { saveTransition, sessionView } from "#harness/session-machine/commit.js"
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withOpenTurn, withPublished } from "#internal/testing/session-machine.js";
+import { withOpenTurn, withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 

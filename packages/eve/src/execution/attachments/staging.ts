@@ -20,7 +20,7 @@ import {
   DEFAULT_UPLOAD_POLICY,
   isMediaTypeAllowed,
   type UploadPolicy,
-} from "#public/channels/upload-policy.js";
+} from "#channel/upload-policy.js";
 import { createPublicDownloads, type PublicDownloads } from "#internal/attachments/public-link.js";
 import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#internal/attachments/url-refs.js";
 import {

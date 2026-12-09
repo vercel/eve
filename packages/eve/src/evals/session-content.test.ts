@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { formatEvalTranscript } from "#evals/session-content.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 
 describe("formatEvalTranscript", () => {
   it("omits empty text from tool-only imported history entries while keeping text entries in order", () => {

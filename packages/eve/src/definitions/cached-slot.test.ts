@@ -23,7 +23,7 @@ import {
   enterSessionProjection,
   enterSessionProjectionAt,
 } from "#harness/session-machine/current.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#public/definitions/hook.js";
@@ -37,7 +37,7 @@ import {
 import { defineTool } from "#tools/definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#definitions/intents.js";
-import { announcedNext, dynamicTools } from "#internal/testing/definition-session.js";
+import { announcedNext, dynamicTools } from "#testing/definition-session.js";
 import {
   MEMOS_CAP,
   forgetSessionLive,

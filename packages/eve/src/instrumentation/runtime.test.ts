@@ -34,7 +34,7 @@ import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-st
 import type { TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
 import { readForwardedAudienceBaggage, writeForwardedAudienceBaggage } from "#protocol/baggage.js";
 import { ConversationContextKey } from "#shared/conversation-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const boundSession = {
   agentName: "test-agent",

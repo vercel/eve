@@ -5,13 +5,13 @@ import type { RuntimeToolRegistry } from "#runtime/tools/registry.js";
 import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
 import { createPreparedRuntimeSubagentTool } from "#runtime/subagents/registry.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
-import { createStubSandboxRegistry } from "#internal/testing/stub-sandbox-registry.js";
+import { createStubSandboxRegistry } from "#testing/stub-sandbox-registry.js";
 import {
   AGENT_TOOL_DESCRIPTION,
   AGENT_TOOL_NAME,
   SUBAGENT_TOOL_INPUT_SCHEMA,
 } from "#tools/framework/agent-contract.js";
-import { labelCallbacks } from "#internal/testing/tool-labels.js";
+import { labelCallbacks } from "#testing/tool-labels.js";
 
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("ai")>()),

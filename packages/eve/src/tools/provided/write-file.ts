@@ -1,4 +1,4 @@
-import { type WriteFileInput, executeWriteFileOnSandbox } from "#execution/sandbox/write-file.js";
+import { type WriteFileInput, executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
 import { toolOutput } from "#tools/model-output-builders.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";

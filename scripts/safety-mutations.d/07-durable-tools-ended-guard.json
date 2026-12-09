@@ -1,7 +1,7 @@
 {
   "id": "07-durable-tools-ended-guard",
   "invariant": "A durable tool body that was cancelled or has finished starts no further ctx.step and commits nothing more.",
-  "file": "packages/eve/src/execution/core-actors/durable-tools.ts",
+  "file": "packages/eve/src/hosts/fenced/durable-tools.ts",
   "find": "const ended = () => closed || signal?.aborted === true;",
   "replace": "const ended = () => false;",
   "test": "src/embed/core-session.test.ts",

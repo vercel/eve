@@ -2,7 +2,7 @@ import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
 import { expect, it, vi } from "vitest";
 
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 it("publishes a provider call before its delayed result arrives", async () => {

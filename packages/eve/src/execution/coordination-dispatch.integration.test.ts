@@ -1,22 +1,22 @@
 // @linux-only: coordination admission on Workflow
 import { describe, expect, it } from "vitest";
-import { dispatchCoordinationStep } from "#execution/workflow-host/dispatch-step.js";
+import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import { createTask, findTask, readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { workflowToolRunWorkflowReference } from "#execution/workflow-references.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { withParkedStep } from "#internal/testing/session-machine.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { withParkedStep } from "#testing/session-machine.js";
 import { mintClearance } from "#harness/clearance.js";
 import { admitWorkflowTask } from "#harness/workflow-admission.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
-import { buildSerializedContext, captureEvents } from "#internal/testing/entry-test-helpers.js";
-import { deployServiceWorkflow } from "#internal/testing/workflow-tool-fixtures.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
+import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 describe("coordination dispatch", () => {

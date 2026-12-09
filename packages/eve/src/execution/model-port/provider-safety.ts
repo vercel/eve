@@ -2,7 +2,7 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { omitPromptCaching } from "#execution/model-port/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
-import { invocationOwnerKey } from "#internal/invocation/metadata.js";
+import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
 import { isObject } from "#shared/guards.js";
 import { mergeObjects } from "#shared/objects.js";

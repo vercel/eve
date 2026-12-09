@@ -3,7 +3,7 @@ import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionStepInput, SessionStepState } from "#execution/publish-session-events.js";
-import { ingestDeliveryStep } from "#execution/session/ingest-delivery-step.js";
+import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { canSupersedeWaitingTasks } from "#execution/tasks/session.js";
 import {

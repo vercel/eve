@@ -1,4 +1,4 @@
-import { createHostSandboxProvider, HOST_PROVIDER_NAME } from "#execution/sandbox/bindings/host.js";
+import { createHostSandboxProvider, HOST_PROVIDER_NAME } from "#sandbox/runtime/bindings/host.js";
 import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,

@@ -6,10 +6,7 @@ import { SessionKey, type Session } from "#context/keys.js";
 import { withContextScope } from "#context/run-step.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import type { HarnessSessionBase } from "#harness/types.js";
-import {
-  createStatefulMcpServer,
-  type StatefulMcpServer,
-} from "#internal/testing/stateful-mcp-server.js";
+import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { mcpClientPool } from "#runtime/connections/mcp-client-pool.js";
 import {

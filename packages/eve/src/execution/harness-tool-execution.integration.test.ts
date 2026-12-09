@@ -1,9 +1,9 @@
 // @linux-only: authored tool pipeline; compiled from memory, mock sandbox
 import { describe, expect, it } from "vitest";
 
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { mockTool } from "#internal/testing/mocks/mock-tool.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { mockTool } from "#testing/mocks/mock-tool.js";
 
 const WEATHER_INPUT_SCHEMA = {
   additionalProperties: false,

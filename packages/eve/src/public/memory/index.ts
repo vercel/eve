@@ -16,6 +16,17 @@ import {
 } from "#shared/public-route-prefix.js";
 import { resolveVercelProjectIdFromEnvironment } from "#shared/vercel-project.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import type {
+  MemoryRecallResult,
+  MemoryScope,
+  MemoryScopeResolverResult,
+} from "#shared/memory-types.js";
+export type {
+  MemoryRecallMessage,
+  MemoryRecallResult,
+  MemoryScope,
+  MemoryScopeResolverResult,
+} from "#shared/memory-types.js";
 
 /**
  * What a namespace function receives: the application root, the agent or subagent, and the slot
@@ -35,12 +46,6 @@ export type MemoryNamespaceDefinition =
   | string
   | null
   | ((context: MemoryNamespaceContext) => string | null | Promise<string | null>);
-
-/**
- * What a scope function returns: a scope string, a tuple of strings, or `null` to turn the slot
- * off.
- */
-export type MemoryScopeResolverResult = string | readonly string[] | null;
 
 /**
  * What a scope function receives: the session's id and authentication and its channel details.
@@ -70,34 +75,6 @@ export type MemoryScopeDefinition =
   | ((
       context: MemoryScopeContext,
     ) => MemoryScopeResolverResult | Promise<MemoryScopeResolverResult>);
-
-/**
- * A memory slot's resolved scope. Partition every provider read and write by `key`, an opaque
- * digest of `namespace` and `value`.
- */
-export interface MemoryScope {
-  readonly key: string;
-  readonly namespace: string;
-  readonly value: string | readonly string[];
-}
-
-/**
- * A message a provider recalls into model context. A stable `id` lets later recalls update the
- * same record according to {@link MemoryDefinition.supersede}.
- */
-export interface MemoryRecallMessage {
-  readonly content: string;
-  readonly id?: string;
-}
-
-/**
- * What a recall handler returns: messages to add to model context, or `null` or `undefined` to add
- * nothing.
- */
-export type MemoryRecallResult =
-  | { readonly messages: readonly MemoryRecallMessage[] }
-  | null
-  | undefined;
 
 /** The turn a memory handler runs for: its id, its new input messages, and its sequence number. */
 export interface MemoryTurnContext {

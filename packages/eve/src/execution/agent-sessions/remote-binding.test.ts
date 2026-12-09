@@ -54,7 +54,7 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   }),
 }));
 
-const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
 const { remoteAgentCredentials } = await import("#execution/agent-sessions/remote-credentials.js");
 
 const bindingFor = (tenant: string): DynamicRemoteBinding => ({

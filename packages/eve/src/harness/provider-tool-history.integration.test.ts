@@ -3,7 +3,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { jsonSchema, type LanguageModel } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { createTestKernel } from "#internal/testing/kernel.js";
+import { createTestKernel } from "#testing/kernel.js";
 import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 
 function sseResponse(events: readonly Readonly<Record<string, unknown>>[]): Response {

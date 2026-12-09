@@ -4,8 +4,8 @@ import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import { encodeLegacyCommand, resumeLegacyInbox, UnsupportedLegacySessionError } from "./inbox.js";
 const { get, resume } = vi.hoisted(() => ({ get: vi.fn(), resume: vi.fn() }));
-vi.mock("#internal/workflow/runtime.js", () => ({ getHookByToken: get, resumeHook: resume }));
-vi.mock("#execution/session-inbox/owner.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ getHookByToken: get, resumeHook: resume }));
+vi.mock("#hosts/workflow/session-inbox/owner.js", () => ({
   assertRunnableSessionOwner: async () => {},
   resumeRunnableHook: (token: string, payload: unknown) => resume(token, payload),
 }));

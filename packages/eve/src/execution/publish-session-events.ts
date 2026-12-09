@@ -64,8 +64,8 @@ import type {
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { createLogger } from "#internal/logging.js";
-import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { getWorld } from "#hosts/workflow/world.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import type { FactPosition, StoredLine } from "#protocol/session-events/envelope.js";

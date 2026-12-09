@@ -9,7 +9,7 @@ import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, defineInternalHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";

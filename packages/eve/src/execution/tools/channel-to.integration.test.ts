@@ -5,30 +5,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { workflowEntry } from "#execution/session/entry.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
-import { resumeSessionInbox } from "#execution/session-inbox/resume.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { getRun } from "#internal/workflow/runtime.js";
-import {
-  captureTurnEvents,
-  filterEventsByType,
-  readFirstTurnReply,
-} from "#internal/testing/events.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import {
-  sendFromStepWorkflow,
-  sendThenSleepWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { getRun } from "#hosts/workflow/runtime/runtime.js";
+import { captureTurnEvents, filterEventsByType, readFirstTurnReply } from "#testing/events.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { sendFromStepWorkflow, sendThenSleepWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#internal/testing/workflow-tool-run-harness.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { defineChannel, isChannel, POST } from "#public/channels/index.js";
-import { callSlackApi, openCodeChannel } from "#public/channels/slack/index.js";
-import { type SlackChannel, slackChannel } from "#public/channels/slack/slackChannel.js";
+} from "#testing/workflow-tool-run-harness.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { defineChannel, isChannel, POST } from "#channels/index.js";
+import { callSlackApi, openCodeChannel } from "#channels/slack/index.js";
+import { type SlackChannel, slackChannel } from "#channels/slack/slackChannel.js";
 import { summarizeTurnEvents } from "#client/session-utils.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";

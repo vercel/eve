@@ -1,9 +1,9 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
-import { settleControlDeliveryStep } from "#execution/session/settle-control-delivery-step.js";
+import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlOrigin } from "#execution/session/input-queue.js";
 import type { DeliverHookPayload, TurnCaller } from "#channel/types.js";
-import { mapHeldAnswersStep } from "#execution/proxied-deliver-step.js";
+import { mapHeldAnswersStep } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import { admitSessionInboxPayload } from "#execution/session/admission.js";
 import {
@@ -27,7 +27,7 @@ import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
 } from "#execution/session-workflow-tool-run.js";
-import type { AppliedRunMessage } from "#execution/tools/workflow/apply-run-messages.js";
+import type { AppliedRunMessage } from "#hosts/workflow/tools/apply-run-messages.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
 import { activeTurnId, storedProjection, turnPosition } from "#harness/session-machine/view.js";

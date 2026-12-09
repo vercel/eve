@@ -10,7 +10,7 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { DeliverPayload } from "#channel/types.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import type { UploadPolicy } from "#public/channels/upload-policy.js";
+import type { UploadPolicy } from "#channel/upload-policy.js";
 import type {
   FetchFileContext,
   FetchFileResult,

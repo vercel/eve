@@ -7,17 +7,17 @@ import type { AttachSessionFn } from "#channel/routes.js";
 import type { Session } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
-import { invocationOwnerKey } from "#internal/invocation/metadata.js";
+import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 import {
   invocationContinuationToken,
   readOwnedInvocationRun,
-} from "#internal/invocation/owned-run.js";
+} from "#hosts/workflow/invocation/owned-run.js";
 import type { RouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
 import {
   collectUploadPolicyViolations,
   formatUploadPolicyViolation,
   type UploadPolicy,
-} from "#public/channels/upload-policy.js";
+} from "#channel/upload-policy.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { parseAnswer } from "#shared/input.js";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
