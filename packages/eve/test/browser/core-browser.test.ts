@@ -76,11 +76,13 @@ async function runBrowserProof() {
     },
   });
 
+  const workerModel = makeModel(() => ({ text: "worker-ok" }));
   const parentModel = makeModel((_opts, i) => {
     if (i === 0) return { toolCall: { id: "q1", name: "quote", input: { qty: "bad" } } };
     if (i === 1) return { toolCall: { id: "q2", name: "quote", input: { qty: 3 } } };
     if (i === 2) return { toolCall: { id: "s1", name: "nap", input: { ms: 2000 } } };
     if (i === 3) return { toolCall: { id: "p1", name: "ship", input: { env: "prod" } } };
+    if (i === 4) return { toolCall: { id: "a1", name: "agent", input: { target: "worker", prompt: "hi" } } };
     return { text: "browser-complete" };
   });
 
@@ -93,6 +95,13 @@ async function runBrowserProof() {
       model: parentModel,
       modelContextWindowTokens: 128000,
       name: "browser-agent",
+      subagents: {
+        worker: {
+          description: "Browser worker.",
+          model: workerModel,
+          modelContextWindowTokens: 128000,
+        },
+      },
       tools: {
         nap: sleepTool,
         quote: core.defineTool({

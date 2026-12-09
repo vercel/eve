@@ -156,4 +156,26 @@ describe("createFallbackScopeStorage", () => {
     );
     expect(observed).toBe("outer-port");
   });
+
+  it("suspends outer fallback scopes around awaited nested child scopes and restores them", async () => {
+    const fallback = createFallbackScopeStorage<{
+      readonly context?: ContextContainer;
+    }>();
+    const parentCtx = new ContextContainer();
+    const childCtx = new ContextContainer();
+
+    const seen = await fallback.run({ context: parentCtx }, async () => {
+      await Promise.resolve();
+      const childSeen = await fallback.suspend!(async () =>
+        fallback.run({ context: childCtx }, async () => {
+          await Promise.resolve();
+          return fallback.getStore()?.context;
+        }),
+      );
+      return [childSeen, fallback.getStore()?.context];
+    });
+
+    expect(seen).toEqual([childCtx, parentCtx]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
 });

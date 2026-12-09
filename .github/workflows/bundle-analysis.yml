@@ -2,6 +2,29 @@ name: Bundle Analysis
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/actions/sandbox-image/**"
+      - ".github/workflows/bundle-analysis.yml"
+      - ".nvmrc"
+      - "apps/fixtures/weather-agent/**"
+      - "e2e/fixtures/agent-tools-sandbox/**"
+      - "e2e/fixtures/e2e-config/**"
+      - "package.json"
+      - "packages/eve/**"
+      - "packages/eve-catalog/**"
+      - "packages/eve-code/extension/**"
+      - "packages/eve-computer-use/extension/**"
+      - "packages/eve-git/extension/**"
+      - "packages/tracing/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.json"
+      - "turbo.json"
+      - "scripts/build-profile-report.mjs"
+      - "scripts/nitro-bundle-report.mjs"
+      - "scripts/sandbox-image-tag.mjs"
   pull_request:
     types:
       - opened
@@ -377,6 +400,24 @@ jobs:
             "${report_args[@]}" \
             --output-json "$BUILD_PROFILE_REPORT_JSON" \
             --output-markdown "$BUILD_PROFILE_REPORT_MARKDOWN"
+
+      - name: Stage main baseline cache files
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          mkdir -p "${{ runner.temp }}/bundle-analysis-base"
+          cp "${{ runner.temp }}/weather-agent-bundle-report.json" \
+            "${{ runner.temp }}/bundle-analysis-base/weather-agent-bundle-report-base.json"
+          if [ -f "${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json" ]; then
+            cp "${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json" \
+              "${{ runner.temp }}/bundle-analysis-base/sandbox-build-profile-base.json"
+          fi
+
+      - name: Save main baseline analysis cache
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bundle-analysis-base
+          key: bundle-analysis-base-${{ runner.os }}-${{ github.sha }}
 
       - name: Combine bundle and timing reports
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}

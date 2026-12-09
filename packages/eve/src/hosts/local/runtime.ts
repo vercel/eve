@@ -79,6 +79,7 @@ export interface StepHost {
 export interface LocalRuntimeOptions {
   readonly callbackBaseUrl?: string;
   readonly disposeGraceMs?: number;
+  readonly now?: () => number;
   readonly storage?: SessionStorage;
   readonly stepHost?: StepHost;
 }
@@ -123,6 +124,7 @@ export function createLocalRuntime(
     cross,
     disposeGraceMs: options.disposeGraceMs,
     deliveries: stepHost?.deliveries,
+    now: options.now,
   });
   const { mailbox, timers } = actor;
   const lines = createStoredLineStore(options.storage ?? createMemoryStorage());

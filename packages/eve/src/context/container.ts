@@ -94,6 +94,7 @@ interface ContextScope {
 interface ScopeStorage<T> {
   getStore(): T | undefined;
   run<R>(store: T, fn: () => R): R;
+  suspend?<R>(fn: () => R): R;
 }
 
 interface AsyncContextGlobals {
@@ -150,6 +151,22 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
         if (!frame.pending) pop();
       }
     },
+    suspend(fn) {
+      const saved = stack.splice(0, stack.length);
+      const restore = () => {
+        stack.push(...saved);
+      };
+      let asyncResult = false;
+      try {
+        const result = fn();
+        asyncResult = result instanceof Promise;
+        return asyncResult
+          ? ((result as Promise<unknown>).finally(restore) as typeof result)
+          : result;
+      } finally {
+        if (!asyncResult) restore();
+      }
+    },
   };
 }
 
@@ -194,6 +211,10 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
   const values = new Map(parent?.values);
   values.set(key, value);
   return storage.run({ context: parent?.context, values }, fn);
+}
+
+export function withoutActiveContextScope<T>(fn: () => T): T {
+  return storage.suspend !== undefined ? storage.suspend(fn) : fn();
 }
 
 export function loadContext(): AlsContext {
