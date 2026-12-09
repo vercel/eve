@@ -1,5 +1,9 @@
 import extension from "../extension.ts";
-import { defineBoardReactTool } from "../lib/tools.ts";
+import { defineBoardReactTool, gateBoardTool } from "../lib/tools.ts";
 
 /** Adds or removes a reaction on a board message. */
-export default defineBoardReactTool(() => extension.config);
+export default gateBoardTool(
+  "react",
+  () => extension.config,
+  () => defineBoardReactTool(() => extension.config),
+);
