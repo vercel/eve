@@ -1,9 +1,9 @@
 {
   "id": "22-core-host-fail-closed-background-tasks",
   "invariant": "An unregistered backgroundTasks port fails closed when non-empty workflow task dispatches are requested.",
-  "file": "packages/eve/src/execution/core-host.ts",
+  "file": "packages/eve/src/context/core-host.ts",
   "find": ": failClosed(\"backgroundTasks\", \"Workflow task dispatch requires the full eve host.\"),",
   "replace": ": { requests: [], session },",
-  "test": "src/execution/core-host.test.ts",
+  "test": "src/context/core-host.test.ts",
   "filter": "fails closed on contract ports when full eve host is not registered"
 }
