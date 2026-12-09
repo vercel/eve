@@ -5,6 +5,7 @@ import type {
   VercelCreateOptions,
   VercelSandbox,
 } from "#execution/sandbox/bindings/vercel-sdk-types.js";
+import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 
 export async function ensureVercelSandboxBaseRuntime(sandbox: VercelSandbox): Promise<void> {
@@ -38,9 +39,14 @@ export function withBaseSetupNetworkPolicy(
 
 export function createVercelNetworkPolicySetter(
   sandbox: VercelSandbox,
-): (policy: SandboxNetworkPolicy) => Promise<void> {
-  return async (policy) => {
-    await sandbox.update({ networkPolicy: toVercelNetworkPolicy(policy) });
+): (policy: SandboxNetworkPolicy, options?: VercelSandboxNetworkPolicyOptions) => Promise<void> {
+  return async (policy, options) => {
+    const networkPolicy = toVercelNetworkPolicy(policy);
+    if (options?.persist === false) {
+      await sandbox.updateNetworkPolicy(networkPolicy);
+      return;
+    }
+    await sandbox.update({ networkPolicy });
   };
 }
 

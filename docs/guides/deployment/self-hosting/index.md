@@ -123,6 +123,7 @@ Use these guides to scale, secure, and observe the deployed agent:
 
 - [Workflow worlds](/docs/guides/deployment/workflow-worlds): configure the local, Postgres, or another world
 - [Operate a self-hosted agent](/docs/guides/deployment/self-hosted-operations): upgrade builds, run replicas and schedules, and troubleshoot
+- [Run multiple deployments on Postgres](/docs/guides/deployment/postgres-multi-deployment): keep previous builds running while their work finishes
 - [Authentication](/docs/guides/auth-and-route-protection): configure the host’s route policy
 - [Instrumentation](/docs/observability/instrumentation): export traces and diagnose runtime failures
 - [Sandbox](/docs/sandbox): select and secure a sandbox provider

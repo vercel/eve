@@ -1,14 +1,9 @@
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import { createLogger } from "#internal/logging.js";
-import {
-  AuthKey,
-  ChannelInstrumentationKey,
-  SandboxKey,
-  SteeredByKey,
-  TurnDeliveryIdsKey,
-} from "#context/keys.js";
+import { ChannelInstrumentationKey, SandboxKey } from "#context/keys.js";
+import { copySerializedTurnAuthority } from "#context/turn-authority-host.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { DefinitionsStateKey } from "#definitions/state.js";
+import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { withContextScope } from "#context/run-step.js";
 import { serializeContext } from "#context/serialize.js";
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
@@ -94,21 +89,17 @@ export async function createCancelledModelCallBatchResult(input: {
   const cancelledSession =
     input.checkpoint?.result.session ??
     (await cancelledWithoutCheckpoint(input.ctx, input.initialSession, input.stepInput));
-  const checkpointContext: Record<string, unknown> = {
-    ...(input.checkpoint?.serializedContext ?? input.beforeBatchContext),
-    [AuthKey.name]: interruptedContext[AuthKey.name],
-    [TurnDeliveryIdsKey.name]: interruptedContext[TurnDeliveryIdsKey.name],
-    [DefinitionsStateKey.name]: interruptedContext[DefinitionsStateKey.name],
-    [ChannelKey.name]: interruptedContext[ChannelKey.name],
-    ...(ChannelInstrumentationKey.name in interruptedContext && {
-      [ChannelInstrumentationKey.name]: interruptedContext[ChannelInstrumentationKey.name],
-    }),
-  };
-  if (SteeredByKey.name in interruptedContext) {
-    checkpointContext[SteeredByKey.name] = interruptedContext[SteeredByKey.name];
-  } else {
-    delete checkpointContext[SteeredByKey.name];
-  }
+  const checkpointContext = copySerializedTurnAuthority(
+    {
+      ...(input.checkpoint?.serializedContext ?? input.beforeBatchContext),
+      [DefinitionsStateKey.name]: interruptedContext[DefinitionsStateKey.name],
+      [ChannelKey.name]: interruptedContext[ChannelKey.name],
+      ...(ChannelInstrumentationKey.name in interruptedContext && {
+        [ChannelInstrumentationKey.name]: interruptedContext[ChannelInstrumentationKey.name],
+      }),
+    },
+    interruptedContext,
+  );
 
   return {
     action: "cancelled",

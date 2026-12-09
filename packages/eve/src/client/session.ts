@@ -1,3 +1,4 @@
+import type { SessionHandle } from "#shared/session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { throwIfAborted } from "#client/abort-signal.js";
 import { deliveryEvents } from "#client/delivery-events.js";
@@ -23,7 +24,7 @@ import {
 } from "#client/open-stream.js";
 import { prewarmClientSession, sendClientControl } from "#client/session-controls.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
-import { serializeOutputSchema } from "#tools/schema.js";
+import { serializeOutputSchema } from "#tools/schema-emission.js";
 import { createClientUrl } from "#client/url.js";
 import type { Answer } from "#shared/input.js";
 import type {
@@ -64,7 +65,7 @@ export interface ClientSessionContext {
 }
 
 /** One fixed, ID-addressed conversation with an eve agent. */
-export class ClientSession {
+export class ClientSession implements SessionHandle {
   readonly #context: ClientSessionContext;
   #state: ClientSessionState;
 

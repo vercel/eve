@@ -6,10 +6,11 @@ import { basename } from "node:path";
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { resolveAbsoluteFilePath } from "#execution/sandbox/require-sandbox.js";
-import { toolOutput, toolOutputPart } from "#tools/model-output.js";
-import { defineJsonSchema, prepareJsonSchema } from "#tools/schema.js";
+import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 import { prepareFilePathAlias } from "./file-path-alias.js";
+import { prepareJsonSchema } from "./prepare-json-schema.js";
 
 /** Input to the provided `read_file` tool: the file to read and an optional line range. */
 export interface ReadFileToolInput {

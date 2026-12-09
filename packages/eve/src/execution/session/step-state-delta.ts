@@ -13,7 +13,12 @@ import type {
   WithSessionStateDelta,
 } from "#execution/session/state-delta.js";
 import { freeze, isDraftable, produce } from "#compiled/immer/index.js";
-import { applyValueDelta, diffValue, snapshotValue, type ValueDelta } from "#shared/value-delta.js";
+import {
+  applyValueDelta,
+  diffValue,
+  snapshotMutableParts,
+  type ValueDelta,
+} from "#execution/session/value-delta.js";
 
 const SESSION_VALUE_KEYS = ["serializedContext", "sessionState", "history"] as const;
 
@@ -73,7 +78,7 @@ export async function withSessionStateDelta(
   work: (step: Entered<StepValues>) => Promise<Partial<SessionStateValues>>,
 ): Promise<SessionStateTransition> {
   const base = Object.fromEntries(
-    SESSION_VALUE_KEYS.map((key) => [key, snapshotValue(input[key])]),
+    SESSION_VALUE_KEYS.map((key) => [key, snapshotMutableParts(input[key])]),
   );
   const step = enterSessionStep(input);
   const { sessionWritable } = step;
@@ -87,14 +92,7 @@ export async function withSessionStateDelta(
       sessionWritable,
     });
   }
-  const editable = <T>(value: T): T =>
-    value !== null && typeof value === "object" && Object.isFrozen(value)
-      ? snapshotValue(value)
-      : value;
-  const given = { ...step };
-  if ("serializedContext" in step) given.serializedContext = editable(step.serializedContext);
-  if ("sessionState" in step) given.sessionState = editable(step.sessionState);
-  const { serializedContext, sessionState, history, ...result } = await work(given);
+  const { serializedContext, sessionState, history, ...result } = await work(step);
   const candidateState = sessionState ?? base.sessionState;
   const next = {
     serializedContext,

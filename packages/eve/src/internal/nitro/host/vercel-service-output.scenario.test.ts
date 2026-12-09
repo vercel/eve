@@ -1,19 +1,25 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
+import { resolvePackageRoot } from "#internal/application/package.js";
+import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { buildApplication } from "#internal/nitro/host.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#internal/schedules/consumer-route.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
+import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
 import { deriveEveWorkflowQueueTopic } from "#internal/workflow/queue-namespace.js";
 
 const createAppRoot = useTemporaryAppRoots();
 const AGENT_NAME = "service-output-agent";
 
 describe("Vercel service build output", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("keeps each queue consumer's own function, trigger, and route", async () => {
     const { appRoot } = await createAppRoot("eve-vercel-service-output-", {
       packageName: AGENT_NAME,
@@ -66,5 +72,97 @@ describe("Vercel service build output", () => {
       expect(functionConfig.experimentalTriggers).toEqual([expect.objectContaining({ topic })]);
       expect(config.routes).toContainEqual(expect.objectContaining({ dest: route }));
     }
+  });
+
+  it("stages prepared just-bash templates into Vercel function outputs without stale cache entries", async () => {
+    const { appRoot } = await createAppRoot("eve-vercel-just-bash-output-", {
+      packageName: "just-bash-service-agent",
+      files: {
+        "agent/agent.ts": `import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini" });\n`,
+        "agent/instructions.md": "Use the sandbox.\n",
+        "agent/skills/probe.md": "---\ndescription: Probe the sandbox.\n---\nProbe skill.\n",
+        "agent/sandbox.ts": [
+          'import { defineSandbox } from "eve/sandbox";',
+          'import { JustBashSandbox } from "eve/sandbox/just-bash";',
+          "export const environment = JustBashSandbox.environment({",
+          "  prepare: async (sandbox) => {",
+          '    await sandbox.writeTextFile({ content: "prepared-value\\n", path: "prepared.txt" });',
+          "  },",
+          "});",
+          "export default defineSandbox(() => environment.open());",
+          "",
+        ].join("\n"),
+        "vercel.json": JSON.stringify({
+          experimentalServices: {
+            eve: { entrypoint: ".", framework: "eve", routePrefix: "/_eve_internal/eve" },
+            web: { entrypoint: ".", framework: "nuxtjs", routePrefix: "/" },
+          },
+        }),
+      },
+    });
+    await symlink(
+      join(resolvePackageRoot(), "node_modules", "just-bash"),
+      join(appRoot, "node_modules", "just-bash"),
+      "junction",
+    );
+    const staleTemplateDir = join(
+      resolveSandboxCacheDirectory(appRoot),
+      "just-bash",
+      "templates",
+      "stale0000000000000000000",
+    );
+    const staleSessionDir = join(
+      resolveSandboxCacheDirectory(appRoot),
+      "just-bash",
+      "sessions",
+      "stale0000000000000000000",
+    );
+    await mkdir(staleTemplateDir, { recursive: true });
+    await writeFile(join(staleTemplateDir, "marker.txt"), "stale");
+    await mkdir(staleSessionDir, { recursive: true });
+    await writeFile(join(staleSessionDir, "marker.txt"), "stale");
+
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+    const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: false });
+
+    const serverFuncDir = join(outputDir, "functions", "eve", "__server.func");
+    const flowFuncDir = join(
+      outputDir,
+      "functions",
+      `${EVE_WORKFLOW_FLOW_ROUTE_PATH.slice(1)}.func`,
+    );
+
+    const buildTemplateKeys = await readdir(
+      join(resolveSandboxCacheDirectory(appRoot), "just-bash", "templates"),
+    );
+    const [templateKey] = buildTemplateKeys.filter((key) => key !== "stale0000000000000000000");
+    expect(templateKey).toBeDefined();
+
+    for (const functionDir of [serverFuncDir, flowFuncDir]) {
+      const stagedCacheDir = resolveSandboxCacheDirectory(functionDir);
+      await expect(readdir(join(stagedCacheDir, "just-bash", "templates"))).resolves.toEqual([
+        templateKey,
+      ]);
+      await expect(readdir(join(stagedCacheDir, "just-bash", "sessions"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+
+    await expect(
+      readFile(
+        join(
+          resolveSandboxCacheDirectory(serverFuncDir),
+          "just-bash",
+          "templates",
+          templateKey!,
+          "fs",
+          "workspace",
+          "prepared.txt",
+        ),
+        "utf8",
+      ),
+    ).resolves.toBe("prepared-value\n");
   });
 });

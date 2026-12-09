@@ -1,0 +1,268 @@
+### Serve Slack code channels
+
+A [Slack code channel](https://docs.slack.dev/ai/slack-code) is a Slack channel dedicated to one agent task. With `codeChannels: true`, people work with the agent in the channel without mentioning it. Every message reaches the agent, the whole channel shares one conversation, Slack shows whether the agent is working or waiting on someone, and anyone can stop it from Slack:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  codeChannels: true,
+});
+```
+
+Code channels need extra Slack app permissions. With `codeChannels` set, the generated app manifest includes them. With Vercel Connect, turn on **Code Channels** in the connector's settings, which adds the `code_channels:manage` scope and the `message.session` and `agent_session_stopped` events. Then add `groups:read` and `mpim:read` under **Bot Scopes**.
+
+Without `codeChannels`, eve treats a code channel like any other channel.
+
+#### Open a code channel from a thread
+
+You can give the agent a tool that calls `openCodeChannel()` so it can move multi-step work out of a thread. The new code channel starts with the conversation so far, and the original thread stays available for quick follow-ups:
+
+```ts title="agent/tools/open_code_channel.ts"
+import { openCodeChannel } from "eve/channels/slack";
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+import slack from "../channels/slack";
+
+export default defineTool({
+  description: [
+    "Move this Slack conversation into a new code channel for multi-step work: code changes, builds, tests, pull requests, investigations, or long output.",
+    "Answer in place when one message answers the request. Call it once per request; Slack links the new channel here, so afterward reply in one short sentence at most.",
+    "If it returns unavailable or Slack refuses, continue here and say why; don't retry.",
+  ].join(" "),
+  inputSchema: z.object({
+    message: z
+      .string()
+      .describe("The task and where to start. The channel sees the conversation so far."),
+    name: z.string().max(80).describe("A short title, such as `Fix the flaky login test`."),
+  }),
+  async execute({ message, name }, ctx) {
+    return await openCodeChannel(ctx, slack, message, { name });
+  },
+});
+```
+
+- Slack links the new channel in the original thread and invites the person who asked. A private conversation opens a private code channel.
+- Omit `name` to let Slack name the channel from the message.
+- Outside Slack or inside a code channel, `openCodeChannel()` returns `{ status: "unavailable", reason }` and the model continues in the thread.
+- When Slack refuses, such as for a Slack Connect conversation, disabled code channels, or a missing scope, it throws Slack's error for the model to relay.
+- Like every [`ctx.to()`](/docs/tools#start-channel-sessions-ctxto), it works only in a tool on the root agent.
+
+For full control, skip the helper and send to the Slack channel with a `codeChannel` target. `codeChannel` takes the origin message's `originTs`, its thread's `originThreadTs`, and an optional `name`. Pass `history` to start the session with earlier messages:
+
+```ts
+const { channelId, threadTs } = ctx.channel.metadata;
+if (typeof channelId !== "string" || typeof threadTs !== "string") {
+  return { status: "unavailable" };
+}
+await ctx
+  // Opens the channel from the thread's root message.
+  .to(slack, { channelId, codeChannel: { originThreadTs: threadTs, originTs: threadTs } })
+  .send(task, {
+    auth: ctx.session.auth.current,
+    idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
+  });
+```
+
+A route, schedule, or `onEvent` handler can open a code channel the same way, from any message the app can see.
+
+#### Open a code channel from a message hook
+
+To open a code channel on every request without the model deciding, call `ctx.openCodeChannel()` in `onAppMention`, `onDirectMessage`, or `onMessage`. Send the first message to the returned session and return `null` so the original thread doesn't also answer:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { defaultSlackAuth, slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  codeChannels: true,
+  async onAppMention(ctx, message) {
+    // Messages in the code channel reach its session as usual.
+    if (ctx.slack.codeChannel) return { auth: defaultSlackAuth(message, ctx) };
+    const codeChannel = await ctx.openCodeChannel({ name: message.text.slice(0, 80) });
+    await codeChannel.send(message.text);
+    return null;
+  },
+});
+```
+
+`ctx.openCodeChannel()` copies no conversation by default. Pass `history` to `send` to include earlier messages. It throws without `codeChannels: true`, inside a code channel, and when Slack refuses to create the channel.
+
+#### How eve serves code channels
+
+- **Replies.** The agent replies top-level, or in a thread when someone writes in one. Any member can message it.
+- **Status.** Slack shows `processing` while the agent works, `suspended` while it waits on a person, and `active` otherwise. Stopping the session in Slack cancels the running turn.
+- **Hooks.** Messages without a mention go to `onMessage`, else `onAppMention`, else the default handler, so mention filters apply in code channels too. Check `ctx.slack.codeChannel`, or `channel.state.codeChannel` in [renderers](#customize-rendering), to tell code channel messages apart.
+- **Proactive sends.** Target a code channel's session with `{ channelId, codeChannel: true }` or `slackCodeChannelContinuationToken(channelId)`.
+- **Channels opened from Slack.** A code channel opened from Slack's UI starts without the original conversation. Open it with [`openCodeChannel()`](#open-a-code-channel-from-a-thread) to carry the conversation over.
+- **Repeat opens.** Each person gets one code channel per message, so a retried tool call reaches the same channel.
+- **Detection.** If eve can't look the channel up with Slack's `conversations.info`, it serves the channel per thread and retries a minute later.
+
+### Other Events API callbacks
+
+`onEvent(ctx, event)` receives raw Slack events that no message hook handles, such as `reaction_added`, `team_join`, or `channel_created`. Call `ctx.send(message, { target, auth, ...options })` any number of times to start turns. It takes the same options as [`to().send()`](/docs/channels/custom#cross-channel-hand-off):
+
+- `title` sets the run title without changing the message.
+- `history` adds prior conversation; see [Start from prior history](/docs/channels/eve#start-from-prior-history).
+- `idempotencyKey` makes a retried send reach the same session once.
+- Each call returns a receipt with the `sessionId`.
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { slackChannel } from "eve/channels/slack";
+
+const onboardingChannels = ["C0123ABC", "C0456DEF"];
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  async onEvent(ctx, event) {
+    if (event.type !== "team_join") return;
+
+    await Promise.all(
+      onboardingChannels.map((channelId) =>
+        ctx.send(
+          `A user joined the Slack workspace. Onboard them from this event:\n${JSON.stringify(event)}`,
+          {
+            target: { channelId },
+            auth: null,
+          },
+        ),
+      ),
+    );
+  },
+});
+```
+
+The webhook request stays open while an awaited handler runs; use `ctx.waitUntil(promise)` for work that runs after it. `ctx.slack.request(operation, body)` calls the Slack Web API, and `ctx.envelope` carries `team_id`, `event_id`, and `event_time`.
+
+An event isn't tied to one thread, so pass the target to each operation:
+
+```ts
+const target = { channelId, threadTs };
+
+await ctx.send("Follow up", { auth: null, target });
+await ctx.respond(answers, { auth: null, target });
+await ctx.cancel({ target, turnId });
+await ctx.compact({ target });
+await ctx.clear({ target });
+await ctx.end({ reason: "Start over", target });
+const session = await ctx.resolveSession({ target });
+```
+
+A [code channel](#serve-slack-code-channels)'s session spans all its threads. Target it with `{ channelId, codeChannel: true }` in every operation except `send`.
+
+`onEvent` receives JSON `event_callback` requests only, not URL verification, slash commands, or interactive payloads. Add each event and its OAuth scope to the Slack app's Event Subscriptions.
+
+### Cards
+
+Build typed message layouts with the card builders from `eve/channels/slack`, or pass raw Slack blocks as `{ blocks, text }`. Cards are plain data, not JSX components.
+
+| Builders                                | Use                                          |
+| --------------------------------------- | -------------------------------------------- |
+| `Card`, `CardText`, `CardLink`          | Build a card with text and links.            |
+| `Section`, `Divider`, `Image`           | Group content, separate it, or add an image. |
+| `Fields`, `Field`, `Table`              | Display labeled values or tabular data.      |
+| `Actions`, `Button`, `LinkButton`       | Group action buttons and links.              |
+| `Select`, `SelectOption`, `RadioSelect` | Add fixed-choice controls inside `Actions`.  |
+
+For example, post a review link from a message hook:
+
+```ts title="agent/channels/slack.ts"
+import { Actions, Card, CardText, LinkButton, slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onAppMention(ctx) {
+    await ctx.thread.post({
+      card: Card({
+        title: "Review ready",
+        children: [
+          CardText("Alice's draft is ready for review."),
+          Actions([LinkButton({ label: "Open draft", url: "https://example.com/draft" })]),
+        ],
+      }),
+      fallbackText: "Alice's draft is ready for review.",
+    });
+    return null;
+  },
+});
+```
+
+- Handle your own button and select callbacks in `onInteraction`. For eve's approval and question controls, use the [HITL helpers](#render-and-decode-hitl-controls-yourself).
+- `thread.post({ card })` converts the card with `cardToBlocks(card)`, and with `cardToFallbackText(card)` unless you pass `fallbackText`.
+- Message cards don't support modals, text inputs, or external selects. For a form, open a [custom modal](#custom-modals).
+
+### Custom modals
+
+Open a Block Kit modal from a button in `onInteraction`, then handle it in `onView`. `event.type` is `"submit"` when someone submits the modal and `"close"` when they close it. This review flow checks the edited line and shows a preview:
+
+```ts title="agent/channels/slack.ts"
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onInteraction(action, ctx) {
+    if (action.actionId !== "edit_draft" || !action.triggerId) return;
+    await ctx.slack.request("views.open", {
+      trigger_id: action.triggerId,
+      view: {
+        type: "modal",
+        callback_id: "sales_review",
+        private_metadata: action.value ?? "", // your review ID
+        title: { type: "plain_text", text: "Review draft" },
+        submit: { type: "plain_text", text: "Submit" },
+        blocks: [
+          {
+            type: "input",
+            block_id: "draft",
+            label: { type: "plain_text", text: "Follow-up line" },
+            element: { type: "plain_text_input", action_id: "line", multiline: true },
+          },
+        ],
+      },
+    });
+  },
+  onView(event) {
+    if (event.type !== "submit" || event.callbackId !== "sales_review") return;
+    const line = event.values.line;
+    if (!line?.trim()) {
+      return { action: "errors", errors: { draft: "Enter a follow-up line." } };
+    }
+    return {
+      action: "update",
+      view: {
+        type: "modal",
+        title: { type: "plain_text", text: "Review preview" },
+        close: { type: "plain_text", text: "Done" },
+        blocks: [{ type: "section", text: { type: "plain_text", text: line.slice(0, 3000) } }],
+      },
+    };
+  },
+});
+```
+
+For a submission, `onView` runs before eve answers Slack, and its return value decides what the person sees:
+
+| Return                                                 | What Slack does                                         |
+| ------------------------------------------------------ | ------------------------------------------------------- |
+| Nothing, or `{ action: "close" }`                      | Closes the modal.                                       |
+| `{ action: "errors", errors: { [blockId]: message } }` | Keeps the modal open and shows each error by its block. |
+| `{ action: "update", view }`                           | Replaces the modal with `view`.                         |
+| `{ action: "push", view }`                             | Opens `view` on top of the modal.                       |
+| `{ action: "clear" }`                                  | Closes every modal in the stack.                        |
+
+`view` is a native Slack view, the same object `views.open` takes. Finish within Slack's three-second deadline, and use `ctx.waitUntil(promise)` for work after that. If the hook throws, eve returns an error to Slack, which keeps the modal open and tells the person it couldn't connect. These are the same `action` values [Chat SDK](/docs/channels/chat-sdk)'s `onModalSubmit` returns, with a native `view` where Chat SDK takes a `modal`.
+
+Every event carries:
+
+- `callbackId`, `viewId`, and `privateMetadata` from the view.
+- `user`, `teamId` (the person's workspace), `installationTeamId` (whose credentials `ctx.slack` uses), and `enterpriseId`.
+- For a submission, `values`, one string per input keyed by `action_id`: the text, date, time, option, user, conversation, or channel. A date-time picker gives Unix seconds. An empty input is `""`.
+- `raw`, the complete Slack payload. Checkboxes, multi-selects, and rich text are `""` in `values`; read them from `raw.view.state.values`, keyed by block ID and then `action_id`.
+
+A view has no thread or session, so `ctx` has only `ctx.slack` and `ctx.waitUntil`. Put an ID in `private_metadata` that names your record, look it up on submit, and check that `event.user` may change it. Handle a second submission of the same record before sending anything, such as an email. `private_metadata` comes back as you set it, so it identifies the record but doesn't prove who may act on it.
+
+A `"close"` event arrives only for modals opened with `notify_on_close: true`. eve answers Slack first, then runs the hook, so its return value is ignored. `event.isCleared` is `true` when Slack closed the whole stack.
+
+Submissions from eve's **Type your answer** modal go to `onAnswers`, never to `onView`. Without `onView`, eve closes your modals without delivering their data. Buttons inside a modal or App Home and external select options don't reach any hook.

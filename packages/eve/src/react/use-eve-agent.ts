@@ -92,10 +92,9 @@ export interface UseEveAgentReturn extends UseEveAgentSnapshot {
  */
 export interface UseEveAgentOptions extends SessionStoreCallbacks {
   /**
-   * Named agent mounted by a framework integration such as `withEve({ agents })`.
-   *
-   * `agent: "support"` targets same-origin routes under
-   * `/eve/support/v1/...`. Do not combine with `baseUrl`.
+   * Selects a named route on the current origin. The host must mount it, for
+   * example with `withEve({ agents })` or from an `agents/` workspace.
+   * `agent: "support"` targets `/eve/support/v1/...`. Do not combine with `baseUrl`.
    */
   readonly agent?: string;
   readonly auth?: ClientAuth;

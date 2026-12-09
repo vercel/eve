@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
-import type { CompiledExtensionMount } from "#compiler/manifest.js";
+import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
 import {
@@ -35,7 +35,7 @@ export interface AuthoredWorkflowModules {
 
 export interface WorkflowBundleBuilderOptions {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
-  readonly extensionMounts?: readonly CompiledExtensionMount[];
+  readonly extensionMounts?: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths?: ReadonlyMap<string, string>;
   agentName: string;
   appRoot: string;

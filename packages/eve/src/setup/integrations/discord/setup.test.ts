@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakePrompter } from "#internal/testing/fake-prompter.js";
 import { headlessAsker, withAnswers } from "#setup/ask.js";
+import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
 import { applyDiscordSetup, prepareDiscordSetup, type DiscordSetupDeps } from "./setup.js";
@@ -99,6 +100,9 @@ describe("Discord setup", () => {
         "/project/daemon/.dockerignore",
       ]),
     );
+    expect(JSON.parse(written().get("/project/daemon/package.json")!)).toMatchObject({
+      dependencies: { "@vercel/connect": resolveConnectPackageVersion() },
+    });
     expect(JSON.parse(written().get("/project/vercel.json")!)).toEqual({
       daemons: {
         "discord-gateway": { entrypoint: "Dockerfile", instances: { iad1: 1 }, root: "daemon" },

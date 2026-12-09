@@ -1,5 +1,5 @@
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
-import type { CallOutcome } from "#protocol/session-events/families/call.js";
+import type { CallOutcome } from "#protocol/session-events/families/call-types.js";
 import type { JsonValue } from "#shared/json.js";
 
 export interface InterruptedCall {
@@ -11,7 +11,10 @@ export interface InterruptedCall {
   readonly error?: string;
 }
 
-export function interruptedCallResult(call: InterruptedCall | undefined): string {
+export function interruptedCallResult(
+  call: InterruptedCall | undefined,
+  options?: { readonly approved?: boolean },
+): string {
   switch (call?.outcome) {
     case "completed":
       return "This call completed, but its result was lost when the step running it was interrupted.";
@@ -22,7 +25,9 @@ export function interruptedCallResult(call: InterruptedCall | undefined): string
     default:
       return call?.started === true
         ? "The step running this call was interrupted. The call may or may not have taken effect."
-        : "This call did not run.";
+        : options?.approved === true
+          ? "This call was approved, but the step was interrupted before it started."
+          : "This call did not run.";
   }
 }
 

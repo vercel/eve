@@ -8,7 +8,6 @@ import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
@@ -195,23 +194,17 @@ beforeEach(async () => {
       },
     },
   };
-  const { manifest, moduleMap } = await compileFromMemory({
+  const { graph } = await compileFromMemory({
     model: "openai/gpt-5.4",
-    modules: [
-      {
-        logicalPath: "connections/issues.ts",
-        loadNamespace: async () => ({
-          default: defineMcpClientConnection({
-            url: connection.url,
-            description: connection.description,
-            auth: connection.authorization,
-            experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
-          }),
-        }),
-      },
-    ],
+    connections: {
+      issues: defineMcpClientConnection({
+        url: connection.url,
+        description: connection.description,
+        auth: connection.authorization,
+        experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
+      }),
+    },
   });
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const root = graph.root;
   connection = root.agent.connections[0]!;
   const bundle: CompiledRuntimeAgentBundle = {
@@ -219,7 +212,6 @@ beforeEach(async () => {
     compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/events" },
     graph,
     modelMetadata: undefined as never,
-    moduleMap,
     resolvedAgent: root.agent,
     subagentRegistry: root.subagentRegistry,
     toolRegistry: root.toolRegistry,
@@ -948,6 +940,25 @@ it.each([
   },
 );
 
+it("keeps cleanup pending without calling Connect when the connection is removed", async () => {
+  const { id } = await watch();
+  const { binding, opened } = handlers.get(id)!;
+  const bundle = requireCompiledBundle(ctx);
+  loadBundle.mockResolvedValueOnce({
+    ...bundle,
+    resolvedAgent: { ...bundle.resolvedAgent, connections: [] },
+  });
+
+  await expect(
+    closeSubscriptionStep({
+      serializedContext: handlerContext(binding, bundle),
+      binding,
+      opened: opened!,
+    }),
+  ).resolves.toBe("pending");
+  expect(adapter.unsubscribe).not.toHaveBeenCalled();
+});
+
 it("records a gap before dispatch and keeps the subscription available for later events", async () => {
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
@@ -1041,7 +1052,7 @@ it("links callback sends to the callback span through durable channel delivery m
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
   const runtime = workflowRuntime.createWorkflowRuntime({
-    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource,
+    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
   vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({

@@ -118,6 +118,7 @@ function assertRootServicesIncludeEve(input: {
 export async function ensureEveVercelOutputConfig(input: {
   readonly agents: readonly EnsureVercelOutputConfigAgentInput[];
   readonly nextRoot: string;
+  readonly writeOutput: boolean;
 }): Promise<EnsureVercelOutputConfigResult> {
   const { canWriteGeneratedOutput, outputConfigPath, projectRoot } =
     await resolveVercelOutputConfigLocation(input.nextRoot);
@@ -149,7 +150,7 @@ export async function ensureEveVercelOutputConfig(input: {
     }),
   }));
 
-  if (!canWriteGeneratedOutput) {
+  if (!canWriteGeneratedOutput || !input.writeOutput) {
     return {
       agents: agentResults,
     };
@@ -163,7 +164,6 @@ export async function ensureEveVercelOutputConfig(input: {
         projectRoot: input.nextRoot,
       },
     })),
-    routes: existingConfig.routes,
     services: existingServices,
   });
   await Promise.all(assembled.rootDirectories.map((root) => mkdir(root, { recursive: true })));

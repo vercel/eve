@@ -99,24 +99,19 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
       }),
       name: "auto-routing",
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Look something up.",
-            execute: async () => {
-              log.push("tool:lookup");
-              if (log.filter((entry) => entry === "tool:lookup").length === 1) {
-                await until(log, "steered", 1);
-              }
-              return { found: true };
-            },
-            inputSchema: {},
-          }),
-        }),
-        logicalPath: "tools/lookup.ts",
-      },
-    ],
+    tools: {
+      lookup: defineTool({
+        description: "Look something up.",
+        execute: async () => {
+          log.push("tool:lookup");
+          if (log.filter((entry) => entry === "tool:lookup").length === 1) {
+            await until(log, "steered", 1);
+          }
+          return { found: true };
+        },
+        inputSchema: {},
+      }),
+    },
   });
   const continuationToken = "http:auto-routing";
   await runtime.run(async () => {
@@ -204,18 +199,13 @@ describe("auto() as the agent's model", () => {
         }),
         name: "model-drift",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Look something up.",
-              execute: async () => ({ found: true }),
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/lookup.ts",
-        },
-      ],
+      tools: {
+        lookup: defineTool({
+          description: "Look something up.",
+          execute: async () => ({ found: true }),
+          inputSchema: {},
+        }),
+      },
     });
     await runtime.run(async () => {
       const run = await startTestSession("in-process", {

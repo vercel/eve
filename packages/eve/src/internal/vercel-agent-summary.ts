@@ -55,6 +55,10 @@ export interface VercelEveConnectionEntry {
   readonly url: string;
   readonly logicalPath: string;
   readonly type: VercelEveConnectionType;
+  readonly experimental_events?: {
+    readonly method: "POST";
+    readonly urlPath: string;
+  };
   readonly vercelConnect?: {
     readonly connector: string;
   };

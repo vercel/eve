@@ -72,6 +72,32 @@ describe("outside-eve agent", () => {
       manager.disable();
     }
   });
+  it("passes the turn's error code to the open attempt and tool it closes", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    const tracing = createAgentRun({ telemetry: otelTelemetry({ provider }) });
+    try {
+      const turn = await tracing.turn({
+        agentName: "support",
+        identity: { conversationId: "c", runId: "r", turnId: "t" },
+        sequence: 0,
+      });
+      const attempt = await turn.attempt({ stepIndex: 0, attempt: 0 });
+      await attempt.tool({ callId: "tool", name: "lookup" });
+      await turn.complete({ outcome: "failed", failed: true, errorType: "MODEL_CALL_FAILED" });
+
+      expect(exporter.getFinishedSpans().map((span) => span.attributes["error.type"])).toEqual([
+        "MODEL_CALL_FAILED",
+        "MODEL_CALL_FAILED",
+        "MODEL_CALL_FAILED",
+      ]);
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
   it("preserves application errors and closes memory and tool callbacks", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = new BasicTracerProvider({

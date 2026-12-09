@@ -8,7 +8,7 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
@@ -18,7 +18,7 @@ import { defineAgent } from "#public/definitions/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
-import { toolOutput } from "#tools/model-output.js";
+import { toolOutput } from "#tools/model-output-builders.js";
 import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 
@@ -59,10 +59,7 @@ async function runPromotionScenario(
       }),
       name: input.name,
     },
-    modules: Object.entries(input.tools).map(([toolName, tool]) => ({
-      loadNamespace: async () => ({ default: tool }),
-      logicalPath: `tools/${toolName}.ts`,
-    })),
+    tools: input.tools,
   });
   await app.run(async () => {
     const runtime = createTestInProcessRuntime({

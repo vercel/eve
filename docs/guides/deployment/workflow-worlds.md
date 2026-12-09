@@ -7,15 +7,15 @@ A Workflow world is the backend that stores eve sessions so they survive restart
 
 ## Compare worlds
 
-| World                               | Storage                            | Processes              | After an eve version upgrade                                                                       |
-| ----------------------------------- | ---------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
-| [Local](#use-the-local-world)       | SQLite under `.eve/.workflow-data` | One                    | Existing sessions cannot resume                                                                    |
-| [Postgres](#use-the-postgres-world) | A PostgreSQL database              | Any number of replicas | Existing sessions cannot resume                                                                    |
-| [Vercel Workflow](./vercel)         | Managed by Vercel                  | Managed by Vercel      | Runs continue on their original deployments; eligible idle sessions can move to the new deployment |
+| World                               | Storage                            | Processes              | After an eve version upgrade                                                                                                    |
+| ----------------------------------- | ---------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| [Local](#use-the-local-world)       | SQLite under `.eve/.workflow-data` | One                    | Existing sessions cannot resume                                                                                                 |
+| [Postgres](#use-the-postgres-world) | A PostgreSQL database              | Any number of replicas | Existing sessions cannot resume unless you keep their deployment running with [deployment routing](./postgres-multi-deployment) |
+| [Vercel Workflow](./vercel)         | Managed by Vercel                  | Managed by Vercel      | Runs continue on their original deployments; eligible idle sessions can move to the new deployment                              |
 
-On the local and Postgres worlds, a new build on the same eve version resumes existing sessions. See [Upgrade a self-hosted agent](./self-hosted-operations#upgrade-a-self-hosted-agent) for what happens when the eve version changes.
+Without deployment routing, a new build on the same eve version resumes existing sessions. See [Upgrade a self-hosted agent](./self-hosted-operations#upgrade-a-self-hosted-agent) for what happens when the eve version changes.
 
-All three support compaction handoff, which moves a session to a fresh run while keeping its ID, event stream, and addresses; the Postgres world needs `@workflow/world-postgres` 5.0.4 or later. Vercel Workflow also supports moving eligible idle sessions between deployments. See [Execution model and durability](../../concepts/execution-model-and-durability#compaction-handoff).
+All three support compaction handoff, which moves a session to a fresh run while keeping its ID, event stream, and addresses; the Postgres world needs `@workflow/world-postgres` 5.0.4 or later. With deployment routing, Vercel Workflow and Postgres can also move eligible idle sessions between deployments. See [Execution model and durability](../../concepts/execution-model-and-durability#sessions-turns-and-steps).
 
 eve needs a world with atomic start hooks, so a new session takes its channel address as it starts. All three worlds provide them; the Postgres world needs `@workflow/world-postgres` 5.1.1 or later. On a world without them, starting a session fails with an error that names this requirement.
 
@@ -27,11 +27,11 @@ Each `eve start` process accepts queue messages only from its own queue. Don't p
 
 On startup, `eve start` queues pending and running local workflow runs again. Runs that were active when the previous process stopped continue when the eve version is unchanged. A step that was running when the previous process stopped, such as a model call, runs again right away. In a [spec 8 run](#set-the-workflow-spec-version), that interrupted attempt counts toward the step's retries, so a step that allows no retries fails instead. `WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS=0` or `false` doesn't disable this recovery.
 
-Run one eve process, `eve start` or `eve dev`, per `.eve/.workflow-data` directory. Both use `.eve` in the app directory. Recovery treats steps started before it booted as abandoned, so a second live process on the same directory runs them twice.
+Run one `eve start` process per `.eve/.workflow-data` directory. Recovery treats steps started before it booted as abandoned, so a second live process on the same directory runs them twice.
 
 ## Use the Postgres world
 
-The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-postgres) package stores runs in PostgreSQL and queues their work with Graphile Worker. Every `eve start` process connected to the same database processes queued work, so you can run several replicas behind a load balancer.
+The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-postgres) package stores runs in PostgreSQL and queues their work with Graphile Worker. You can run replicas of one build behind a load balancer. To serve different builds without sharing their queued work, see [Run multiple deployments on Postgres](./postgres-multi-deployment).
 
 1. Install the package in your app:
 
@@ -107,4 +107,4 @@ See [Workflow Worlds](https://workflow-sdk.dev/worlds) for the Workflow SDK abst
 
 eve uses Workflow's default spec version for new runs, currently spec version 10 on the local world, Vercel Workflow, and `@workflow/world-postgres` 5.5.0 or later. Spec 9 and 10 both drive each run from one orchestrator. To create spec 8 runs instead, set `WORKFLOW_SPEC_VERSION=8` in the runtime environment.
 
-The setting applies only to new runs. Existing runs keep the version they started with. Older worlds that do not default to the single-orchestrator engine—including `@workflow/world-postgres` `5.1.0`–`5.4.0` unless upgraded to `5.5.0` or configured with `WORKFLOW_SPEC_VERSION=9`—create spec 8 runs. `eve dev` always creates spec 10 runs on the local world.
+The setting applies only to new runs. Existing runs keep the version they started with. Older worlds that do not default to the single-orchestrator engine—including `@workflow/world-postgres` `5.1.0`–`5.4.0` unless upgraded to `5.5.0` or configured with `WORKFLOW_SPEC_VERSION=9`—create spec 8 runs.

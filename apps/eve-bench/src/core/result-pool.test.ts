@@ -185,4 +185,23 @@ test("canPoolResults requires matching subjectEve spec and sha256 even for peer 
   assert.equal(canPoolResults(urlA, urlB), false);
   assert.equal(canPoolResults(tgzA, tgzB), false);
   assert.equal(canPoolResults(urlA, none), false);
+
+  const peerRootPath = {
+    ...urlASame,
+    provenance: {
+      ...urlASame.provenance!,
+      source: { ...urlASame.provenance!.source!, path: "." },
+    },
+  };
+  assert.equal(canPoolResults(urlA, peerRootPath), true);
+
+  const eveA = makeResult("eve", { job: "eve-1", runId: "10" });
+  const eveOtherPath = {
+    ...makeResult("eve", { job: "eve-2", runId: "11" }),
+    provenance: {
+      ...eveA.provenance!,
+      source: { ...eveA.provenance!.source!, path: "apps/other-agent" },
+    },
+  };
+  assert.equal(canPoolResults(eveA, eveOtherPath), false);
 });

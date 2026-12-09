@@ -41,13 +41,14 @@ export const describeCurrentTime = (now: Date, timeZone: string): string => {
  * Relative periods such as "last month" are resolved in the reporting time zone.
  */
 export const currentTimeInstructions = () =>
-  defineDynamic((ctx) =>
-    ctx.memo(ctx.turn?.id ?? null, () =>
-      defineInstructions({
-        content: describeCurrentTime(ctx.now, reportingTimeZone()),
-        role: "user",
-      })
-    )
-  );
+  defineDynamic(async (ctx) => {
+    const content = await ctx.memo(["turn-started", ctx.turn?.id ?? null], () =>
+      describeCurrentTime(ctx.now, reportingTimeZone())
+    );
+    return defineInstructions({
+      content,
+      role: "user",
+    });
+  });
 
 export default currentTimeInstructions();

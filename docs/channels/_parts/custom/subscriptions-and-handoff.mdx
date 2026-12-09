@@ -1,0 +1,163 @@
+## Let sessions subscribe to events
+
+A channel can let an active session subscribe to future events, such as a build finishing or a webhook arriving. Define `experimental.subscriptions.catalog` and `onEvent`, and optionally `onSubscribe`, on `defineChannel` and call `experimental.subscriptions.emit` from your route handler when an event arrives. This API is experimental and can change in any release.
+
+```ts title="agent/channels/builds.ts"
+import { defineChannel, POST } from "eve/channels";
+import { z } from "zod";
+
+import { ownsProject, verifyAndParseBuild } from "../lib/builds";
+
+export default defineChannel({
+  experimental: {
+    subscriptions: {
+      catalog: () => [
+        {
+          name: "build.finished",
+          description: "A build of a project succeeded.",
+          inputSchema: z.strictObject({
+            project: z.string().describe("The project name in lowercase."),
+          }),
+        },
+      ],
+      onSubscribe({ auth, subscription }) {
+        if (auth === null) throw new Error("Sign in to watch builds.");
+        if (!canWatch(auth, String(subscription.input.project)))
+          throw new Error(`You may not watch ${String(subscription.input.project)}.`);
+      },
+      onEvent({ event, auth }) {
+        if (auth === null) return null;
+        return `Build ${event.id} (${event.name}): ${JSON.stringify(event.data)}`;
+      },
+    },
+  },
+  routes: [
+    POST("/builds", async (req, { experimental }) => {
+      // Verify the provider's signature over the raw body before you parse or emit.
+      const build = await verifyAndParseBuild(req);
+      if (!build) return new Response("unauthorized", { status: 401 });
+      const project = String(build.project).toLowerCase();
+      if (!ownsProject(build.source, project)) return new Response("forbidden", { status: 403 });
+      if (build.status === "finished") {
+        await experimental.subscriptions.emit(
+          "build.finished",
+          { project },
+          { id: build.id, data: { status: build.status } },
+        );
+      }
+      return Response.json({ ok: true });
+    }),
+  ],
+});
+```
+
+When at least one channel defines `experimental.subscriptions`, or a connection enables `experimental.events`, eve exposes `eve__subscribe` and `eve__subscription_stop` to the root agent, with `eve__search` to find events. Subagents do not get them. A channel and a connection that both offer subscriptions cannot share a name, and the build fails if they do. `eve__subscribe` takes `{ source, event, input, ttlMs }`, where `source` is a channel name or an [MCP connection](/docs/connections/mcp) name. Subscriptions are durable and outlast the turn that created them.
+
+`experimental.subscriptions.catalog` is required. It is the list of the channel's events, or a function that returns the list or a promise of it, so a channel can read its events from a service. Each event has a `name`, a `description`, and an `inputSchema` for its `input`, a [Zod](https://zod.dev) schema or any other schema that eve tools accept. eve calls a function `catalog` when the model searches, subscribes, or when a route emits. The model finds the events with `eve__search` (`subscriptions__<channel>__`), which shows each `input` as JSON Schema, and `eve__subscribe` rejects any other event name with the closest names and checks `input` against the schema. `defineChannel` throws when `experimental.subscriptions` has no `catalog`:
+
+```ts
+experimental: {
+  subscriptions: {
+    catalog: () => [
+      {
+        name: "build.finished",
+        description: "A build of a project succeeded.",
+        inputSchema: z.strictObject({
+          project: z.string().describe("The project name in lowercase."),
+        }),
+      },
+    ],
+    onEvent: ({ event }) => `Build ${event.id}: ${event.name}`,
+  },
+},
+```
+
+`canWatch` stands for your own check of what `auth` may watch. `verifyAndParseBuild` and `ownsProject` are your own helpers. The first verifies the provider's signature over the raw body, then parses and validates it. The second checks that the verified sender owns the project. Without both checks, anyone who can reach the route can pick a project and an event ID, and each matching subscriber gets a turn under its saved `auth`.
+
+`onSubscribe` runs when the model calls `eve__subscribe`, as the subscribing session, before eve holds the subscription. It receives `{ auth, sessionId, subscription: { channelName, event, input } }`. Throw to deny: the message becomes the tool's error, which the model reads. Return `{ input }` to subscribe to a narrower scope than the model asked for, and return nothing to accept the request. A returned `input` goes through the channel's input schema again.
+
+`onEvent` runs once per matching subscription per occurrence inside the subscriber's context. It receives `{ auth, sessionId, event, subscription }`.
+
+`onEvent` decides what reaches the subscribing session:
+
+- Return a non-empty `string` to queue that message on the session.
+- Return `null` to drop the occurrence for that subscription.
+
+Any other return value, including `undefined`, `false`, `true`, and `""`, fails the delivery with an error that names the channel.
+
+Key behaviors to plan around:
+
+- `emit(event, input, { id, data })` matches subscriptions with the exact same `event` name and canonical `input`. `{ project: "Web" }` and `{ project: "web" }` do not match, so normalize case in `emit` and tell the model the case to use in the agent's instructions. One route call can emit the same event under multiple scopes. `emit` resolves to `true` when at least one subscription matches and `false` when nobody is subscribed, so a webhook with no subscribers still succeeds. It throws when `event` is not one of the events `catalog` lists or `input` does not match that event's `inputSchema`, so a misspelled event name fails loudly instead of reporting `false`. It also throws when the host cannot hold subscriptions, such as a local run outside a deployed agent.
+- Each subscription remembers the last 256 event IDs it received, so a redelivered occurrence reaches it once. Subscriptions to the same `(event, input)` are separate and each keeps its own list. `ttlMs` accepts `120000` (2 minutes) through `31536000000` (365 days), or `null` until stopped. When the subscribing session ends, whether it finishes, is ended, expires, or fails, eve retires every subscription that session made, for channels and connections alike, and closes each connection subscription upstream.
+- Without `onSubscribe`, any session of the agent can subscribe to any scope the channel emits, and `onEvent` is the only check. Define `onSubscribe` to check `auth` and `subscription.input` whenever a subscriber should not read every scope the channel can emit. `onSubscribe` runs once, when the session subscribes, so `onEvent` is still the place to react to a change in what the subscriber may read.
+- Deliveries are queued (`turnPolicy: "queue"`) under the `auth` snapshot the session held when it subscribed, never the webhook caller's identity. Stored `auth` is not revalidated on each delivery, so check `auth` and `subscription.input` inside `onEvent` whenever a channel can receive events for resources a subscriber should not read.
+- A delivered event never steers a running turn. Even while the subscribing session is waiting on a sign-in, an approval, or a question, the event waits for the turn to end and runs as the next turn.
+- Redeploying updated `onEvent` logic takes effect on the next event, including for existing subscriptions.
+
+## Cross-channel hand-off
+
+A cross-channel hand-off starts or resumes a conversation on another channel from a route handler with `ctx.to(channel, target).send(message, { auth })`. The agent runs and replies on the destination channel. The source channel starts no session and returns only its HTTP response.
+
+This webhook filters incoming events and asks the agent to investigate in Slack. Import the destination channel's default export; `verifyAndParseEvent` is your own helper.
+
+```ts title="agent/channels/intake.ts"
+import { defineChannel, POST } from "eve/channels";
+
+import { verifyAndParseEvent } from "../lib/inbound-events";
+import slack from "./slack";
+
+export default defineChannel({
+  routes: [
+    POST("/intake/events", async (req, ctx) => {
+      const event = await verifyAndParseEvent(req);
+      if (!event) return new Response("unauthorized", { status: 401 });
+      if (event.kind !== "actionable") return new Response("ok");
+
+      ctx.waitUntil(
+        ctx
+          .to(slack, { channelId: "C0123ABC" })
+          .send(`Investigate ${event.reference}: ${event.summary}`, {
+            auth: {
+              authenticator: "intake",
+              principalType: "service",
+              principalId: event.source,
+              attributes: {},
+            },
+            idempotencyKey: `intake:${event.id}`,
+          }),
+      );
+      return new Response("ok");
+    }),
+  ],
+});
+```
+
+Before sending:
+
+- Verify the provider's signature and validate the payload, including size limits. Derive `event.source` from the verified sender, not an untrusted payload field.
+- Filter out events that should not reach the agent.
+- Pass the provider's stable event ID as `idempotencyKey`, so a redelivered webhook doesn't deliver the message twice. See [Retried deliveries](#retried-deliveries) for the limits.
+
+The supplied `auth` identifies who started the session, and tools and event handlers read it as `session.auth.initiator`.
+
+The destination's `receive` hook defines the target fields and how they map to a session; see [Slack proactive sessions](/docs/channels/slack/reference#proactive-sessions) for Slack's. To let people continue the conversation, configure the destination's inbound handlers to accept follow-ups.
+
+`send` takes the same options as `from(address).send()` and `Session.send()`: `auth`, `context`, `history`, `idempotencyKey`, `outputSchema`, `title`, and `turnPolicy`. The destination's `receive` hook gets them with the message and target, and every built-in channel passes them on to the session.
+
+The destination session dedupes keys from every sender. Prefix each key with its source, such as `pagerduty:${event.id}`, so keys stay unique across senders. Two senders that pick the same key reach the same session, and the second message is `ignored`. A Slack target with only a `channelId` uses the key to choose the session, so a retry reaches the same session.
+
+A key still dedupes only within that session's remembered keys. A retry after the key is dropped runs another turn. A retry after the session ends starts a new session, which on Slack is a new thread. Work a `receive` hook does before sending also repeats on retry. Examples are posting an `initialMessage` (Slack, Teams, Discord, GitHub, and Telegram) and creating a Linear Agent Session for an `issueId` or `commentId` target.
+
+### Write a receive hook
+
+A custom channel's `receive` hook maps the target to an address. Pass the rest of the input to `from(address).send()`, so the session gets every option the sender set:
+
+```ts
+async receive({ message, target, ...send }, { from }) {
+  return await from(`inbox:${target.inboxId}`).send(message, { ...send, state: { inboxId: target.inboxId } });
+},
+```
+
+Route handlers, [handler-form schedules](/docs/schedules#handler-form-run), and [tools](/docs/tools#start-channel-sessions-ctxto) provide `to(...)`; other platform callbacks don't.
+
+For notifications that don't need an agent turn, use the platform's API instead. See [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications) when those posts also need retries.

@@ -1,0 +1,9 @@
+{
+  "id": "10-approval-drift-refusal",
+  "invariant": "An approval never runs a tool whose declaration changed between the offer and the answer.",
+  "file": "packages/eve/src/harness/approval-outcome.ts",
+  "find": "return definition !== undefined && call.version !== definition.version;",
+  "replace": "return false;",
+  "test": "src/kernel/trajectory.test.ts",
+  "filter": "never executes an approved tool whose declaration drifted between offer and answer"
+}

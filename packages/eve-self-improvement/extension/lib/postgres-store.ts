@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import type { Storage } from "./storage.js";
 import { getVercelOidcToken } from "@vercel/oidc";
@@ -178,6 +179,21 @@ export class PostgresStore implements Storage {
           lease: { owner: row.lease_owner, fence: Number(row.fence), until: Number(row.until) },
         }
       : null;
+  }
+  async secret(): Promise<string> {
+    await this.init();
+    await this.sql.query(
+      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) VALUES($1,'privacy:secret',$2,NULL) ON CONFLICT DO NOTHING`,
+      [this.scope, JSON.stringify({ version: 1, key: randomBytes(32).toString("hex") })],
+    );
+    const { rows } = await this.sql.query(
+      "SELECT value FROM eve_evolution_records WHERE namespace=$1 AND key='privacy:secret'",
+      [this.scope],
+    );
+    const key = rows[0]?.value?.key;
+    if (typeof key !== "string" || key.length < 32)
+      throw new Error("Unsupported or corrupt self-improvement pseudonymization key");
+    return key;
   }
   async purge(): Promise<number> {
     await this.init();

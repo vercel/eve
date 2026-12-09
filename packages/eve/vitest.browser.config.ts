@@ -18,7 +18,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    globalSetup: ["./test/setup/clear-workflow-cache.ts"],
     include: ["test/browser/**/*.test.ts"],
     setupFiles: ["./test/setup/mock-ai-gateway.ts"],
     testTimeout: 60_000,

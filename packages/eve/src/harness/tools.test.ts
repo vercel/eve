@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { mintClearance } from "#harness/clearance.js";
 import { asSchema, type JSONSchema7, jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
@@ -15,11 +16,11 @@ import {
   WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,
   WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,
   WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,
-} from "#harness/provider-tool-schemas.js";
+} from "#execution/model-port/provider-tool-schemas.js";
 import type { JsonObject } from "#shared/json.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { resolveModelProfile } from "#harness/model-profile.js";
+import { resolveModelProfile } from "#execution/model-port/model-profile.js";
 import {
   decideApproval,
   buildToolSet,
@@ -27,7 +28,7 @@ import {
   invokeTool,
   isRunnableTool,
 } from "#harness/tools.js";
-import { toolCallModelOutput } from "#harness/tool-call-io.js";
+import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { ApprovalContext, ApprovalPolicy } from "#approval/definition.js";

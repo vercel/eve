@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { describe, expect, it } from "vitest";
 
 import { inMemory } from "#public/memory/file/backends/in-memory.js";

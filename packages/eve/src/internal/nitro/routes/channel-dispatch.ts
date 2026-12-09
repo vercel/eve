@@ -11,7 +11,10 @@ import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import { createAgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import {
+  createAgentDescriptionRouteArgs,
+  createResolvedAgentDescriptionRouteArgs,
+} from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
@@ -30,12 +33,25 @@ import { getWorld } from "#internal/workflow/runtime.js";
 
 const log = createLogger("channel.dispatch");
 
+function decodeRouteParams(event: H3Event): Record<string, string> | undefined {
+  try {
+    return getRouterParams(event, { decode: true });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
+
 export async function dispatchChannelRequest(
   event: H3Event,
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<Response> {
-  const params = getRouterParams(event, { decode: true });
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return Response.json({ error: "Malformed request path.", ok: false }, { status: 400 });
+  }
+
   return await traceChannelRequest({ request: event.req, routeKey }, async (span) => {
     const requestTraceContext =
       span?.reference ?? otelTrace.getSpan(otelContext.active())?.spanContext();
@@ -101,7 +117,11 @@ export async function dispatchChannelWebSocketRequest(
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<WebSocketRouteHooks> {
-  const params = getRouterParams(event, { decode: true });
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return rejectWebSocketUpgrade({ error: "Malformed request path.", ok: false }, 400);
+  }
+
   const bundle = await resolveNitroChannelRuntimeBundle(config);
   const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
 
@@ -219,7 +239,24 @@ async function buildRouteArgs(input: {
     deliverySource,
   );
 
-  const agent = createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
+  const inProcessGraph =
+    config.kind === "development" && config.inProcess !== undefined ? config.inProcess : undefined;
+  const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
+  const hasPureMemorySkills =
+    inProcessSource?.kind === "memory" &&
+    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
+  const agent = hasPureMemorySkills
+    ? createResolvedAgentDescriptionRouteArgs(() => {
+        const current = inProcessGraph!.getAgent();
+        if (current.compiled === undefined) {
+          throw new Error("In-process development agent is missing a compiled runtime bundle.");
+        }
+        return {
+          agent: current.compiled.resolvedAgent,
+          fallbackName: current.name ?? current.id,
+        };
+      })
+    : createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
   return createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => resolveNitroCompiledArtifactsSource(config),
@@ -256,7 +293,7 @@ export async function resolveAcceptedDeploymentId(
   const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
-  if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
+  if (config.kind === "development") {
     return undefined;
   }
   return validateDeploymentId(await (await getWorld()).getDeploymentId());

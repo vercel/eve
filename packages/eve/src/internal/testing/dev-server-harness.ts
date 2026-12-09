@@ -32,7 +32,6 @@ export interface RunningEveDev {
 export interface StartEveDevOptions {
   readonly defaultExtensions?: boolean;
   readonly port?: number;
-  readonly resume?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly runtime?: "bun" | "node";
 }
@@ -218,7 +217,6 @@ function spawnEveDev(
     String(options.port ?? 0),
   ];
   if (options.defaultExtensions === false) args.push("--no-default-extensions");
-  if (options.resume) args.push("--resume");
 
   return spawn(command, args, {
     cwd: appRoot,

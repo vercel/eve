@@ -1,8 +1,9 @@
 // @linux-only: non-turn step retry adoption
 import { expect, it, onTestFinished } from "vitest";
 import { registerHost, registerSessionLineStore } from "#execution/hosts.js";
-import { createMemoryLineStore } from "#execution/in-process/line-store.js";
-import { createStepAttempts } from "#execution/in-process/step-attempts.js";
+import { createStoredLineStore } from "#execution/core-actors/session-lines.js";
+import { createMemoryStorage } from "#execution/core-actors/storage.js";
+import { createStepAttempts } from "#internal/testing/workflow-emulator/step-attempts.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
@@ -29,9 +30,9 @@ let nextSession = 0;
 
 function sessionSteps() {
   const sessionId = `session-nonturn-${++nextSession}`;
-  const lines = createMemoryLineStore();
+  const lines = createStoredLineStore(createMemoryStorage());
   const stream = lines.open(sessionId);
-  const attempts = createStepAttempts(undefined);
+  const attempts = createStepAttempts();
   const releases = [
     registerSessionLineStore(sessionId, lines),
     registerHost({
@@ -89,20 +90,15 @@ it("does not run dynamic connection resolvers for ordinary non-turn publications
   let resolutions = 0;
   const runtime = await createTestRuntime({
     agent: { name: "nonturn-normal-connection" },
-    modules: [
-      {
-        logicalPath: "connections/dynamic.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(() => {
-            resolutions++;
-            return defineMcpClientConnection({
-              url: "https://example.com/mcp",
-              description: "Test binding",
-            });
-          }),
-        }),
-      },
-    ],
+    connections: {
+      dynamic: defineDynamic(() => {
+        resolutions++;
+        return defineMcpClientConnection({
+          url: "https://example.com/mcp",
+          description: "Test binding",
+        });
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -148,20 +144,15 @@ it("adopts a non-turn publication without running its hooks again after its chec
   const positions: number[] = [];
   const runtime = await createTestRuntime({
     agent: { name: "nonturn-retry" },
-    modules: [
-      {
-        logicalPath: "hooks/audit.ts",
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              "session.started"(_event, ctx) {
-                positions.push(ctx.position.line);
-              },
-            },
-          }),
-        }),
-      },
-    ],
+    hooks: {
+      audit: defineHook({
+        events: {
+          "session.started"(_event, ctx) {
+            positions.push(ctx.position.line);
+          },
+        },
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -233,20 +224,15 @@ it("adopts a terminal after its step checkpoint is lost", async () => {
   let terminalHooks = 0;
   const runtime = await createTestRuntime({
     agent: { name: "terminal-checkpoint-retry" },
-    modules: [
-      {
-        logicalPath: "hooks/terminal.ts",
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              "session.ended"() {
-                terminalHooks++;
-              },
-            },
-          }),
-        }),
-      },
-    ],
+    hooks: {
+      terminal: defineHook({
+        events: {
+          "session.ended"() {
+            terminalHooks++;
+          },
+        },
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -263,34 +249,26 @@ it("folds orphan writes without redispatching hooks with uncheckpointed connecti
   const connections: string[][] = [];
   const runtime = await createTestRuntime({
     agent: { name: "terminal-orphan" },
-    modules: [
-      {
-        logicalPath: "connections/dynamic.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(() =>
-            defineMcpClientConnection({
-              url: "https://example.com/mcp",
-              description: "Local test binding",
-            }),
-          ),
+    connections: {
+      dynamic: defineDynamic(() =>
+        defineMcpClientConnection({
+          url: "https://example.com/mcp",
+          description: "Local test binding",
         }),
-      },
-      {
-        logicalPath: "hooks/audit.ts",
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              "turn.started"(_event, ctx) {
-                positions.push(ctx.position.line);
-                connections.push([
-                  ...loadContext().require(ConnectionRegistryKey).getConnectionNames(),
-                ]);
-              },
-            },
-          }),
-        }),
-      },
-    ],
+      ),
+    },
+    hooks: {
+      audit: defineHook({
+        events: {
+          "turn.started"(_event, ctx) {
+            positions.push(ctx.position.line);
+            connections.push([
+              ...loadContext().require(ConnectionRegistryKey).getConnectionNames(),
+            ]);
+          },
+        },
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();

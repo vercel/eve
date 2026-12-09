@@ -19,9 +19,9 @@ import { Client } from "#client/client.js";
 import { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
 import { EveError } from "#shared/eve-error.js";
 import { testTurnFacts } from "#internal/testing/events.js";
-import { convertLegacyEvents } from "#internal/legacy-events.js";
-import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
-import { createV26HistoryReader } from "#execution/v26-history.js";
+import { convertLegacyEvents } from "#backcompat/v26/legacy-events.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { createV26HistoryReader } from "#backcompat/v26/history.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 import {
   EVE_MESSAGE_STREAM_VERSION,

@@ -46,6 +46,8 @@ export type AgentSessionModelSelection =
 export interface AgentSessionOptions {
   /** Override the model for every turn in this local agent session. */
   readonly model?: AgentSessionModelSelection;
+  /** Override the reasoning effort for every turn in this local agent session. */
+  readonly reasoning?: AgentReasoningDefinition;
 }
 
 /**

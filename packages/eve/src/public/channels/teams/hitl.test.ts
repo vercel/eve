@@ -5,13 +5,14 @@ import {
   isTeamsToolApprovalResponseActivity,
   readTeamsInputReplyToActivityId,
   renderInteractionMessage,
+  TEAMS_HITL_CHOICE_INPUT_ID,
   TEAMS_HITL_DATA_KEY,
   TEAMS_HITL_FREEFORM_INPUT_ID,
   TEAMS_HITL_PROMPT_KEY,
   TEAMS_HITL_REQUEST_KIND_KEY,
 } from "#public/channels/teams/hitl.js";
 import { parseTeamsActivity } from "#public/channels/teams/inbound.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 describe("Teams HITL helpers", () => {
   it("renders approval tool input in the card and fallback text", () => {
@@ -63,6 +64,30 @@ describe("Teams HITL helpers", () => {
     });
   });
 
+  it("maps option styles onto Adaptive Card action styles", () => {
+    const body = renderInteractionMessage({
+      ...request(),
+      request: {
+        ...request().request,
+        options: [
+          ...(request().request.options ?? []),
+          { id: "later", label: "Later", style: "default" },
+          { id: "skip", label: "Skip" },
+        ],
+      },
+    });
+    const card = body.attachments?.[0]?.content as {
+      actions?: Array<{ style?: string; title?: string }>;
+    };
+
+    expect(card.actions?.map(({ style, title }) => ({ style, title }))).toEqual([
+      { style: "positive", title: "Approve" },
+      { style: "destructive", title: "Cancel" },
+      { style: undefined, title: "Later" },
+      { style: undefined, title: "Skip" },
+    ]);
+  });
+
   it("carries the prompt each button submits as the card shows it", () => {
     const prompt = "x".repeat(20_000);
     const body = renderInteractionMessage({
@@ -105,6 +130,79 @@ describe("Teams HITL helpers", () => {
     expect(card.body).toContainEqual(
       expect.objectContaining({ type: "Input.ChoiceSet", value: "platform" }),
     );
+  });
+
+  it("offers every option via Input.ChoiceSet past six and keeps allowFreeform input", () => {
+    const options = Array.from({ length: 7 }, (_, index) => ({
+      id: `option-${index}`,
+      label: `Option ${index}`,
+    }));
+    const body = renderInteractionMessage({
+      ...request(),
+      request: {
+        allowFreeform: true,
+        initialOptionId: "option-0",
+        kind: "question",
+        options,
+        prompt: "Which region should Alice deploy to?",
+      },
+    });
+    const card = body.attachments?.[0]?.content as {
+      actions?: Array<{ data?: Record<string, { optionId?: string }>; title?: string }>;
+      body?: Array<{
+        choices?: Array<{ value?: string }>;
+        id?: string;
+        type?: string;
+        value?: string;
+      }>;
+    };
+    const choiceSet = card.body?.find((block) => block.type === "Input.ChoiceSet");
+    const freeform = card.body?.find((block) => block.type === "Input.Text");
+
+    expect(choiceSet?.choices?.map((choice) => choice.value)).toEqual(
+      options.map((option) => option.id),
+    );
+    expect(choiceSet?.value).toBe("option-0");
+    expect(freeform?.id).toBe(TEAMS_HITL_FREEFORM_INPUT_ID);
+    expect(card.actions).toHaveLength(1);
+    expect(card.actions?.[0]?.title).toBe("Submit");
+  });
+
+  it.each([
+    [
+      "selected choice only",
+      { [TEAMS_HITL_CHOICE_INPUT_ID]: "option-6" },
+      { interactionId: "REQ", optionId: "option-6" },
+    ],
+    [
+      "empty choice falling back to freeform text",
+      { [TEAMS_HITL_CHOICE_INPUT_ID]: "", [TEAMS_HITL_FREEFORM_INPUT_ID]: "custom" },
+      { interactionId: "REQ", text: "custom" },
+    ],
+    [
+      "typed freeform text overriding a preselected choice",
+      { [TEAMS_HITL_CHOICE_INPUT_ID]: "option-0", [TEAMS_HITL_FREEFORM_INPUT_ID]: "custom" },
+      { interactionId: "REQ", text: "custom" },
+    ],
+    [
+      "selected choice when freeform text is blank",
+      { [TEAMS_HITL_CHOICE_INPUT_ID]: "option-6", [TEAMS_HITL_FREEFORM_INPUT_ID]: "   " },
+      { interactionId: "REQ", optionId: "option-6" },
+    ],
+    [
+      "empty choice and empty freeform text",
+      { [TEAMS_HITL_CHOICE_INPUT_ID]: "", [TEAMS_HITL_FREEFORM_INPUT_ID]: "" },
+      { interactionId: "REQ" },
+    ],
+  ])("decodes choice-set submit values: %s", (_label, fields, expected) => {
+    const activity = parseTeamsActivity(
+      activityWithValue({
+        [TEAMS_HITL_DATA_KEY]: { requestId: "REQ" },
+        ...fields,
+      }),
+    );
+
+    expect(activity ? deriveTeamsAnswers(activity) : []).toEqual([expected]);
   });
 
   it("decodes message and invoke submission values", () => {

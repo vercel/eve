@@ -21,22 +21,17 @@ describe("delegated agent approval answers", () => {
     const executions: string[] = [];
     const runtime = await createTestRuntime({
       agent: { name: "delegated-answer" },
-      modules: [
-        {
-          logicalPath: "tools/approve_change.ts",
-          loadNamespace: async () => ({
-            default: defineTool({
-              approval: always(),
-              description: "Apply a change after it is approved.",
-              execute: () => {
-                executions.push("approve_change");
-                return { applied: true };
-              },
-              inputSchema: {},
-            }),
-          }),
-        },
-      ],
+      tools: {
+        approve_change: defineTool({
+          approval: always(),
+          description: "Apply a change after it is approved.",
+          execute: () => {
+            executions.push("approve_change");
+            return { applied: true };
+          },
+          inputSchema: {},
+        }),
+      },
     });
     const childContinuationToken = "subagent:parent-session:call-1";
 

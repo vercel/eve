@@ -1,6 +1,7 @@
 import { z } from "#compiled/zod/index.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { checkJsonBounds, parseJsonValue } from "#shared/json.js";
+import { checkJsonBounds } from "#shared/json-bounds.js";
+import { parseJsonValue } from "#shared/json.js";
 import { createStubValidator, validateStubConstraint } from "#tool-stubs/schema.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 

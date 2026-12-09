@@ -4,7 +4,6 @@ import { watch } from "node:fs";
 import { lstat, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { pathToFileURL } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -310,36 +309,6 @@ async function observeConcurrentBuildWorkspaces(input: {
   });
 }
 
-async function watchActiveDevHostWorkspace(appRoot: string): Promise<{
-  readonly events: readonly string[];
-  readonly initialHash: string;
-  readonly name: string;
-  readonly path: string;
-  close(): void;
-}> {
-  const devHostsRoot = join(appRoot, ".eve", "dev-hosts");
-  const workspaces = (await readdir(devHostsRoot, { withFileTypes: true })).filter((entry) =>
-    entry.isDirectory(),
-  );
-  expect(workspaces.map((entry) => entry.name)).toHaveLength(1);
-  const name = workspaces[0]!.name;
-  const path = join(devHostsRoot, name);
-  const events: string[] = [];
-  const watcher = watch(path, { recursive: true }, (eventType, filename) => {
-    events.push(`${eventType}:${filename?.toString() ?? ""}`);
-  });
-
-  return {
-    events,
-    initialHash: await hashPath(path),
-    name,
-    path,
-    close() {
-      watcher.close();
-    },
-  };
-}
-
 async function hashPath(path: string): Promise<string> {
   const hash = createHash("sha256");
 
@@ -385,7 +354,7 @@ interface PublishedCompilationState {
 async function readPublishedCompilationState(appRoot: string): Promise<PublishedCompilationState> {
   const metadataPath = join(appRoot, ".output", ".eve", "compile", "compile-metadata.json");
   const metadata = JSON.parse(await readFile(metadataPath, "utf8")) as {
-    compile: { moduleMap: { path: string } };
+    compile: { agentEntry: { path: string } };
     discovery: {
       diagnostics: { path: string };
       manifest: { path: string };
@@ -393,7 +362,7 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
     };
   };
   const artifactPaths = [
-    metadata.compile.moduleMap.path,
+    metadata.compile.agentEntry.path,
     metadata.discovery.diagnostics.path,
     metadata.discovery.manifest.path,
   ];
@@ -402,11 +371,9 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
     expect((await lstat(join(appRoot, artifactPath))).isFile()).toBe(true);
   }
 
-  const moduleMapPath = join(appRoot, metadata.compile.moduleMap.path);
-  const moduleMap = (await import(`${pathToFileURL(moduleMapPath).href}?test=${Date.now()}`)) as {
-    moduleMap: { nodes: Record<string, unknown> };
-  };
-  expect(Object.keys(moduleMap.moduleMap.nodes)).not.toHaveLength(0);
+  const agentEntryPath = join(appRoot, metadata.compile.agentEntry.path);
+  const agentEntrySource = await readFile(agentEntryPath, "utf8");
+  expect(agentEntrySource).toContain("createBundledAgentEntry");
 
   const serverSource = await readFile(join(appRoot, ".output", "server", "index.mjs"), "utf8");
   expect(serverSource).not.toContain("__eveInstallCompiledArtifactsStep");
@@ -425,11 +392,9 @@ describe("production build isolation", () => {
       const processes: RunningProcess[] = [];
       let continueProbing = false;
       let healthProbe: Promise<number> | undefined;
-      let devHostWatcher: Awaited<ReturnType<typeof watchActiveDevHostWorkspace>> | undefined;
 
       try {
         await expectHealthy(server);
-        devHostWatcher = await watchActiveDevHostWorkspace(app.appRoot);
         const builds = [
           startEveProcess({ appRoot: app.appRoot, args: ["build"] }),
           startEveProcess({ appRoot: app.appRoot, args: ["build"] }),
@@ -460,25 +425,16 @@ describe("production build isolation", () => {
         ]);
         continueProbing = false;
         const healthChecks = await healthProbe;
-        devHostWatcher.close();
 
         expect(workspaces).toHaveLength(2);
         expect(results.map((result) => result.code)).toEqual([0, 0]);
         expect(results.map((result) => result.signal)).toEqual([null, null]);
         expect(healthChecks).toBeGreaterThan(0);
-        expect(devHostWatcher.events).toEqual([]);
-        expect(await hashPath(devHostWatcher.path)).toBe(devHostWatcher.initialHash);
-        expect(
-          (await readdir(join(app.appRoot, ".eve", "dev-hosts"), { withFileTypes: true }))
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => entry.name),
-        ).toEqual([devHostWatcher.name]);
         expect(await listBuildWorkspaces(app.appRoot)).toEqual([]);
         await expectHealthy(server);
       } finally {
         continueProbing = false;
         await healthProbe?.catch(() => undefined);
-        devHostWatcher?.close();
         await Promise.all(processes.map((processHandle) => processHandle.stop()));
         await server.stop();
       }

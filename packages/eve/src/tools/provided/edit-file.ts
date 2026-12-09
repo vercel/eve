@@ -1,8 +1,9 @@
 import type { SandboxSession } from "#public/sandbox/index.js";
 import { defineTool, toolOutput, type ToolDefinition } from "#public/tools/index.js";
-import { defineJsonSchema, prepareJsonSchema } from "#tools/schema.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 import { frameworkTool } from "./framework-tool.js";
+import { prepareJsonSchema } from "./prepare-json-schema.js";
 
 /*!
  * Ported from pi's `edit` tool (packages/coding-agent/src/core/tools/edit.ts and

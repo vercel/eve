@@ -51,8 +51,8 @@ export function canPoolResults(anchor: JobResult, candidate: JobResult): boolean
   if (stable(ap.harnessSettings) !== stable(cp.harnessSettings)) return false;
   if (stable(ap.subjectEve ?? null) !== stable(cp.subjectEve ?? null)) return false;
   if (stable(ap.verifiers) !== stable(cp.verifiers)) return false;
-  if (ap.source?.path !== cp.source?.path) return false;
   if (isEveFamily(anchor.harness)) {
+    if (ap.source?.path !== cp.source?.path) return false;
     if (!ap.source?.revision || ap.source.revision !== cp.source?.revision) return false;
   }
   return true;

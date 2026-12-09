@@ -1,5 +1,4 @@
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { deserializeContext } from "#context/serialize.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
 import type { TurnCaller } from "#channel/types.js";
 import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
@@ -9,6 +8,7 @@ import {
   SUBAGENT_ADAPTER_KIND,
   type SubagentAdapterState,
 } from "#subagents/adapter-state.js";
+import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 import { createLogger } from "#internal/logging.js";
 import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
@@ -94,6 +94,7 @@ export async function notifyCancelledTaskCallerStep(input: {
       usageDelta,
     },
     output: error,
+    ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
   const result = input.usage === undefined ? base : { ...base, usage: input.usage };
@@ -132,6 +133,7 @@ function createSettledTurnResult(input: {
         usageDelta,
       },
       output: error,
+      ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
       subagentName: input.caller.subagentName,
     };
   }
@@ -147,6 +149,7 @@ function createSettledTurnResult(input: {
       usageDelta,
     },
     output,
+    ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
   return input.settled.usage === undefined ? result : { ...result, usage: input.settled.usage };
@@ -176,17 +179,7 @@ export async function resolveInitialTurnCallerStep(input: {
     };
   }
 
-  const ctx = await deserializeContext(input.serializedContext);
-  const adapter = ctx.get(ChannelKey);
-  if (adapter?.kind !== SUBAGENT_ADAPTER_KIND || !isSubagentAdapterState(adapter.state)) {
-    return undefined;
-  }
-
-  return {
-    callId: adapter.state.callId,
-    replyTo: { kind: "hook", token: adapter.state.parentContinuationToken },
-    subagentName: adapter.state.subagentName,
-  };
+  return resolveLocalInitialTurnCaller(input.serializedContext);
 }
 
 export function bindTurnCallerContext(
@@ -213,10 +206,14 @@ export function bindTurnCallerContext(
   ) {
     throw new Error("Delegated local turn is missing its subagent adapter binding.");
   }
-  const state = Reflect.get(adapter, "state") as SubagentAdapterState;
+  const { replyId: _previousReplyId, ...restState } = Reflect.get(
+    adapter,
+    "state",
+  ) as SubagentAdapterState;
   const nextState: SubagentAdapterState = {
-    ...state,
+    ...restState,
     callId: caller.callId,
+    ...(caller.replyId !== undefined && { replyId: caller.replyId }),
     parentContinuationToken: caller.replyTo.token,
     subagentName: caller.subagentName,
   };

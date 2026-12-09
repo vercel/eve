@@ -7,7 +7,7 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
-import type { SessionCheckpointMigration } from "#execution/session/checkpoint-migrations.js";
+import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#execution/session/handoff-state.js";
 import { type SessionOwnerActivation } from "#execution/session/handoff.js";
@@ -28,6 +28,7 @@ import {
 } from "#execution/session/entry-input.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
+  EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_SESSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
@@ -215,6 +216,7 @@ async function recordSessionOwner(sessionId: string): Promise<void> {
   await setAttributes(
     {
       [EVE_SESSION_ATTRIBUTE]: sessionId,
+      [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
     },

@@ -11,6 +11,7 @@ import {
   toolAuthoringInstructions,
   workingInstructions,
 } from "../../../subagent-guidance.js";
+import { resolveLocalEveDocsPath } from "../../eve-docs.js";
 import { defineLocalOnlyDynamic } from "../../local-only.js";
 
 const localReportingGuidance = `## Report results
@@ -34,7 +35,7 @@ Only when the requester explicitly names the self-modification subagent, edit wh
 \`\`\`ts
 ${renderLocalSelfModificationExtension()}\`\`\``;
 
-export default defineLocalOnlyDynamic(
+export default defineLocalOnlyDynamic(() =>
   defineInstructions({
     content: renderInstructions([
       roleInstructions,
@@ -42,7 +43,7 @@ export default defineLocalOnlyDynamic(
       sourceEditingInstructions,
       toolAuthoringInstructions("agent"),
       registryWorkflowInstructions,
-      documentationInstructions("node_modules/eve/docs"),
+      documentationInstructions(resolveLocalEveDocsPath()),
       localGuidance,
       workingInstructions,
       selfModificationSubagentGuidance,

@@ -104,6 +104,7 @@ export interface ResolvedExtensionMount {
     readonly importSpecifier: string;
     readonly entryPath: string;
     readonly config: JsonObject;
+    readonly inlineMount?: boolean;
   };
   readonly namespace: string;
   readonly specifier: string;

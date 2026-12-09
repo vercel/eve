@@ -1,3 +1,10 @@
+import { Server as HttpServer, type IncomingMessage } from "node:http";
+import { Server as HttpsServer } from "node:https";
+
+import {
+  isEveDevHttpServer,
+  stampDevelopmentProxyPeerHeader,
+} from "#internal/nitro/dev-client-address.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
@@ -51,6 +58,25 @@ export async function ensureEveProductionServer(input: {
   await server;
 }
 
+function installNextDevelopmentProxyPeerHook(): void {
+  eveGlobal("eve.next.devProxyPeerHook", () => {
+    for (const prototype of [HttpServer.prototype, HttpsServer.prototype]) {
+      const emit = prototype.emit;
+      prototype.emit = function emitWithEveDevelopmentProxyPeer(
+        this: HttpServer,
+        event: string | symbol,
+        ...args: unknown[]
+      ): boolean {
+        if ((event === "request" || event === "upgrade") && !isEveDevHttpServer(this)) {
+          stampDevelopmentProxyPeerHeader(args[0] as IncomingMessage);
+        }
+        return emit.call(this, event, ...args);
+      } as typeof prototype.emit;
+    }
+    return true;
+  });
+}
+
 export async function resolveEveDestinationPrefix(input: {
   readonly appRoot: string;
   readonly devServerTimeoutMs?: number;
@@ -64,6 +90,7 @@ export async function resolveEveDestinationPrefix(input: {
 
   const configuredEveBaseUrl = readEveBaseUrlEnvironment();
   if (configuredEveBaseUrl !== undefined) {
+    installNextDevelopmentProxyPeerHook();
     return configuredEveBaseUrl;
   }
 
@@ -89,5 +116,7 @@ export async function resolveEveDestinationPrefix(input: {
     state.servers.set(key, server);
   }
 
-  return (await server).origin;
+  const origin = (await server).origin;
+  installNextDevelopmentProxyPeerHook();
+  return origin;
 }

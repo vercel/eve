@@ -456,9 +456,10 @@ describe("stranded sessions", () => {
     });
   });
 
-  it("fails a reset before cancelling when the history read stalls", async () => {
+  it("retires a stranded session and starts a fresh one when the history read times out", async () => {
     const test = await createTestRuntime({ agent: { name: "stranded-session-stalled-read" } });
     await test.run(async () => {
+      const logs = captureLogRecords();
       const continuationToken = "http:stranded-session-stalled-read";
       const stranded = await parkStrandedOwner(continuationToken);
       const runtime = channelRuntime();
@@ -471,34 +472,60 @@ describe("stranded sessions", () => {
         stalled();
         return new Promise(() => {});
       });
+      let freshSessionId: string | undefined;
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const reset = runtime.dispatchSession({
-          command: { deliveryId: "reset-delivery", kind: "reset" },
-          sessionId: stranded.runId,
-        });
-        const outcome = expect(reset).rejects.toThrow(
-          `Timed out reading the history of stranded session "${stranded.runId}". Nothing was ended; retry the request.`,
+        const delivery = httpAddress(runtime, "stranded-session-stalled-read").send(
+          "Alice follows up after the upgrade.",
+          { auth: null },
         );
+        delivery.catch(() => {});
         await reached;
         await vi.advanceTimersByTimeAsync(30_000);
-        await outcome;
         vi.useRealTimers();
+        const fresh = await delivery;
+        freshSessionId = fresh.sessionId;
         stall.mockRestore();
 
-        await expect(stranded.status).resolves.toBe("running");
+        expect(fresh.sessionId).not.toBe(stranded.runId);
+        await expect(stranded.status).resolves.toBe("cancelled");
+        await waitForHook(
+          { runId: fresh.sessionId },
+          { token: sessionInboxHookToken(continuationToken) },
+        );
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toEqual({
+          sessionId: fresh.sessionId,
+        });
+        await expect(
+          waitForReceivedMessages(fresh.sessionId, ["Alice follows up after the upgrade."]),
+        ).resolves.toEqual([]);
         const types: string[] = [];
         for await (const event of streamSessionEvents(stranded.runId, { follow: false })) {
           types.push(event.type);
         }
         expect(types).not.toContain("session.ended");
-
-        await expect(resetSession(runtime, stranded.runId)).resolves.toBeUndefined();
-        await expect(stranded.status).resolves.toBe("cancelled");
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: { sessionId: stranded.runId },
+            level: "warn",
+            message: "Timed out reading the stranded session history",
+          }),
+        );
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              previousSessionId: stranded.runId,
+              trigger: "message",
+            }),
+            level: "warn",
+            message: "Reset stranded session",
+          }),
+        );
       } finally {
         vi.useRealTimers();
         stall.mockRestore();
         await cancelIfActive(stranded);
+        await resetSession(runtime, freshSessionId);
       }
     });
   });
@@ -789,12 +816,9 @@ describe("stranded sessions", () => {
     });
     const test = await createTestRuntime({
       agent: { name: "schedule-server-end" },
-      modules: [
-        {
-          logicalPath: "channels/slack-end-observer.ts",
-          loadNamespace: async () => ({ default: slackChannel }),
-        },
-      ],
+      channels: {
+        "slack-end-observer": slackChannel,
+      },
     });
     await test.run(async () => {
       const anchor = await startSessionOwner(workflowEntry, [
@@ -857,21 +881,16 @@ describe("stranded sessions", () => {
     const channelEndedCalls: string[] = [];
     const test = await createTestRuntime({
       agent: { name: "deleted-anchor-end" },
-      modules: [
-        {
-          logicalPath: "channels/deleted-anchor-end.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              events: {
-                async "session.ended"({ data }) {
-                  channelEndedCalls.push(data.outcome);
-                },
-              },
-              routes: [POST("/deleted-anchor-end", async () => new Response("ok"))],
-            }),
-          }),
-        },
-      ],
+      channels: {
+        "deleted-anchor-end": defineChannel({
+          events: {
+            async "session.ended"({ data }) {
+              channelEndedCalls.push(data.outcome);
+            },
+          },
+          routes: [POST("/deleted-anchor-end", async () => new Response("ok"))],
+        }),
+      },
     });
     await test.run(async () => {
       const continuationToken = "http:deleted-anchor-end";
@@ -922,21 +941,16 @@ describe("stranded sessions", () => {
     const channelEndedCalls: string[] = [];
     const test = await createTestRuntime({
       agent: { name: "deleted-anchor-timeout" },
-      modules: [
-        {
-          logicalPath: "channels/deleted-anchor-timeout.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              events: {
-                async "session.ended"({ data }) {
-                  channelEndedCalls.push(data.outcome);
-                },
-              },
-              routes: [POST("/deleted-anchor-timeout", async () => new Response("ok"))],
-            }),
-          }),
-        },
-      ],
+      channels: {
+        "deleted-anchor-timeout": defineChannel({
+          events: {
+            async "session.ended"({ data }) {
+              channelEndedCalls.push(data.outcome);
+            },
+          },
+          routes: [POST("/deleted-anchor-timeout", async () => new Response("ok"))],
+        }),
+      },
     });
     await test.run(async () => {
       const continuationToken = "http:deleted-anchor-timeout";
@@ -1060,32 +1074,27 @@ async function transcriptReadingRuntime(name: string) {
   const recorded: TranscriptRead[] = [];
   const test = await createTestRuntime({
     agent: { name },
-    modules: [
-      {
-        logicalPath: "instructions/replaced-conversation.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(async (ctx) => {
-            const predecessor = ctx.session.predecessor;
-            if (predecessor === undefined) return null;
-            const messages = await ctx.memo(predecessor.sessionId, async () => {
-              const events = [];
-              for await (const event of sessions.attach(predecessor.sessionId).stream({
-                follow: false,
-                startIndex: -2000,
-              })) {
-                events.push(event);
-              }
-              const transcript = transcriptOf(events, { maxMessages: 40 });
-              recorded.push({ ...transcript, predecessor });
-              return transcript.messages.map((message) => JSON.stringify(message));
-            });
-            return messages.length === 0
-              ? null
-              : defineInstructions({ content: messages.join("\n"), role: "user" });
-          }),
-        }),
-      },
-    ],
+    instructions: {
+      "replaced-conversation": defineDynamic(async (ctx) => {
+        const predecessor = ctx.session.predecessor;
+        if (predecessor === undefined) return null;
+        const messages = await ctx.memo(predecessor.sessionId, async () => {
+          const events = [];
+          for await (const event of sessions.attach(predecessor.sessionId).stream({
+            follow: false,
+            startIndex: -2000,
+          })) {
+            events.push(event);
+          }
+          const transcript = transcriptOf(events, { maxMessages: 40 });
+          recorded.push({ ...transcript, predecessor });
+          return transcript.messages.map((message) => JSON.stringify(message));
+        });
+        return messages.length === 0
+          ? null
+          : defineInstructions({ content: messages.join("\n"), role: "user" });
+      }),
+    },
   });
   const reads = {
     async wait(): Promise<readonly TranscriptRead[]> {

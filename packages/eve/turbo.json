@@ -188,10 +188,6 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/apps/fixtures/agent-tui-client/**",
         "!$TURBO_ROOT$/apps/fixtures/agent-tui-client/{.eve,.output,.turbo,.vercel,node_modules}/**",
-        "$TURBO_ROOT$/e2e/fixtures/agent-subagents-hitl/**",
-        "!$TURBO_ROOT$/e2e/fixtures/agent-subagents-hitl/{.eve,.output,.turbo,.vercel,node_modules}/**",
-        "$TURBO_ROOT$/e2e/fixtures/e2e-config/**",
-        "!$TURBO_ROOT$/e2e/fixtures/e2e-config/{.turbo,node_modules}/**",
         "$TURBO_ROOT$/scripts/resolve-sandbox-image.mjs",
         "$TURBO_ROOT$/scripts/sandbox-image-tag.mjs"
       ],
