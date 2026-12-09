@@ -28,23 +28,21 @@ runs:
       shell: bash
       run: echo "path=$(pnpm store path --silent)" >>"$GITHUB_OUTPUT"
 
-    - name: Restore this job's pnpm store
+    # Restore the pnpm store and lockfile verification verdict in a single cache
+    # request to halve GitHub Actions cache API traffic across matrix jobs. The
+    # fallback prefix keeps existing `pnpm-store-` caches warm until `main`
+    # saves the v2 combined entry.
+    - name: Restore this job's pnpm store and lockfile verdict
       id: store-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.store.outputs.path }}
-        key: pnpm-store-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-lock.yaml') }}
-        restore-keys: pnpm-store-${{ runner.os }}-${{ inputs.cache-key }}-
-
-    # pnpm verifies the lockfile against the supply-chain policies on every
-    # install. Its verdict log is keyed by the lockfile hash, so caching it keeps
-    # the check and skips the re-check.
-    - name: Restore the lockfile verification verdict
-      id: verdict-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-        key: pnpm-lock-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+        path: |
+          ${{ steps.store.outputs.path }}
+          ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+        key: pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+        restore-keys: |
+          pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-
+          pnpm-store-${{ runner.os }}-${{ inputs.cache-key }}-
 
     - name: Install dependencies
       shell: bash
@@ -59,17 +57,12 @@ runs:
         pnpm install --frozen-lockfile --config.cache-dir="${{ runner.temp }}/pnpm-cache" "${selectors[@]}"
 
     # Saved right after the install, so each job's store holds the packages it
-    # installed and nothing else.
-    - name: Save this job's pnpm store
+    # installed and nothing else alongside the verified lockfile verdict.
+    - name: Save this job's pnpm store and lockfile verdict
       if: github.ref == 'refs/heads/main' && steps.store-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.store.outputs.path }}
+        path: |
+          ${{ steps.store.outputs.path }}
+          ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
         key: ${{ steps.store-cache.outputs.cache-primary-key }}
-
-    - name: Save the lockfile verification verdict
-      if: github.ref == 'refs/heads/main' && steps.verdict-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-        key: ${{ steps.verdict-cache.outputs.cache-primary-key }}

@@ -44,11 +44,18 @@ jobs:
           fi
           # HEAD is the PR merge commit; HEAD^1 is the base branch tip, so
           # this diff is exactly the PR's changed files.
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(\.nvmrc$|package\.json$|tsconfig\.json$|turbo\.json$|packages/eve/|packages/eve-catalog/|packages/tracing/|packages/eve-code/extension/|packages/eve-git/extension/|packages/eve-computer-use/extension/|packages/eve-custom-skills/extension/|apps/fixtures/|e2e/|pnpm-workspace\.yaml$|pnpm-lock\.yaml$|scripts/sandbox-image-tag\.mjs$|\.github/actions/sandbox-image/|\.github/workflows/e2e-local\.yml$|\.github/scripts/discover-e2e-fixtures\.mjs$)'; then
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(\.nvmrc$|package\.json$|tsconfig\.json$|turbo\.json$|packages/eve/|packages/eve-catalog/|packages/tracing/|packages/eve-code/extension/|packages/eve-git/extension/|packages/eve-computer-use/extension/|packages/eve-custom-skills/extension/|apps/fixtures/|e2e/|pnpm-workspace\.yaml$|pnpm-lock\.yaml$|scripts/sandbox-image-tag\.mjs$|\.github/actions/pnpm-install/|\.github/actions/sandbox-image/|\.github/workflows/e2e-local\.yml$|\.github/scripts/discover-e2e-fixtures\.mjs$)'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # Stacked-PR pushes often emit two pull_request events 0-5s apart when
+      # head and base update together. Settling here lets concurrency cancel
+      # the duplicate run before the matrix fans out runners.
+      - name: Settle duplicate stacked-PR triggers
+        if: github.event_name == 'pull_request' && steps.filter.outputs.relevant == 'true'
+        run: sleep 15
 
   # The model suite: each fixture's `real-model` evals run here against the
   # local world with real matrix models. Model-sensitive fixtures (`"e2e": {
