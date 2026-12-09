@@ -10,7 +10,9 @@ paths='\.npmrc$|\.nvmrc$|package\.json$|tsconfig\.json$|turbo\.json$|pnpm-worksp
 paths+='|packages/(eve|eve-catalog|tracing)/|packages/(eve-code|eve-git|eve-computer-use|eve-custom-skills)/extension/|apps/fixtures/|e2e/'
 paths+='|scripts/sandbox-image-tag\.mjs$|\.github/actions/(pnpm-install|sandbox-image)/|\.github/scripts/(discover-e2e-fixtures\.mjs|e2e-changes\.sh)$'
 paths+="|\\.github/workflows/e2e-$1\\.yml$"
-if [[ "$1" == vercel ]]; then
+if [[ "$1" == local ]]; then
+  paths+='|\.github/scripts/run-e2e-local-shard\.mjs$'
+elif [[ "$1" == vercel ]]; then
   paths+='|scripts/(build-profile-report\.mjs|workflow-stress-report\.(mjs|test\.mjs))$'
 fi
 
