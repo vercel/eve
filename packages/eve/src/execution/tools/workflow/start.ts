@@ -10,7 +10,10 @@ import type {
   WorkflowToolRunEntry,
 } from "#shared/action-types.js";
 import { toError } from "#shared/errors.js";
-import type { WorkflowToolRunAddress, WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
+import type {
+  WorkflowToolRunAddress,
+  WorkflowToolRunInput,
+} from "#execution/tools/workflow/types.js";
 import type { WorkflowToolRunOwner } from "#execution/tools/workflow/messages.js";
 
 const log = createLogger("execution.workflow-tool-run");

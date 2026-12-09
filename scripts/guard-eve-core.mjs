@@ -50,7 +50,7 @@ const BANNED_PREFIXES = [
   "hosts/workflow/tools/serve.ts",
   "hosts/workflow/tools/step.ts",
   "hosts/workflow/tools/body.ts",
-  "hosts/workflow/tools/start.ts",
+  "execution/tools/workflow/start.ts",
   "hosts/workflow/tools/owner.ts",
   "hosts/workflow/tools/ask.ts",
   "execution/tools/workflow/messages.ts",

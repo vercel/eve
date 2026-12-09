@@ -21,7 +21,7 @@ import {
   startFailureResult,
   startWorkflowToolCallRun,
   type StartWorkflowTaskInput,
-} from "#hosts/workflow/tools/start.js";
+} from "#execution/tools/workflow/start.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { HarnessSessionBase } from "#harness/types.js";

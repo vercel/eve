@@ -9,13 +9,13 @@ import { FRAMEWORK_WORKFLOW_BODIES } from "#hosts/workflow/runtime/framework-wor
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
-import { resumeHookWherever } from "#hosts/workflow/tools/resume-hook.js";
+import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
 import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
-} from "#hosts/workflow/tools/start.js";
-import type { WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
+} from "#execution/tools/workflow/start.js";
+import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
