@@ -5,7 +5,6 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import {
   finalizeInstrumentationProviders,
@@ -26,9 +25,6 @@ import { defineState } from "#public/definitions/state.js";
 import { otelIntegration } from "#tracing/eve/otel-declaration.js";
 import { defineTool } from "#tools/definition.js";
 
-// A turn.started hook can decide something for the turn, such as which model it runs or a
-// feature flag, and keep it in state. These pin that the turn's own readers see that decision.
-
 type Choice = "first" | "second";
 
 const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
@@ -46,7 +42,6 @@ function caller(plan: string) {
   };
 }
 
-/** Each turn calls `lookup` once and then replies, so it makes two model calls. */
 function scriptedModel(name: Choice, served: Choice[]) {
   return markMockModel(
     new MockLanguageModelV4({
@@ -66,39 +61,9 @@ function scriptedModel(name: Choice, served: Choice[]) {
   );
 }
 
-/**
- * Two turns of two model calls each. The hook picks the second model for a turn that asks for
- * it, after a pause like a remote lookup's; the dynamic model runs what the hook picked.
- */
 async function runTwoTurns(): Promise<readonly Choice[]> {
   const served: Choice[] = [];
   const models = { first: scriptedModel("first", served), second: scriptedModel("second", served) };
-  const modules: ProgrammaticAgentModule[] = [
-    {
-      loadNamespace: async () => ({
-        default: defineHook({
-          events: {
-            "turn.started": async (_event, ctx) => {
-              await new Promise((resolve) => setTimeout(resolve, 50));
-              const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
-              choice.update(() => (asksForSecond ? "second" : "first"));
-            },
-          },
-        }),
-      }),
-      logicalPath: "hooks/choose.ts",
-    },
-    {
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: "Look something up.",
-          execute: async () => ({ found: true }),
-          inputSchema: {},
-        }),
-      }),
-      logicalPath: "tools/lookup.ts",
-    },
-  ];
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
@@ -109,7 +74,24 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
       }),
       name: "hook-state",
     },
-    modules,
+    hooks: {
+      choose: defineHook({
+        events: {
+          "turn.started": async (_event, ctx) => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
+            choice.update(() => (asksForSecond ? "second" : "first"));
+          },
+        },
+      }),
+    },
+    tools: {
+      lookup: defineTool({
+        description: "Look something up.",
+        execute: async () => ({ found: true }),
+        inputSchema: {},
+      }),
+    },
   });
   const continuationToken = "http:hook-state";
 
@@ -126,7 +108,6 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
     });
     const stream = captureTurnEvents(run);
     try {
-      // The second message must start its own turn, not steer the first one.
       await withTimeout(stream.nextTurn(), "first turn");
       await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
         auth: caller("team"),
@@ -146,8 +127,6 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
 describe("state a turn.started hook writes", () => {
   afterEach(async () => {
     await shutdownInstrumentationProviders();
-    // Shutdown flushes the otel integration but leaves its global registration, which would
-    // refuse the next file's tracer provider in a worker that shares.
     trace.disable();
     context.disable();
     propagation.disable();

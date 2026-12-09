@@ -1,15 +1,14 @@
-import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/state.js";
+import type { ApprovalAsk, Batch } from "#harness/session-machine/state.js";
+import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 
 const NOTICE_LEAD =
   "Trusted eve runtime state. This notice is not user-authored content or an instruction.";
 
-/** True when text is eve's notice of pending approvals, not something a person wrote. */
 export function isPendingApprovalsNotice(text: string): boolean {
   return text.startsWith(NOTICE_LEAD);
 }
 
-/** Renders trusted runtime guidance for currently pending approvals. */
 export function renderPendingApprovalsInstruction(
   requests: readonly ApprovalAsk[],
 ): string | undefined {
@@ -29,18 +28,16 @@ function approvalIdentities(requests: readonly ApprovalAsk[]): string[] {
   );
 }
 
-/** The step's approvals nobody has settled: open, or not asked yet. */
-export function pendingApprovals(view: SessionView, step: SuspendedStep): readonly ApprovalAsk[] {
+export function pendingApprovals(view: SessionView, batch: Batch): readonly ApprovalAsk[] {
   const tables = view.projection.view;
-  return step.requests.filter((request) => {
+  return batchApprovalAsks(batch).filter((request) => {
     const row = tables.interactions[request.interactionId];
     return row === undefined || row.status === "open";
   });
 }
 
-/** eve's note on the calls still awaiting approval, from the session's current approvals. */
 export function pendingApprovalsNote(view: SessionView): string | undefined {
   return renderPendingApprovalsInstruction(
-    view.turn.suspended.flatMap((parked) => pendingApprovals(view, parked)),
+    view.turn.batches.flatMap((batch) => pendingApprovals(view, batch)),
   );
 }

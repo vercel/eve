@@ -3,6 +3,8 @@ import { posix } from "node:path";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import type {
+  SandboxCommandResult,
+  SandboxProcess,
   SandboxReadBinaryFileOptions,
   SandboxReadFileOptions,
   SandboxReadTextFileOptions,
@@ -15,7 +17,15 @@ import type {
   SandboxWriteFilesOptions,
   SandboxWriteTextFileOptions,
 } from "#shared/sandbox-session.js";
+import {
+  getConnectionFastPaths,
+  withSessionFastPaths,
+  type InternalCommandOptions,
+} from "#execution/sandbox/internal-shell.js";
+import { emitSandboxLifecycle } from "#execution/sandbox/lifecycle.js";
 import { bufferToStream, streamToBuffer } from "./stream-utils.js";
+
+const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 /**
  * Tells agent-aware CLIs (such as `vercel`) that an automated agent runs
@@ -24,16 +34,15 @@ import { bufferToStream, streamToBuffer } from "./stream-utils.js";
  */
 export const SANDBOX_AGENT_ENV: Readonly<Record<string, string>> = { AI_AGENT: "eve" };
 
-/**
- * Builds the {@link SandboxSession} eve hands out from a provider's
- * connection: every path and working directory resolves from the
- * connection's workspace root, `run` collects `spawn`, the read and write
- * variants share the connection's byte primitives, and the connection's
- * extensions merge on top.
- */
 export function createConnectionSession<Extensions extends object>(
   connection: SandboxConnection<Extensions>,
+  cacheScope?: string,
 ): SandboxSession & Extensions {
+  const evict = (paths?: readonly string[]) => {
+    if (cacheScope !== undefined) {
+      emitSandboxLifecycle({ kind: "mutated", sessionId: cacheScope, ...(paths && { paths }) });
+    }
+  };
   const workspaceRoot = connection.workspaceRoot ?? WORKSPACE_ROOT;
   if (!posix.isAbsolute(workspaceRoot)) {
     throw new Error(
@@ -52,16 +61,47 @@ export function createConnectionSession<Extensions extends object>(
     if (content === null) return null;
     return ArrayBuffer.isView(content) ? Buffer.from(content) : await streamToBuffer(content);
   }
+  async function writeFiles(options: SandboxWriteFilesOptions) {
+    const files = options.files.map((file) => ({
+      content: file.content,
+      path: resolveSandboxPath(file.path),
+    }));
+    try {
+      await connection.writeFiles({ signal: options.signal, files });
+    } finally {
+      evict(files.map((file) => file.path));
+    }
+  }
   async function write(
     options: { readonly signal?: AbortSignal; readonly path: string },
     content: Uint8Array,
   ) {
-    await connection.writeFiles({
-      signal: options.signal,
-      files: [{ content, path: resolveSandboxPath(options.path) }],
-    });
+    await writeFiles({ signal: options.signal, files: [{ content, path: options.path }] });
   }
-  async function spawn(options: SandboxSpawnOptions) {
+  function trackSpawnedProcess(process: SandboxProcess): SandboxProcess {
+    if (cacheScope === undefined) return process;
+    return {
+      ...(process.pid !== undefined && { pid: process.pid }),
+      ...(process.stdin !== undefined && { stdin: process.stdin }),
+      async kill() {
+        try {
+          await process.kill();
+        } finally {
+          evict();
+        }
+      },
+      stderr: process.stderr,
+      stdout: process.stdout,
+      async wait() {
+        try {
+          return await process.wait();
+        } finally {
+          evict();
+        }
+      },
+    };
+  }
+  async function rawSpawn(options: SandboxSpawnOptions) {
     const process = await connection.spawn({
       signal: options.signal,
       stdin: options.stdin,
@@ -75,18 +115,34 @@ export function createConnectionSession<Extensions extends object>(
     }
     return process;
   }
+  async function spawnMutating(start: () => Promise<SandboxProcess>): Promise<SandboxProcess> {
+    evict();
+    try {
+      return trackSpawnedProcess(await start());
+    } finally {
+      evict();
+    }
+  }
+  const fastPaths = getConnectionFastPaths(connection);
   const session: SandboxSession = {
     resolvePath: resolveSandboxPath,
     async run(options: SandboxRunOptions) {
-      const process = await spawn(options);
-      const [stdout, stderr, { exitCode }] = await Promise.all([
-        collectStreamToString(process.stdout),
-        collectStreamToString(process.stderr),
-        process.wait(),
-      ]);
-      return { exitCode, stderr, stdout };
+      evict();
+      try {
+        if (fastPaths?.runLogin !== undefined) {
+          return await fastPaths.runLogin({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          });
+        }
+        return await runSpawnedCommand(rawSpawn, options);
+      } finally {
+        evict();
+      }
     },
-    spawn,
+    spawn: (options: SandboxSpawnOptions) => spawnMutating(() => rawSpawn(options)),
     async readFile(options: SandboxReadFileOptions) {
       const content = await read(options);
       if (content === null || !ArrayBuffer.isView(content)) return content;
@@ -109,22 +165,19 @@ export function createConnectionSession<Extensions extends object>(
       const encoding = (options.encoding ?? "utf-8") as BufferEncoding;
       await write(options, Buffer.from(options.content, encoding));
     },
-    async writeFiles(options: SandboxWriteFilesOptions) {
-      await connection.writeFiles({
-        signal: options.signal,
-        files: options.files.map((file) => ({
-          content: file.content,
-          path: resolveSandboxPath(file.path),
-        })),
-      });
-    },
+    writeFiles,
     async removePath(options: SandboxRemovePathOptions) {
-      await connection.removePath({
-        signal: options.signal,
-        force: options.force,
-        path: resolveSandboxPath(options.path),
-        recursive: options.recursive,
-      });
+      const path = resolveSandboxPath(options.path);
+      try {
+        await connection.removePath({
+          signal: options.signal,
+          force: options.force,
+          path,
+          recursive: options.recursive,
+        });
+      } finally {
+        evict([path]);
+      }
     },
   };
   const extensions: object = connection.extensions ?? {};
@@ -136,27 +189,115 @@ export function createConnectionSession<Extensions extends object>(
       `Sandbox connection extensions cannot replace the session members eve provides: ${collisions.join(", ")}. Rename them.`,
     );
   }
-  return { ...extensions, ...session } as SandboxSession & Extensions;
+  const combined = { ...extensions, ...session } as SandboxSession & Extensions;
+  const connectionJobsRoot = fastPaths?.jobsRoot;
+  const connectionRunFast = fastPaths?.runFast;
+  const connectionSkillsRoot = fastPaths?.skillsRoot;
+  const connectionSpawnBounded = fastPaths?.spawnBounded;
+  if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
+    throw new Error(
+      `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
+    );
+  }
+  if (connectionSkillsRoot !== undefined && !posix.isAbsolute(connectionSkillsRoot)) {
+    throw new Error(
+      `Sandbox connection skillsRoot must be an absolute path, but received "${connectionSkillsRoot}".`,
+    );
+  }
+  withSessionFastPaths(combined, {
+    ...(connectionJobsRoot !== undefined && { jobsRoot: connectionJobsRoot }),
+    runFast: async (options: InternalCommandOptions) => {
+      const mutates = options.readOnly !== true;
+      if (mutates) evict();
+      try {
+        if (connectionRunFast !== undefined) {
+          const result = await connectionRunFast({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          });
+          if (options.maxOutputBytes !== undefined) {
+            const maxBytes = resolveInternalMaxOutputBytes(options.maxOutputBytes);
+            if (
+              Buffer.byteLength(result.stdout) > maxBytes ||
+              Buffer.byteLength(result.stderr) > maxBytes
+            ) {
+              throw new Error(
+                `Sandbox internal command output exceeded the ${maxBytes}-byte limit.`,
+              );
+            }
+          }
+          return result;
+        }
+        return await runSpawnedCommand(
+          rawSpawn,
+          options,
+          resolveInternalMaxOutputBytes(options.maxOutputBytes),
+        );
+      } finally {
+        if (mutates) evict();
+      }
+    },
+    ...(connectionSkillsRoot !== undefined && { skillsRoot: connectionSkillsRoot }),
+    ...(connectionSpawnBounded !== undefined && {
+      spawnBounded: (options) =>
+        spawnMutating(() =>
+          connectionSpawnBounded({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          }),
+        ),
+    }),
+  });
+  return combined;
 }
 
-/**
- * Collects every chunk of a byte stream into a UTF-8 string. Mirrors
- * the standard `text()` shortcut on `Response` but works against the raw
- * `ReadableStream<Uint8Array>` shape that `Experimental_SandboxProcess`
- * exposes for stdout and stderr.
- */
-async function collectStreamToString(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const buf = await streamToBuffer(stream);
+function resolveInternalMaxOutputBytes(requested: number | undefined): number {
+  if (requested === undefined) return MAX_INTERNAL_COMMAND_OUTPUT_BYTES;
+  return Math.min(Math.max(1, Math.floor(requested)), MAX_INTERNAL_COMMAND_OUTPUT_BYTES);
+}
+
+async function runSpawnedCommand(
+  spawn: (options: SandboxSpawnOptions) => Promise<SandboxProcess>,
+  options: SandboxRunOptions,
+  maxOutputBytes?: number,
+): Promise<SandboxCommandResult> {
+  const process = await spawn(options);
+  let overflowed = false;
+  const onOverflow =
+    maxOutputBytes === undefined
+      ? undefined
+      : () => {
+          if (overflowed) return;
+          overflowed = true;
+          void Promise.resolve(process.kill()).catch(() => undefined);
+        };
+  const [stdout, stderr, { exitCode }] = await Promise.all([
+    collectStreamToString(process.stdout, maxOutputBytes, onOverflow),
+    collectStreamToString(process.stderr, maxOutputBytes, onOverflow),
+    process.wait(),
+  ]);
+  if (overflowed) {
+    throw new Error(`Sandbox internal command output exceeded the ${maxOutputBytes}-byte limit.`);
+  }
+  return { exitCode, stderr, stdout };
+}
+
+async function collectStreamToString(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes?: number,
+  onOverflow?: () => void,
+): Promise<string> {
+  const buf = await streamToBuffer(
+    stream,
+    maxBytes === undefined ? undefined : { maxBytes, onOverflow },
+  );
   return new TextDecoder().decode(buf);
 }
 
-/**
- * Validates the optional line-range options for
- * {@link SandboxSession.readTextFile}.
- *
- * Throws a descriptive error when values are non-integer, less than 1,
- * or when `startLine` exceeds `endLine`.
- */
 function validateReadTextFileOptions(options: SandboxReadTextFileOptions): void {
   const { startLine, endLine } = options;
   if (startLine !== undefined && (!Number.isInteger(startLine) || startLine < 1)) {
@@ -170,9 +311,6 @@ function validateReadTextFileOptions(options: SandboxReadTextFileOptions): void 
   }
 }
 
-/**
- * Splits content into lines preserving original line endings.
- */
 function splitLinesPreservingEndings(content: string): string[] {
   const lines: string[] = [];
   let start = 0;
@@ -197,10 +335,6 @@ function splitLinesPreservingEndings(content: string): string[] {
   return lines;
 }
 
-/**
- * Returns the line-range slice of `content`, preserving original line
- * endings.
- */
 function applyLineRange(content: string, options: SandboxReadTextFileOptions): string {
   if (options.startLine === undefined && options.endLine === undefined) {
     return content;
@@ -215,12 +349,6 @@ function applyLineRange(content: string, options: SandboxReadTextFileOptions): s
   return lines.slice(startLine - 1, endLine).join("");
 }
 
-/**
- * Decodes raw bytes to a string using the given encoding.
- *
- * `"utf-8"` uses `TextDecoder` in fatal mode so malformed sequences
- * throw. Other encodings fall back to Node's `Buffer.toString`.
- */
 function decodeBytes(buf: Uint8Array, encoding: string): string {
   if (encoding === "utf-8" || encoding === "utf8") {
     return new TextDecoder("utf-8", { fatal: true }).decode(buf);

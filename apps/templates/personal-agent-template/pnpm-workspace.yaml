@@ -5,6 +5,7 @@ minimumReleaseAgeExclude:
   - eve
   - "@vercel/connect"
   - ai
+  - "@ai-sdk/*"
   - "@comark/nuxt@0.9.1"
   - "@comark/vue@0.9.1"
   - comark@0.9.1
@@ -19,3 +20,4 @@ allowBuilds:
 # Keep transitive schema validation on the patched Zod 4 release.
 overrides:
   "zod@>=4.0.0 <4.6.6": "4.6.7"
+  "vite@>=8.0.0 <8.3.7": "8.3.8"

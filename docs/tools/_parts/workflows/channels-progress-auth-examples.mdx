@@ -1,0 +1,350 @@
+## Start channel sessions: `ctx.to`
+
+A workflow tool reaches the agent's channels with [`ctx.to(channel, target)`](/docs/tools#start-channel-sessions-ctxto), as an ordinary tool does. Call it in a `"use step"` helper that receives `ctx`, like `ctx.getSandbox()`; the workflow body throws when it calls it:
+
+```ts title="agent/tools/open_incident_channel.ts"
+import { defineWorkflowTool, type WorkflowStepToolContext } from "eve/tools";
+import { z } from "zod";
+import slack from "../channels/slack";
+import { createIncidentChannel } from "../lib/incidents";
+
+export default defineWorkflowTool({
+  description: "Open a Slack channel for an incident and continue the investigation there.",
+  inputSchema: z.object({ title: z.string(), summary: z.string() }),
+  async task({ title, summary }, ctx) {
+    "use workflow";
+    const channelId = await createChannel(title);
+    return await openIncident(ctx, channelId, summary);
+  },
+});
+
+async function createChannel(title: string) {
+  "use step";
+  return await createIncidentChannel(title);
+}
+
+async function openIncident(ctx: WorkflowStepToolContext, channelId: string, summary: string) {
+  "use step";
+  const delivery = await ctx
+    .to(slack, { channelId })
+    .send("Continue the investigation in this channel.", {
+      auth: ctx.session.auth.current,
+      history: [{ role: "user", text: summary }],
+      idempotencyKey: `${ctx.session.id}:${ctx.callId}:incident`,
+    });
+  return { channelId, sessionId: delivery.sessionId };
+}
+```
+
+A failed step retries, so pass an `idempotencyKey` that the retry repeats. Include `ctx.session.id`, because the target session dedupes keys from every sender. Add a label for each send, because `ctx.callId` is the same for every step of the call. Create the channel in its own step, so a retried send step reuses the saved `channelId` instead of creating another channel.
+
+`ctx.channel` holds the `kind`, `continuationToken`, and `metadata` of the channel serving the calling session, in the workflow body and in steps, as in [ordinary tools](/docs/tools#the-ctx-parameter).
+
+## Report progress: `yield`
+
+A workflow body can be an async generator whose yields report progress. A yield doesn't pause the
+body; await a workflow operation to pause.
+
+| Operation       | Behavior                                                          |
+| --------------- | ----------------------------------------------------------------- |
+| `yield value`   | Emits a `call.progress` snapshot for the pending tool call.       |
+| `return value`  | Ends the tool call with its output.                               |
+| No return value | Uses the last yield as output, or `null` if there were no yields. |
+
+An explicit `return null` also falls back to the last yield, so return an object when progress
+snapshots and the final result have different shapes. Each snapshot replaces the previous one and
+stays out of the model's history, unless it becomes the final output.
+
+```ts title="agent/tools/remind_with_progress.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { sleep } from "eve/workflow";
+import { z } from "zod";
+
+export default defineWorkflowTool({
+  description: "Schedule a reminder.",
+  inputSchema: z.object({ note: z.string(), delay: z.string() }),
+  async *execute({ note, delay }) {
+    "use workflow";
+    yield { status: "preparing reminder" }; // Published as progress for the pending call.
+    await sleep(delay); // Durable suspension while the timer is pending.
+    return { reminder: note }; // The tool result.
+  },
+});
+```
+
+See [yield and return](/docs/tools#yield-and-return) for the final-output rules.
+
+## Cancel and clean up: `ctx.abortSignal`
+
+`ctx.abortSignal` aborts when the call is cancelled by `session.cancel()`. For a task, it also aborts
+on `eve__task_cancel`, a failed turn, or the end of the session. For an `execute` call, a steering
+message aborts it too; see [Stop early for a new message](#stop-early-for-a-new-message). The signal
+survives replay, and a step that receives it sees the abort. Pass it into the steps that should
+stop, and clean up in `try/finally`:
+
+```ts
+async execute({ projectId }, ctx) {
+  "use workflow";
+  const jobId = await submitRender(projectId);
+  try {
+    return await waitForRender(jobId, ctx.abortSignal);
+  } finally {
+    if (ctx.abortSignal.aborted) await abortRender(jobId);
+  }
+}
+```
+
+After a cancel, the run waits up to 30 seconds for the body to stop, then ends as cancelled whether
+or not it did. A body paused on a hook or a `sleep` doesn't see the signal. eve abandons it when
+the 30 seconds end, so clean up in steps that received the signal.
+
+The caller waits up to 35 seconds for a cancelled run to report its outcome, then forces the run to
+stop.
+
+## Stop early for a new message
+
+A steering message is one sent with `turnPolicy: "steer"` (the default) that answers no open
+question. It aborts the `ctx.abortSignal` of each `execute` call the turn waits on. A message that
+answers a question never stops a call, and steering never touches a
+[task](#run-calls-as-tasks-task).
+
+Steering does not cancel the call or end the turn. The call ends with what the body returns, and the
+model reads the new message after the step's workflow tool calls finish:
+
+- **Questions:** an open `ctx.ask` question is withdrawn and resolves as `cancelled`, unless a
+  person's answer reached the session first.
+- **Rejections:** a body that rejects after the abort, such as one whose step received the signal,
+  ends as `{ interrupted: true }` instead of failing.
+- **Paused bodies:** a body paused on a hook or a `sleep` doesn't see the signal, and it keeps the
+  turn waiting until it finishes.
+
+The body doesn't need to tell a steering message from a cancel: stop and return what you have.
+After a cancel, eve discards the result. The provided `sleep` tool races its timer against the
+signal:
+
+```ts
+import { sleep } from "eve/workflow";
+
+async execute(input, ctx) {
+  "use workflow";
+  const stopped = new Promise<"stopped">((resolve) =>
+    ctx.abortSignal.addEventListener("abort", () => resolve("stopped"), { once: true }),
+  );
+  const elapsed = sleep(input.seconds * 1_000).then(() => "elapsed" as const);
+  const woke = await Promise.race([elapsed, stopped]);
+  return woke === "elapsed" ? { waitedSeconds: input.seconds } : { interrupted: true };
+}
+```
+
+To keep a question or long work going while the conversation continues, define
+[`task`](#run-calls-as-tasks-task) instead of `execute`.
+
+## Authorize inside a step
+
+Pass `ctx` directly to a step helper and call `ctx.getToken(provider)` there, with the provider
+declaration and the API request inside the step. User-scoped providers resolve as the person whose
+call started the workflow tool, even if another person speaks in the session while it waits:
+
+```ts
+import { connect } from "@vercel/connect/eve";
+import type { WorkflowStepToolContext } from "eve/tools";
+
+async function readRepository(ctx: WorkflowStepToolContext, repository: string) {
+  "use step";
+  const provider = connect("github/my-agent");
+  const { token } = await ctx.getToken(provider);
+  const response = await fetch(`https://api.github.com/repos/${repository}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.status === 401) ctx.requireAuth(provider);
+  if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+  return response.json();
+}
+```
+
+The workflow body calls `await readRepository(ctx, repository)`.
+
+<Callout type="warning" title="Keep tokens out of step results">
+  eve records step results in the workflow's history, so do not return the token from the helper.
+  The step input is recorded too and, after sign-in, carries the provider's callback parameters,
+  such as a one-time authorization code. Bearer tokens are never written.
+</Callout>
+
+When sign-in is required, the step attempt ends and the channel shows the sign-in prompt. The
+workflow waits for the callback without holding compute. After the callback, eve retries **the whole
+interrupted step**, resolves the token, and continues. Completed steps don't run again.
+
+- Resolve auth before other side effects in that step, and make operations before `requireAuth`
+  safe to retry.
+- A token rejected immediately after sign-in fails instead of prompting again.
+- Provider declarations can be shared imports. Pass `ctx` directly, not nested inside another
+  argument or captured in a closure.
+- If the step fails and retries after a successful sign-in, eve reads the token from the provider
+  instead of reusing the callback. The provider must therefore persist the grant or token.
+- Cancelling an authorization wait withdraws its callback.
+
+## Use the session sandbox in a step
+
+Pass `ctx` directly to a step helper and call `ctx.getSandbox()` there. The step opens the
+[sandbox](/docs/sandbox) that the calling session's turns use. That includes a sandbox shared with
+a parent session, as in a copy started by the built-in `agent` tool. The step and the session see
+each other's files:
+
+```ts title="agent/tools/analyze.ts"
+import { defineWorkflowTool, type WorkflowStepToolContext } from "eve/tools";
+import { z } from "zod";
+
+export default defineWorkflowTool({
+  description: "Prepare the input file for an analysis run.",
+  inputSchema: z.object({ value: z.string() }),
+  async task(input, ctx) {
+    "use workflow";
+    await prepareInput(ctx, input);
+    return { path: "/workspace/input.json" };
+  },
+});
+
+async function prepareInput(ctx: WorkflowStepToolContext, input: { value: string }) {
+  "use step";
+  const sandbox = await ctx.getSandbox();
+  await sandbox.writeTextFile({ path: "/workspace/input.json", content: JSON.stringify(input) });
+}
+```
+
+- The workflow body can't open the sandbox, because it replays. `ctx.getSandbox()` in the body
+  throws and tells you to pass `ctx` to a step helper.
+- The step works with any sandbox provider. If the session recorded its sandbox before it called
+  the tool, the step resumes it. Otherwise, or if that sandbox is gone, the step runs your
+  `defineSandbox()` definition as the session's first turn would. Later turns open the same sandbox.
+- Your definition can run once for each caller that opens the sandbox before the session records
+  it, so make its setup safe to repeat.
+- The sandbox belongs to the session, not the step. When the step ends, even by throwing, the
+  sandbox keeps running. `sandbox.stop()` and `sandbox.delete()` in a step fail without a retry,
+  because the session's turns may be using the sandbox.
+- The session removes the sandbox when it ends, even when only a step opened it. A step still
+  running at that point can open the sandbox again, and nothing removes the new one.
+- When the eve server shuts down, it stops the sandboxes its sessions opened, but not one that only
+  a step opened. With Docker, that container keeps running until the session
+  [goes idle](/docs/sandbox#stop-an-idle-sandbox) or ends, or you stop it.
+- A step can use the sandbox while the session's turns use it, as subagents that share a sandbox
+  do. Give each one its own files to write.
+- Steps run at least once and retry after a failure, so make sandbox writes safe to repeat. Write
+  whole files instead of appending, or check for earlier output first.
+- When the session shares its parent's sandbox, the step opens it with the parent's sandbox
+  definition, and the parent removes it when the parent ends.
+- A step runs wherever the workflow runs. A sandbox on one machine's disk, such as just-bash, is
+  reachable from a step only on that machine, as in local development.
+
+## Workflow tool examples
+
+### Approve with a deadline and an escalation
+
+```ts
+async task({ service }, ctx) {
+  "use workflow";
+  const plan = await planDeploy(service);
+  const pending = ctx.ask({ prompt: `Deploy ${service}?`, display: "confirmation", options: APPROVE_OR_CANCEL });
+
+  let answer = await Promise.race([pending, sleep("4h")]);
+  if (answer === undefined) {
+    await pageOnCall(service);
+    answer = await Promise.race([pending, sleep("20h")]);
+  }
+
+  if (answer === undefined) return { deployed: false, reason: "timed out" };
+  if (answer.status !== "answered" || answer.optionId !== "approve") {
+    return { deployed: false, reason: "rejected" };
+  }
+  return { deployed: true, url: await applyDeploy(plan) };
+}
+```
+
+One question stays on the channel the whole time. As a `task`, the call doesn't hold the
+conversation, and steering doesn't withdraw the question. `pageOnCall` is a step, and returning
+withdraws the question.
+
+### Wait for an external system to call back
+
+```ts title="agent/tools/render_video.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { createWebhook, FatalError } from "eve/workflow";
+import { z } from "zod";
+import { submitRender } from "../lib/render";
+
+export default defineWorkflowTool({
+  description: "Render a video. Returns the URL once the render farm finishes.",
+  inputSchema: z.object({ projectId: z.string() }),
+  async execute({ projectId }) {
+    "use workflow";
+    const done = createWebhook();
+    const jobId = await submitRender(projectId, done.url);
+    const callback = await done;
+    const { status, url } = await callback.json();
+
+    if (status !== "ok") throw new FatalError(`Render ${jobId} failed: ${status}`);
+    return { url };
+  },
+});
+```
+
+`createWebhook` mints a URL under `/.well-known/workflow/v1/webhook/` that eve serves. The external
+system posts to it when it is done, and nothing runs in between. Use `createHook` with `resumeHook`
+for a deterministic token. To customize the HTTP response, pass `respondWith: new Response(...)` to
+`createWebhook`.
+
+### Ask now, act when answered
+
+```ts title="agent/tools/refund_order.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { issueRefund } from "../lib/refunds";
+
+export default defineWorkflowTool({
+  description: "Request approval to refund an order, then issue the refund once approved.",
+  inputSchema: z.object({ orderId: z.string(), amount: z.number() }),
+  async execute({ orderId, amount }, ctx) {
+    "use workflow";
+    const decision = await ctx.ask({
+      prompt: `Refund $${amount} on order ${orderId}?`,
+      display: "confirmation",
+      options: [
+        { id: "approve", label: "Refund", style: "primary" },
+        { id: "deny", label: "Deny" },
+      ],
+    });
+
+    if (decision.status !== "answered" || decision.optionId !== "approve") {
+      return { refunded: false };
+    }
+    return { refunded: true, receipt: await issueRefund(orderId, amount) };
+  },
+});
+```
+
+The turn waits while the approval card stays on the channel. When someone answers, the refund runs
+and the agent receives the outcome as the tool result.
+
+## Semantics
+
+A workflow tool call ends once, with the return value, the error, or a cancellation.
+
+While an `execute` call runs, the turn waits, and a message sent with `turnPolicy: "queue"` waits
+for it. A task doesn't hold the turn. See [Stop early for a new message](#stop-early-for-a-new-message)
+for `steer` messages.
+
+Errors follow the SDK. A thrown error in a step retries per the step's policy; `FatalError` does
+not. Errors crossing from a step preserve their class, so workflow code can use
+`instanceof FatalError` or `instanceof RetryableError`. When retries are exhausted, the SDK throws a `FatalError`
+with the original error in `cause`. `RetryableError` accepts `{ retryAfter }` as a duration
+string, a number of milliseconds, or a `Date`; its `retryAfter` property is the resolved retry date.
+The default delay is one second. An error that escapes the body fails the tool call.
+
+An interrupted dispatch can start a second run for the same call, and both runs may execute. Use an
+application idempotency key for side effects that must happen only once.
+
+The workflow id comes from the entry point's module path and function name. Inline entry points use
+the tool module and the name `execute`, `task`, or `serve`. For a tool that a top-level `const`
+holds, the name also carries the `const`, such as `escalate$execute`. Imported ones use their
+declaring module and name. Renaming or moving that function creates a new workflow. Runs in flight finish on the
+deployment that started them. A run that resumes on a deployment without its tool fails with an
+error naming the missing workflow.

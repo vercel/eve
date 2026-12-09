@@ -10,14 +10,14 @@ world-infrastructure coverage (and vice versa):
   `real-model` run against the local workflow world with real matrix models.
   Fixtures whose behavior varies per provider declare `"e2e": { "modelMatrix":
   "full" }` in `package.json` and run on every matrix model; all other fixtures
-  run once on the default model. The default model's job also runs the
+  run once on the default model. The default model's leg also runs the
   fixture's other evals with the mock model, which keeps them on the local
   world and its dev routes, since the world suites test production builds. A
-  fixture without `real-model` evals gets one mock-only job.
-- **World suites** (`e2e-vercel.yml`, `e2e-postgres.yml`, and one workflow
-  per additional workflow world): every fixture builds, deploys, and runs
-  once with deterministic mock models (`EVE_E2E_MODEL=mock`), proving the
-  world's infrastructure — build, deploy, boot, streaming, durability —
+  fixture without `real-model` evals gets one mock-only leg.
+- **World suites** (`e2e-vercel.yml`, the `e2e:postgres` Vercel CI tasks, and
+  one suite per additional workflow world): every fixture builds, deploys,
+  and runs once with deterministic mock models (`EVE_E2E_MODEL=mock`), proving
+  the world's infrastructure — build, deploy, boot, streaming, durability —
   without live models. Evals whose assertions need a real model carry the
   `real-model` tag and are excluded there via `--exclude-tag real-model`.
 
@@ -92,7 +92,9 @@ pnpm test:e2e
 
 Vercel e2e uses the same fixture evals against immutable preview deployment
 URLs. All fixture deployments link to the same Vercel project id; isolation
-comes from the deployment URL returned by `vercel deploy --prebuilt`.
+comes from the deployment URL returned by `vercel deploy --prebuilt`. If the
+deploy log prints an **Inspect** URL, use it to open the initial preview
+deployment in Vercel.
 
 One-time project setup:
 
@@ -198,10 +200,12 @@ should stay out of the e2e matrix unless they intentionally own evals.
 
 When adding e2e coverage:
 
-- Put the eval in the fixture app's `evals/` directory.
+- Put the eval in the fixture app's `evals/` directory (or pick the fixture that exercises the surface you changed).
 - Keep it runnable with only `eve eval --strict`.
 - Keep it deterministic: no external service startup or injected env
   requirements (beyond model-provider credentials).
+- Write model-facing eval prompts as benign, process-oriented narratives with neutral named actors (such as Alice and Bob) describing the ordinary workflow that produces the state under test. Avoid terse, adversarial, or probe-like wording that triggers provider refusals and live-model flake—without weakening the behavior or security boundary under test.
+- E2E suites cannot run locally against Vercel CI worlds; add or update the fixture eval, commit and push, and iterate on CI results if needed.
 - If the behavior cannot fit that shape yet, leave it out and rebuild it later
   as a first-class eval story.
 
@@ -212,28 +216,25 @@ The matrix models and worlds are registered in [`e2e/matrix.json`](./matrix.json
 discovers every fixture with an `evals/` directory and emits the suite
 matrices from the registry:
 
-- `model_matrix` — fixture × model legs for `e2e-local.yml`. Each leg includes
+- `model_matrix` — the flat list of fixture × model legs. Each leg includes
   the fixture's workspace package name so Turbo can select its dependency
-  graph. The first
-  registry model is the default that every fixture runs on; the rest run only
-  on fixtures with `"e2e": { "modelMatrix": "full" }` in package.json. A leg
-  runs the fixture's `real-model` evals on its model (`model_evals`), and the
-  default model's leg also runs the other evals with the mock model
-  (`mock_evals`). A fixture without `real-model` evals gets one leg named
-  `mock`, and `e2e.modelSuiteEvals: "all"` runs every eval on real models
-  instead. A shard splits its evals between the two passes the same way.
-  A fixture can set `e2e.localOnly: true` when it requires local-runner hardware
-  or daemons and must not enter world deployment matrices. A fixture can add a
-  narrowly scoped leg with `e2e.additionalModels` entries
-  shaped as `{ "name": "short-check-name", "id": "provider/model" }`.
-  `e2e.optionalModels` can name selected model legs that should still run and
-  report failures without blocking the aggregate check. Fixtures can define
-  `e2e.modelShards` as named, non-empty eval-ID partitions; discovery requires
-  the partitions to assign every discovered eval exactly once and expands each
-  selected model into one job per shard. This partitions only the local model
-  suite; world matrices remain one leg per fixture.
-- `world_matrix_<world>` — one leg per fixture for that world's suite
-  workflow, including its workspace package name for Turbo filtering. A
+  graph. The first registry model is the default. Fixtures with
+  `"e2e": { "modelMatrix": "full" }` in `package.json` use all registry models.
+  A leg runs `real-model` evals on its model (`model_evals`). The default
+  model's leg also runs the other evals with the mock model (`mock_evals`).
+  A fixture without `real-model` evals gets one leg named `mock`.
+  `e2e.modelSuiteEvals: "all"` runs every eval on real models instead.
+  A fixture can add a leg with an `e2e.additionalModels` entry such as
+  `{ "name": "short-model-name", "id": "provider/model" }`. Name non-blocking
+  model legs in `e2e.optionalModels`.
+  Fixtures can define `e2e.modelShards` as named, non-empty eval-ID partitions.
+  The partitions must assign every discovered eval exactly once. Each partition
+  expands into its own legs using the same model rules. World matrices remain
+  one leg per fixture.
+- `model_shards` — the packed `e2e-local` jobs. Optional legs share a separate
+  shard so their failures cannot mask a required leg's failure.
+- `world_matrix_<world>` — the flat list of fixture legs for that world,
+  including each fixture's workspace package name for Turbo filtering. A
   fixture can set `e2e.worlds` to a subset of registered world
   names, or to `[]` when its evals require local dev behavior; omitting it
   selects every world. A world in `e2e/matrix.json` can list `fixtures` to run
@@ -241,35 +242,34 @@ matrices from the registry:
   every relevant PR. List a fixture there only when it exercises something
   that differs on a Vercel deployment, such as Workflow on Vercel's queues,
   function packaging, Vercel Sandbox, Blob or cron, or the deployment's own
-  address. A fixture whose evals are all tagged `real-model` gets no
-  world legs, since the world suites would have nothing to run. A registered world's `package` reaches the job as
-  `EVE_E2E_WORKFLOW_WORLD` (worlds without one, like `vercel`, use the
-  deploy target's default).
+  address. A fixture whose evals are all tagged `real-model` gets no world
+  legs, since the world suites would have nothing to run. A registered
+  world's `package` reaches the suite as `EVE_E2E_WORKFLOW_WORLD` (worlds
+  without one, like `vercel`, use the deploy target's default).
+- `world_shards_<world>` — packed fixture jobs for worlds that do not set a
+  Turbo `task`. The Vercel suite keeps `agent-workflow-stress` on its own runner
+  for performance reporting and gives fixtures with `redeploy` evals extra
+  weight because they build and deploy more than once.
 
-The short model name is the stable Actions check identifier; the full id
-selects the provider model. Updating a model version does not rename required
-checks. Each workflow also publishes one stable aggregate check —
-`e2e-local`, `e2e-vercel`, or `e2e-postgres` — which succeeds only when every
-leg succeeds. Require those aggregate checks in the repository ruleset so
-newly added fixtures and models become required automatically. Add a new
-aggregate to the ruleset only after its workflow lands on `main`: a required
-check nothing reports blocks every PR as permanently "expected".
+The short model name identifies the leg in logs; the full ID selects the
+provider model. Numbered job names, such as `e2e-local (shard 03/16)`, identify
+shards by position. Vercel jobs with one fixture use the fixture name.
+The stable aggregate checks, `e2e-local` and `e2e-vercel`, fail if any required
+shard fails. The Postgres world suite reports through `Vercel CI`. Require the
+aggregate checks in the repository ruleset so new required legs count
+without ruleset changes. Add a new required check only after its workflow
+lands on `main`, or GitHub will wait for a check that no workflow reports.
 
-`.github/workflows/e2e-local.yml` (the model suite) asks Turbo to prepare the
-selected fixture's workspace dependencies, then runs one fixture directory
-with the leg's real model. The `dist-extensions` task also builds and re-packs
-its file-protocol extension dependencies:
+Both GitHub Actions suites run `pnpm prepare:e2e` once per shard, with a filter
+for each fixture package. The `dist-extensions` task also builds and re-packs
+its file-protocol extension dependencies. Each shard runs its legs or fixtures
+in order. Look in the shard job for per-leg or per-fixture log groups and JUnit
+files. On failure, download `eval-artifacts-<shard_id>` for the local suite or
+`eval-artifacts-vercel-<shard_id>` for the Vercel suite.
 
-```sh
-pnpm prepare:e2e --filter="$FIXTURE_PACKAGE"
-cd "$FIXTURE_DIR"
-pnpm run --if-present e2e:prepare
-EVE_E2E_MODEL="$MODEL" pnpm exec eve eval --strict --junit "$JUNIT_PATH"
-```
-
-For a sharded fixture, the workflow passes that shard's eval IDs as positional
-arguments to `eve eval`. Each matrix leg has its own checkout, server, JUnit
-file, and failure-artifact name.
+The local suite sets `EVE_E2E_MODEL` for each leg and uses a separate server
+for each eval pass. For a fixture with `e2e.modelShards`, it passes the
+partition's eval IDs as positional arguments to `eve eval`.
 
 Fixtures with generated source can define an `e2e:prepare` script. The local
 model suite runs it before starting the eval server; the self-modification
@@ -291,19 +291,27 @@ npx eve eval --strict --exclude-tag real-model \
   --url "$DEPLOYMENT_URL" --junit "$JUNIT_PATH"
 ```
 
-`.github/workflows/e2e-postgres.yml` (the Postgres world suite) starts a
-PostgreSQL service container, bootstraps the `@workflow/world-postgres`
-schema, builds each fixture with `EVE_E2E_WORKFLOW_WORLD=@workflow/world-postgres`,
-runs the mock-compatible evals against a local production server
-(`eve start`), and asserts the traffic produced Postgres-backed workflow
-runs. Every fixture carries `@workflow/world-postgres` as a dependency so
-the world module resolves at build time.
+Vercel CI runs the Postgres world suite as each fixture's `e2e:postgres`
+Turbo task, which starts PostgreSQL in Docker alongside it with Turbo's `with`
+(`@eve-e2e/postgres#postgres`). `scripts/run-e2e-postgres.mjs` bootstraps the
+`@workflow/world-postgres` schema, builds the fixture with
+`EVE_E2E_WORKFLOW_WORLD=@workflow/world-postgres`, runs the mock-compatible
+evals against a local production server (`eve start`), and asserts the
+traffic produced Postgres-backed workflow runs. Every fixture carries
+`@workflow/world-postgres` as a dependency so the world module resolves at
+build time. The `postgres` world's `task` in `e2e/matrix.json` names that
+script, and discovery fails unless exactly the fixtures this world
+runs define it. To run a fixture locally with Docker, use
+`pnpm turbo run <package>#e2e:postgres` with the fixture's package name, one
+fixture per command as on Vercel CI. The database stops when its fixture's
+task ends, and every fixture serves on port 3000.
 
-A world suite for another workflow world follows the same shape: register
-the world in `e2e/matrix.json`, add an `e2e-<world>.yml` that consumes its
-`world_matrix_<world>` output (the registered `package` arrives as
-`matrix.world_package` for `EVE_E2E_WORKFLOW_WORLD`), set
-`EVE_E2E_MODEL=mock` (plus any backing services), and run with
+A world suite for another workflow world registers the world in
+`e2e/matrix.json`, then either adds an `e2e-<world>.yml` that consumes its
+`world_shards_<world>` output or names a Turbo `task` that its fixtures define,
+as `postgres` does. Each fixture leg includes the world's registered `package`,
+if set, as `world_package` for `EVE_E2E_WORKFLOW_WORLD`. Either way the suite sets
+`EVE_E2E_MODEL=mock` (plus any backing services) and runs with
 `--exclude-tag real-model`.
 
 TUI smoke scripts are not e2e. They live under

@@ -17,9 +17,8 @@ import {
   defineInstructions,
 } from "#public/definitions/instructions.js";
 import { defineDynamic } from "#public/definitions/model.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import { defineTool } from "#tools/definition.js";
-
-// Model calls a session's own code makes, outside eve's model steps, count as the session's usage.
 
 describe("usage a session's code records", () => {
   it("counts against the tool call that spent it, and ownerless from a dynamic value", async () => {
@@ -36,53 +35,48 @@ describe("usage a session's code records", () => {
     const runtime = await createTestRuntime({
       agent: {
         definition: defineAgent({
+          experimental: {
+            harness: defineHarness({
+              on: {
+                async "call.settled"() {
+                  await recordUsage({ inputTokens: 4, outputTokens: 1 });
+                },
+              },
+            }),
+          },
           model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
         }),
         name: "usage-sink",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Summarize Alice's notes with a model of its own.",
-              // A streaming tool: its usage still belongs to its call while it iterates.
-              execute: async function* () {
-                yield { summary: "One note." };
-                await recordUsage({ inputTokens: 40, outputTokens: 8 });
-                yield { summary: "Two notes." };
-              },
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/summarize.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamicInstructions(async () => {
-              await recordUsage({ inputTokens: 5, outputTokens: 1 });
-              return defineInstructions({ content: "Be brief." });
-            }),
-          }),
-          logicalPath: "instructions/brief.ts",
-        },
-        {
-          // A hook runs inside the reaction its fact started; recording must not wait on it. The
-          // tool's progress is published inside its call, and the hook's usage still isn't the call's.
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                async "call.progress"() {
-                  await recordUsage({ inputTokens: 2, outputTokens: 1 });
-                },
-                async "call.settled"() {
-                  await recordUsage({ inputTokens: 3, outputTokens: 1 });
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/audit.ts",
-        },
-      ],
+      tools: {
+        summarize: defineTool({
+          description: "Summarize Alice's notes with a model of its own.",
+          execute: async function* () {
+            yield { summary: "One note." };
+            await recordUsage({ inputTokens: 40, outputTokens: 8 });
+            yield { summary: "Two notes." };
+          },
+          inputSchema: {},
+        }),
+      },
+      instructions: {
+        brief: defineDynamicInstructions(async () => {
+          await recordUsage({ inputTokens: 5, outputTokens: 1 });
+          return defineInstructions({ content: "Be brief." });
+        }),
+      },
+      hooks: {
+        audit: defineHook({
+          events: {
+            async "call.progress"() {
+              await recordUsage({ inputTokens: 2, outputTokens: 1 });
+            },
+            async "call.settled"() {
+              await recordUsage({ inputTokens: 3, outputTokens: 1 });
+            },
+          },
+        }),
+      },
     });
     const events = await runtime.run(async () => {
       const run = await startTestSession("in-process", {
@@ -119,7 +113,7 @@ describe("usage a session's code records", () => {
         data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 5 }) },
       }),
     );
-    for (const inputTokens of [2, 3]) {
+    for (const inputTokens of [2, 3, 4]) {
       expect(auxiliary).toContainEqual(
         expect.objectContaining({
           data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },

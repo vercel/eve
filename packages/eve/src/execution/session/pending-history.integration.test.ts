@@ -12,7 +12,6 @@ import { resumeRoutedHook } from "#execution/hosts.js";
 const channel = defineChannel({
   routes: [POST("/drop", async () => new Response("ok"))],
   state: {},
-  // A channel drops a delivery it does not handle by replacing it with nothing to deliver.
   deliver(payload) {
     return payload.message === "drop me" ? {} : undefined;
   },
@@ -23,9 +22,9 @@ describe("pending session history", () => {
     const continuationToken = "drop-history-session";
     const runtime = await createTestRuntime({
       agent: { name: "pending-history" },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/drop.ts" },
-      ],
+      channels: {
+        drop: channel,
+      },
     });
 
     await runtime.run(async () => {

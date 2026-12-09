@@ -1,31 +1,26 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, cp, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
-import { decodeBytesToUtf8, defineCommand, MountableFs, ReadWriteFs } from "just-bash";
+import { decodeBytesToUtf8, defineCommand, InMemoryFs, MountableFs, ReadWriteFs } from "just-bash";
 import { describe, expect, it } from "vitest";
 
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { SandboxSessionGoneError } from "#public/sandbox/provider.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import { executeBashOnSandbox } from "#execution/sandbox/bash.js";
 import { executeGlobOnSandbox } from "#execution/sandbox/glob-tool.js";
 import { executeGrepSearch } from "#execution/sandbox/grep-search.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
-// The whole file exercises the opt-in just-bash provider; the workspace
-// devDependency provides the `just-bash` install that applications opt
-// into explicitly.
 function createJustBashProvider(options: JustBashEnvironmentOptions = {}) {
   return createSandboxEnvironmentHarness(JustBashSandbox.environment(options));
 }
 
 async function createTemporaryCacheDirectory(label: string): Promise<string> {
-  // The local provider derives its cache directory from
-  // `appRoot` via `resolveSandboxCacheDirectory`, so the
-  // helper returns a temporary appRoot rather than a cache directory
-  // directly.
   return await createScratchDirectory(`eve-local-sandbox-${label}-`);
 }
 
@@ -206,6 +201,252 @@ describe("just-bash sandbox file API", () => {
       truncated: false,
     });
   });
+
+  it(
+    "settles parallel bash calls and concurrent writes on the same session root",
+    { timeout: 10_000 },
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("parallel-bash");
+      const provider = createJustBashProvider();
+      await provider.prepare({ appRoot });
+      const { state, ...first } = await provider.start({
+        appRoot,
+        sandboxName: "session-parallel-bash",
+      });
+      const second = await provider.openSession({
+        appRoot,
+        existing: state,
+        sandboxName: "session-parallel-bash",
+      });
+
+      try {
+        const [firstEcho, secondEcho] = await Promise.all([
+          executeBashOnSandbox(first.sandbox, { command: "echo a" }),
+          executeBashOnSandbox(first.sandbox, { command: "echo b" }),
+        ]);
+
+        expect(firstEcho).toEqual({
+          exitCode: 0,
+          status: "completed",
+          stderr: "",
+          stdout: "a\n",
+          truncated: false,
+        });
+        expect(secondEcho).toEqual({
+          exitCode: 0,
+          status: "completed",
+          stderr: "",
+          stdout: "b\n",
+          truncated: false,
+        });
+
+        const [writtenFromFirst, failedMutation, writtenFromSecond] = await Promise.all([
+          executeBashOnSandbox(first.sandbox, { command: "echo from-first > first.txt" }),
+          executeBashOnSandbox(first.sandbox, { command: "rm missing.txt" }),
+          executeBashOnSandbox(second.sandbox, { command: "echo from-second > second.txt" }),
+          first.sandbox.writeTextFile({ content: "from-api\n", path: "api.txt" }),
+        ]);
+
+        expect(writtenFromFirst).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(failedMutation).toMatchObject({ exitCode: 1, status: "completed" });
+        expect(writtenFromSecond).toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(first.sandbox.readTextFile({ path: "first.txt" })).resolves.toBe(
+          "from-first\n",
+        );
+        await expect(first.sandbox.readTextFile({ path: "second.txt" })).resolves.toBe(
+          "from-second\n",
+        );
+        await expect(first.sandbox.readTextFile({ path: "api.txt" })).resolves.toBe("from-api\n");
+      } finally {
+        await first.connection.stop();
+        await second.connection.stop();
+      }
+    },
+  );
+
+  it(
+    "settles follow-up writes after aborting a concurrent mutation",
+    { timeout: 10_000 },
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("abort-mutation");
+      const writeStarted = Promise.withResolvers<void>();
+      const releaseWrite = Promise.withResolvers<void>();
+      const provider = createJustBashProvider({
+        experimental: {
+          filesystem({ defaultFilesystem }) {
+            return new Proxy(defaultFilesystem, {
+              get(target, property) {
+                const value: unknown = Reflect.get(target, property, target);
+                if (typeof value !== "function") return value;
+                if (property !== "writeFile") return value.bind(target);
+                return async (
+                  path: string,
+                  content: string | Uint8Array,
+                  options?: Parameters<typeof target.writeFile>[2],
+                ) => {
+                  if (path.endsWith("/slow.txt")) {
+                    writeStarted.resolve();
+                    await releaseWrite.promise;
+                  }
+                  return await target.writeFile(path, content, options);
+                };
+              },
+            });
+          },
+        },
+      });
+      const handle = await provider.openSession({
+        appRoot,
+        sandboxName: "session-abort-mutation",
+      });
+
+      try {
+        const abortController = new AbortController();
+        const abortedWrite = executeBashOnSandbox(
+          handle.sandbox,
+          { command: "printf slow | tee slow.txt" },
+          { abortSignal: abortController.signal },
+        ).catch(() => null);
+        await writeStarted.promise;
+
+        const keepAlive = handle.sandbox.run({ command: "sleep 0.3" });
+        abortController.abort(new Error("abort concurrent write"));
+        await abortedWrite;
+        releaseWrite.resolve();
+
+        await expect(keepAlive).resolves.toMatchObject({ exitCode: 0 });
+        await expect(
+          executeBashOnSandbox(handle.sandbox, { command: "echo after > after.txt" }),
+        ).resolves.toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(handle.sandbox.readTextFile({ path: "after.txt" })).resolves.toBe("after\n");
+      } finally {
+        releaseWrite.resolve();
+        await handle.connection.stop();
+      }
+    },
+  );
+
+  it(
+    "preserves InMemoryFs virtual devices and settles parallel writes on mounted filesystems",
+    { timeout: 10_000 },
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("custom-fs-devices-parallel");
+      const inMemoryProvider = createJustBashProvider({
+        experimental: {
+          filesystem() {
+            return new InMemoryFs();
+          },
+        },
+      });
+      const inMemoryHandle = await inMemoryProvider.openSession({
+        appRoot,
+        sandboxName: "session-in-memory",
+      });
+      try {
+        const result = await inMemoryHandle.sandbox.run({
+          command: "cat /proc/version && echo ok > /dev/null",
+        });
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout.trim().length).toBeGreaterThan(0);
+      } finally {
+        await inMemoryHandle.connection.stop();
+      }
+
+      const mountRoot = join(appRoot, "mounted");
+      await mkdir(mountRoot, { recursive: true });
+      const mountProvider = createJustBashProvider({
+        experimental: {
+          async filesystem({ defaultFilesystem }) {
+            await defaultFilesystem.mkdir("/mounted", { recursive: true });
+            return new MountableFs({
+              base: defaultFilesystem,
+              mounts: [
+                {
+                  filesystem: new ReadWriteFs({
+                    allowSymlinks: false,
+                    maxFileReadSize: Number.MAX_SAFE_INTEGER,
+                    root: mountRoot,
+                  }),
+                  mountPoint: "/mounted",
+                },
+              ],
+            });
+          },
+        },
+      });
+      const mountHandle = await mountProvider.openSession({
+        appRoot,
+        sandboxName: "session-mounted-parallel",
+      });
+      try {
+        const [workspaceWrite, firstMountWrite, secondMountWrite] = await Promise.all([
+          executeBashOnSandbox(mountHandle.sandbox, { command: "echo ws > ws.txt" }),
+          executeBashOnSandbox(mountHandle.sandbox, { command: "echo mnt1 > /mounted/mnt1.txt" }),
+          executeBashOnSandbox(mountHandle.sandbox, { command: "echo mnt2 > /mounted/mnt2.txt" }),
+        ]);
+        expect(workspaceWrite).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(firstMountWrite).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(secondMountWrite).toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(mountHandle.sandbox.readTextFile({ path: "ws.txt" })).resolves.toBe("ws\n");
+        await expect(readFile(join(mountRoot, "mnt1.txt"), "utf8")).resolves.toBe("mnt1\n");
+        await expect(readFile(join(mountRoot, "mnt2.txt"), "utf8")).resolves.toBe("mnt2\n");
+      } finally {
+        await mountHandle.connection.stop();
+      }
+
+      const plainRoot = join(appRoot, "plain-object");
+      await mkdir(plainRoot, { recursive: true });
+      const plainProvider = createJustBashProvider({
+        experimental: {
+          filesystem() {
+            const inner = new ReadWriteFs({
+              allowSymlinks: true,
+              maxFileReadSize: Number.MAX_SAFE_INTEGER,
+              root: plainRoot,
+            });
+            return Object.freeze({
+              appendFile: inner.appendFile.bind(inner),
+              chmod: inner.chmod.bind(inner),
+              cp: inner.cp.bind(inner),
+              exists: inner.exists.bind(inner),
+              getAllPaths: inner.getAllPaths.bind(inner),
+              link: inner.link.bind(inner),
+              lstat: inner.lstat.bind(inner),
+              mkdir: inner.mkdir.bind(inner),
+              mv: inner.mv.bind(inner),
+              readFile: inner.readFile.bind(inner),
+              readFileBuffer: inner.readFileBuffer.bind(inner),
+              readdir: inner.readdir.bind(inner),
+              readlink: inner.readlink.bind(inner),
+              realpath: inner.realpath.bind(inner),
+              resolvePath: inner.resolvePath.bind(inner),
+              rm: inner.rm.bind(inner),
+              stat: inner.stat.bind(inner),
+              symlink: inner.symlink.bind(inner),
+              utimes: inner.utimes.bind(inner),
+              writeFile: inner.writeFile.bind(inner),
+            });
+          },
+        },
+      });
+      const plainHandle = await plainProvider.openSession({
+        appRoot,
+        sandboxName: "session-plain-object",
+      });
+      try {
+        const [firstPlain, secondPlain] = await Promise.all([
+          executeBashOnSandbox(plainHandle.sandbox, { command: "printf p1 | tee p1.txt" }),
+          executeBashOnSandbox(plainHandle.sandbox, { command: "printf p2 | tee p2.txt" }),
+        ]);
+        expect(firstPlain).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(secondPlain).toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(plainHandle.sandbox.readTextFile({ path: "p1.txt" })).resolves.toBe("p1");
+        await expect(plainHandle.sandbox.readTextFile({ path: "p2.txt" })).resolves.toBe("p2");
+      } finally {
+        await plainHandle.connection.stop();
+      }
+    },
+  );
 
   it("passes env vars to a process spawned via the public session", async () => {
     const cacheDirectory = await createTemporaryCacheDirectory("spawn-env");
@@ -422,9 +663,6 @@ describe("just-bash sandbox file API", () => {
       sandboxName: "session-buffer",
     });
 
-    // A PNG header plus a handful of non-UTF-8 bytes. Reading this
-    // back as UTF-8 text would throw, so the roundtrip check uses the
-    // `wc -c` command to confirm the on-disk byte length matches.
     const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
     await handle.sandbox.writeBinaryFile({ content: bytes, path: "assets/fixture.bin" });
 
@@ -468,6 +706,56 @@ describe("just-bash custom commands", () => {
       exitCode: 23,
       stderr: "cap failed\n",
     });
+    await handle.connection.stop();
+  });
+});
+
+describe("just-bash interpreters", () => {
+  it("leaves python3 and js-exec unavailable by default", async () => {
+    const appRoot = await createTemporaryCacheDirectory("interpreters-default");
+    const handle = await createPrewarmedLocalHandle({
+      appRoot,
+      sandboxName: "session-interpreters-default",
+    });
+
+    await expect(
+      handle.sandbox.run({ command: "python3 -c 'print(1 + 1)'" }),
+    ).resolves.toMatchObject({ exitCode: 127 });
+    await expect(
+      handle.sandbox.run({ command: "js-exec -c 'console.log(1 + 1)'" }),
+    ).resolves.toMatchObject({ exitCode: 127 });
+    await handle.connection.stop();
+  });
+
+  it("enables python3 and js-exec in preparation and live sessions", async () => {
+    const appRoot = await createTemporaryCacheDirectory("interpreters-enabled");
+    const provider = createJustBashProvider({
+      javascript: true,
+      async prepare(session) {
+        const python = await session.run({
+          command: "python3 -c 'print(1 + 1)' > python.txt",
+        });
+        const javascript = await session.run({
+          command: "js-exec -c 'console.log(2 + 2)' > javascript.txt",
+        });
+        expect([python.exitCode, javascript.exitCode]).toEqual([0, 0]);
+      },
+      python: true,
+    });
+    await provider.prepare({ appRoot });
+    const handle = await provider.openSession({
+      appRoot,
+      sandboxName: "session-interpreters-enabled",
+    });
+
+    await expect(handle.sandbox.readTextFile({ path: "python.txt" })).resolves.toBe("2\n");
+    await expect(handle.sandbox.readTextFile({ path: "javascript.txt" })).resolves.toBe("4\n");
+    await expect(
+      handle.sandbox.run({ command: "python3 -c 'print(3 + 3)'" }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: "6\n" });
+    await expect(
+      handle.sandbox.run({ command: "js-exec -c 'console.log(4 + 4)'" }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: "8\n" });
     await handle.connection.stop();
   });
 });
@@ -550,7 +838,6 @@ describe("just-bash provider", () => {
         },
       ],
     });
-    // Build in CI, then ship the cache to a different app root (#4606).
     await cp(buildRoot, runtimeRoot, { recursive: true });
     await rm(buildRoot, { force: true, recursive: true });
 
@@ -599,4 +886,122 @@ describe("just-bash provider", () => {
     await expect(resumed.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBe("kept");
     await expect(resumed.sandbox.readTextFile({ path: "skills/weather.md" })).resolves.toBeNull();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "falls back to a private writable session root when storagePath is read-only",
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("readonly-storage");
+      const observedStoragePaths: string[] = [];
+      const provider = createJustBashProvider({
+        experimental: {
+          filesystem({ defaultFilesystem, storagePath }) {
+            observedStoragePaths.push(storagePath);
+            return defaultFilesystem;
+          },
+        },
+      });
+      const prepared = await provider.prepare({
+        appRoot,
+        workspace: [{ content: "from read-only template", relativePath: "seed.txt" }],
+      });
+
+      const readOnlyDirs = [join(appRoot, "just-bash"), appRoot];
+      const fallbackRoots = new Set<string>();
+      const fallbackRootOf = (state: unknown): string =>
+        dirname(dirname(dirname((state as { readonly rootPath: string }).rootPath)));
+      try {
+        for (const directory of readOnlyDirs) {
+          await chmod(directory, 0o555);
+        }
+
+        const started = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        const startedRootPath = (started.state as { readonly rootPath: string }).rootPath;
+        const firstFallbackRoot = fallbackRootOf(started.state);
+        fallbackRoots.add(firstFallbackRoot);
+        expect(isPathInsideOrEqual(startedRootPath, appRoot)).toBe(false);
+        expect((await lstat(firstFallbackRoot)).mode & 0o777).toBe(0o700);
+        await expect(started.sandbox.readTextFile({ path: "seed.txt" })).resolves.toBe(
+          "from read-only template",
+        );
+        await started.sandbox.writeTextFile({ content: "session write", path: "notes.txt" });
+        await started.connection.stop();
+
+        const resumed = await provider.openSession({
+          appRoot,
+          existing: started.state,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        await expect(resumed.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBe(
+          "session write",
+        );
+        expect(observedStoragePaths).toEqual([firstFallbackRoot, firstFallbackRoot]);
+        await resumed.connection.stop();
+
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: null,
+        });
+
+        const fresh = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        expect(fallbackRootOf(fresh.state)).toBe(firstFallbackRoot);
+        await expect(fresh.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBeNull();
+        await expect(fresh.sandbox.readTextFile({ path: "seed.txt" })).resolves.toBe(
+          "from read-only template",
+        );
+        await fresh.connection.stop();
+
+        await chmod(firstFallbackRoot, 0o755);
+        const freshRootPath = (fresh.state as { readonly rootPath: string }).rootPath;
+        await expect(
+          provider.openSession({
+            appRoot,
+            existing: fresh.state,
+            prepared,
+            sandboxName: "session-readonly-storage",
+          }),
+        ).rejects.toBeInstanceOf(SandboxSessionGoneError);
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: fresh.state,
+        });
+        expect(existsSync(freshRootPath)).toBe(true);
+
+        const replacement = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        const replacementRootPath = (replacement.state as { readonly rootPath: string }).rootPath;
+        const secondFallbackRoot = fallbackRootOf(replacement.state);
+        fallbackRoots.add(secondFallbackRoot);
+        expect(secondFallbackRoot).not.toBe(firstFallbackRoot);
+        expect((await lstat(secondFallbackRoot)).mode & 0o777).toBe(0o700);
+        await replacement.connection.stop();
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: replacement.state,
+        });
+        expect(existsSync(replacementRootPath)).toBe(false);
+      } finally {
+        for (const directory of fallbackRoots) {
+          await rm(directory, { force: true, recursive: true }).catch(() => {});
+        }
+        for (const directory of [...readOnlyDirs].reverse()) {
+          await chmod(directory, 0o755).catch(() => {});
+        }
+      }
+    },
+  );
 });

@@ -6,7 +6,7 @@ export const createLlmsIndex = (): string => `# eve
 
 > eve is a filesystem-first, Apache-2.0 framework for building durable backend AI agents that run on Vercel or self-hosted infrastructure.
 
-Use this file to choose the smallest relevant documentation set. Use \`/sitemap.md\` for the exhaustive page map and \`/llms-full.txt\` only for offline indexing or a large context window. For an installed project, prefer \`node_modules/eve/docs/\`: those docs match the installed eve version, while eve.dev documents the latest release.
+Use this file to choose the smallest relevant documentation set. Use \`/sitemap.md\` for the exhaustive page map and \`/llms-full.txt\` only for offline indexing or a large context window. For an installed project, prefer \`node_modules/eve/docs/\`: those docs match the installed eve version, while eve.dev documents the \`main\` branch and can include unreleased changes.
 
 eve.dev publishes framework documentation. It is not a shared API, authorization server, MCP server, or A2A server. Every deployed eve app exposes its own \`/eve/v1\` routes and authentication policy. External API, OpenAPI, and MCP URLs in these docs describe third-party connections or examples unless stated otherwise.
 
@@ -34,6 +34,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Base eve Channel](${EVE_ORIGIN}/docs/channels/eve.md): Understand the HTTP API exposed by each running eve app.
 - [Skills](${EVE_ORIGIN}/docs/skills.md): Add procedures that the model loads on demand.
 - [Tools](${EVE_ORIGIN}/docs/tools.md): Define typed actions and gate sensitive calls on human approval.
+- [Code Mode](${EVE_ORIGIN}/docs/tools/code-mode.md): Let the model write one JavaScript program to compose tools, connections, approvals, and subagents across pauses and restarts.
 - [Connections](${EVE_ORIGIN}/docs/connections.md): Connect external MCP and OpenAPI servers without exposing credentials to the model.
 - [Sandbox](${EVE_ORIGIN}/docs/sandbox.md): Configure the isolated shell, filesystem, lifecycle, and network policy.
 - [Memory](${EVE_ORIGIN}/docs/memory.md): Give an agent cross-session context through eve-managed slots backed by Supermemory, the built-in file provider, or your own provider.
@@ -41,6 +42,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Build a Memory Provider](${EVE_ORIGIN}/docs/memory/custom-provider.md): Implement the recall, capture, and tools contract for any store or memory service.
 - [Subagents](${EVE_ORIGIN}/docs/subagents.md): Delegate work to copies of the root agent or declared specialists.
 - [Schedules](${EVE_ORIGIN}/docs/schedules.md): Run prompts or handlers on a cron cadence.
+- [Dynamic Schedules](${EVE_ORIGIN}/docs/dynamic-schedules.md): Create and manage creator-owned runtime schedules; includes updates, approvals, and local delivery.
 - [Hooks](${EVE_ORIGIN}/docs/guides/hooks.md): Subscribe to runtime stream events.
 - [Dynamic Capabilities](${EVE_ORIGIN}/docs/guides/dynamic-capabilities.md): Resolve models, tools, skills, subagents, and instructions at runtime.
 - [Evals](${EVE_ORIGIN}/docs/evals.md): Define repeatable scored checks and run them with \`eve eval\`.
@@ -58,6 +60,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Next.js](${EVE_ORIGIN}/docs/guides/frontend/nextjs.md): Mount eve routes and use the React client in Next.js.
 - [Nuxt](${EVE_ORIGIN}/docs/guides/frontend/nuxt.md): Mount eve routes and use the Vue client in Nuxt.
 - [SvelteKit](${EVE_ORIGIN}/docs/guides/frontend/sveltekit.md): Mount eve routes and use the Svelte client in SvelteKit.
+- [Solid](${EVE_ORIGIN}/docs/guides/frontend/use-eve-agent-solid.md): Mount eve routes with \`eveVite()\` and use the Solid client in Solid 2 apps.
 - [TanStack Start](${EVE_ORIGIN}/docs/guides/frontend/tanstack.md): Mount eve routes and use the React client in TanStack Start.
 - [Vite](${EVE_ORIGIN}/docs/guides/frontend/vite.md): Mount eve routes in any other Vite app.
 - [Client SDK](${EVE_ORIGIN}/docs/guides/client.md): Call an eve app from scripts, services, tests, or custom UIs.
@@ -69,6 +72,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Self-Hosting](${EVE_ORIGIN}/docs/guides/deployment/self-hosting.md): Run eve as a Node service or container.
 - [Workflow Worlds](${EVE_ORIGIN}/docs/guides/deployment/workflow-worlds.md): Choose the local, Postgres, or another Workflow world for self-hosted sessions.
 - [Self-Hosted Operations](${EVE_ORIGIN}/docs/guides/deployment/self-hosted-operations.md): Upgrade, scale, and troubleshoot a self-hosted agent.
+- [Run Multiple Deployments on Postgres](${EVE_ORIGIN}/docs/guides/deployment/postgres-multi-deployment.md): Release new builds while previous deployments finish their work.
 - [Authentication](${EVE_ORIGIN}/docs/guides/auth-and-route-protection.md): Secure an agent's HTTP routes and establish caller identity.
 - [Instrumentation](${EVE_ORIGIN}/docs/observability/instrumentation.md): Configure lifecycle instrumentation and OpenTelemetry destinations.
 - [Terminal UI](${EVE_ORIGIN}/docs/guides/dev-tui.md): Work with a local or deployed agent from the interactive terminal UI.
@@ -78,10 +82,6 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Multi-Tenant Memory](${EVE_ORIGIN}/docs/patterns/multi-tenant-memory.md): Scope any memory provider to an authenticated tenant and caller.
 - [Multi-Tenant Outbound Auth](${EVE_ORIGIN}/docs/patterns/multi-tenant-auth.md): Select tenant-scoped credentials for tools and connections.
 - [Multi-Tenant Approvals](${EVE_ORIGIN}/docs/patterns/multi-tenant-approvals.md): Apply tenant policy to authored and connection tools.
-
-## Experimental
-
-- [Dynamic Schedules](${EVE_ORIGIN}/docs/experimental/dynamic-schedules.md): Create and manage creator-owned runtime schedules with the experimental API; includes updates, approvals, and local delivery.
 
 ## API Reference and Discovery
 
@@ -95,6 +95,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 
 ## Optional
 
+- [Benchmarks](${EVE_ORIGIN}/benchmarks.md): Compare stock eve against peer coding agent harnesses across OpenAI and Anthropic models and review eve authoring benchmarks.
 - [Changelog](${EVE_ORIGIN}/changelog.md): Read eve release notes, including breaking changes and fixes. Follow the next-page links for older releases.
 - [Integrations](${EVE_ORIGIN}/integrations): Browse official channels, connections, extensions, and observability integrations.
 - [Templates](${templateGalleryUrl}): Browse eve example projects on Vercel.

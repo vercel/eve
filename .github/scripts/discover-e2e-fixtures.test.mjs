@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { discoverE2eFixtures, isRealModelEval } from "./discover-e2e-fixtures.mjs";
+import { discoverE2eFixtures, isRealModelEval, isRedeployEval } from "./discover-e2e-fixtures.mjs";
 
 const registry = {
   models: [{ name: "model-a", id: "provider/model-a" }],
@@ -386,4 +386,106 @@ test("a world's fixtures list rejects unknown fixtures", () => {
     () => discover({}, [], undefined, listed),
     /world "vercel" lists unknown fixture "missing"/u,
   );
+});
+
+test("a world task must be defined by exactly the fixtures that world runs", () => {
+  const tasked = {
+    ...registry,
+    worlds: [{ name: "vercel" }, { name: "postgres", package: "world-postgres", task: "e2e:pg" }],
+  };
+  const withTask = { scripts: { "e2e:pg": "node run.mjs" } };
+  assert.equal(worldMatrix(discover(withTask, [], undefined, tasked), "postgres").length, 1);
+  assert.throws(
+    () => discover({}, [], undefined, tasked),
+    /fixtures\/fixture\/package\.json needs a "e2e:pg" script/u,
+  );
+  assert.throws(
+    () =>
+      discover(
+        withTask,
+        [{ name: "other", dir: "fixtures/other", packageJson: withTask }],
+        undefined,
+        {
+          ...tasked,
+          worlds: [{ name: "vercel" }, { ...tasked.worlds[1], fixtures: ["fixture"] }],
+        },
+      ),
+    /fixtures\/other\/package\.json defines "e2e:pg", but the "postgres" world does not run this fixture/u,
+  );
+});
+
+test("packModelSuiteShards conserves every leg, isolates optional legs, and omits empty shards", () => {
+  const twoModels = {
+    ...registry,
+    models: [...registry.models, { name: "model-b", id: "provider/model-b" }],
+  };
+  const result = discover(
+    { e2e: { modelMatrix: "full", optionalModels: ["model-b"] } },
+    [
+      {
+        name: "second",
+        dir: "fixtures/second",
+        packageJson: { e2e: { modelMatrix: "full", optionalModels: ["model-b"] } },
+        evals: ["one", "two"],
+        realModelEvals: ["one", "two"],
+      },
+      {
+        name: "mock-only",
+        dir: "fixtures/mock-only",
+        evals: ["m1", "m2"],
+        realModelEvals: [],
+      },
+    ],
+    ["a", "b"],
+    twoModels,
+    ["a"],
+  );
+
+  const shards = JSON.parse(result.lines.match(/^model_shards=(.*)$/m)[1]);
+  assert.equal(shards.filter((shard) => shard.optional).length, 1);
+  for (const shard of shards) {
+    assert.ok(shard.legs.length > 0);
+    assert.ok(shard.legs.every((leg) => leg.optional === shard.optional));
+  }
+
+  const key = (leg) => `${leg.name}:${leg.model_name}:${leg.shard ?? ""}`;
+  const legs = JSON.parse(result.lines.match(/^model_matrix=(.*)$/m)[1]);
+  assert.deepEqual(
+    shards
+      .flatMap((shard) => shard.legs)
+      .map(key)
+      .sort(),
+    legs.map(key).sort(),
+  );
+});
+
+test("the Vercel matrix keeps stress standalone, weights redeploys, and emits unique artifact IDs", () => {
+  const result = discover({}, [
+    { name: "agent-workflow-stress", dir: "fixtures/stress" },
+    { name: "shard-01", dir: "fixtures/shard-01", redeployEvals: ["world"] },
+    ...["a", "b", "c", "d", "x", "y"].map((name) => ({ name, dir: `fixtures/${name}` })),
+  ]);
+  const shards = JSON.parse(result.lines.match(/^world_shards_vercel=(.*)$/m)[1]);
+  const stressShard = shards.find((shard) => shard.is_stress);
+  assert.deepEqual(
+    stressShard?.fixtures.map((fixture) => fixture.name),
+    ["agent-workflow-stress"],
+  );
+  assert.ok(shards.some((shard) => shard.shard_id === "shard-01" && shard.fixtures.length > 1));
+  const redeployShard = shards.find((shard) => shard.label === "shard-01");
+  assert.deepEqual(
+    redeployShard?.fixtures.map((fixture) => fixture.name),
+    ["shard-01"],
+  );
+  assert.equal(new Set(shards.map((shard) => shard.shard_id)).size, shards.length);
+
+  const allPackedNames = shards.flatMap((shard) => shard.fixtures.map((fixture) => fixture.name));
+  assert.deepEqual(
+    allPackedNames.sort(),
+    worldMatrix(result, "vercel")
+      .map((leg) => leg.name)
+      .sort(),
+  );
+  assert.equal(isRedeployEval('defineEval({ tags: ["redeploy"] })'), true);
+  assert.equal(isRedeployEval('defineEval({ tags: ["real-model"] })'), false);
 });

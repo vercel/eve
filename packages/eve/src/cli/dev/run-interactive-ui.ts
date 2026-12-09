@@ -27,9 +27,16 @@ export async function runInteractiveDevelopmentUi(input: {
   readonly runDevelopmentTui?: (input: RunDevelopmentTuiInput) => Promise<void>;
   readonly onOnboardingStep?: (input: EveCliSetupStepEvent) => void;
   readonly onOnboardingTerminal?: (input: EveCliSetupTerminalEvent) => void;
-  readonly server: { readonly appRoot?: string; readonly serverUrl: string };
+  readonly server: {
+    readonly appRoot?: string;
+    readonly createSession?: () => Promise<import("#shared/session.js").SessionHandle>;
+    readonly readAgentInfo?: () => Promise<
+      import("#client/agent-info-types.js").AgentInfoResult | undefined
+    >;
+    readonly ready?: Promise<void>;
+    readonly serverUrl: string;
+  };
   readonly startup?: DevelopmentTuiStartup;
-  /** Onboarding that already ran on the startup screen while the server booted. */
   readonly startupOnboarding?: StartupOnboardingResult | undefined;
 }): Promise<void> {
   const runDevelopmentTui = await devBootPhase(
@@ -53,11 +60,21 @@ export async function runInteractiveDevelopmentUi(input: {
   const tuiInput: RunDevelopmentTuiInput = {
     target,
     initialInput: input.options.input,
+    ...(input.options.session !== undefined && { initialSessionId: input.options.session }),
     onboard: input.options.onboard === true || input.options.onboarded === true,
     onBootProgress: input.report,
     onOnboardingStep: input.onOnboardingStep,
     onOnboardingTerminal: input.onOnboardingTerminal,
     lifecycle: input.lifecycle,
+    ...(input.server.createSession !== undefined && {
+      createSession: input.server.createSession,
+      ...(input.server.readAgentInfo !== undefined && {
+        readAgentInfo: input.server.readAgentInfo,
+      }),
+      ...(input.server.ready !== undefined && {
+        serverReady: input.server.ready,
+      }),
+    }),
     ...display,
   };
   if (input.startup !== undefined) tuiInput.startup = input.startup;
@@ -74,7 +91,6 @@ export async function runInteractiveDevelopmentUi(input: {
   }
 }
 
-/** Runs `task` while the local development server holds off reloading, so setup writes land together. */
 export async function withDevelopmentServerPaused<T>(
   serverUrl: string,
   task: () => Promise<T>,

@@ -16,7 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { EveEvalContext, EveEvalLiveTurn, EveEvalSession, EveEvalTurn } from "eve/evals";
 
-const SELF_MODIFICATION_AGENT = "self-modification__agent";
+const SELF_MODIFICATION_AGENT = "self__modify";
 const CLEANUP_TIMEOUT_MS = 30_000;
 const REBUILD_TIMEOUT_MS = 30_000;
 const REBUILD_POLL_INTERVAL_MS = 100;
@@ -292,7 +292,7 @@ export class SelfModificationHarness {
             body: JSON.stringify({ reason: "Self-modification eval cleanup" }),
           },
         );
-        if (!response.ok)
+        if (!response.ok && response.status !== 409)
           throw new Error(`Failed to retire self-modification session: ${response.status}`);
       }),
     );

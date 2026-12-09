@@ -68,7 +68,6 @@ function withState(
 
 function stubAccessor() {
   const accessor = { get: () => undefined, set: () => {} } as any;
-  // A step enters its projection before it publishes.
   enterSessionProjection(accessor, undefined);
   return accessor;
 }
@@ -81,7 +80,6 @@ function createAlsContext(sandbox?: MockSandbox): ContextContainer {
     turn: { id: "test-turn", sequence: 0 },
   });
   if (sandbox !== undefined) ctx.setVirtualContext(SandboxKey, sandbox.access);
-  // Handlers read the session's tables as of the event they observe.
   enterSessionProjection(ctx, undefined);
   return ctx;
 }
@@ -130,7 +128,6 @@ function signedRequestWithoutGitHubHeaders(payload: Record<string, unknown>): Re
   });
 }
 
-/** Builds a webhook request carrying a deliberately invalid HMAC signature. */
 function badlySignedRequest(event: string, payload: Record<string, unknown>): Request {
   const body = JSON.stringify(payload);
   return new Request("https://example.com/eve/v1/github", {
@@ -410,6 +407,34 @@ describe("githubChannel", () => {
     const [, input] = send.mock.calls[0]!;
     expect(input.message).toBe("Yes");
     expect(input.context).toEqual([expect.stringContaining("<github_context>")]);
+  });
+
+  it("keeps a quote reply model-visible but answers with what the person typed", async () => {
+    const channel = githubChannel({
+      botName: "testbot",
+      credentials: { webhookSecret: SECRET },
+    });
+    const { send } = await firePost(
+      channel,
+      signedRequest(
+        "issue_comment",
+        basePayload({
+          action: "created",
+          comment: {
+            body: "> Approve tool call: deploy\n>\n> 1. Yes\n> 2. No\n\n@testbot Yes",
+            html_url: "https://github.test/vercel/eve/issues/5#issuecomment-10",
+            id: 10,
+            user: { id: 1, login: "octocat", type: "User" },
+          },
+          issue: { number: 5 },
+        }),
+      ),
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [, input] = send.mock.calls[0]!;
+    expect(input.message).toBe("> Approve tool call: deploy\n>\n> 1. Yes\n> 2. No\n\nYes");
+    expect(input.answerText).toBe("Yes");
   });
 
   it("dispatches Connect-forwarded issue comments without GitHub event headers", async () => {
@@ -930,6 +955,7 @@ describe("githubChannel", () => {
     await callEvent(
       adapter,
       makeEvent("turn.started", {
+        cause: { policy: "system" },
         sequence: 0,
         turnId: "t1",
       }),
@@ -981,6 +1007,7 @@ describe("githubChannel", () => {
     await callEvent(
       adapter,
       makeEvent("turn.started", {
+        cause: { policy: "system" },
         sequence: 0,
         turnId: "t1",
       }),
@@ -995,7 +1022,6 @@ describe("githubChannel", () => {
     );
   });
 
-  // https://github.com/vercel/eve/issues/1554
   it("turn.started checks out the head a later delivery brings", async () => {
     const oldHead = "a".repeat(40);
     const newHead = "b".repeat(40);
@@ -1033,7 +1059,6 @@ describe("githubChannel", () => {
     );
     const ctx = buildAdapterContext(adapter, stubAccessor());
 
-    // A `synchronize` delivery to the existing PR session carries the pushed head.
     const payload = {
       message: "synchronize",
       state: { ...state, checkoutPath: null, headSha: newHead },
@@ -1041,7 +1066,7 @@ describe("githubChannel", () => {
     await (adapter.deliver ?? defaultDeliverResult)(payload, ctx);
     await callEvent(
       adapter,
-      makeEvent("turn.started", { sequence: 1, turnId: "t2" }),
+      makeEvent("turn.started", { cause: { policy: "system" }, sequence: 1, turnId: "t2" }),
       ctx,
       sandbox,
     );
@@ -1052,7 +1077,6 @@ describe("githubChannel", () => {
     );
   });
 
-  // https://github.com/vercel/eve/issues/1554
   it("a comment delivered after a push checks out the new head and reacts to that comment", async () => {
     const oldHead = "a".repeat(40);
     const newHead = "b".repeat(40);
@@ -1106,7 +1130,6 @@ describe("githubChannel", () => {
     );
     const ctx = buildAdapterContext(adapter, stubAccessor());
 
-    // An `issue_comment` delivery names no head: the PR was pushed to since the last checkout.
     await (adapter.deliver ?? defaultDeliverResult)(
       {
         message: "@bot review",
@@ -1127,7 +1150,7 @@ describe("githubChannel", () => {
     );
     await callEvent(
       adapter,
-      makeEvent("turn.started", { sequence: 1, turnId: "t2" }),
+      makeEvent("turn.started", { cause: { policy: "system" }, sequence: 1, turnId: "t2" }),
       ctx,
       sandbox,
     );
@@ -1139,6 +1162,51 @@ describe("githubChannel", () => {
     expect(ctx.state.triggeringUserLogin).toBe("hubot");
     expect(fetchMock.mock.calls.map((call) => String(call[0]))).toContain(
       "https://github.test/repos/vercel/eve/issues/comments/11/reactions",
+    );
+  });
+
+  it("receive authenticates private repository lookups with a configured installationToken when installationId is omitted", async () => {
+    const installationToken = vi.fn().mockResolvedValue("ghs_connect");
+    const fetchMock = vi.fn(async (_input: Request | URL | string, init?: RequestInit) => {
+      const authHeader = new Headers(init?.headers).get("authorization");
+      if (authHeader !== "Bearer ghs_connect") {
+        return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ default_branch: "main", id: 987 }));
+    });
+    const channel = asCompiled<GitHubChannelState>(
+      githubChannel({
+        api: { apiBaseUrl: "https://github.test", fetch: fetchMock },
+        credentials: { installationToken },
+      }),
+    );
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await channel.receive!(
+      {
+        auth: null,
+        message: "Post this week's triage summary.",
+        target: { issueNumber: 42, owner: "acme", repo: "private-web" },
+      },
+      mockChannelContext(send),
+    );
+
+    expect(installationToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://github.test/repos/acme/private-web");
+    expect(send).toHaveBeenCalledWith(
+      "repo:987:issue:42",
+      expect.objectContaining({
+        message: "Post this week's triage summary.",
+        state: expect.objectContaining({
+          conversationKind: "issue",
+          installationId: null,
+          issueNumber: 42,
+          owner: "acme",
+          repo: "private-web",
+          repositoryId: 987,
+        }),
+      }),
     );
   });
 });

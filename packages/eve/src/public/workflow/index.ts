@@ -1,9 +1,3 @@
-/**
- * Durable primitives for functions marked with `"use workflow"`.
- *
- * Each export is the vendored Workflow SDK value under an eve-owned declaration, so the runtime
- * identity stays single while the SDK's wider types stay out of eve's public API.
- */
 import * as sdk from "#internal/workflow/index.js";
 import type { JsonValue } from "#shared/json.js";
 
@@ -55,6 +49,16 @@ export interface WorkflowMetadata {
   readonly url: string;
 }
 
+/** The current step attempt, from {@link getStepMetadata}. */
+export interface StepMetadata {
+  /** Stable across retries of the same step, so it can key idempotent side effects. */
+  readonly stepId: string;
+  /** The attempt number, starting at 1 and increasing with each retry. */
+  readonly attempt: number;
+  /** The most attempts the step gets; the attempt is the last one when `attempt >= maxAttempts`. */
+  readonly maxAttempts: number;
+}
+
 /** An error that fails a step or workflow without retrying. */
 export interface FatalError extends Error {
   readonly fatal: boolean;
@@ -66,7 +70,6 @@ export interface RetryableError extends Error {
 }
 
 /** Creates a durable hook that a route or step resumes with `resumeHook`. */
-// The SDK types metadata as its wider serializable union with mutable arrays; JSON is a subset.
 export const createHook = sdk.createHook as <T = unknown>(
   options?: WorkflowHookOptions,
 ) => WorkflowHook<T>;
@@ -80,11 +83,13 @@ export const createWebhook: {
 } = sdk.createWebhook;
 
 /** Suspends the workflow for a duration such as `"1h"`, a number of milliseconds, or until a date. */
-// The SDK declares one overload per input kind, which a union argument cannot call.
 export const sleep = sdk.sleep as (duration: string | number | Date) => Promise<void>;
 
 /** Returns metadata for the current workflow run. */
 export const getWorkflowMetadata: () => WorkflowMetadata = sdk.getWorkflowMetadata;
+
+/** Returns the current step's id and attempt. Call it inside a `"use step"` function; it throws elsewhere. */
+export const getStepMetadata: () => StepMetadata = sdk.getStepMetadata;
 
 export const FatalError: {
   new (message: string): FatalError;

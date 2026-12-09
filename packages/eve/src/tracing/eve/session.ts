@@ -22,7 +22,7 @@ import type {
   AgentSessionTraceState,
   AgentTraceStateStore,
 } from "#tracing/eve/agent-trace-state.js";
-import { readInstrumentationDecision } from "#shared/instrumentation-decision.js";
+import { readInstrumentationDecision } from "#shared/trace-policy.js";
 import { eveActivationMetadata } from "#tracing/eve/metadata.js";
 import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
 import type { createEveCapturePolicy } from "#tracing/eve/policy.js";
@@ -61,12 +61,9 @@ interface EveSessionTracing {
     event: InstrumentationTurnStartedEvent,
   ) => Promise<InstrumentationTraceSeed>;
   readTurnTraceContext(sessionId: string, turnId: string): Promise<SpanContext | undefined>;
-  /** Hydrates a turn this process or an earlier one started. */
   turnFor(sessionId: string, turnId: string, context?: Context): Promise<TurnOperation | undefined>;
-  /** Whether the trace policy dropped this turn, so its work must not record spans. */
   dropped(sessionId: string, turnId: string): Promise<boolean>;
   turnSettled(event: InstrumentationTurnSettledEvent): Promise<void>;
-  /** Ends a turn the session's end left open, failed when the session failed. */
   sessionEnded(event: InstrumentationSessionEndedEvent): Promise<void>;
 }
 
@@ -143,7 +140,6 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     const useInitialContext = event.sequence === 0;
     const caller = useInitialContext ? event.parentTraceContext : undefined;
     const emit = session.decision?.action === "record";
-    // A local caller's first child turn joins the caller's trace beneath its call.
     const nested = caller !== undefined && !("isRemote" in caller && caller.isRemote === true);
     const reserved = useInitialContext
       ? {
@@ -191,11 +187,10 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     return portableSpanContext(turn.context, session.decision);
   };
 
-  /** Ends the turn's span with how the turn ended, or with no outcome when nothing said. */
   async function endTurn(
     sessionId: string,
     turnId: string,
-    ending?: { readonly outcome: "cancelled" | "completed" | "failed"; readonly error?: unknown },
+    ending?: Pick<InstrumentationTurnSettledEvent, "outcome" | "error" | "errorCode">,
   ) {
     const turn = await input.stateStore.get("turn", turnKey(sessionId, turnId));
     if (turn === undefined) return;
@@ -212,7 +207,7 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
           outcome: "failed",
           failed: true,
           error,
-          errorType: error instanceof Error ? error.name : undefined,
+          errorType: ending.errorCode ?? (error instanceof Error ? error.name : undefined),
         });
       } else await operation.complete({ outcome: ending.outcome });
     }
@@ -229,27 +224,27 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     async turnSettled(event) {
       const ctx = contextStorage.getStore();
       const view = ctx === undefined ? undefined : enteredView(ctx);
-      // The same commit's session end carries the provider-filtered failure after its cascade.
       if (
         view?.session.status === "ended" &&
         view.session.outcome === "failed" &&
         view.session.closedAt === view.turns[event.turnId]?.closedAt
       )
         return;
-      await endTurn(event.sessionId, event.turnId, { outcome: event.outcome, error: event.error });
+      await endTurn(event.sessionId, event.turnId, event);
     },
     async sessionEnded(event) {
       if (event.turnId === undefined) return;
       await endTurn(
         event.sessionId,
         event.turnId,
-        event.outcome === "failed" ? { outcome: "failed", error: event.error } : undefined,
+        event.outcome === "failed"
+          ? { outcome: event.outcome, error: event.error, errorCode: event.errorCode }
+          : undefined,
       );
     },
   };
 }
 
-/** Spans this process starts inherit the operation's audience and trace correlation. */
 function hostContext(
   audience: ChannelAudience | undefined,
   operation: {
@@ -263,7 +258,6 @@ function hostContext(
 
 function activationLinks(turn: AgentTurnTraceState): TraceLink[] | undefined {
   const links: TraceLink[] = [];
-  // A local caller is the turn's parent; only a remote one is linked.
   if (turn.caller?.isRemote === true)
     links.push({ context: turn.caller, relationship: "agent.dispatch" });
   if (turn.channelDelivery?.requestTraceContext !== undefined)
@@ -339,8 +333,6 @@ function resolveSessionTraceDecision(
   if (event.agentName === undefined) {
     return policy === undefined ? resolveTracePolicyDecision(true, content) : { action: "drop" };
   }
-  // The tool loop can evaluate the same policy before this first-session
-  // preparation path; the persisted decision removes that window on replay.
   return resolveTracePolicy(policy, {
     agentName: event.agentName,
     audience,

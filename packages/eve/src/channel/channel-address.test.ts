@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createChannelAddress } from "#channel/channel-address.js";
+import { createChannelAddress, startsNewAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
 import type { Runtime } from "#channel/types.js";
 
@@ -72,7 +72,6 @@ describe("createChannelAddress", () => {
         turnPolicy: "steer",
       },
       continuationToken: "slack:C1:T1",
-      // Fresh creation inputs, used only if the owner's deployment was retired.
       successor: expect.objectContaining({
         adapter: { kind: "slack", state: {} },
         channelName: "slack",
@@ -116,6 +115,37 @@ describe("createChannelAddress", () => {
       3,
       expect.objectContaining({ command: expect.objectContaining({ turnPolicy: undefined }) }),
     );
+  });
+
+  it("stores a steering policy's principal beside the mode, and a send replaces both", async () => {
+    const runtime = createRuntime();
+    const address = createChannelAddress({
+      adapter: { kind: "slack" },
+      channelName: "slack",
+      continuationToken: "C1:T1",
+      runtime,
+      turnPolicy: { mode: "steer", principal: "retain" },
+    });
+
+    await address.send("channel policy", { auth: null });
+    await address.send("string", { auth: null, turnPolicy: "steer" });
+    await address.send("queue", { auth: null, turnPolicy: { mode: "queue" } });
+    await address.send("match", {
+      auth: null,
+      turnPolicy: { mode: "steer", principal: "match" },
+    });
+
+    const stored = vi
+      .mocked(runtime.dispatchContinuation)
+      .mock.calls.map(([{ command }]) =>
+        command.kind === "send" ? [command.turnPolicy, command.principalPolicy] : undefined,
+      );
+    expect(stored).toEqual([
+      ["steer", "retain"],
+      ["steer", undefined],
+      ["queue", undefined],
+      ["steer", undefined],
+    ]);
   });
 
   it("mints a distinct delivery identity for each channel operation", async () => {
@@ -201,6 +231,50 @@ describe("createChannelAddress", () => {
     });
   });
 
+  it("starts a session at once for a send marked as opening a new address", async () => {
+    const runtime = createRuntime();
+    vi.mocked(runtime.createSession).mockResolvedValue({
+      events: new ReadableStream(),
+      sessionId: "sess_started",
+    });
+    const address = createChannelAddress({
+      adapter: { kind: "slack" },
+      channelName: "slack",
+      continuationToken: "C1:T1",
+      runtime,
+    });
+
+    const delivery = await address.send("hello", { auth: null, [startsNewAddress]: true });
+
+    expect(delivery.sessionId).toBe("sess_started");
+    expect(runtime.dispatchContinuation).not.toHaveBeenCalled();
+    expect(runtime.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        continuationConflictCommand: expect.objectContaining({ kind: "send" }),
+        continuationToken: "slack:C1:T1",
+      }),
+    );
+  });
+
+  it("delivers answers marked as opening a new address to the session that asked", async () => {
+    const runtime = createRuntime();
+    const address = createChannelAddress({
+      adapter: { kind: "slack" },
+      channelName: "slack",
+      continuationToken: "C1:T1",
+      runtime,
+    });
+
+    const delivery = await address.deliver(
+      { answers: [{ optionId: "yes", interactionId: "input-1" }] },
+      { auth: null, [startsNewAddress]: true },
+    );
+
+    expect(delivery.sessionId).toBe("sess_1");
+    expect(runtime.dispatchContinuation).toHaveBeenCalledOnce();
+    expect(runtime.createSession).not.toHaveBeenCalled();
+  });
+
   it("reports whether create() started the session that owns the address", async () => {
     const history = [{ text: "Earlier", role: "user" as const }];
     const create = async (
@@ -231,7 +305,6 @@ describe("createChannelAddress", () => {
       expect.objectContaining({ continuationToken: "app:conversation:1", input: { history } }),
     );
 
-    // A concurrent send() or create() claimed the address first; this run's history never landed.
     await expect(
       create(undefined, { claimedContinuation: false, sessionId: "sess_other" }),
     ).resolves.toMatchObject({ created: false, sessionId: "sess_other" });

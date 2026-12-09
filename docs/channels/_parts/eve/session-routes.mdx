@@ -1,0 +1,127 @@
+### Request validation
+
+Session creation, follow-up and input-response requests, and session controls reject unknown top-level JSON fields with `400 Bad Request`. The error names the unknown fields and lists the route's accepted fields. Field names are case-sensitive (`outputschema` is not `outputSchema`), and each route has its own set: `operationId` is accepted on session creation but rejected on follow-ups. A rejected request creates no session, sends no message, and applies no control. Correct the field or upgrade the server; don't strip behavior-changing options and retry.
+
+Request bodies can't contain eve's own attachment markers (`eve-url:`, `eve-sandbox:`, and `chat-sdk-file:`). A request that does returns `400 Bad Request`.
+
+Compact and clear accept no body fields; omit the body or send `{}`. Cancel accepts `turnId`, and end accepts `reason`. The unknown-field check applies to top-level fields, not to open payload objects such as `clientContext`. Delegated requests with a `callback` also accept and ignore an `activityObserver` field. Authentication and value validation still apply, including permission checks for forwarded caller identities and tool stubs.
+
+Follow-up and input-response requests accept an `idempotencyKey` of 1 to 256 characters for retries that can't tell whether the first request was accepted. A repeat with the same key returns the original receipt and `deliveryId` without running the input again. A channel's [retried deliveries](/docs/channels/custom#retried-deliveries) differ: they get a new receipt whose result is `ignored`. The session remembers its last 1,024 keys, so use a new key for new input.
+
+### Start and continue a session
+
+Create a conversation session before its first message with a bodyless request:
+
+```bash
+curl -X POST https://<deployment>/eve/v1/session
+# {"ok":true,"sessionId":"wrun_A"}
+```
+
+The create request requires route auth and fixes the session's audience and timeout. Fields that apply to one turn, such as `clientContext` and `outputSchema` need a message on the create request. See [Start a session](/docs/concepts/sessions-runs-and-streaming#start-a-session) for the initialization boundary, first-turn identity, readiness response, and retry behavior.
+
+Include an initial message to create the session and start its first turn in one request:
+
+```bash
+curl -X POST https://<deployment>/eve/v1/session \
+  -H "Content-Type: application/json" \
+  -d '{"message":"What is the weather in Paris?"}'
+# {"ok":true,"sessionId":"wrun_A","deliveryId":"delivery_A"}
+```
+
+An authenticated caller that may retry a create request can pass an `operationId` so the session is created once. Once that session is active, the same `operationId` from the same caller returns it without sending the input again. Simultaneous requests can receive different session IDs, but only one runs the first turn. Retry after startup to get the final session ID. Anonymous callers can't use `operationId`. An `operationId` is free again once its session can no longer resume.
+
+```bash
+curl -X POST https://<deployment>/eve/v1/session \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"What is the weather in Paris?","operationId":"order-4213-research"}'
+# {"ok":true,"sessionId":"wrun_A","deliveryId":"delivery_A"}
+```
+
+A follow-up request accepts exactly one of `message` or `answers`. Use `answers` to answer a pending approval or question:
+
+```bash
+curl -X POST https://<deployment>/eve/v1/session/wrun_A \
+  -H "Content-Type: application/json" \
+  -d '{"answers":[{"interactionId":"req_A","optionId":"approve"}]}'
+```
+
+A follow-up message joins the running turn by default. Set `turnPolicy: "queue"` on `eveChannel(...)` to make follow-ups wait for running turns to finish. Set `turnPolicy: { mode: "steer", principal }` on `eveChannel(...)` to let a message from someone other than the running turn's caller join it. A request body's `turnPolicy` is `"steer"` or `"queue"`. It cannot set `principal`, and a request that steers keeps the channel's `principal`. See [Overlapping messages](/docs/channels#overlapping-messages). `answers` only answer the requests they name.
+
+| Session state                | Response                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| Unknown or terminal          | `409` with `{"code":"session_not_active","error":"The session is no longer active.","ok":false}` |
+| Built by another eve version | `409 session_stranded` with the `eveVersion` that built it                                       |
+
+### Send files
+
+A message can mix text and file parts, up to 64 in total. A longer message returns `400 Bad Request`; combine text parts or send fewer files. Import `MAX_MESSAGE_PARTS` from `eve/channels/eve` or `eve/client` instead of hard-coding the limit. A file part's `data` is base64, a `data:` URL, or a URL:
+
+```bash
+curl -X POST https://<deployment>/eve/v1/session/wrun_A \
+  -H "Content-Type: application/json" \
+  -d '{"message":[{"type":"text","text":"Summarize this report."},{"type":"file","mediaType":"application/pdf","filename":"report.pdf","data":"data:application/pdf;base64,JVBERi0xLjQK..."}]}'
+```
+
+`uploadPolicy` sets the size cap and allowed media types; omit it for 25 MB and every type. An inline file that breaks the policy returns `413` for size or `415` for type. Inline bytes also count toward the hosting platform's request body limit: 4.5 MB on Vercel Functions, so about 3.3 MB of file before base64.
+
+For larger files, upload from the browser to your own storage and send the URL in the file part. Add `fetchFile` to load your URLs after eve accepts the message, so the bytes never pass through the request:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { localDev, vercelOidc } from "eve/channels/auth";
+
+export default eveChannel({
+  auth: [vercelOidc(), localDev()],
+  uploadPolicy: { maxBytes: 100 * 1024 * 1024 },
+  async fetchFile(url) {
+    if (!url.startsWith("https://uploads.example.com/")) return null;
+    const response = await fetch(url, {
+      headers: { authorization: `Bearer ${process.env.UPLOADS_TOKEN}` },
+    });
+    if (!response.ok) throw new Error(`Upload fetch returned HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  },
+});
+```
+
+`fetchFile` follows the [custom channel contract](/docs/channels/custom#file-uploads): return bytes to save the file to the sandbox, or `null` for a URL that isn't yours. eve downloads a public `https:` URL itself and passes any other URL to the model as a note. `uploadPolicy` also checks fetched and downloaded files by their actual bytes and detected media type. A violating file reaches the model as a note instead of failing the request. See [Inbound attachments](/docs/sandbox#inbound-attachments) for how eve stores files and shows them to the model.
+
+### Stream events
+
+Stream a session as newline-delimited JSON from `GET /eve/v1/session/:sessionId/stream`. The [session protocol](/docs/concepts/sessions-runs-and-streaming#stream-a-session) defines the event set, envelopes, cursors, and reconnection behavior.
+
+Following a stranded session's stream returns `409 session_stranded`, and the TypeScript client reports `ClientSessionStrandedError` without retrying. Pass `follow=false` to read the recorded history instead. The response ends at the last recorded event and carries the `x-eve-stream-tail-index` header. It doesn't change the session, so it works before you end the session.
+
+Ending a stranded session tries to append these events, then closes the stream so existing readers finish:
+
+1. `delivery.admitted` with `source: { control: "reset" }`, then `delivery.settled`, for the end request.
+2. `session.ended` with `outcome: "failed"`, error code `session_stranded`, and cause `{ deliveryId }`.
+
+A session started by an eve version before v27 stores v26 events, and the stream route serves them as v27 lines. Translation covers messages, reasoning, tool calls and results, approvals, questions, sign-ins, subagents, clears, and compactions.
+
+- Streamed text previews aren't translated, so a running v26 session shows each part once it completes.
+- Cursors count stored lines. A stored event with nothing to translate, such as a streamed delta, arrives as a `position` marker.
+- When no running deployment can add to the stream, a follow ends at the last event with `stream.ended`, so clients stop reconnecting.
+
+The World keeps an ended session's stream only for its retention period. After that, reading it returns `410 session_expired`, and the TypeScript client fails with a `ClientError` whose `code` is `"session_expired"`, without retrying.
+
+### Cancel a turn
+
+Post to `/eve/v1/session/:sessionId/cancel` to cancel the active turn. Include the observed `turnId` so a late request can't cancel a newer turn. Cancellation is asynchronous; confirm it on the stream as `turn.settled` with `outcome: "cancelled"`.
+
+See [Cancel the in-flight turn](/docs/concepts/sessions-runs-and-streaming#cancel-the-in-flight-turn) for receipts, HTTP status codes, subagent cancellation, and race behavior.
+
+### Clear context
+
+Post to `/eve/v1/session/:sessionId/clear` to cancel a running turn and every working task, then remove model-message history. The session ID, system prompt, tools, skills, state, limits, and sandbox stay. On a stranded session, clear returns `409 session_stranded` and changes nothing; use `end` instead. See [Compact, clear, and end](/docs/concepts/sessions-runs-and-streaming#compact-clear-and-end).
+
+### Compact context
+
+Post to `/eve/v1/session/:sessionId/compact` to summarize context without sending a user message. The operation waits for a running turn to finish and reports its result on the stream. See [Compact, clear, and end](/docs/concepts/sessions-runs-and-streaming#compact-clear-and-end).
+
+<a id="reset-a-session" />
+
+### End a session
+
+Post to `/eve/v1/session/:sessionId/end` to end that session for good. Ending doesn't create a replacement; create a new session for a fresh conversation. On a stranded session, eve cancels the workflow run directly. See [Compact, clear, and end](/docs/concepts/sessions-runs-and-streaming#compact-clear-and-end).

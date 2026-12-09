@@ -169,7 +169,6 @@ test("the layout is readable and listable across scopes", async () => {
     ),
   );
 
-  // An admin view scans every scope without knowing the keys up front.
   const scopes = await repository.listScopes?.();
   assert.deepEqual(scopes?.map(({ key }) => key).sort(), [channel.key, alice.key].sort());
   const library = await Promise.all(
@@ -281,8 +280,6 @@ test("a catalog write that lands but reports failure doesn't leave a ghost skill
 });
 
 test("a version stays when the write's outcome can't be checked", async () => {
-  // The catalog write lands but reports failure, and the read that would check it fails too.
-  // Storage then recovers, so anything that clears the version afterwards would succeed.
   const backend = inMemory();
   let catalogWrites = 0;
   let failedReads = 0;
@@ -311,4 +308,79 @@ test("a version stays when the write's outcome can't be checked", async () => {
 
   const [live] = await skills.listLive(alice);
   assert.equal(live?.instructions, "Deploy.");
+});
+
+test("reading a scope's skills reads catalog.json once and deduplicates version reads", async () => {
+  const inner = inMemory();
+  let catalogReads = 0;
+  let versionReads = 0;
+  const counting: MemoryDocumentBackend = {
+    async read(input) {
+      if (input.key.endsWith("/catalog.json")) catalogReads += 1;
+      else if (input.key.includes("/skills/")) versionReads += 1;
+      return inner.read(input);
+    },
+    write: inner.write,
+  };
+  const repository = documentRepository({ backend: counting });
+  const skills = new SkillLifecycle({ repository });
+  const saved = await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "Deploy." },
+    { savedBy },
+  );
+
+  const count = async (operation: () => Promise<unknown>) => {
+    catalogReads = 0;
+    versionReads = 0;
+    await operation();
+    return { catalogReads, versionReads };
+  };
+
+  assert.deepEqual(
+    {
+      listLive: await count(() => skills.listLive(alice)),
+      listSummaries: await count(() => skills.listSummaries(alice)),
+      liveStates: await count(() => skills.liveStates(alice, ["deploy"])),
+      getVersion: await count(() => skills.getVersion(alice, "deploy")),
+    },
+    {
+      listLive: { catalogReads: 1, versionReads: 1 },
+      listSummaries: { catalogReads: 1, versionReads: 1 },
+      liveStates: { catalogReads: 1, versionReads: 1 },
+      getVersion: { catalogReads: 1, versionReads: 1 },
+    },
+  );
+
+  await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "Deploy v2." },
+    { savedBy },
+  );
+  assert.deepEqual(await count(() => skills.listSummaries(alice)), {
+    catalogReads: 1,
+    versionReads: 2,
+  });
+
+  await skills.remove(alice, [{ id: saved.skill.id, name: "deploy" }]);
+  let removedRecords: Awaited<ReturnType<typeof repository.getVersions>> | undefined;
+  assert.deepEqual(
+    await count(async () => {
+      removedRecords = await repository.getVersions(alice, [{ id: saved.skill.id, version: 1 }]);
+    }),
+    { catalogReads: 1, versionReads: 0 },
+  );
+  assert.deepEqual(removedRecords, [null]);
+
+  const recreated = await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "Deploy again." },
+    { savedBy },
+  );
+  assert.equal((await skills.listLive(alice)).length, 1);
+
+  const otherWorker = setup(inner).skills;
+  await otherWorker.remove(alice, [{ id: recreated.skill.id, name: "deploy" }]);
+  assert.deepEqual(await skills.listLive(alice), []);
+  assert.deepEqual(await skills.listSummaries(alice), []);
 });

@@ -3,7 +3,6 @@ import type { ModuleSourceRef } from "#shared/source-ref.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { isMemoryDefinition } from "#shared/memory-definition.js";
 
-/** What a module that doesn't export a `defineMemory()` value reads. */
 export function memoryMismatch(source: Pick<ModuleSourceRef, "exportName" | "logicalPath">) {
   return `Expected the memory export "${source.exportName ?? "default"}" from "${source.logicalPath}" to be created with defineMemory().`;
 }
@@ -11,7 +10,11 @@ export function memoryMismatch(source: Pick<ModuleSourceRef, "exportName" | "log
 export function normalizeMemoryDefinition(value: unknown, message: string): MemoryDefinition {
   if (!isMemoryDefinition(value)) throw new Error(message);
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["description", "namespace", "provider", "scope"], message);
+  expectOnlyKnownKeys(
+    record,
+    ["description", "namespace", "provider", "scope", "supersede"],
+    message,
+  );
   if (
     record.description !== undefined &&
     (typeof record.description !== "string" || record.description.trim().length === 0)
@@ -32,6 +35,13 @@ export function normalizeMemoryDefinition(value: unknown, message: string): Memo
     typeof record.scope !== "function"
   ) {
     throw new Error(`${message} "scope" must be a string, null, or resolver.`);
+  }
+  if (
+    record.supersede !== undefined &&
+    record.supersede !== "hide" &&
+    record.supersede !== "append"
+  ) {
+    throw new Error(`${message} "supersede" must be "hide" or "append".`);
   }
   const provider = expectObjectRecord(record.provider, `${message} "provider" must be an object.`);
   expectOnlyKnownKeys(provider, ["recall", "capture", "tools"], `${message} "provider"`);

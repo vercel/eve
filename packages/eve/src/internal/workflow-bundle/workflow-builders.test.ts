@@ -59,7 +59,6 @@ describe("applyWorkflowTransform", () => {
       withWorkflowStepAuthorization,
       () => installs++,
     );
-    // Every step bundle registers these steps, so Workflow's host installs with them.
     expect(installs).toBe(1);
 
     await expect(
@@ -74,7 +73,6 @@ describe("applyWorkflowTransform", () => {
 
     const workflow = await applyWorkflowTransform(filename, source, "workflow");
     expect(workflow.code).not.toContain("workflowToolStep");
-    // A workflow body only references the steps; it never loads Workflow's host.
     expect(workflow.code).not.toContain("installWorkflowHost");
     for (const name of registered.keys()) {
       expect(workflow.code).toContain(
@@ -85,8 +83,9 @@ describe("applyWorkflowTransform", () => {
 
   it.each([
     ["workflowEntry", "src/execution/session/entry.ts"],
-    ["connectionEventWorkflow", "src/runtime/connections/events/workflow.ts"],
-    ["turnWorkflow", "src/execution/legacy-session/turn-workflow.ts"],
+    ["subscriptionWorkflow", "src/runtime/subscriptions/workflow.ts"],
+    ["subscriptionKeyWorkflow", "src/runtime/subscriptions/workflow.ts"],
+    ["turnWorkflow", "src/backcompat/v26/legacy-session/turn-workflow.ts"],
   ])("keeps %s stable across package versions and source moves", async (name, filename) => {
     const transformed = await applyWorkflowTransform(
       filename,
@@ -335,10 +334,6 @@ describe("applyWorkflowTransform", () => {
   });
 
   it("strips the @<version> stamp for stable workflow names but not for steps", async () => {
-    // Stable workflow ids must match across deployments so an explicit
-    // deployment target lands on the same registry key. Step ids stay
-    // version-stamped because they are per-deployment internal
-    // identifiers, not cross-deployment routing keys.
     const transformed = await transformWorkflowDirectives({
       filename: "src/execution/workflow-entry.ts",
       mode: "workflow",
@@ -438,7 +433,6 @@ describe("applyWorkflowTransform for authored application modules", () => {
         },
       },
     });
-    // The driver bundle resolves eve source aliases even when the app has no eve dependency.
     expect(transformed.code).toContain(
       'import { workflowToolStep } from "#execution/tools/workflow/step.js";',
     );
@@ -485,7 +479,6 @@ describe("applyWorkflowTransform for authored application modules", () => {
       appRoot,
     );
 
-    // Step registrations are bundled by the app, which resolves eve's package export.
     expect(transformed.code).toContain(
       'import { withWorkflowStepAuthorization, withWorkflowStepScope } from "eve/internal/workflow-step-execution";',
     );
@@ -598,5 +591,48 @@ describe("applyWorkflowTransform for authored application modules", () => {
     expect(transformed.code).toContain("export function createSessionInbox");
     expect(transformed.code).not.toContain("subagent");
     expect(transformed.code).not.toContain("WORKFLOW_USE_STEP");
+  });
+
+  it("strips Rolldown-lowered definers, self-named tools, and step-only defineState while keeping pattern/TS value imports and type exports", async () => {
+    const source = [
+      'import { defineState } from "eve/context";',
+      'import { defineDynamic, defineWorkflowTool } from "eve/tools";',
+      'import { DEFAULT_TIMEOUT, TIMEOUT_KEY, cfg, helper } from "./defaults";',
+      "type Prompt = { text: string };",
+      'const counter = defineState("counter", () => 0);',
+      "async function stepUsingState() {",
+      '  "use step";',
+      "  return counter.get();",
+      "}",
+      "async function task$task(input: Prompt & Record<string, unknown>) {",
+      '  "use workflow";',
+      "  const { [TIMEOUT_KEY]: timeout = DEFAULT_TIMEOUT } = input;",
+      "  const fn = helper as () => string;",
+      "  return { task: input.text, timeout, out: fn(), val: cfg!.value, count: await stepUsingState() };",
+      "}",
+      'const task = defineWorkflowTool({ description: "Run", inputSchema: {}, task: task$task, toModelOutput: () => counter.get() });',
+      "var entry_default = defineDynamic(() => ({ task }));",
+      "export { type Prompt, task, entry_default as default };",
+      "",
+    ].join("\n");
+
+    const transformed = await applyWorkflowTransform(
+      "tools/run.ts",
+      source,
+      "workflow",
+      "/app/agent/tools/run.ts",
+      appRoot,
+    );
+
+    expect(transformed.code).not.toContain("defineWorkflowTool");
+    expect(transformed.code).not.toContain("defineDynamic");
+    expect(transformed.code).not.toContain("defineState");
+    expect(transformed.code).not.toContain("eve/tools");
+    expect(transformed.code).not.toContain("eve/context");
+    expect(transformed.code).toContain(
+      'import { DEFAULT_TIMEOUT, TIMEOUT_KEY, cfg, helper } from "./defaults";',
+    );
+    expect(transformed.code).toContain("export { type Prompt };");
+    expect(transformed.code).toContain("async function task$task(");
   });
 });

@@ -19,7 +19,10 @@
       "label": "Extensions declare a broad eve peer range",
       "dependencies": ["eve"],
       "packages": [
+        "@eve/board",
+        "@eve/self-improvement",
         "@eve/recall",
+        "@eve/video",
         "eve-code",
         "@eve/agent-desktop",
         "@eve/agent-browser",

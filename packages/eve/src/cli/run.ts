@@ -106,7 +106,7 @@ export function createCliProgram(
 
   program
     .name("eve")
-    .description("Build and run an eve application.")
+    .description("Build and run an eve application. Start a new project with `eve init <name>`.")
     .version(packageVersion)
     .showHelpAfterError()
     .exitOverride()
@@ -129,46 +129,9 @@ export function createCliProgram(
       },
     });
 
-  registerEveTelemetryCommands(program, logger);
-
-  registerIntegrationCommands({ program, logger, applicationContext });
-
-  const extension = program
-    .command("extension")
-    .description("Create and build reusable eve extension packages.");
-
-  extension
-    .command("init [target]")
-    .description("Create a new eve extension package.")
-    .option("-y, --yes", "Accepted for compatibility; has no effect")
-    .action(async (target: string | undefined, options: { yes?: boolean }) => {
-      if (options.yes) {
-        logger.error("warning: --yes has no effect for eve extension init.");
-      }
-
-      const { runExtensionInitCommand } = await import("#cli/commands/extension-init.js");
-      await runExtensionInitCommand(logger, applicationContext.root, target, undefined, (step) => {
-        telemetry.trackSetupStep({ flow: "extension_init", step });
-      });
-    });
-
-  extension
-    .command("build")
-    .description("Build the current package as an eve extension.")
-    .action(async () => {
-      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
-      await loadDevelopmentEnvironmentFiles(applicationContext.root);
-
-      const { runExtensionBuildCommand } = await import("#cli/commands/extension-build.js");
-      await runExtensionBuildCommand(logger, applicationContext.root);
-    });
-
-  registerRegistryCommands({ program, logger, applicationContext });
-
   program
     .command("init [target]")
     .description("Create a new eve agent, or add one to an existing project directory.")
-    // Superseded by `eve add channel/web`; still accepted, but no longer advertised.
     .addOption(
       new Option("--channel-web-nextjs", "Add the Web Chat application (Next.js)").hideHelp(),
     )
@@ -225,6 +188,42 @@ export function createCliProgram(
       },
     );
 
+  registerEveTelemetryCommands(program, logger);
+
+  registerIntegrationCommands({ program, logger, applicationContext });
+
+  const extension = program
+    .command("extension")
+    .description("Create and build reusable eve extension packages.");
+
+  extension
+    .command("init [target]")
+    .description("Create a new eve extension package.")
+    .option("-y, --yes", "Accepted for compatibility; has no effect")
+    .action(async (target: string | undefined, options: { yes?: boolean }) => {
+      if (options.yes) {
+        logger.error("warning: --yes has no effect for eve extension init.");
+      }
+
+      const { runExtensionInitCommand } = await import("#cli/commands/extension-init.js");
+      await runExtensionInitCommand(logger, applicationContext.root, target, undefined, (step) => {
+        telemetry.trackSetupStep({ flow: "extension_init", step });
+      });
+    });
+
+  extension
+    .command("build")
+    .description("Build the current package as an eve extension.")
+    .action(async () => {
+      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
+      await loadDevelopmentEnvironmentFiles(applicationContext.root);
+
+      const { runExtensionBuildCommand } = await import("#cli/commands/extension-build.js");
+      await runExtensionBuildCommand(logger, applicationContext.root);
+    });
+
+  registerRegistryCommands({ program, logger, applicationContext });
+
   const set = program.command("set").description("Change root agent model settings.");
   agentCommand(set.command("model [model]"), applicationContext)
     .description("Set the agent model and reasoning effort.")
@@ -277,7 +276,6 @@ export function createCliProgram(
         }),
       );
 
-      // The server inherits this process environment, including loaded env files.
       if (options.schedules === false || areSchedulesDisabled()) {
         logger.log(
           renderCliTaggedLine(theme, {
@@ -399,7 +397,6 @@ export function createCliProgram(
   return program;
 }
 
-/** Runs the eve CLI entrypoint. */
 export async function runCli(
   argv: string[] = process.argv.slice(2),
   logger: CliLogger = console,
@@ -449,7 +446,6 @@ export async function runCli(
 
     telemetry.trackOutcome(error instanceof CommanderError ? "usage_error" : "error");
     if (error instanceof CommanderError) {
-      // Commander can reject `eve init` before its action detects the coding agent.
       const detectCodingAgentLaunch = runtime.isCodingAgentLaunch ?? isCodingAgentLaunch;
       const agentLaunched = await detectCodingAgentLaunch();
       if (input[0] === "init" && agentLaunched) {

@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 
+import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import {
+  getSessionJobsRoot,
+  runInternalCommand,
+  spawnBoundedCommand,
+} from "#execution/sandbox/internal-shell.js";
 import { shellQuote } from "#execution/sandbox/shell-quote.js";
 import {
   capLineLength,
@@ -10,149 +16,117 @@ import {
   truncateTail,
 } from "#execution/sandbox/truncate-output.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
+import {
+  BASH_MAX_YIELD_SECONDS,
+  BASH_YIELD_SECONDS,
+  resolveBashYieldSeconds,
+} from "#tools/provided/bash.js";
+import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
 
-/** How long a `bash` call waits by default before it leaves the command running in the background. */
-export const BASH_YIELD_SECONDS = 60;
+export { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS, resolveBashYieldSeconds };
 
-/**
- * The longest a `bash` call waits. A hosted step runs a model call and its tool
- * calls in one Vercel function, which Hobby plans stop at 300 seconds, and a
- * function timeout loses the call's result, so the cap leaves room for the
- * model call, including its retries and long generations.
- */
-export const BASH_MAX_YIELD_SECONDS = 120;
-
-/** Where each command's output files live inside the sandbox. */
 const JOB_ROOT = "/tmp/.eve/jobs";
-
 const MAX_LOG_COMMAND_LENGTH = 240;
-
-// A finished command keeps its job directory when a stream reaches the output
-// limits, so the truncation note can point at the full output. `truncateTail`
-// counts the empty line after a final newline and a newline byte per line,
-// so a stream truncates once `wc` reaches either limit.
 const KEEP_OUTPUT_BYTES = MAX_OUTPUT_BYTES - 1;
 const KEEP_OUTPUT_LINES = MAX_OUTPUT_LINES - 1;
+const MAX_BASH_INTERNAL_OUTPUT_BYTES = MAX_OUTPUT_BYTES + 8 * 1024;
+const MAX_BASH_CONTROL_OUTPUT_BYTES = 4 * 1024;
+const STREAM_TAIL_THRESHOLD_BYTES = 512 * 1024;
+const STREAM_TAIL_BYTES = MAX_OUTPUT_BYTES * 2;
+const FALLBACK_KILL_GRACE_MS = 500;
+const FALLBACK_FINISH_GRACE_MS = 2_000;
 
-// The launcher runs the command in its own process group with its output in
-// files, so the command can outlive this call. If the command finishes first,
-// the launcher prints its output and exits with its code. Whichever of the
-// launcher and the yield's claim creates `claimed` first reports the command;
-// a claim also signals the launcher to exit, which ends the provider's stream
-// without touching the command. The command holds none of the launcher's file
-// descriptors, or the stream would stay open until the command exits.
-const LAUNCHER = `d=$1
-mkdir -p "$d" 2>/dev/null || { eval "$2"; exit; }
+const LAUNCHER = `_eve_d=$1 _eve_cmd=$2 _eve_retained=$3
+shift 3
+mkdir -p "$_eve_d" 2>/dev/null || { unset _eve_retained; eval "$_eve_cmd"; exit; }
 trap 'exit 0' USR1
-echo "$$" > "$d/launcher"
+echo "\${BASHPID:-$$}" > "$_eve_d/launcher"
 set -m
 (
   trap : TERM INT
-  (eval "$2") > "$d/stdout" 2> "$d/stderr"
+  (unset _eve_d _eve_retained; eval "$_eve_cmd") > "$_eve_d/stdout" 2> "$_eve_d/stderr"
   code=$?
-  echo "$code" > "$d/exit"
+  echo "$code" > "$_eve_d/exit.tmp" && mv -f "$_eve_d/exit.tmp" "$_eve_d/exit"
   exit "$code"
 ) < /dev/null > /dev/null 2>&1 &
 pid=$!
 set +m
-echo "$pid" > "$d/pid"
+trap 'kill -TERM -- -"$pid" 2>/dev/null; sleep 0.1; kill -KILL -- -"$pid" 2>/dev/null; exit 143' TERM HUP
+echo "$pid" > "$_eve_d/pid"
 wait "$pid" 2> /dev/null
 code=$?
-mkdir "$d/claimed" 2> /dev/null || exit 0
-cat "$d/stdout"
-cat "$d/stderr" >&2
-for f in "$d/stdout" "$d/stderr"; do
-  [ "$(($(wc -c < "$f")))" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$(($(wc -l < "$f")))" -gt ${KEEP_OUTPUT_LINES} ] && exit "$code"
+trap - TERM HUP
+mkdir "$_eve_d/claimed" 2> /dev/null || exit 0
+_eve_keep=0
+for _eve_s in stdout stderr; do
+  if [ -s "$_eve_d/$_eve_s" ]; then
+    set -- $(wc -cl < "$_eve_d/$_eve_s")
+    [ "$2" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$1" -gt ${KEEP_OUTPUT_LINES} ] && _eve_keep=1
+    if [ "$2" -gt ${STREAM_TAIL_THRESHOLD_BYTES} ]; then
+      if [ "$_eve_s" = stdout ]; then tail -c ${STREAM_TAIL_BYTES} "$_eve_d/$_eve_s"; else tail -c ${STREAM_TAIL_BYTES} "$_eve_d/$_eve_s" >&2; fi
+    else
+      if [ "$_eve_s" = stdout ]; then cat "$_eve_d/$_eve_s"; else cat "$_eve_d/$_eve_s" >&2; fi
+    fi
+  fi
 done
-rm -rf "$d"
+if [ "$_eve_keep" -eq 0 ]; then
+  rm -rf "$_eve_d"
+else
+  [ -f "$_eve_d/stdout" ] && [ ! -L "$_eve_d/stdout" ] && printf '%s' "$_eve_retained"
+  [ -f "$_eve_d/stderr" ] && [ ! -L "$_eve_d/stderr" ] && printf '%s' "$_eve_retained" >&2
+fi
 exit "$code"`;
 
-// ---------------------------------------------------------------------------
-// Input shape
-// ---------------------------------------------------------------------------
-
-/**
- * Typed input accepted by {@link executeBashOnSandbox}.
- */
 export interface BashInput {
   readonly command: string;
-  /**
-   * Seconds to wait before leaving the command running in the background.
-   * Defaults to {@link BASH_YIELD_SECONDS}, also for non-finite values;
-   * clamped to 1 through {@link BASH_MAX_YIELD_SECONDS}.
-   */
   readonly timeout?: number;
 }
 
-/**
- * Per-call options for {@link executeBashOnSandbox}.
- */
 export interface BashExecutionOptions {
-  /**
-   * Stops the command when aborted before the call returns. A command
-   * already returned as `running` keeps running.
-   */
   readonly abortSignal?: AbortSignal;
+  readonly onTimeout?: "background" | "kill";
+  readonly yieldSeconds?: number;
 }
-
-// ---------------------------------------------------------------------------
-// Result shape
-// ---------------------------------------------------------------------------
 
 interface BashStreams {
   readonly stderr: string;
   readonly stdout: string;
-  /** True when stdout or stderr was shortened to fit within output limits. */
   readonly truncated: boolean;
 }
 
-/**
- * Structured result returned from {@link executeBashOnSandbox}: the command
- * finished, or it is still running in the background.
- */
-type BashResult =
-  | (BashStreams & { readonly status: "completed"; readonly exitCode: number })
-  | (BashStreams & {
-      readonly status: "running";
-      readonly pid: number;
-      readonly outputDirectory: string;
-      readonly message: string;
-    });
+export type BashCompletedResult = BashStreams & {
+  readonly status: "completed";
+  readonly exitCode: number;
+};
 
-/**
- * The end of one output stream: enough of its last lines for `truncateTail`
- * to keep what it would keep from the whole stream of `totalLines` lines, or
- * its last bytes after `omittedBytes` bytes were dropped.
- */
-type StreamTail =
-  | { readonly text: string; readonly totalLines: number }
-  | { readonly text: string; readonly omittedBytes: number };
+type BashRunningResult = BashStreams & {
+  readonly status: "running";
+  readonly pid: number;
+  readonly outputDirectory: string;
+  readonly message: string;
+};
 
-interface StreamTails {
-  readonly stderr: StreamTail;
-  readonly stdout: StreamTail;
+type BashResult = BashCompletedResult | BashRunningResult;
+
+export interface BashJobHandoff {
+  readonly directory: string;
+  readonly pid: number;
 }
 
-// ---------------------------------------------------------------------------
-// Executor
-// ---------------------------------------------------------------------------
+interface BoundedTail {
+  readonly overflowed: boolean;
+  readonly text: string;
+  readonly fileRetained?: boolean;
+}
 
-/**
- * Executes one shell command inside the agent's sandbox.
- *
- * A command that finishes within the wait, {@link BASH_YIELD_SECONDS} unless
- * `args.timeout` says otherwise, returns its exit code and output. A slower
- * command keeps running in the sandbox as its own
- * process group, writing to files the model reads with later commands, and
- * the call returns its output so far with `status: "running"`. Sandboxes that
- * cannot run background processes, such as `just-bash`, run every command to
- * completion.
- *
- * Both stdout and stderr are tail-truncated to keep the end of the output
- * (where errors and final results typically appear) within the shared
- * output limits. A truncated stream's note names the file with its full
- * output when the sandbox kept it.
- */
+export function isBashJobHandoff(value: unknown): value is BashJobHandoff {
+  if (typeof value !== "object" || value === null) return false;
+  const directory = Reflect.get(value, "directory");
+  const pid = Reflect.get(value, "pid");
+  return typeof directory === "string" && directory.length > 0 && Number.isInteger(pid) && pid > 0;
+}
+
 export async function executeBashOnSandbox(
   sandbox: SandboxSession,
   args: BashInput,
@@ -160,20 +134,208 @@ export async function executeBashOnSandbox(
 ): Promise<BashResult> {
   const command = formatCommand(args.command);
   logDevelopmentSandboxCommand(`eve: starting sandbox command: ${command}`);
-  const { timeout } = args;
-  const waitSeconds =
-    timeout !== undefined && Number.isFinite(timeout)
-      ? Math.min(Math.max(timeout, 1), BASH_MAX_YIELD_SECONDS)
-      : BASH_YIELD_SECONDS;
+  const waitSeconds = resolveBashWaitSeconds(args.timeout, options.yieldSeconds);
   const result = await withDevelopmentSandboxProgress(command, () =>
-    runCommand(sandbox, args.command, waitSeconds, options.abortSignal),
+    runCommand(sandbox, args.command, waitSeconds, options.abortSignal, options.onTimeout),
   );
   logDevelopmentSandboxCommand(
     result.status === "running"
       ? `eve: sandbox command still running as pid ${result.pid}: ${command}`
       : `eve: sandbox command finished (exit ${result.exitCode}): ${command}`,
   );
+  if (result.status === "running" && canPromoteToTask()) {
+    const handoff: BashJobHandoff = { directory: result.outputDirectory, pid: result.pid };
+    return promoteToTask<BashResult>({
+      handoff: { ...handoff },
+      onCancel: () => cancelBashJobOnSandbox(sandbox, handoff),
+      preview: formatBashPromotionPreview(result, waitSeconds),
+      workflowId: bashJobTaskWorkflowReference.workflowId,
+    });
+  }
   return result;
+}
+
+function resolveBashWaitSeconds(
+  timeout: number | undefined,
+  yieldSeconds: number | undefined,
+): number {
+  const defaultWait = resolveBashYieldSeconds(yieldSeconds);
+  if (timeout === undefined || !Number.isFinite(timeout) || timeout > BASH_MAX_YIELD_SECONDS) {
+    return defaultWait;
+  }
+  return Math.max(timeout, 1);
+}
+
+function formatBashPromotionPreview(result: BashRunningResult, waitSeconds: number): string {
+  const streams = [result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
+    .filter((stream) => stream.length > 0)
+    .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
+    .join("\n");
+  return (
+    `${streams}` +
+    `Still running after ${waitSeconds}s (pid ${result.pid}, output in ${result.outputDirectory}). ` +
+    `Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`
+  );
+}
+
+function assertValidPid(pid: number): string {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new RangeError(`Expected a positive integer process group id, received ${String(pid)}.`);
+  }
+  return String(pid);
+}
+
+const killProcessGroupShell = (pid: string): string =>
+  `kill -TERM -- -${pid} 2>/dev/null; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null`;
+
+const appendLine = (base: string, line: string): string =>
+  `${base}${base && !base.endsWith("\n") ? "\n" : ""}${line}\n`;
+
+const byteTail = (text: string, totalBytes: number): BoundedTail => ({
+  overflowed: totalBytes > Buffer.byteLength(text),
+  text,
+});
+
+function buildStreamReadCommands(marker: string, quotedDir: string, codeExpr: string): string[] {
+  return [
+    `out_bytes=0; out_lines=0; err_bytes=0; err_lines=0`,
+    `if [ -f stdout ] && [ ! -L stdout ]; then set -- $(wc -cl < stdout 2>/dev/null || echo 0 0); out_lines=$1; out_bytes=$2; fi`,
+    `if [ -f stderr ] && [ ! -L stderr ]; then set -- $(wc -cl < stderr 2>/dev/null || echo 0 0); err_lines=$1; err_bytes=$2; fi`,
+    `keep=0`,
+    `[ "$out_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$out_lines" -gt ${KEEP_OUTPUT_LINES} ] || [ "$err_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$err_lines" -gt ${KEEP_OUTPUT_LINES} ] && keep=1`,
+    `printf '%s done %s %s %s %s\\n' ${marker} ${codeExpr} "$out_bytes" "$err_bytes" "$keep"`,
+    `[ -f stdout ] && [ ! -L stdout ] && tail -c ${MAX_OUTPUT_BYTES} stdout 2>/dev/null`,
+    `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2 2>/dev/null`,
+    `[ "$keep" -eq 0 ] && rm -rf ${quotedDir}`,
+  ];
+}
+
+function parseReadStreamsOutput(
+  raw: { readonly stdout: string; readonly stderr: string },
+  marker: string,
+  directory: string,
+): { readonly exitCode: number; readonly streams: BashStreams } | undefined {
+  const match = new RegExp(`(?:^|\\n)${marker} done (\\d+) (\\d+) (\\d+) (\\d+)\\n`).exec(
+    raw.stdout,
+  );
+  if (match === null) return undefined;
+  const rawCode = Number(match[1]);
+  const exitCode = Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 255 ? rawCode : 1;
+  const stdoutText = raw.stdout.slice(match.index + match[0].length);
+  return {
+    exitCode,
+    streams: formatStreams(
+      {
+        stderr: byteTail(raw.stderr, Number(match[3])),
+        stdout: byteTail(stdoutText, Number(match[2])),
+      },
+      match[4] === "1" ? directory : undefined,
+    ),
+  };
+}
+
+export async function pollBashJobOnSandbox(
+  sandbox: SandboxSession,
+  handoff: BashJobHandoff,
+): Promise<
+  | { readonly status: "running" }
+  | { readonly result: BashCompletedResult; readonly status: "completed" }
+> {
+  const pid = assertValidPid(handoff.pid);
+  const marker = `eve-bash-poll:${randomUUID().slice(0, 8)}`;
+  const quoted = shellQuote(handoff.directory);
+  const raw = await runInternalCommand(sandbox, {
+    command: [
+      `cd ${quoted} 2>/dev/null || exit 0`,
+      `if { [ ! -f exit ] || [ -L exit ] || [ ! -s exit ]; } && kill -0 -- -${pid} 2>/dev/null; then printf '%s running\\n' ${marker}; exit 0; fi`,
+      `_nl='\n'`,
+      `code=1`,
+      `if [ -f exit ] && [ ! -L exit ]; then`,
+      `  raw_len="$(($(head -c 8 exit 2>/dev/null | wc -c)))"`,
+      `  if [ "$raw_len" -ge 1 ] && [ "$raw_len" -le 4 ]; then`,
+      `    raw_exit="$(head -c 4 exit 2>/dev/null | tr '\\0' '?'; printf .)"`,
+      `    raw_exit="\${raw_exit%.}"`,
+      `    case "$raw_exit" in *"$_nl") raw_exit="\${raw_exit%?}" ;; esac`,
+      `    case "$raw_exit" in 0|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) code="$raw_exit" ;; esac`,
+      `  fi`,
+      `fi`,
+      ...buildStreamReadCommands(marker, quoted, '"$code"'),
+    ].join("\n"),
+    maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+  });
+  if (new RegExp(`(?:^|\\n)${marker} running(?:\\n|$)`).test(raw.stdout)) {
+    return { status: "running" };
+  }
+  const parsed = parseReadStreamsOutput(raw, marker, handoff.directory);
+  if (parsed === undefined) {
+    return {
+      result: {
+        exitCode: 1,
+        status: "completed",
+        stderr: `Process group ${handoff.pid} exited without an exit code.\n`,
+        stdout: "",
+        truncated: false,
+      },
+      status: "completed",
+    };
+  }
+  return {
+    result: { ...parsed.streams, exitCode: parsed.exitCode, status: "completed" },
+    status: "completed",
+  };
+}
+
+export async function cancelBashJobOnSandbox(
+  sandbox: SandboxSession,
+  handoff: BashJobHandoff,
+  options: { readonly keepOutputDirectory?: boolean } = {},
+): Promise<void> {
+  const pid = assertValidPid(handoff.pid);
+  const remove =
+    options.keepOutputDirectory === true ? "" : `; rm -rf ${shellQuote(handoff.directory)}`;
+  try {
+    await runInternalCommand(sandbox, {
+      command: `${killProcessGroupShell(pid)}${remove}`,
+      maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
+    });
+  } catch {}
+}
+
+export async function timeoutBashJobOnSandbox(
+  sandbox: SandboxSession,
+  handoff: BashJobHandoff,
+  message: string,
+): Promise<BashCompletedResult> {
+  const pid = assertValidPid(handoff.pid);
+  const marker = `eve-bash-timeout:${randomUUID().slice(0, 8)}`;
+  const quoted = shellQuote(handoff.directory);
+  try {
+    const raw = await runInternalCommand(sandbox, {
+      command: [
+        killProcessGroupShell(pid),
+        `cd ${quoted} 2>/dev/null || exit 0`,
+        ...buildStreamReadCommands(marker, quoted, "124"),
+      ].join("\n"),
+      maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+    });
+    const parsed = parseReadStreamsOutput(raw, marker, handoff.directory);
+    if (parsed !== undefined) {
+      return {
+        exitCode: 124,
+        status: "completed",
+        stderr: appendLine(parsed.streams.stderr, message),
+        stdout: parsed.streams.stdout,
+        truncated: parsed.streams.truncated,
+      };
+    }
+  } catch {}
+  return {
+    exitCode: 124,
+    status: "completed",
+    stderr: `${message}\n`,
+    stdout: "",
+    truncated: false,
+  };
 }
 
 async function runCommand(
@@ -181,100 +343,147 @@ async function runCommand(
   command: string,
   waitSeconds: number,
   signal: AbortSignal | undefined,
+  onTimeout: "background" | "kill" = "background",
 ): Promise<BashResult> {
   signal?.throwIfAborted();
-  const jobId = randomUUID().slice(0, 8);
-  const directory = `${JOB_ROOT}/${jobId}`;
-  // The call's signal also aborts after the call returns, so it is linked
-  // only while the call runs; a returned `running` command must survive it.
+  const id = randomUUID();
+  const jobId = id.slice(0, 8);
+  const retainedMarker = `eve-bash-retained:${id}`;
+  const directory = `${getSessionJobsRoot(sandbox) ?? JOB_ROOT}/${jobId}`;
   const controller = new AbortController();
   const cancel = () => {
     controller.abort(signal?.reason);
-    // Providers may stop only the launcher, and the command runs in its own process group.
+    const quotedDir = shellQuote(directory);
     void Promise.resolve(
-      sandbox.run({
-        command: `kill -TERM -- -"$(cat ${shellQuote(directory)}/pid 2>/dev/null)" 2>/dev/null; rm -rf ${shellQuote(directory)}`,
+      runInternalCommand(sandbox, {
+        command:
+          `p="$(head -c 16 ${quotedDir}/pid 2>/dev/null)"; ` +
+          `case "$p" in ''|*[!0-9]*) ;; *) kill -TERM -- -"$p" 2>/dev/null; sleep 0.2; kill -KILL -- -"$p" 2>/dev/null ;; esac; ` +
+          `rm -rf ${quotedDir}`,
+        maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
       }),
     ).catch(() => {});
   };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const child = await sandbox.spawn({
+    const child = await spawnBoundedCommand(sandbox, {
       signal: controller.signal,
-      command: launchCommand(command, directory),
+      command: launchCommand(command, directory, retainedMarker),
     });
     const finished = Promise.all([
-      readTail(child.stdout),
-      readTail(child.stderr),
+      readTail(child.stdout, retainedMarker),
+      readTail(child.stderr, retainedMarker),
       child.wait(),
     ]).then(([stdout, stderr, { exitCode }]) => ({ exitCode, stderr, stdout }));
     const done = await waitUpTo(finished, waitSeconds * 1000);
-    if (done !== undefined) return await completed(sandbox, directory, done);
+    if (done !== undefined) return completed(directory, done);
     const running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
     if (running === undefined) {
-      // No job to claim: the sandbox cannot run background processes, or
-      // the command finished as the yield began.
-      return await completed(sandbox, directory, await finished);
+      const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
+      if (raced !== undefined) return completed(directory, raced);
+      const settled = finished.catch(() => undefined);
+      await Promise.resolve(child.kill()).catch(() => {});
+      let aborted = await waitUpTo(settled, FALLBACK_KILL_GRACE_MS);
+      if (aborted === undefined) {
+        controller.abort();
+        aborted = await waitUpTo(settled, FALLBACK_FINISH_GRACE_MS);
+      }
+      if (signal?.aborted) throw signal.reason;
+      const timeoutMsg = `Command timed out after ${waitSeconds} seconds.`;
+      if (aborted !== undefined) {
+        return {
+          ...formatStreams({
+            stderr: {
+              overflowed: aborted.stderr.overflowed,
+              text: appendLine(aborted.stderr.text, timeoutMsg),
+            },
+            stdout: aborted.stdout,
+          }),
+          exitCode: aborted.exitCode !== 0 ? aborted.exitCode : 124,
+          status: "completed",
+        };
+      }
+      return {
+        exitCode: 124,
+        status: "completed",
+        stderr: `${timeoutMsg}\n`,
+        stdout: "",
+        truncated: false,
+      };
     }
     void finished.catch(() => {});
+    if (onTimeout === "kill") {
+      await cancelBashJobOnSandbox(
+        sandbox,
+        { directory: running.outputDirectory, pid: running.pid },
+        { keepOutputDirectory: running.truncated },
+      );
+      return {
+        exitCode: 124,
+        status: "completed",
+        stderr: appendLine(
+          running.stderr,
+          `Command timed out after ${waitSeconds} seconds and was killed.`,
+        ),
+        stdout: running.stdout,
+        truncated: running.truncated,
+      };
+    }
     return running;
   } finally {
     signal?.removeEventListener("abort", cancel);
   }
 }
 
-/**
- * Only a real `bash` evaluates the launcher, so interpreters without
- * background processes, such as `just-bash`, run the command directly.
- */
-function launchCommand(command: string, directory: string): string {
+function launchCommand(command: string, directory: string, retainedMarker: string): string {
   return [
     `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
-    `  set -- ${shellQuote(directory)} ${shellQuote(command)}`,
+    `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(retainedMarker)}`,
     `  eval ${shellQuote(LAUNCHER)}`,
     `fi`,
     `eval ${shellQuote(command)}`,
   ].join("\n");
 }
 
-/** Claims a still-running command for the model and reads its output so far. */
 async function claimRunningJob(
   sandbox: SandboxSession,
   directory: string,
   jobId: string,
   waitSeconds: number,
-): Promise<BashResult | undefined> {
+): Promise<BashRunningResult | undefined> {
   const marker = `eve-bash:${jobId}`;
-  const raw = await sandbox.run({
+  const raw = await runInternalCommand(sandbox, {
     command: [
-      `cd ${shellQuote(directory)} 2>/dev/null && mkdir claimed 2>/dev/null || exit 0`,
-      `kill -USR1 "$(cat launcher)" 2>/dev/null`,
-      `printf '%s %s %s %s\\n' ${marker} "$(cat pid)" "$(($(wc -c < stdout)))" "$(($(wc -c < stderr)))"`,
+      `cd ${shellQuote(directory)} 2>/dev/null || exit 0`,
+      `i=0; while [ "$i" -lt 20 ] && { [ ! -s pid ] || [ ! -f stdout ] || [ ! -f stderr ]; }; do sleep 0.025; i=$((i+1)); done`,
+      `[ -f pid ] && [ ! -L pid ] && [ -s pid ] && [ -f stdout ] && [ ! -L stdout ] && [ -f stderr ] && [ ! -L stderr ] && mkdir claimed 2>/dev/null || exit 0`,
+      `launcher_pid="$(head -c 16 launcher 2>/dev/null)"`,
+      `case "$launcher_pid" in ''|*[!0-9]*) ;; *) kill -USR1 "$launcher_pid" 2>/dev/null ;; esac`,
+      `job_pid="$(head -c 16 pid 2>/dev/null)"`,
+      `case "$job_pid" in ''|*[!0-9]*) exit 0 ;; esac`,
+      `printf '%s %s %s %s\\n' ${marker} "$job_pid" "$(($(wc -c < stdout)))" "$(($(wc -c < stderr)))"`,
       `tail -c ${MAX_OUTPUT_BYTES} stdout`,
       `tail -c ${MAX_OUTPUT_BYTES} stderr >&2`,
     ].join("\n"),
+    maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
   });
-  // Output a login profile prints comes before the marker.
   const match = new RegExp(`(?:^|\\n)${marker} (\\d+) (\\d+) (\\d+)\\n`).exec(raw.stdout);
   if (match === null) return undefined;
   const pid = Number(match[1]);
   const stdout = raw.stdout.slice(match.index + match[0].length);
-  const tails = {
-    stderr: {
-      omittedBytes: Math.max(0, Number(match[3]) - Buffer.byteLength(raw.stderr)),
-      text: raw.stderr,
-    },
-    stdout: {
-      omittedBytes: Math.max(0, Number(match[2]) - Buffer.byteLength(stdout)),
-      text: stdout,
-    },
-  };
   return {
-    ...formatStreams(tails, directory),
+    ...formatStreams(
+      {
+        stderr: byteTail(raw.stderr, Number(match[3])),
+        stdout: byteTail(stdout, Number(match[2])),
+      },
+      directory,
+    ),
     message:
       `The command is still running after ${waitSeconds} seconds as process group ${pid}; this result includes its output so far. ` +
       `It keeps writing to ${directory}/stdout and ${directory}/stderr, and writes its exit code to ${directory}/exit when it finishes. ` +
       `Check on it with later commands such as \`tail ${directory}/stdout\` or \`cat ${directory}/exit\`, and stop it with \`kill -- -${pid}\`. ` +
+      `If the command appears hung or unintended, stop it right away with \`kill -- -${pid}\` so it does not consume resources or hold locks. ` +
       `To wait for it in one call instead of polling, run \`while [ ! -e ${directory}/exit ] && kill -0 -- -${pid} 2>/dev/null; do sleep 1; done; cat ${directory}/exit 2>/dev/null || echo "process group ${pid} exited without an exit code"\` with a \`timeout\` of up to ${BASH_MAX_YIELD_SECONDS} seconds.`,
     outputDirectory: directory,
     pid,
@@ -282,37 +491,33 @@ async function claimRunningJob(
   };
 }
 
-/**
- * Drains `stream` keeping only the lines `truncateTail` could still keep from
- * the whole stream, each cut to the start `capLineLength` keeps, so memory
- * stays bounded however much a command prints.
- */
-async function readTail(stream: ReadableStream<Uint8Array>): Promise<StreamTail> {
+async function readTail(
+  stream: ReadableStream<Uint8Array>,
+  retainedMarker: string,
+): Promise<BoundedTail> {
   const decoder = new TextDecoder();
-  // Finished lines from `first` on, each with its byte size once capped plus its newline.
   const lines: { readonly text: string; readonly bytes: number }[] = [];
   let first = 0;
   let keptBytes = 0;
   let current = "";
-  let newlines = 0;
+  let overflowed = false;
   const append = (text: string) => {
-    if (current.length <= MAX_LINE_LENGTH)
+    if (current.length <= MAX_LINE_LENGTH) {
       current += text.slice(0, MAX_LINE_LENGTH + 1 - current.length);
+    }
   };
   const finishLine = () => {
     const bytes = Buffer.byteLength(capLineLength(current)) + 1;
     lines.push({ bytes, text: current });
     keptBytes += bytes;
     current = "";
-    newlines++;
-    // The oldest line is out of reach once the newer finished lines alone
-    // fill either budget: `truncateTail` always keeps the last line too.
     while (
       keptBytes - lines[first]!.bytes > MAX_OUTPUT_BYTES ||
       lines.length - first > MAX_OUTPUT_LINES
     ) {
       keptBytes -= lines[first]!.bytes;
       first++;
+      overflowed = true;
     }
     if (first > lines.length - first) {
       lines.splice(0, first);
@@ -328,11 +533,21 @@ async function readTail(stream: ReadableStream<Uint8Array>): Promise<StreamTail>
     }
     append(text.slice(start));
   };
-  for await (const chunk of stream) decode(decoder.decode(chunk, { stream: true }));
-  decode(decoder.decode());
-  const text = [...lines.slice(first).map((line) => line.text), current].join("\n");
-  // `truncateTail` counts no line after a final newline.
-  return { text, totalLines: newlines + (current === "" ? 0 : 1) };
+  let trailer = "";
+  for await (const chunk of stream) {
+    const text = trailer + decoder.decode(chunk, { stream: true });
+    const split = Math.max(0, text.length - retainedMarker.length);
+    decode(text.slice(0, split));
+    trailer = text.slice(split);
+  }
+  trailer += decoder.decode();
+  const fileRetained = trailer.endsWith(retainedMarker);
+  decode(fileRetained ? trailer.slice(0, -retainedMarker.length) : trailer);
+  return {
+    fileRetained,
+    overflowed,
+    text: [...lines.slice(first).map((line) => line.text), current].join("\n"),
+  };
 }
 
 async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
@@ -349,34 +564,21 @@ async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefin
   }
 }
 
-async function completed(
-  sandbox: SandboxSession,
+function completed(
   directory: string,
-  {
-    exitCode,
-    stderr,
-    stdout,
-  }: { readonly exitCode: number; readonly stderr: StreamTail; readonly stdout: StreamTail },
-): Promise<BashResult> {
-  let streams = formatStreams({ stderr, stdout });
-  // Only a truncated result needs the files, and a sandbox without the
-  // launcher, such as `just-bash`, never writes them.
-  if (streams.truncated && (await hasJobOutput(sandbox, directory))) {
-    streams = formatStreams({ stderr, stdout }, directory);
-  }
-  return { ...streams, exitCode, status: "completed" };
+  done: { readonly exitCode: number; readonly stderr: BoundedTail; readonly stdout: BoundedTail },
+): BashCompletedResult {
+  return {
+    ...formatStreams(done, directory),
+    exitCode: done.exitCode,
+    status: "completed",
+  };
 }
 
-async function hasJobOutput(sandbox: SandboxSession, directory: string): Promise<boolean> {
-  try {
-    const result = await sandbox.run({ command: `test -f ${shellQuote(directory)}/stdout` });
-    return result.exitCode === 0;
-  } catch {
-    return false;
-  }
-}
-
-function formatStreams(streams: StreamTails, outputDirectory?: string): BashStreams {
+function formatStreams(
+  streams: { readonly stderr: BoundedTail; readonly stdout: BoundedTail },
+  outputDirectory?: string,
+): BashStreams {
   const stdout = formatStream("stdout", streams.stdout, outputDirectory);
   const stderr = formatStream("stderr", streams.stderr, outputDirectory);
   return {
@@ -388,44 +590,40 @@ function formatStreams(streams: StreamTails, outputDirectory?: string): BashStre
 
 function formatStream(
   name: "stderr" | "stdout",
-  tail: StreamTail,
+  tail: BoundedTail,
   outputDirectory: string | undefined,
 ): { readonly output: string; readonly truncated: boolean } {
   const result = truncateTail(tail.text);
-  const totalLines =
-    "totalLines" in tail
-      ? tail.totalLines
-      : tail.omittedBytes === 0
-        ? result.totalLines
-        : undefined;
-  if (totalLines !== undefined && result.outputLines >= totalLines) {
-    return { output: result.output, truncated: false };
+  const rest =
+    outputDirectory === undefined || tail.fileRetained === false
+      ? ""
+      : `; full output: ${outputDirectory}/${name}`;
+  if (!tail.overflowed && !result.truncated) {
+    return result.lineTruncated && rest !== ""
+      ? {
+          output: `[${name} truncated: line exceeded ${MAX_LINE_LENGTH} chars${rest}]\n${result.output}`,
+          truncated: true,
+        }
+      : { output: result.output, truncated: false };
   }
-  const shown =
-    totalLines === undefined
-      ? `showing last ${result.outputLines} lines`
-      : `showing last ${result.outputLines} of ${totalLines} lines`;
-  const rest = outputDirectory === undefined ? "" : `; full output: ${outputDirectory}/${name}`;
-  return { output: `[${name} truncated: ${shown}${rest}]\n${result.output}`, truncated: true };
+  return {
+    output: `[${name} truncated: showing last ${result.outputLines} lines${rest}]\n${result.output}`,
+    truncated: true,
+  };
 }
 
 async function withDevelopmentSandboxProgress<T>(
   command: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (!isEveDevEnvironment()) {
-    return await run();
-  }
-
+  if (!isEveDevEnvironment()) return await run();
   const startedAt = Date.now();
   const timer = setInterval(() => {
-    const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
     logDevelopmentSandboxCommand(
-      `eve: waiting for sandbox command (${elapsedSeconds}s elapsed): ${command}`,
+      `eve: waiting for sandbox command (${Math.round((Date.now() - startedAt) / 1000)}s elapsed): ${command}`,
     );
   }, 5_000);
   timer.unref?.();
-
   try {
     return await run();
   } catch (error) {
@@ -437,15 +635,12 @@ async function withDevelopmentSandboxProgress<T>(
 }
 
 function logDevelopmentSandboxCommand(message: string): void {
-  if (isEveDevEnvironment()) {
-    console.log(message);
-  }
+  if (isEveDevEnvironment()) console.log(message);
 }
 
 function formatCommand(command: string): string {
   const singleLine = command.replaceAll(/\s+/g, " ").trim();
-  if (singleLine.length <= MAX_LOG_COMMAND_LENGTH) {
-    return singleLine;
-  }
-  return `${singleLine.slice(0, MAX_LOG_COMMAND_LENGTH - 1)}…`;
+  return singleLine.length <= MAX_LOG_COMMAND_LENGTH
+    ? singleLine
+    : `${singleLine.slice(0, MAX_LOG_COMMAND_LENGTH - 1)}…`;
 }

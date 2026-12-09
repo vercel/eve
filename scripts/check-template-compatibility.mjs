@@ -8,9 +8,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+
+import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const templatesDirectory = join(repoRoot, "apps", "templates");
@@ -21,13 +23,17 @@ const temporaryDirectory = mkdtempSync(join(tmpdir(), "eve-template-compatibilit
 // eve tarball is packed once up front and only read afterwards, and the one
 // template that boots a server (`personal-agent-template`'s smoke test) is the
 // only one that binds a port. That makes it safe to run several templates at
-// once, bounded so an install/build-heavy template cannot starve the others on
-// a 4-vCPU runner.
-const MAX_CONCURRENT_TEMPLATES = 3;
+// once, bounded at one template per two CPUs (at least three) so an
+// install/build-heavy template cannot starve the others.
+const MAX_CONCURRENT_TEMPLATES = Math.max(3, Math.floor(availableParallelism() / 2));
 
 // These values satisfy build-time validation without granting service access.
 // Runtime requests still require the deployment's real configuration.
 const BUILD_ENV_BY_TEMPLATE = {
+  "eve-commerce-platform-template": {
+    DATABASE_URL: "postgresql://compatibility:compatibility@127.0.0.1:1/compatibility",
+    BETTER_AUTH_URL: "http://127.0.0.1:3000",
+  },
   "eve-software-factory-template": {
     FACTORY_REPO: "acme/widgets",
     LINEAR_CONNECTOR: "linear/template-ci",
@@ -52,16 +58,52 @@ const BUILD_ENV_BY_TEMPLATE = {
 // timestamps in a serial CI run; a template missing from this list runs
 // alphabetically afterwards.
 const TEMPLATES_BY_EXPECTED_DURATION = [
-  "personal-agent-template", // 73s, mostly `nuxt build`
-  "eve-chat-template", // 49s, mostly `next build`
-  "eve-voice-template", // 31s, mostly `next build`
-  "eve-llm-council-template", // 14s
-  "slack-company-brain-template", // 11s, `eve build` only
-  "eve-data-agent-template", // 7s, `eve build` only
-  "eve-discord-agent-template", // 6s
-  "eve-slack-agent-template", // 5s
-  "eve-coding-agent-template", // 4s
+  "openinstinct", // ~85-102s, turbo + `next build`
+  "personal-agent-template", // ~73s, `nuxt build` + smoke
+  "eve-commerce-platform-template", // `next build` + smoke
+  "eve-agent-python-template", // `next build` + python uv/pytest
+  "eve-chat-template", // ~49s, `next build`
+  "eve-computer-use-template", // `next build`
+  "bell-stack", // `next build`
+  "eve-voice-template", // ~31s, `next build`
+  "eve-tanstack-start-template", // tanstack build + smoke
+  "eve-data-agent-template", // `eve build` + python uv/pytest
+  "slack-company-brain-template", // ~11s, `eve build` only
+  "eve-discord-agent-template", // ~6s
+  "eve-slack-agent-template", // ~5s
+  "eve-coding-agent-template", // ~4s
 ];
+
+const parseShard = (argv) => {
+  let shard = null;
+  for (const arg of argv) {
+    if (arg.startsWith("--shard=")) {
+      const match = /^--shard=(\d+)\/(\d+)$/.exec(arg);
+      if (!match) throw new Error(`Invalid --shard argument: ${arg}. Expected --shard=i/n.`);
+      const index = Number(match[1]);
+      const total = Number(match[2]);
+      if (index < 1 || total < 1 || index > total) {
+        throw new Error(`Invalid --shard range: ${arg}. Expected 1 <= i <= n.`);
+      }
+      shard = { index, total };
+      continue;
+    }
+    throw new Error(`Unknown argument: ${arg}`);
+  }
+  return shard;
+};
+
+// Snake-draft (0..n-1, n-1..0, ...) balances heavy and light templates across
+// shards while guaranteeing every template in apps/templates is assigned to
+// exactly one shard.
+const selectShard = (allTemplates, shard) => {
+  if (!shard) return allTemplates;
+  return allTemplates.filter((_, i) => {
+    const cycle = Math.floor(i / shard.total);
+    const slot = cycle % 2 === 0 ? i % shard.total : shard.total - 1 - (i % shard.total);
+    return slot === shard.index - 1;
+  });
+};
 
 const compareByExpectedDuration = (left, right) => {
   const leftIndex = TEMPLATES_BY_EXPECTED_DURATION.indexOf(left);
@@ -133,13 +175,27 @@ const run = (template, command, args, options = {}) =>
     });
   });
 
+const runPnpmInstall = async (template, args, options) => {
+  try {
+    await run(template, "pnpm", args, options);
+  } catch (error) {
+    process.stdout.write(`[${template}] pnpm ${args.join(" ")} failed; retrying once in 2s...\n`);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000));
+    try {
+      await run(template, "pnpm", args, options);
+    } catch {
+      throw error;
+    }
+  }
+};
+
 /**
  * Deploy with Vercel clones a template from main and installs its committed lockfile, so the
  * template must typecheck with the published eve release that lockfile pins, not only with the
  * packed eve checked afterwards.
  */
 const checkCommittedLockfile = async (template, destination) => {
-  await run(template, "pnpm", ["install", "--frozen-lockfile"], { cwd: destination });
+  await runPnpmInstall(template, ["install", "--frozen-lockfile"], { cwd: destination });
   await run(template, "pnpm", ["typecheck"], { cwd: destination });
 };
 
@@ -260,7 +316,7 @@ const checkTemplate = async (template, tarball, tarballName) => {
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   process.stdout.write(`\n[${template}] Checking ${template} against ${tarballName}\n`);
-  await run(template, "pnpm", ["install", "--no-frozen-lockfile"], { cwd: destination });
+  await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
   await run(template, "pnpm", ["typecheck"], { cwd: destination });
   // Preparing a Vercel Sandbox snapshot needs Vercel credentials, which this
   // check does not have. Such templates skip the prewarm.
@@ -293,64 +349,79 @@ const checkTemplate = async (template, tarball, tarballName) => {
   }
 };
 
+// Templates without Vercel Sandbox build their sandbox template from eve's
+// pinned image, so resolve it first.
 try {
-  const packageDirectory = join(repoRoot, "packages", "eve");
-  const packedDirectory = join(temporaryDirectory, "packed");
-  await run("eve", "pnpm", [
-    "--dir",
-    packageDirectory,
-    "pack",
-    "--pack-destination",
-    packedDirectory,
-  ]);
-
-  const tarballs = readdirSync(packedDirectory).filter((file) => file.endsWith(".tgz"));
-  if (tarballs.length !== 1) {
-    throw new Error(
-      `Expected one eve tarball in ${packedDirectory}, found ${tarballs.join(", ") || "none"}`,
-    );
-  }
-  const tarball = join(packedDirectory, tarballs[0]);
-
-  const templates = readdirSync(templatesDirectory, { withFileTypes: true })
+  const shard = parseShard(process.argv.slice(2));
+  const allTemplates = readdirSync(templatesDirectory, { withFileTypes: true })
     .filter(
       (entry) =>
         entry.isDirectory() && existsSync(join(templatesDirectory, entry.name, "package.json")),
     )
     .map((entry) => entry.name)
     .sort(compareByExpectedDuration);
-  if (templates.length === 0) throw new Error(`No templates found in ${templatesDirectory}`);
+  if (allTemplates.length === 0) throw new Error(`No templates found in ${templatesDirectory}`);
+  const templates = selectShard(allTemplates, shard);
+  if (shard) {
+    process.stdout.write(
+      `[templates] shard ${shard.index}/${shard.total} (${templates.length} of ${allTemplates.length}): ${templates.join(", ")}\n`,
+    );
+  }
+  if (templates.length === 0) {
+    process.stdout.write(
+      `[templates] shard ${shard.index}/${shard.total} has no templates; done.\n`,
+    );
+  } else {
+    resolveSandboxImage();
+    const packageDirectory = join(repoRoot, "packages", "eve");
+    const packedDirectory = join(temporaryDirectory, "packed");
+    await run("eve", "pnpm", [
+      "--dir",
+      packageDirectory,
+      "pack",
+      "--pack-destination",
+      packedDirectory,
+    ]);
 
-  // Every template runs even when one fails, so a single run reports every
-  // broken template instead of stopping at the first.
-  const failures = [];
-  let nextIndex = 0;
-  const work = async () => {
-    while (nextIndex < templates.length) {
-      const template = templates[nextIndex++];
-      const startedAt = Date.now();
-      try {
-        await checkTemplate(template, tarball, tarballs[0]);
-        process.stdout.write(
-          `\n[${template}] PASSED in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`,
-        );
-      } catch (error) {
-        process.stdout.write(`\n[${template}] FAILED\n`);
-        failures.push({ template, error });
-      }
+    const tarballs = readdirSync(packedDirectory).filter((file) => file.endsWith(".tgz"));
+    if (tarballs.length !== 1) {
+      throw new Error(
+        `Expected one eve tarball in ${packedDirectory}, found ${tarballs.join(", ") || "none"}`,
+      );
     }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(MAX_CONCURRENT_TEMPLATES, templates.length) }, work),
-  );
+    const tarball = join(packedDirectory, tarballs[0]);
 
-  if (failures.length > 0) {
-    const lines = failures.map(
-      ({ template, error }) => `[${template}] ${error instanceof Error ? error.message : error}`,
+    // Every template runs even when one fails, so a single run reports every
+    // broken template instead of stopping at the first.
+    const failures = [];
+    let nextIndex = 0;
+    const work = async () => {
+      while (nextIndex < templates.length) {
+        const template = templates[nextIndex++];
+        const startedAt = Date.now();
+        try {
+          await checkTemplate(template, tarball, tarballs[0]);
+          process.stdout.write(
+            `\n[${template}] PASSED in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`,
+          );
+        } catch (error) {
+          process.stdout.write(`\n[${template}] FAILED\n`);
+          failures.push({ template, error });
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT_TEMPLATES, templates.length) }, work),
     );
-    throw new Error(
-      `Template compatibility checks failed for ${failures.length} of ${templates.length} templates:\n${lines.join("\n")}`,
-    );
+
+    if (failures.length > 0) {
+      const lines = failures.map(
+        ({ template, error }) => `[${template}] ${error instanceof Error ? error.message : error}`,
+      );
+      throw new Error(
+        `Template compatibility checks failed for ${failures.length} of ${templates.length} templates:\n${lines.join("\n")}`,
+      );
+    }
   }
 } finally {
   rmSync(temporaryDirectory, { force: true, recursive: true });

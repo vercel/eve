@@ -1,13 +1,11 @@
 import { observeToolOutput } from "#tool-stubs/execute.js";
-import type { ModelMessage, SystemModelMessage } from "ai";
+import type { ModelMessage } from "ai";
 
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import {
-  FINAL_REPLY_TASK_SYSTEM_BLOCK,
   renderModelOutputText,
   renderTaskResults,
   renderTasksNote,
-  TASK_SYSTEM_BLOCK,
   TASKS_NOTE_LABEL,
   type ListedTask,
   type TaskResultBlock,
@@ -25,16 +23,14 @@ import {
 import { splitTaskIdInput } from "#execution/tasks/task-id-input.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { ToolModelOutputContext } from "#tools/model-output.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
 import type { WorkflowToolCallEntry } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
 import { taskCancelTool } from "#tools/provided/task-cancel.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
-
-// What the model step does for tasks: it offers the task tools, commits a
-// record for each call that starts a task, delivers settled results, keeps the
-// `[Tasks]` note current, and tells the turn rule which tasks still work.
+import { snapshotValue } from "#shared/value-delta.js";
 
 export function isTaskTool(definition: HarnessToolDefinition | undefined): boolean {
   return (
@@ -42,12 +38,10 @@ export function isTaskTool(definition: HarnessToolDefinition | undefined): boole
   );
 }
 
-/** Workflow tools, and the task tools that control them, run after the model step. */
 export function isWorkflowTool(definition: HarnessToolDefinition | undefined): boolean {
   return definition?.workflowId !== undefined || isTaskTool(definition);
 }
 
-/** Adds `eve__task_wait` and `eve__task_cancel` to the tools of a session that offers tasks. */
 export function withTaskTools(tools: HarnessToolMap): HarnessToolMap {
   return new Map([
     ...tools,
@@ -56,39 +50,20 @@ export function withTaskTools(tools: HarnessToolMap): HarnessToolMap {
   ]);
 }
 
-/**
- * The task block, when the session offers tasks. `finalReplyOnly` is set for a child or schedule
- * session, whose caller reads only the final reply, so a reply before a result reaches no one.
- */
-export function taskSystemMessages(offers: boolean, finalReplyOnly: boolean): SystemModelMessage[] {
-  if (!offers) return [];
-  const content = finalReplyOnly ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK;
-  return [{ content, role: "system" }];
-}
-
-/** A workflow tool call as the model made it, before the session knows what it enters. */
 export interface WorkflowCall {
   readonly callId: string;
-  readonly definition: HarnessToolDefinition | undefined;
-  /** The call's model input. */
+  readonly definition?: HarnessToolDefinition;
   readonly input: JsonObject;
   readonly toolName: string;
   readonly turnId: string;
 }
 
-/** How a workflow tool call enters its workflow, with the tool's own input. */
 export interface CommittedCallEntry {
   readonly entry: WorkflowToolCallEntry;
   readonly input: JsonObject;
   readonly session: HarnessSession;
 }
 
-/**
- * How a workflow tool call enters its workflow. A call that starts a task commits
- * the task's record alongside the call, so the run starts with its id; a
- * `serve` tool's call with `taskId` goes to that task's `receive()`, which the
- * session checks when it sends the call.
- */
 export function commitCallEntry(session: HarnessSession, call: WorkflowCall): CommittedCallEntry {
   const entryPoint = entryPointOf(call.definition);
   switch (entryPoint) {
@@ -104,9 +79,9 @@ export function commitCallEntry(session: HarnessSession, call: WorkflowCall): Co
   }
 }
 
-function commitTask(
+export function commitTask(
   session: HarnessSession,
-  call: WorkflowCall,
+  call: Pick<WorkflowCall, "callId" | "definition" | "toolName" | "turnId">,
   entryPoint: "task" | "serve",
   input: JsonObject,
 ): CommittedCallEntry {
@@ -128,17 +103,16 @@ export function workingTaskIds(session: HarnessSession): readonly string[] {
   return workingTasks(readTaskTable(session.state)).map((record) => record.id);
 }
 
-/**
- * The messages a model step appends for tasks, before any new input: one
- * `task.result` message with every settled result, then the
- * `[Tasks]` note when the listing changed. The results are marked delivered
- * in the same step. The message lives only in the model's history: clients
- * read outcomes from `call.settled`.
- */
+export type ToolModelOutputContextFactory = (
+  toolName: string,
+  callId: string,
+) => ToolModelOutputContext;
+
 export async function appendTaskContext(input: {
   readonly messages: readonly HarnessModelMessage[];
+  readonly outputContext: ToolModelOutputContextFactory;
   readonly session: HarnessSession;
-  readonly tools: HarnessToolLookup;
+  readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
 }): Promise<{
   readonly messages: readonly HarnessModelMessage[];
   readonly session: HarnessSession;
@@ -156,20 +130,18 @@ export async function appendTaskContext(input: {
   return { messages: appended, session: delivery.session };
 }
 
-/**
- * Takes every settled result for one `task.result` message and
- * marks them delivered in the same step that appends the message.
- */
 async function deliverTaskResults(input: {
+  readonly outputContext: ToolModelOutputContextFactory;
   readonly session: HarnessSession;
-  readonly tools: HarnessToolLookup;
+  readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
 }): Promise<{ readonly message?: string; readonly session: HarnessSession }> {
   const { table, taken } = takeTaskResults(readTaskTable(input.session.state));
   if (taken.length === 0) return { session: input.session };
+  const tools = typeof input.tools === "function" ? await input.tools() : input.tools;
   const blocks: TaskResultBlock[] = [];
   for (const record of taken) {
     for (const result of record.results) {
-      blocks.push(await toResultBlock(record, result, input.tools.get(record.name)));
+      blocks.push(await toResultBlock(record, result, tools.get(record.name), input.outputContext));
     }
   }
   return { message: renderTaskResults(blocks), session: writeTaskTable(input.session, table) };
@@ -179,35 +151,36 @@ async function toResultBlock(
   record: TaskRecord,
   result: TaskResult,
   definition: HarnessToolDefinition | undefined,
+  outputContext: ToolModelOutputContextFactory,
 ): Promise<TaskResultBlock> {
   const base = { taskId: record.id, tool: record.name };
   if (result.status === "failed") return { ...base, body: result.error, status: "failed" };
   return {
     ...base,
-    body: await projectOutput(record.name, result, definition),
+    body: await projectOutput(record, result, definition, outputContext),
     status: "completed",
   };
 }
 
 async function projectOutput(
-  tool: string,
+  { id: taskId, name: tool }: TaskRecord,
   result: Extract<TaskResult, { status: "completed" }>,
   definition: HarnessToolDefinition | undefined,
+  outputContext: ToolModelOutputContextFactory,
 ): Promise<string> {
   if (definition?.toModelOutput === undefined) return renderModelOutputText(result.output);
+  const callId = result.calls?.[0]?.callId ?? taskId;
   return await observeToolOutput(
     tool,
     result.calls ?? [],
-    async () => renderModelOutputText(await definition.toModelOutput!(result.output)),
-    // A projection that throws must not wedge every later model step.
+    async () =>
+      renderModelOutputText(
+        await definition.toModelOutput!(snapshotValue(result.output), outputContext(tool, callId)),
+      ),
     () => renderModelOutputText(result.output),
   );
 }
 
-/**
- * The `[Tasks]` note to append when the listing differs from the
- * latest one in history. Compaction drops old notes, so the listing returns.
- */
 function resolveTasksNote(input: {
   readonly messages: readonly ModelMessage[];
   readonly session: HarnessSession;

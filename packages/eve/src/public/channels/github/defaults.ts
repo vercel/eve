@@ -30,6 +30,7 @@ import { splitGitHubCommentBody } from "#public/channels/github/limits.js";
 import type { SessionContext } from "#public/definitions/callback-context.js";
 import type { RuntimeSandboxSession } from "#shared/sandbox-session.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 const log = createLogger("github.defaults");
 
@@ -61,12 +62,10 @@ export function defaultGitHubAuth(ctx: GitHubInboundContext): SessionAuthContext
   };
 }
 
-/** Options used by the built-in GitHub comment dispatch hook. */
 interface GitHubDefaultDispatchOptions {
   readonly botName?: GitHubBotNameResolver;
 }
 
-/** Default comment hook: dispatch only when the comment `@mention`s the bot. */
 export async function defaultOnComment(
   ctx: GitHubInboundContext,
   comment: GitHubComment,
@@ -84,7 +83,6 @@ export async function defaultOnComment(
   return { auth: defaultGitHubAuth(ctx) };
 }
 
-/** Options used by built-in GitHub event handlers. */
 interface GitHubDefaultEventOptions {
   readonly api?: GitHubApiOptions;
   readonly botName?: GitHubBotNameResolver;
@@ -92,7 +90,6 @@ interface GitHubDefaultEventOptions {
   readonly progress?: GitHubProgressConfig;
 }
 
-/** Builds GitHub's built-in event handlers for acknowledgement and terminal output. */
 export function createDefaultEvents(options: GitHubDefaultEventOptions = {}): GitHubChannelEvents {
   async function showPrompt(channel: GitHubEventContext, request: Interaction): Promise<void> {
     const sections = [renderInteraction(request)];
@@ -105,13 +102,13 @@ export function createDefaultEvents(options: GitHubDefaultEventOptions = {}): Gi
     ...surfaceEvents<GitHubEventContext>({
       post: postCommentChunks,
       restart: "comment",
-      // A comment can only answer the prompt it sees, so prompts post one at a time.
       requests: { showOne: showPrompt },
       signIns: gitHubSignIns,
     }),
 
-    async "turn.started"(_event, ctx) {
+    async "turn.started"(event, ctx) {
       const { channel } = ctx;
+      if (startsReplyTurn(event, ctx.view)) return;
       if (options.progress?.reactions !== false) {
         try {
           await channel.thread.react("eyes");
@@ -132,8 +129,6 @@ function renderInteraction(request: Interaction): string {
     : body;
 }
 
-// The default onComment hook only dispatches comments that @mention the bot,
-// so a prompt without this instruction invites replies that are silently ignored.
 function renderReplyInstruction(
   request: Interaction,
   botName: string | undefined,
@@ -180,10 +175,6 @@ async function checkoutRepositoryForTurn(
   }
 }
 
-/**
- * A GitHub conversation as a sign-in shows on it: comments are public and can't reach one person,
- * so it shows only a link-free status saying the person who asked must sign in.
- */
 function gitHubSignIns(channel: GitHubEventContext): SignInSurface {
   const post = async (text: string) => {
     await postCommentChunks(channel, text);

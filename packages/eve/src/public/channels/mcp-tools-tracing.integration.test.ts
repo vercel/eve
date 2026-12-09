@@ -35,7 +35,6 @@ import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-a
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-// Content a tool sees or produces. It reaches a span only when content capture is on.
 const SENTINEL = "sentinel-7f3a-content";
 const CLIENT_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
 const CLIENT_SPAN_ID = "00f067aa0ba902b7";
@@ -70,14 +69,12 @@ const tools = [
   tool(
     "lookup",
     async ({ text }) =>
-      // A span the tool opens nests under the tool span.
       await apiTrace.getTracer("test.tool").startActiveSpan("nested lookup", async (span) => {
         span.end();
         return { echoed: text, status: "ok" };
       }),
   ),
   tool("explode", async ({ text }) => {
-    // Logged failures record on the active span; their text must not be captured.
     logError(log, "the tool failed", new Error(`logged ${text}`));
     throw new Error(`thrown ${text}`);
   }),
@@ -124,7 +121,6 @@ function useTracing(tracePolicy?: TraceCapturePolicy): void {
 }
 
 beforeEach(() => {
-  // Content is captured for a private audience only in development.
   vi.stubEnv("EVE_DEV", "1");
   exporter = new InMemorySpanExporter();
   provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
@@ -160,20 +156,21 @@ function callRequest(
           name,
         }
       : { _meta: meta, arguments: { text: SENTINEL }, name };
+  const headers: Record<string, string> = {
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+    host: "agent.example",
+  };
+  if (era === "2026") {
+    headers["mcp-method"] = "tools/call";
+    headers["mcp-name"] = name;
+    headers["mcp-protocol-version"] = MCP_PROTOCOL_VERSION;
+  } else {
+    headers["mcp-protocol-version"] = LEGACY_PROTOCOL_VERSION;
+  }
   return new Request("https://agent.example/eve/v1/mcp", {
     body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "tools/call", params }),
-    headers: {
-      accept: "application/json, text/event-stream",
-      "content-type": "application/json",
-      host: "agent.example",
-      ...(era === "2026"
-        ? {
-            "mcp-method": "tools/call",
-            "mcp-name": name,
-            "mcp-protocol-version": MCP_PROTOCOL_VERSION,
-          }
-        : { "mcp-protocol-version": LEGACY_PROTOCOL_VERSION }),
-    },
+    headers,
     method: "POST",
   });
 }
@@ -229,7 +226,6 @@ function parentSpanId(span: ReadableSpan): string | undefined {
   return span.parentSpanContext?.spanId;
 }
 
-/** Everything an exporter would ship for a span, events and status included. */
 function exported(span: ReadableSpan): string {
   return JSON.stringify({
     attributes: span.attributes,
@@ -316,7 +312,6 @@ describe("mcpChannel tool trace context", () => {
     for (const span of finished()) {
       expect(JSON.stringify(span.attributes)).not.toContain("attacker");
     }
-    // The baggage claims a public audience, which would let this policy record content.
     expectNoContent();
   });
 });

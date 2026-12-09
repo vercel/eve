@@ -17,12 +17,13 @@ import {
   sessionIdempotencyKey,
   turnIdempotencyKey,
 } from "#instrumentation/lifecycle.js";
-import { RuntimeActionSettlementTimesKey } from "#harness/runtime-action-settlement-state.js";
+import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { currentView, enteredView } from "#harness/session-machine/current.js";
 import { isTerminalType } from "#protocol/session-events/catalog.js";
-import { askedCall, decidingAnswer, responderOf } from "#protocol/session-projection/reader.js";
+import { askedCall } from "#protocol/session-projection/reader.js";
+import { decidingAnswer, responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
@@ -32,7 +33,7 @@ import type { HandleEventFn } from "#harness/types.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationEnvironment } from "#shared/conversation-context.js";
-import { shouldCaptureInstrumentationContent } from "#shared/instrumentation-content.js";
+import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import { authorizationReasonCode } from "#tracing/eve/connection-authorization.js";
 
 export interface CreateInstrumentationHandleEventInput {
@@ -43,7 +44,6 @@ export interface CreateInstrumentationHandleEventInput {
   readonly agentName?: string;
   readonly channelKind?: string;
   readonly channelAudience?: ChannelAudience;
-  /** With `channelAudience`, whether principal ids may be recorded; absent counts as production. */
   readonly environment?: ConversationEnvironment;
   readonly handleEvent?: HandleEventFn;
   readonly hooks?: InstrumentationHooks;
@@ -53,14 +53,9 @@ export interface CreateInstrumentationHandleEventInput {
   readonly scheduleId?: string;
   readonly sessionId: string;
   readonly title?: string;
-  /**
-   * The commit relays an exchange this session carries for a child session or a workflow run.
-   * Only its requests reach instrumentation, and only those no child session reports itself.
-   */
   readonly relayed?: boolean;
 }
 
-/** Where an attempt is in its session: its turn, its step, and which try at the step it is. */
 export interface AttemptPlace {
   readonly runId: string;
   readonly turnId?: string;
@@ -68,7 +63,6 @@ export interface AttemptPlace {
   readonly attempt: number;
 }
 
-/** An attempt's scope: the session it runs in, and its place. */
 export function attemptScopeOf(
   session: Pick<
     CreateInstrumentationHandleEventInput,
@@ -91,24 +85,17 @@ export function attemptScopeOf(
   );
 }
 
-/** What one committed line means to instrumentation, besides the line itself. */
 interface Line {
   readonly attemptScope: (place: AttemptPlace) => InstrumentationScope;
   readonly turnScope: (turnId: string) => InstrumentationScope;
   readonly capturesInputs: boolean;
   readonly capturesOutputs: boolean;
-  /** Principal ids follow the turn principal's rule: content both ways, and a public or dev audience. */
   readonly capturesPrincipalIds: boolean;
   readonly settledAtMs?: Readonly<Record<string, number>>;
   readonly startedAtMs: number;
   readonly view?: SessionView;
 }
 
-/**
- * Publishes each committed fact's instrumentation events once the publication folds it. The
- * events are a function of the fact and the tables after it: a call's or a request's attempt is
- * its run's current one, the attempt that produced it.
- */
 export function createInstrumentationHandleEvent(
   input: CreateInstrumentationHandleEventInput,
 ): HandleEventFn | undefined {
@@ -123,7 +110,6 @@ export function createInstrumentationHandleEvent(
     try {
       await handleEvent(publication, messages);
     } catch (error) {
-      // Turn hooks cancel after the publication commits; its instrumentation must still settle.
       if (
         !isTurnCancellation(error) ||
         before === undefined ||
@@ -133,7 +119,6 @@ export function createInstrumentationHandleEvent(
         throw error;
       cancellation = { error };
     }
-    // Operational state may already have retired a summary run when its context change settled.
     const published = eventsOf(publication);
     const committed =
       before !== undefined && published.some((event) => isTerminalType(event.type))
@@ -181,7 +166,6 @@ export function createInstrumentationHandleEvent(
   };
 }
 
-/** The instrumentation events one fact produces. */
 function instrumentationEventsOf(
   event: SessionEvent,
   line: Line,
@@ -208,7 +192,6 @@ function instrumentationEventsOf(
         },
       ];
     case "session.ended": {
-      // The turn that failed it, when one did; otherwise the session's latest turn.
       const { cause } = event.data;
       const turnId =
         cause !== undefined && "turnId" in cause ? cause.turnId : latestTurnId(line.view);
@@ -219,6 +202,7 @@ function instrumentationEventsOf(
             outcome === "failed"
               ? new Error(event.data.error?.message ?? "The session failed.")
               : undefined,
+          errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: session,
           outcome,
           sessionId,
@@ -249,6 +233,7 @@ function instrumentationEventsOf(
             outcome === "failed"
               ? new Error(event.data.error?.message ?? "The turn failed.")
               : undefined,
+          errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: turnIdempotencyKey(sessionId, turnId),
           outcome,
           sessionId,
@@ -263,6 +248,7 @@ function instrumentationEventsOf(
       return [
         {
           error: new Error(event.data.error.message),
+          errorCode: event.data.error.code,
           idempotencyKey: attemptIdempotencyKey(scope),
           scope,
           type: "model.retried",
@@ -274,7 +260,6 @@ function instrumentationEventsOf(
       if (scope === undefined) return [];
       const { error, outcome } = event.data;
       const idempotencyKey = attemptIdempotencyKey(scope);
-      // A cancelled turn stops its run on purpose: the attempt is cancelled, not failed.
       const cancelled =
         outcome === "interrupted" &&
         scope.turnId !== undefined &&
@@ -282,6 +267,7 @@ function instrumentationEventsOf(
       return [
         {
           error: error === undefined ? undefined : new Error(error.message),
+          errorCode: error?.code ?? interruptedTurnErrorCode(line, scope.turnId, outcome),
           idempotencyKey,
           scope,
           outcome: cancelled ? "cancelled" : outcome,
@@ -293,12 +279,12 @@ function instrumentationEventsOf(
       const row = line.view?.calls[event.data.callId];
       const scope = row === undefined ? undefined : runAttempt(line, callRun(line.view!, row));
       if (scope === undefined) return [];
-      const { callId, capability } = event.data;
+      const { callId, capability, owner } = event.data;
       const name = capability.name;
       return [
         {
           callId,
-          // A skill load runs eve's skill loader; any other call is eve's when its tool is.
+          ...("callId" in owner && { ownerCallId: owner.callId }),
           frameworkTool: capability.kind === "skill" || input.isFrameworkTool?.(name) === true,
           idempotencyKey: actionIdempotencyKey(sessionId, scope.turnId, callId),
           input: line.capturesInputs ? event.data.input : undefined,
@@ -331,13 +317,15 @@ function instrumentationEventsOf(
           acceptedAtMs: line.settledAtMs?.[callId],
           cause: event.data.cause,
           error: line.capturesOutputs ? error : undefined,
-          errorCode: event.data.error?.code,
+          errorCode:
+            event.data.error?.code ?? interruptedTurnErrorCode(line, scope.turnId, outcome),
           idempotencyKey,
           outcome,
           reason: event.data.reason,
           output: line.capturesOutputs ? output : undefined,
           scope,
           type: "call.settled",
+          taskId: row?.taskId,
           usage: row?.usage,
         },
       ];
@@ -398,7 +386,6 @@ function instrumentationEventsOf(
   }
 }
 
-/** Who decided a request: the principal of the delivery that carried the deciding response. */
 function responderSummary(view: SessionView, cause: Cause | undefined, keepsId: boolean) {
   if (cause === undefined || !("responseId" in cause)) return undefined;
   const principal = responderOf(view, cause.responseId);
@@ -407,7 +394,6 @@ function responderSummary(view: SessionView, cause: Cause | undefined, keepsId: 
     : instrumentationPrincipal(principal.type, keepsId ? principal.id : undefined);
 }
 
-/** A turn's run's current attempt; a context change's run is no step of a turn. */
 function runAttempt(line: Line, runId: string | undefined): InstrumentationScope | undefined {
   const run = runId === undefined ? undefined : line.view?.runs[runId];
   if (run?.attempt === undefined) return undefined;
@@ -415,10 +401,6 @@ function runAttempt(line: Line, runId: string | undefined): InstrumentationScope
   return line.attemptScope({ runId: run.runId, attempt: run.attempt, stepIndex: run.step, turnId });
 }
 
-/**
- * Whether a child agent session asked, and so reports the request itself. A workflow run relays
- * its own questions and sign-ins the same way but has no session to report them.
- */
 function askedByChildSession(view: SessionView, row: InteractionRow): boolean {
   const { origin, subject } = row;
   if (origin === undefined) return false;
@@ -426,11 +408,6 @@ function askedByChildSession(view: SessionView, row: InteractionRow): boolean {
   return delegating?.capability.kind === "agent" || origin.sessionId in view.children;
 }
 
-/**
- * The attempt a person's request came from: its call's, or for a request about the turn or a
- * task, the turn's latest. A request the turn holds before its first model run, such as a budget
- * prompt or a sign-in, gets the turn's scope.
- */
 function interactionAttempt(line: Line, row: InteractionRow): InstrumentationScope | undefined {
   const view = line.view!;
   const { subject } = row;
@@ -453,6 +430,16 @@ function interactionAttempt(line: Line, row: InteractionRow): InstrumentationSco
 function latestTurnId(view: SessionView | undefined): string | undefined {
   const ids = view === undefined ? [] : Object.keys(view.turns);
   return ids.at(-1);
+}
+
+function interruptedTurnErrorCode(
+  line: Line,
+  turnId: string | undefined,
+  outcome: string,
+): string | undefined {
+  if (outcome !== "interrupted" || turnId === undefined) return undefined;
+  const turn = line.view?.turns[turnId];
+  return turn?.outcome === "failed" ? turn.error?.code : undefined;
 }
 
 function turnSequence(turnId: string): number {

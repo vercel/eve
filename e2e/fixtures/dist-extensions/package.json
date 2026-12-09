@@ -6,9 +6,10 @@
   "scripts": {
     "build": "eve build",
     "dev": "eve dev",
-    "e2e:dependencies": "pnpm update gizmo-extension gadget-extension",
+    "e2e:dependencies": "pnpm update gizmo-extension gadget-extension --filter dist-extensions",
     "start": "eve start",
-    "test:e2e": "eve eval --strict"
+    "test:e2e": "eve eval --strict",
+    "e2e:postgres": "node ../../../scripts/run-e2e-postgres.mjs"
   },
   "dependencies": {
     "@eve-e2e/config": "workspace:*",

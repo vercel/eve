@@ -86,16 +86,18 @@ export default defineSandbox(() => environment.open());
 
 To add your own layers, start your `agent/sandbox/Dockerfile` from the image with `FROM ghcr.io/vercel/eve-git:latest`. Docker caches prepared templates by the Dockerfile text, so a template built from `latest` is reused after `latest` moves and never picks up the new image. Pin a tag in `FROM` to choose when the image changes.
 
-The default image doesn't include `gh`, so `installCodeTooling` from `eve/extensions/code/sandbox` installs it with `apt-get` during the first build unless you use this image. For Vercel Sandbox, see [the eve-git image on Vercel Sandbox](/docs/sandbox/vercel#the-eve-git-image).
+The default image doesn't include `gh`, so `installCodeTooling` from `eve/extensions/code/sandbox` downloads it during the first build unless you use this image. For Vercel Sandbox, see [the eve-git image on Vercel Sandbox](/docs/sandbox/vercel#the-eve-git-image).
 
 ## Environment options
 
-Pass `image`, `pullPolicy`, `env`, and `prepare` to the environment. During preparation, eve copies workspace and skill files into a temporary container and runs your `prepare`. It saves the result as the template image.
+Pass `image`, `pullPolicy`, `env`, `prepare`, and `idleTimeoutMs` to the environment. During preparation, eve copies workspace and skill files into a temporary container and runs your `prepare`. It saves the result as the template image.
 
 ## Live container options
 
 Pass `networkPolicy` to `open()` to set the live container's policy: `"allow-all"` or `"deny-all"`.
 
 Each session's container keeps `/workspace` in its filesystem, and a stopped container restarts with those files. `sandbox.delete()` removes the container and succeeds when it's already gone.
+
+Docker sets no timeout of its own, so a container runs until eve stops it. eve runs `docker stop` on the session's container once the session has been idle for `idleTimeoutMs`, 5 minutes by default, and when the eve server shuts down. Processes in the container end, and the next turn that uses the sandbox restarts it. See [Stop an idle sandbox](/docs/sandbox#stop-an-idle-sandbox).
 
 See the [sandbox overview](/docs/sandbox) for managed workspace, skills, parent inheritance, and custom providers.

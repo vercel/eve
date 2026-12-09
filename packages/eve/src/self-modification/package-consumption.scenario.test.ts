@@ -67,31 +67,31 @@ describe("packed package consumption", () => {
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/skills/trace_analysis.js",
+          "dist/src/self-modification/extension/subagents/modify/skills/trace_analysis.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/edit_file.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/search_registry.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/inspect_trace.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/inspect_trace.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/inspect_trace_spans.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/inspect_trace_spans.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/search_traces.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/search_traces.js",
         ),
       ),
     ]);
@@ -109,7 +109,6 @@ describe("packed package consumption", () => {
     const appRoot = join(root, "app");
     await mkdir(appRoot, { recursive: true });
 
-    // The scenario setup packs eve the same way: lifecycle scripts off.
     const eveTarball = await ensureScenarioEveTarballPath();
     await writeAppFile(
       appRoot,
@@ -123,7 +122,6 @@ describe("packed package consumption", () => {
           dependencies: {
             "@vercel/connect": "2.2.0",
             eve: `file:${eveTarball}`,
-            "just-bash": "3.1.0",
           },
         },
         null,
@@ -166,16 +164,20 @@ describe("packed package consumption", () => {
     await writeAppFile(
       appRoot,
       "verify-development-extension.mjs",
-      `import { defaultDevelopmentExtensions } from "./node_modules/eve/dist/src/compiler/development-extensions.js";
-import { compileAgentManifest } from "./node_modules/eve/dist/src/compiler/normalize-manifest.js";
+      `import assert from "node:assert/strict";
+import { join } from "node:path";
+import { buildAgentGraphFromSource } from "./node_modules/eve/dist/src/compiler/build-agent-graph.js";
+import { defaultDevelopmentExtensions } from "./node_modules/eve/dist/src/compiler/development-extensions.js";
 import { createAgentSourceManifest } from "./node_modules/eve/dist/src/discover/manifest.js";
 
-const manifest = createAgentSourceManifest({ agentId: "packed-dev", agentRoot: "/virtual/agent", appRoot: "/virtual" });
-const compiled = await compileAgentManifest(manifest, { developmentExtensions: defaultDevelopmentExtensions() });
-const subagent = compiled.subagents.find((entry) => entry.name === "self-modification__agent");
-if (compiled.subagents.length !== 1 || subagent === undefined || !subagent.agent.tools.some((tool) => tool.name === "edit_file" && !tool.sourceId.startsWith("eve:defaults:"))) {
-  throw new Error("Packed eve did not discover the bundled self-modification extension.");
-}
+const appRoot = process.cwd();
+const manifest = createAgentSourceManifest({ agentId: "packed-dev", agentRoot: join(appRoot, "agent"), appRoot });
+const { graph, hostMetadata } = await buildAgentGraphFromSource(manifest, { developmentExtensions: defaultDevelopmentExtensions() });
+assert.deepEqual(hostMetadata.subagents.map(({ name }) => name), ["self__modify"]);
+const node = graph.nodesByNodeId.get(hostMetadata.subagents[0].nodeId);
+assert.ok(node);
+assert.ok(node.agent.tools.some(({ name, owner }) => name === "edit_file" && owner.kind === "framework"));
+assert.ok(node.agent.tools.some(({ name, owner }) => name === "search_registry" && owner.kind === "extension"));
 `,
     );
     await run("node", ["verify-development-extension.mjs"], appRoot);
@@ -183,14 +185,19 @@ if (compiled.subagents.length !== 1 || subagent === undefined || !subagent.agent
       appRoot,
       "verify-remote-extension.mjs",
       `import assert from "node:assert/strict";
+import { join } from "node:path";
+import { buildAgentGraphFromSource } from "./node_modules/eve/dist/src/compiler/build-agent-graph.js";
 import { discoverAgent } from "./node_modules/eve/dist/src/discover/discover-agent.js";
-import { compileAgentManifest } from "./node_modules/eve/dist/src/compiler/normalize-manifest.js";
+import { declared } from "./node_modules/eve/dist/src/runtime/types.js";
 
-const discovered = await discoverAgent({ appRoot: process.cwd(), agentRoot: process.cwd() + "/agent" });
+const appRoot = process.cwd();
+const discovered = await discoverAgent({ appRoot, agentRoot: join(appRoot, "agent") });
 assert.deepEqual(discovered.diagnostics.filter((entry) => entry.severity === "error"), []);
-const compiled = await compileAgentManifest(discovered.manifest);
-assert.deepEqual(compiled.subagents.map((entry) => entry.name), ["self-modification-remote__agent"]);
-const slugs = compiled.subagents[0].agent.definitions.filter((entry) => entry.kind === "tool").map((tool) => tool.slug);
+const { graph, hostMetadata } = await buildAgentGraphFromSource(discovered.manifest);
+assert.deepEqual(hostMetadata.subagents.map(({ name }) => name), ["self-modification-remote__modify"]);
+const node = graph.nodesByNodeId.get(hostMetadata.subagents[0].nodeId);
+assert.ok(node);
+const slugs = declared(node.agent, "tool").map(({ slug }) => slug);
 assert.ok(slugs.includes("publish") && slugs.includes("registry_add"));
 `,
     );

@@ -79,6 +79,10 @@
       "principalType": "anonymous"
     },
     "eve.conversationId": "wrun_<ulid0>",
+    "eve.harness.stackShape": {
+      "revision": "bundled",
+      "shape": "2UgAzORQtANMkUCo-7otMp"
+    },
     "eve.historyState": {
       "announcements": {
         "catalog": "{\"connections\":{\"items\":[{\"description\":\"Linear issues for the release team.\",\"name\":\"linear\"},{\"description\":\"Alice's Notion workspace.\",\"name\":\"notion\"}],\"more\":false},\"kinds\":[],\"namespaces\":{\"items\":[],\"more\":false}}"
@@ -128,12 +132,13 @@
           ]
         },
         "eve.catalog": {
-          "digest": "KrH36F1Zk9OV4Q_e0rW8Vz",
+          "digest": "qJ6zQjJGLHCRqWpxH8O_Aq",
           "since": 1,
           "value": {
             "connections": true,
             "searchableSkills": false,
             "skills": false,
+            "subscriptions": false,
             "tools": true
           }
         },
@@ -167,17 +172,17 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.00031279324366593683,
+          "estimateRatio": 0.00046598322460391424,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 4,
-              "requestEnvelopeTokens": 3013
+              "requestEnvelopeTokens": 1962
             }
           },
-          "requestEnvelopeTokens": 3013
+          "requestEnvelopeTokens": 1962
         },
         "continuationToken": "http:layout-connections",
         "sandboxState": {

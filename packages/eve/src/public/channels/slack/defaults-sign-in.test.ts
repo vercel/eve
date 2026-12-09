@@ -16,12 +16,10 @@ const signIn: SignIn = {
 type SlackBody = Record<string, unknown>;
 type SlackReply = Record<string, unknown> & { readonly ok: boolean };
 
-/** The parts of a Slack event context the sign-in handlers read. */
 function context(input: {
   readonly threadTs: string;
   readonly channelId?: string;
   readonly codeChannel?: boolean;
-  /** Overrides Slack's reply to one call; return `undefined` for the default. */
   readonly reply?: (operation: string, body: SlackBody) => SlackReply | undefined;
 }) {
   const channelId = input.channelId ?? "C01";
@@ -60,14 +58,12 @@ function context(input: {
     teamId: undefined,
     threadTs: input.threadTs,
   };
-  // The handlers read only these fields of the full Slack event context.
   const channel = { slack, state, thread } as never;
   return { channel, request, state, thread };
 }
 
 type Request = ReturnType<typeof context>["request"];
 
-/** The bodies of the `chat.postMessage` calls that targeted a person's DM. */
 function directMessages(request: Request, user = "U777"): SlackBody[] {
   return request.mock.calls
     .filter(([operation, body]) => operation === "chat.postMessage" && body.channel === user)
@@ -97,6 +93,23 @@ describe("showSlackSignIn", () => {
     expect(state.pendingAuthDirectMessages).toEqual({
       int_0: { channelId: "D777", ts: "1700000000.000201" },
     });
+    const dmActions = (
+      sent[0]?.blocks as Array<{ type?: string; elements?: Array<Record<string, unknown>> }>
+    )?.find((block) => block.type === "actions");
+    expect(dmActions?.elements?.[0]).not.toHaveProperty("action_id");
+  });
+
+  it("tags the ephemeral Connect button so clicking it removes the ephemeral prompt", async () => {
+    const { channel, thread } = context({ threadTs: "1700000000.000001" });
+
+    await showSlackSignIn(signIn, channel);
+
+    expect(thread.postEphemeral).toHaveBeenCalledTimes(1);
+    const ephemeral = thread.postEphemeral.mock.calls[0]?.[1];
+    const actions = (
+      ephemeral?.blocks as Array<{ type?: string; elements?: Array<Record<string, unknown>> }>
+    )?.find((block) => block.type === "actions");
+    expect(actions?.elements?.[0]).toMatchObject({ action_id: "eve_sign_in:connect" });
   });
 
   it("sends one DM when the same sign-in opens again", async () => {
@@ -199,7 +212,6 @@ describe("showSlackSignIn", () => {
   });
 
   it("keeps the public status and private prompt in a code channel", async () => {
-    // A code channel's session has no thread ts, but the channel itself is the conversation.
     const { channel, request, thread } = context({ codeChannel: true, threadTs: "" });
 
     await showSlackSignIn(signIn, channel);

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
 import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
-import { createInProcessToolStubs } from "#execution/in-process/tool-stubs.js";
+import { createInProcessToolStubs } from "#execution/local/tool-stubs.js";
 import { invokeTool, isRunnableTool } from "#harness/tools.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import {
@@ -18,7 +18,6 @@ import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 
-/** The last value a tool execution produced, as eve records it. */
 async function settle(output: unknown): Promise<unknown> {
   if (!isAsyncIterable(output)) return await output;
   let last: unknown;
@@ -55,7 +54,6 @@ describe("tool stubs through eve__tool", () => {
     });
     const runtime = await createTestRuntime();
     await runtime.run(async () => {
-      // The in-process host's stubs, served as they are while a stubbed root session runs.
       const toolStubs = createInProcessToolStubs();
       const sessionId = "catalog-stub-session";
       const scope = { rootSessionId: sessionId, rules, token: "catalog-stub-playback" };
@@ -84,7 +82,6 @@ describe("tool stubs through eve__tool", () => {
         });
         ctx.set(ToolStubsKey, scope);
         ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(toolStubs, scope));
-        // eve runs an eve__tool call as the call to the entry it resolves to.
         const call = (toolCallId: string, input: Record<string, unknown>) =>
           inSession(async () => {
             const resolved = catalog.resolve({ input, toolName: CALL_TOOL_NAME });

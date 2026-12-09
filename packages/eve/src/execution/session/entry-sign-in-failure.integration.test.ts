@@ -23,7 +23,6 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
 
-// Calls list_issues, then create_issue, then replies; a second turn calls create_issue again.
 const script: readonly ({ readonly tool: string } | { readonly text: string })[] = [
   { tool: "list_issues" },
   { tool: "create_issue" },
@@ -56,12 +55,10 @@ const scriptedModel = markMockModel(
 );
 
 describe("workflowEntry sign-in failure", () => {
-  // #4943: after a terminal sign-in failure, create_issue gets that failure, not a fresh sign-in.
   it("does not prompt again for a grant whose sign-in failed with retryable: false", async () => {
     scriptIndex = 0;
     let starts = 0;
     let completes = 0;
-    // One Vercel Connect connector shared by two tools; the exchange never yields a token.
     const issuesAuth: AuthorizationDefinition<{ nonce: string }> = {
       principalType: "user",
       vercelConnect: { connector: "oauth/issues" },
@@ -87,16 +84,12 @@ describe("workflowEntry sign-in failure", () => {
         });
       },
     };
-    const issuesTool = (name: string) => ({
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: `Run ${name}.`,
-          execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
-          inputSchema: {},
-        }),
-      }),
-      logicalPath: `tools/${name}.ts`,
-    });
+    const issuesTool = (name: string) =>
+      defineTool({
+        description: `Run ${name}.`,
+        execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
+        inputSchema: {},
+      });
     const runtime = await createTestRuntime({
       agent: {
         definition: defineAgent({
@@ -107,7 +100,7 @@ describe("workflowEntry sign-in failure", () => {
         }),
         name: "workflow-entry-sign-in-failure",
       },
-      modules: [issuesTool("list_issues"), issuesTool("create_issue")],
+      tools: { create_issue: issuesTool("create_issue"), list_issues: issuesTool("list_issues") },
     });
 
     await runtime.run(async () => {
@@ -143,8 +136,6 @@ describe("workflowEntry sign-in failure", () => {
           ],
         });
 
-        // The exchange failed terminally: create_issue, on the same grant, gets that failure
-        // instead of a fresh sign-in, and the turn ends.
         const resumed = await stream.nextUntil(
           "turn after the failed sign-in",
           (event) => event.type === "turn.settled" || isSignInOpened(event),
@@ -153,7 +144,6 @@ describe("workflowEntry sign-in failure", () => {
         expect(resumed.filter(isSignInOpened)).toEqual([]);
         expect(starts).toBe(1);
         expect(resumed.at(-1)?.type).toBe("turn.settled");
-        // The failed sign-in says it is terminal, and the model reads why create_issue didn't run.
         expect(filterEventsByType(resumed, "interaction.settled")).toContainEqual(
           expect.objectContaining({
             data: expect.objectContaining({
@@ -172,7 +162,6 @@ describe("workflowEntry sign-in failure", () => {
         expect(refused?.data.outcome).toBe("failed");
         expect(JSON.stringify(refused?.data)).toContain("already failed in this turn");
 
-        // The refusal lasts the turn: the next one asks for the sign-in again.
         await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
           auth: alice,
           kind: "send",

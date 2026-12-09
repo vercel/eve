@@ -9,13 +9,15 @@ import { defineDynamic, defineInstructions } from "eve/instructions";
  * prefix for caching. The timestamp represents turn start, not a live clock.
  */
 export const currentTimeInstructions = () =>
-  defineDynamic((ctx) =>
-    ctx.memo(ctx.turn?.id ?? null, () =>
-      defineInstructions({
-        content: `Current date and time: ${ctx.now.toISOString()} (UTC).`,
-        role: "user",
-      })
-    )
-  );
+  defineDynamic(async (ctx) => {
+    const startedAt = await ctx.memo(
+      ["turn-started", ctx.turn?.id ?? null],
+      () => ctx.now.toISOString()
+    );
+    return defineInstructions({
+      content: `Current date and time: ${startedAt} (UTC).`,
+      role: "user",
+    });
+  });
 
 export default currentTimeInstructions();

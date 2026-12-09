@@ -7,10 +7,10 @@ class GenerationSteeredError extends Error {
   }
 }
 
-/** Interrupts generation without cancelling the turn or replaying local effects. */
 export class GenerationSteering {
   private readonly controller = new AbortController();
   private active = false;
+  private callInputStarted = false;
   private effectsStarted = false;
   private readonly steeringSignal: AbortSignal | undefined;
   readonly signal: AbortSignal;
@@ -38,11 +38,17 @@ export class GenerationSteering {
 
   begin(): void {
     this.active = true;
+    this.callInputStarted = false;
     this.onSteering();
     this.check();
   }
 
-  /** Steering cut the generation; what the step still publishes settles it, so nothing stops it. */
+  discardAttempt(): void {
+    this.callInputStarted = false;
+    this.onSteering();
+    this.check();
+  }
+
   end(): void {
     this.active = false;
   }
@@ -55,18 +61,14 @@ export class GenerationSteering {
   beforeEvent(event: SessionEvent): void {
     if (!this.active) return;
     this.check();
-    // Published requests and terminal events must finish committing, even
-    // when the model produced no assistant text.
     if (
       event.type === "interaction.opened" ||
       (event.type === "model.settled" && event.data.outcome === "failed") ||
       event.type === "turn.settled"
     )
       this.effectsStarted = true;
-    // A tool call's streaming input keeps this call: a reader has shown it, and a cut would make
-    // the model write it again. The turn's output stays unstarted, so a later call can still be cut.
+    if (event.type === "call.input") this.callInputStarted = true;
     if (
-      event.type === "call.input" ||
       (event.type === "content.delta" &&
         event.data.kind === "text" &&
         event.data.delta.length > 0) ||
@@ -92,6 +94,7 @@ export class GenerationSteering {
       this.active &&
       !this.effectsStarted &&
       !this.outputStarted &&
+      !this.callInputStarted &&
       this.steeringSignal?.aborted
     ) {
       this.controller.abort(new GenerationSteeredError());

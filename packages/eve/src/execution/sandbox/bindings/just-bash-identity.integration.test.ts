@@ -9,8 +9,6 @@ import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/provi
 
 const createScratchDirectory = useTemporaryDirectories();
 
-// Recorded from the provider before it moved to the public provider API.
-// Running sessions depend on it, so it must never change.
 const GOLDEN_SESSION_ROOT = "just-bash/sessions/e87bbba07bceb2ae5b77ad77";
 
 class QueryCommand {
@@ -39,6 +37,22 @@ describe("just-bash persisted identities", () => {
     }).prepare({ appRoot });
 
     expect(customized).toEqual(plain);
+  });
+
+  it("keys templates by enabled interpreters and keeps the default key", async () => {
+    const appRoot = await createScratchDirectory("eve-just-bash-interpreter-keys-");
+
+    const plain = await createProvider().prepare({ appRoot });
+    const disabled = await createProvider({ javascript: false, python: false }).prepare({
+      appRoot,
+    });
+    const python = await createProvider({ python: true }).prepare({ appRoot });
+    const javascript = await createProvider({ javascript: true }).prepare({ appRoot });
+
+    expect(disabled).toEqual(plain);
+    expect(
+      new Set([plain, python, javascript].map((artifact) => JSON.stringify(artifact))).size,
+    ).toBe(3);
   });
 
   it("records the same session root and state as earlier releases", async () => {

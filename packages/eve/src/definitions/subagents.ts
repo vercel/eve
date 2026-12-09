@@ -1,3 +1,4 @@
+import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
 import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
@@ -5,7 +6,7 @@ import type { DurableDynamicSubagentSelection } from "#context/keys.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import { compiledBundleOf, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { compiledBundleOf, requireCompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import { normalizeDynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
 import {
   normalizeDynamicRemoteAgent,
@@ -17,48 +18,49 @@ import {
 } from "#runtime/subagents/registry.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
-import { bindingOf } from "#definitions/remote.js";
-import { entryVersions, slotsOf, slotValueOf } from "#definitions/state.js";
-import { sessionConnectionNames } from "./connections.js";
-import { authoredEvaluate, type Definition } from "./definition.js";
+import {
+  authoredEvaluate,
+  dynamicSlotLayer,
+  entryVersions,
+  mergeToolEntries,
+  sessionConnectionNames,
+  slotsOf,
+  slotValueOf,
+} from "./cached-slot.js";
+import type { HarnessLayer } from "./harness/stack.js";
+import { bindingOf } from "./remote.js";
 
 type Selection = Exclude<DurableDynamicSubagentSelection, null>;
 
-/**
- * A dynamic `subagents/<name>/agent.ts`: `defineAgent(...)`, `defineRemoteAgent(...)`, or `null`. It
- * keeps the selection, and offers the model a tool for it unless its `tool` is `false`.
- */
-export function subagentDefinition(resolver: ResolvedDynamicSubagentResolver): Definition {
+export function subagentLayer(resolver: ResolvedDynamicSubagentResolver): HarnessLayer {
   const id = `subagent:${resolver.nodeId}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return {
-    contribute: (ctx) => ({
-      tools: async () => {
-        const kept = await ctx.keep(async (evaluation) => {
-          const result = await evaluate(evaluation);
-          if (result === null || result === undefined) return null;
-          const { credentials, selection } = await selectionOf(evaluation.ctx, resolver, result);
-          const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
-          // Credentials are code: the slot keeps the record they're rendered from, not them.
-          return credentials === undefined ? { value } : { live: credentials, value };
-        });
-        const tool = subagentTool(ctx.container, id, kept?.value ?? null);
-        return {
-          entries: new Map(
-            tool === undefined ? [] : [[tool.name, { definition: tool, source: id }]],
-          ),
-        };
+  return dynamicSlotLayer(
+    { id, label: resolver.logicalPath },
+    async (evaluation) => {
+      const result = await evaluate(evaluation);
+      if (result === null || result === undefined) return null;
+      const { credentials, selection } = await selectionOf(evaluation.ctx, resolver, result);
+      const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
+      return credentials === undefined ? { value } : { live: credentials, value };
+    },
+    {
+      tools: (lower, kept, run) => {
+        const tool = subagentTool(run.container, id, kept?.value ?? null);
+        return tool === undefined
+          ? lower
+          : {
+              ...lower,
+              entries: mergeToolEntries(
+                lower.entries,
+                new Map([[tool.name, { definition: tool, source: id }]]),
+              ),
+            };
       },
-    }),
-    id,
-    label: resolver.logicalPath,
-  };
+    },
+  );
 }
 
-/**
- * The dynamic subagents the session's slots select, by node id. A remote agent with credentials
- * carries the binding a child opened now keeps, from which they're built again.
- */
 export function readDynamicSubagentSelections(
   ctx: ContextReader,
 ): Readonly<Record<string, Selection>> {
@@ -75,7 +77,6 @@ export function readDynamicSubagentSelections(
   return selections;
 }
 
-/** The model-visible tool of a selected dynamic subagent. */
 function subagentTool(
   ctx: ContextReader,
   id: string,
@@ -110,7 +111,7 @@ async function selectionOf(
     sourceId: resolver.sourceId,
     sourceKind: resolver.sourceKind,
   };
-  if ((result as { readonly kind?: unknown }).kind === "remote") {
+  if (isRemoteAgentDefinition(result)) {
     const { config: configured, credentials } = await normalizeDynamicRemoteAgent({
       name: resolver.name,
       value: result,
@@ -147,10 +148,6 @@ async function selectionOf(
   return { selection: { agentConfig, kind: "subagent", prepared } };
 }
 
-/**
- * No dynamic subagent may take a name in eve's namespace. One the model can call can't take a
- * tool's name either; with `tool: false` it can, since a same-named authored tool then wraps it.
- */
 function assertToolNameAvailable(
   ctx: ContextContainer,
   resolver: ResolvedDynamicSubagentResolver,

@@ -16,21 +16,24 @@ import {
   isApprovalRecheck,
   scopeApprovalEvaluation,
 } from "#approval/evaluation.js";
-import { bindScheduleCollection, schedules } from "#public/experimental/schedules/client.js";
+import { bindScheduleCollection, schedules } from "#public/schedules/client.js";
 import type {
   DefinedDynamicSchedules,
   DynamicSchedulesDefinition,
   ScheduleCreateApproval,
 } from "#public/schedules/subscription.js";
 import type { PreparedScheduleWrite } from "#runtime/schedules/collection-client.js";
+import { turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import { scheduleDisplayName } from "#runtime/schedules/record.js";
 import { MAX_SCHEDULE_DELAY_MINUTES } from "#runtime/schedules/validation.js";
+import { isObject } from "#shared/guards.js";
 import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
+import { rebaseLocalJsonSchemaRefs } from "#tools/json-schema-refs.js";
+import { serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
-// Approval must retain prepared data across durable suspension, not in a resolver closure.
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",
 );
@@ -78,21 +81,15 @@ const expressionSchema = z.discriminatedUnion("type", [
 const timingGuidance =
   "For relative requests use expression { type: 'delay', minutes: 1 }; eve resolves timing after approval and rounds up to minute precision (up to 59 seconds later). Do not guess the clock or ask for a timezone for delays.";
 
-/** One collection behind a set of schedule tools; `scope` names it when it is a named scope. */
 export interface ScheduleToolsMember {
   readonly definition: DynamicSchedulesDefinition<any, any, any>;
   readonly collection: string;
   readonly scope?: string;
-  /** Explains the named scope, not the shared definition. */
   readonly description?: string;
 }
 
 type ReadOrStateOperation = "get" | "list" | "enable" | "disable" | "invoke" | "delete";
 
-/**
- * The tools a schedule collection offers the model, named `schedule__<collection>__<action>`, or
- * `null` when its `tool` is `false`.
- */
 export function scheduleCollectionTools<TInput, TPrepared = TInput>(
   definition: DynamicSchedulesDefinition<TInput, StandardSchemaV1<unknown, TInput>, TPrepared>,
   collection: string,
@@ -101,10 +98,6 @@ export function scheduleCollectionTools<TInput, TPrepared = TInput>(
   return scheduleTools([{ definition, collection }], scheduleCollectionToolPrefix(collection));
 }
 
-/**
- * The one set of tools a definition's named scopes share, under the tool slot `slug`. Each call
- * names a scope, and that scope's resolver, `preparePayload`, and approval policies apply.
- */
 export function scheduleScopesTools(
   scopes: readonly (ScheduleToolsMember & { readonly scope: string })[],
   slug: string,
@@ -118,7 +111,6 @@ function scheduleTools(
   slug: string,
 ): Record<string, DynamicToolEntry> {
   const first = members[0]!;
-  // A definition's named scopes take a `scope` input; a collection on its own takes none.
   const named = first.scope !== undefined;
   const memberOf = (input: unknown): ScheduleToolsMember => {
     if (!named) return first;
@@ -130,7 +122,6 @@ function scheduleTools(
       );
     return member;
   };
-  // The scope's client takes the input it would take as a collection of its own.
   const withoutScope = <T extends object>(input: T): T => {
     const { scope: _scope, ...rest } = input as T & { scope?: unknown };
     return rest as T;
@@ -157,22 +148,29 @@ function scheduleTools(
   const prefix = `${slug}__`;
   const keyFor = (operation: "create" | "update", callId: string) =>
     `${prefix}${operation}:${callId}`;
-  const createSchema = z
+  const payload: StandardSchemaV1 = first.definition.inputSchema;
+  const nativePayload = payload instanceof z.ZodType ? payload : undefined;
+  const createFields = z
     .object({
       ...scopeShape,
       name: nameSchema,
       expression: expressionSchema,
-      payload: first.definition.inputSchema,
+      payload: nativePayload ?? z.unknown(),
     })
     .strict();
-  const updateSchema = createSchema
+  const updateFields = createFields
     .partial({ expression: true, payload: true })
     .extend({ name: nameInput.shape.name })
     .refine((input) => input.expression !== undefined || input.payload !== undefined, {
       message: "Schedule update requires an expression or replacement payload.",
     });
+  const createSchema = nativePayload
+    ? createFields
+    : withPayloadSchema(createFields, payload, true);
+  const updateSchema = nativePayload
+    ? updateFields
+    : withPayloadSchema(updateFields, payload, false);
   const namedSchema = z.object({ ...scopeShape, name: nameInput.shape.name }).strict();
-  // Each scope keeps its own policies, and a remembered approval stays with its scope.
   const memberPolicy = <T>(
     context: ApprovalContext,
     input: unknown,
@@ -200,7 +198,6 @@ function scheduleTools(
           : await resolveApprovalPolicy(routed.policy)(routed.context);
       },
     };
-    // As for one collection: only a scope that sets a response policy gates the tool's responses.
     const gates = (member: ScheduleToolsMember) => {
       const policy = policyOf(member);
       return typeof policy === "object" && policy.response !== undefined;
@@ -208,14 +205,12 @@ function scheduleTools(
     if (members.some(gates))
       approval.response = async (context) => {
         const policy = policyOf(memberOf(context.request.toolInput));
-        // A scope without a response policy keeps the default: only the requester answers.
         return typeof policy === "object" && policy.response !== undefined
           ? await policy.response(context)
           : requesterOnlyResponse(context);
       };
     return approval;
   };
-  // A response policy on any scope gates the shared tool; the other scopes stay requester-only.
   const gatesResponses = (operation: "create" | "update") =>
     members.some((member) => {
       const policy = member.definition.approval?.[operation];
@@ -227,7 +222,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("create", callId),
     async (input) => {
-      const parsed = await createSchema.parseAsync(input);
+      const parsed = await createFields.parseAsync(input);
       return (await bind(memberOf(parsed))).prepareCreate(withoutScope(parsed));
     },
     (prepared) => prepared.envelope.payload,
@@ -238,7 +233,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("update", callId),
     async (input) => {
-      const parsed = await updateSchema.parseAsync(input);
+      const parsed = await updateFields.parseAsync(input);
       const { name, expression, payload } = parsed;
       const bound = await bind(memberOf(parsed));
       return expression === undefined
@@ -366,6 +361,43 @@ function scheduleTools(
   };
 }
 
+function withPayloadSchema(
+  fields: z.ZodType<{ payload?: unknown }>,
+  payload: StandardSchemaV1,
+  required: boolean,
+): ToolSchema {
+  const emit = () => {
+    const schema = serializeInputSchema(fields);
+    const properties = isObject(schema.properties) ? schema.properties : {};
+    const payloadSchema = rebaseLocalJsonSchemaRefs(
+      serializeInputSchema(payload),
+      "#/properties/payload",
+    );
+    return { ...schema, properties: { ...properties, payload: payloadSchema } };
+  };
+  return {
+    "~standard": {
+      version: 1,
+      vendor: "eve",
+      validate: async (input) => {
+        const result = await fields["~standard"].validate(input);
+        if (result.issues !== undefined || (!required && result.value.payload === undefined))
+          return result;
+        const checked = await payload["~standard"].validate(result.value.payload);
+        if (checked.issues === undefined)
+          return { value: { ...result.value, payload: checked.value } };
+        return {
+          issues: checked.issues.map((issue) => ({
+            ...issue,
+            path: ["payload", ...(issue.path ?? [])],
+          })),
+        };
+      },
+      jsonSchema: { input: emit, output: emit },
+    },
+  };
+}
+
 function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
   policyOf: (input: unknown) => ScheduleCreateApproval<TPayload>,
   gatesResponses: boolean,
@@ -376,6 +408,9 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
 ) {
   const approval: { request: ApprovalPolicy; response?: ApprovalResponsePolicy } = {
     request: async (context) => {
+      if ((context.session?.auth?.steeredBy ?? []).length > 0) {
+        return { type: "denied", reason: turnSteeredMessage("dynamic schedules") };
+      }
       try {
         const prepared = await prepare(context.toolInput);
         const key = keyFor(context.callId);
@@ -396,7 +431,6 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
             ),
             [key]: prepared,
           };
-          // Evicted approvals fail closed instead of blocking future creation forever.
           while (Buffer.byteLength(JSON.stringify(snapshots)) > 512 * 1024)
             delete snapshots[Object.keys(snapshots)[0]!];
           loadContext().set(PreparedWritesKey, snapshots);
@@ -421,10 +455,8 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
   if (gatesResponses)
     approval.response = async (context) => {
       const policy = policyOf(context.request.toolInput);
-      // A scope without a response policy keeps the default: only the requester answers.
       if (typeof policy === "function" || policy.response === undefined)
         return requesterOnlyResponse(context);
-      // Each key family is written by one typed preparer; restore that type after durable suspension.
       const prepared = loadContext().get(PreparedWritesKey)?.[keyFor(context.request.callId)] as
         | TWrite
         | undefined;

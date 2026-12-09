@@ -1,6 +1,6 @@
 "use client";
 
-import { ClientError, type MessagePart } from "eve/client";
+import { SessionNotActiveError, type MessagePart } from "eve/client";
 import {
   activeTurn,
   activity,
@@ -49,14 +49,11 @@ export function AgentChat({
   const hasSubmittedMessage = useRef(false);
   const replaceSessionRoute = (nextSessionId: string) => {
     if (sessionId !== undefined) return;
+    const pathname = `/s/${encodeURIComponent(nextSessionId)}`;
+    if (window.location.pathname === pathname) return;
     // Framework routers (Next.js, TanStack Router) patch window.history; navigating
     // through them would remount this route and detach the active stream.
-    History.prototype.replaceState.call(
-      window.history,
-      window.history.state,
-      "",
-      `/s/${encodeURIComponent(nextSessionId)}`,
-    );
+    History.prototype.replaceState.call(window.history, window.history.state, "", pathname);
   };
   const agent = useEveAgent({
     agent: WEB_CHAT_AGENT,
@@ -94,7 +91,9 @@ export function AgentChat({
     isBusy || isResuming ? undefined : failure(agent.view, turns(agent.view).at(-1)?.turnId);
   const turnFailure =
     failed?.code === "MODEL_CALL_FAILED"
-      ? "The model is temporarily unavailable. Please try again."
+      ? failed.hint !== undefined
+        ? `${failed.message} ${failed.hint}`
+        : "The model is temporarily unavailable. Please try again."
       : failed?.message;
   const errorMessage = cancellationError ?? agent.error?.message ?? turnFailure;
   const hasConversationContent = sessionless || !isEmpty || errorMessage !== undefined;
@@ -103,7 +102,7 @@ export function AgentChat({
   // A session that ended outside eve never settles its requests, so they stay open, yet it
   // accepts no answer. Once the server says so, stop offering them.
   const sessionEnded =
-    agent.error instanceof ClientError && agent.error.code === "session_not_active";
+    SessionNotActiveError.is(agent.error) && agent.error.code === "session_not_active";
   // Answers are accepted while work runs; the server's settlement closes each request.
   const canRespond = (interactionId: string) =>
     !isResuming && !sessionEnded && interaction(agent.view, interactionId)?.status === "open";

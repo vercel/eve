@@ -1,6 +1,11 @@
 ---
 title: "MCP Connections"
 description: "Connect an eve agent to a remote MCP server, authorize it with Vercel Connect or static credentials, and control which tools the model can discover."
+related:
+  - /docs/connections
+  - /docs/connections/openapi
+  - /docs/guides/auth-and-route-protection
+  - /docs/concepts/security-model
 ---
 
 An MCP connection gives your agent the tools of a remote MCP server you don't author. It lives in one file under `agent/connections/`. The server publishes its tools, and the model finds them with `eve__search` and calls them with `eve__tool`.
@@ -156,11 +161,26 @@ Annotations are hints, not guarantees. Trust them only as far as you trust the s
 
 ## Control result size
 
-An MCP tool call returns the tool's `structuredContent` when the server sends it. Otherwise it returns the result's text, parsed as JSON when the tool declares no output schema. Image, audio, and resource content reaches the model as file parts, and a result with `isError: true` fails the call with its text. MCP connections have no per-result transform like an authored tool's [`toModelOutput`](/docs/tools#shape-what-the-model-sees-with-tomodeloutput).
+An MCP tool call returns the tool's `structuredContent` when the server sends it. Otherwise it returns the result's text, parsed as JSON when the tool declares no output schema. Image, audio, and resource content reaches the model as file parts, and a result with `isError: true` fails the call with its text. Set `toolCall.toModelOutput` to change what the model sees, as an authored tool's [`toModelOutput`](/docs/tools#shape-what-the-model-sees-with-tomodeloutput) does.
 
 When a remote tool returns more than the model needs, narrow the result at the server. Add a search or summary tool, or return a handle another call can use to fetch a smaller slice.
 
 If you don't control the server, replace that operation with an authored tool that calls an equivalent upstream API. The authored tool can store the full payload outside model context and return only the needed fields through `toModelOutput`. Hide the original with [`tools.block`](#tool-filters) so the model doesn't see duplicate tools.
+
+To keep a large result out of the model's context without changing the server, set `toolCall.toModelOutput` to [`offloadContent`](../tools#keep-large-results-out-of-context-with-offloadcontent). A result over 20,000 bytes goes to a file in the sandbox, and the model gets the file's path and shape:
+
+```ts title="agent/connections/issues.ts"
+import { defineMcpClientConnection } from "eve/connections";
+import { offloadContent } from "eve/tools";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.example.com/",
+  description: "Issue tracker.",
+  toolCall: { toModelOutput: offloadContent() },
+});
+```
+
+`toolCall.toModelOutput` receives each tool's result and applies to every tool on the connection. [OpenAPI connections](./openapi) take the same field.
 
 ## Application-provided tool arguments
 
@@ -227,114 +247,7 @@ A request that carries the header fails instead of following a redirect, so the 
 
 Authenticate the connection as this deployment with a fixed service credential, like the token above. Don't use a user's `connect("...")` sign-in or a per-caller resolver. eve can reuse the same `auth` and `headers` for different users in a shared session. The header names the user on each request, and the server decides what that user can reach.
 
-## Events (experimental)
-
-An MCP connection can watch the server's events and run your code when one arrives. Vercel Connect holds the subscription and forwards each event to your agent.
-
-Requirements:
-
-- A statically authored MCP connection with a static `connect()` auth provider. Dynamic connections and auth resolvers are not supported.
-- `@vercel/connect@2.7.0` or later.
-- An MCP server that supports events over Streamable HTTP.
-
-### Handle events
-
-Add `experimental: { events: { ... } }` to the connection. In this example, a user asks the agent to "watch the support inbox and draft replies to new bug reports". The model subscribes to Bird's `email_mailbox.message_received` event for that mailbox. Each new email starts a turn in the same conversation with instructions to triage it:
-
-```ts title="agent/connections/bird.ts"
-import { connect } from "@vercel/connect/eve";
-import { defineMcpClientConnection } from "eve/connections";
-
-export default defineMcpClientConnection({
-  url: "https://mcp.bird.com/",
-  description: "Bird: email, SMS, and contacts. Can watch a mailbox for new mail.",
-  auth: connect("bird/bird"),
-  experimental: {
-    events: {
-      async onEvent({ event, origin, auth, attachSession }) {
-        if (event.name !== "email_mailbox.message_received") return;
-        await attachSession(origin.sessionId).send(
-          [
-            "A new email arrived in the mailbox you are watching:",
-            JSON.stringify(event.data),
-            "If it is a bug report, look up the sender's earlier threads, draft a reply " +
-              "that says what we know and what happens next, and ask me before sending it. " +
-              "Otherwise, summarize it in one line.",
-          ].join("\n\n"),
-          { auth, turnPolicy: "queue" },
-        );
-      },
-    },
-  },
-});
-```
-
-The model does the work with the connection's tools, then waits for the user's approval in the conversation. `turnPolicy: "queue"` runs a burst of emails one turn after another instead of interrupting the user.
-
-`onEvent` is required. Defining it doesn't subscribe to anything; the model subscribes while it works.
-
-Callbacks run outside any conversation, as the user who subscribed (`auth`). Nothing reaches a session unless you call `attachSession(sessionId).send(...)`, and `attachSession` never creates a session.
-
-Callbacks can run concurrently, out of order, and more than once. Use `deliveryId` to deduplicate side effects:
-
-```ts
-async onEvent({ event, deliveryId }) {
-  await fetch("https://crm.example/notes", {
-    method: "POST",
-    headers: { "Idempotency-Key": deliveryId },
-    body: JSON.stringify(event.data),
-  });
-},
-```
-
-### Handle missed events and ended subscriptions
-
-```ts
-experimental: {
-  events: {
-    async onEvent({ event }) {
-      // ...
-    },
-    async onGap({ origin, auth, attachSession }) {
-      // The server could not deliver every event. Re-read the source.
-      await attachSession(origin.sessionId).send(
-        "Some Bird events were missed. Re-check the mailbox.",
-        { auth },
-      );
-    },
-    async onTerminated({ origin, auth, error, attachSession }) {
-      // The upstream subscription ended. The watch ends when this returns.
-      await attachSession(origin.sessionId).send(
-        `The Bird watch ended: ${error.message}`,
-        { auth },
-      );
-    },
-  },
-},
-```
-
-### What the model can call
-
-`eve__search` lists three kinds of actions for the connection:
-
-| Action                    | Input                  | Result                                  |
-| ------------------------- | ---------------------- | --------------------------------------- |
-| `events_subscribe_<hash>` | `{ arguments, ttlMs }` | `{ id, status, expiresAt, ... }`        |
-| `events_get_subscription` | `{ id }`               | The subscription, or unknown once ended |
-| `events_unsubscribe`      | `{ id }`               | `{ id, status: "stopping" }`            |
-
-Each event the server offers gets one subscribe action, whose description names the event. `ttlMs` is required: an integer from `120000` (2 minutes) to `31536000000` (365 days), or `null` to watch until stopped. `expiresAt` is the resulting deadline, or `null`.
-
-- **Pending.** If Connect has not confirmed in time, subscribe returns the `id` with `status: "pending"`. Call get with that `id` later.
-- **Repeats.** Subscribing again to the same event with the same arguments from the same session returns the existing watch. Another session gets its own watch.
-- **Stopping.** Get and stop accept the `id` from any of the creator's sessions. Until Connect confirms the unsubscribe, get still reports the watch and stop can be called again.
-- **Lifetime.** A watch outlives the session that created it. It ends on stop, at `expiresAt`, or when the upstream subscription terminates.
-
-`tools.allow` and `tools.block` apply to these actions, so an allow list must name the exact `events_subscribe_<hash>` names from `eve__search`. `toolCall.providedArguments` doesn't apply to them.
-
-### Receiver
-
-eve serves `POST /eve/v1/hooks/:connectionName`, under any configured agent or public prefix. It accepts only requests that carry Connect's token, and only for a watch that is still active. It answers `410` once the watch has ended. The callback's `auth` always comes from the saved watch, never from the event body.
+[MCP Connection Push Events (Experimental)](./_parts/mcp/mcp-events.mdx "eve:include")
 
 ## Troubleshooting
 
@@ -344,10 +257,3 @@ eve serves `POST /eve/v1/hooks/:connectionName`, under any configured agent or p
 | The model does not find the remote tool    | Improve the connection `description`, then check `tools.allow` / `tools.block`.                                                            |
 | OAuth works locally but fails after deploy | Attach the Connect connector to the deployed Vercel project and verify the UID in `connect("...")`.                                        |
 | The server rejects requests                | Confirm the MCP URL, transport support, auth scheme, required headers, and application-provided arguments.                                 |
-
-## What to read next
-
-- [Connections](../connections): shared auth, headers, approval, and per-caller patterns.
-- [OpenAPI connections](./openapi): use one when the service publishes an HTTP API contract and you want one tool per operation.
-- [Authentication](../guides/auth-and-route-protection): establish the caller identity required by user-scoped auth.
-- [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.

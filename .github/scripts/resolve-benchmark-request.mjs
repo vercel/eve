@@ -1,5 +1,5 @@
 export const BENCHMARK_HARNESSES = [
-  "eve-code",
+  "eve",
   "codex",
   "opencode",
   "claude-code",
@@ -9,26 +9,41 @@ export const BENCHMARK_HARNESSES = [
   "oracle",
 ];
 
-/** Harnesses compared on every automatic run; eve-code against opencode, pi, and fx. */
-export const DEFAULT_HARNESSES = ["eve-code", "opencode", "pi", "fx"];
+/** Harnesses compared on every automatic run; eve against opencode, pi, and fx. */
+export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
 
 /**
  * eve-bench datasets a benchmark can run, with the settings each was calibrated for.
- * swe-lean needs five attempts to separate a 10-15% token change from trial noise.
- * deepswe-lean resolves almost nothing at low reasoning; its stored baselines use
- * three attempts. eve-bench compares only whole-dataset results with matching
- * attempts, so changing either count needs fresh baselines for every harness.
+ * Both swe-lean@v4 (26 non-saturated tasks, 78 trials/harness) and deepswe-lean@v2
+ * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
+ * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
+ * whole-dataset results with matching attempts, so changing either count needs fresh
+ * baselines for every harness.
  */
 export const BENCHMARK_DATASETS = {
-  "swe-lean": { reasoning: "low", attempts: "5" },
+  "swe-lean": { reasoning: "low", attempts: "3" },
   "deepswe-lean": { reasoning: "high", attempts: "3" },
+  authoring: { reasoning: "high", attempts: "3" },
 };
 
 /** The dataset of every automatic run and of a request that names none. */
 export const DEFAULT_DATASET = "swe-lean";
 
-/** The dataset of the weekly run on main, which keeps its baselines fresh. */
-export const SCHEDULED_DATASET = "deepswe-lean";
+/**
+ * Each cron in the workflow's `schedule` trigger and the run it starts on main. The weekly
+ * run refreshes the default harnesses' deepswe-lean baselines on every model family. The
+ * daily run benchmarks how well a coding agent authors eve projects on the commit:
+ * Claude Code on the low-tier Anthropic model, as the nightly run of the retired
+ * authoring-benchmark.yml did.
+ */
+export const SCHEDULES = {
+  "0 6 * * 1": { dataset: "deepswe-lean", harnesses: DEFAULT_HARNESSES },
+  "41 12 * * *": {
+    dataset: "authoring",
+    harnesses: ["claude-code"],
+    families: ["anthropic-low"],
+  },
+};
 
 /**
  * Model families a benchmark can run; the workflow maps each to a model ID. The first is
@@ -37,7 +52,7 @@ export const SCHEDULED_DATASET = "deepswe-lean";
  * limits how fast vCPUs can be allocated. A PR comment runs one family, because
  * eve-bench keys its PR comment by harness and dataset only.
  */
-export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai"];
+export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai", "google"];
 
 export const DEFAULT_MODEL_FAMILY = BENCHMARK_MODEL_FAMILIES[0];
 
@@ -94,13 +109,18 @@ function parseSelection(value) {
 }
 
 function request({ dataset, harnesses, families }, models, sha, pr) {
+  const agentSource = harnesses.includes("eve");
   return {
     harness: harnesses.join(","),
     slug: harnesses.join("+"),
-    // eve-bench builds the agent checkout only for eve-code and rejects agent
-    // inputs without it. Such a run is measured but never published or compared
-    // with stored results, which are keyed by the agent repository.
-    agentSource: harnesses.includes("eve-code"),
+    // Only eve checks out and builds agent-paths; peer-only runs still pass
+    // agent-repository and agent-ref so eve-bench publishes and compares
+    // against stored baselines.
+    agentSource,
+    // Authoring tasks with eve pack packages/eve from the tested commit's checkout;
+    // standalone peer-harness runs pin the commit's immutable pkg.eve.dev tarball
+    // (the workflow falls back to main's resolved commit SHA when eve-pkg skipped it).
+    eve: dataset === "authoring" && !agentSource ? `https://pkg.eve.dev/${sha}/eve.tgz` : "",
     dataset,
     ...BENCHMARK_DATASETS[dataset],
     models: families.map((family) => {
@@ -115,7 +135,8 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
 
 /**
  * Resolves the triggering event into benchmark inputs, or null when it must not run.
- * `models` maps every family in BENCHMARK_MODEL_FAMILIES to a model ID.
+ * `models` maps every family in BENCHMARK_MODEL_FAMILIES, and every family a schedule
+ * names, to a model ID.
  */
 export async function resolveBenchmarkRequest({ github, context, models }) {
   const { payload, eventName, repo, sha } = context;
@@ -155,7 +176,9 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
       families: model === "all" ? BENCHMARK_MODEL_FAMILIES : [parseFamily(model)],
     };
   } else if (eventName === "schedule") {
-    selection.dataset = SCHEDULED_DATASET;
+    const scheduled = SCHEDULES[payload.schedule];
+    if (!scheduled) throw new Error(`No benchmark is configured for schedule ${payload.schedule}.`);
+    selection = { ...selection, ...scheduled };
   } else {
     return null;
   }

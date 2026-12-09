@@ -12,7 +12,7 @@ import type {
   DiscordComponentInteraction,
   DiscordModalSubmitInteraction,
 } from "#public/channels/discord/inbound.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 const BASE_COMPONENT: Omit<
   DiscordComponentInteraction,

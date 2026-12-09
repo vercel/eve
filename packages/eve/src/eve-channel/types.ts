@@ -1,7 +1,7 @@
 import type { ChannelCors } from "#channel/cors.js";
 import type { MessageContent } from "#shared/message-content.js";
 
-import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
+import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
 import type { TrustedForwarders } from "#channel/forwarded-principal.js";
 import type { AuthFn, AuthResult } from "#public/channels/auth.js";
 import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
@@ -63,6 +63,8 @@ export interface EveHandle {
   readonly request: Request;
   /** Existing runtime session id for follow-up requests. */
   readonly sessionId?: string;
+  /** The request's `turnPolicy` (`"steer"` or `"queue"`), or `undefined` when omitted. */
+  readonly turnPolicy?: TurnMode;
 }
 
 /** Pre-dispatch context passed to `eveChannel({ onMessage })`. */
@@ -95,6 +97,11 @@ export type EveMessageResult = {
   readonly history?: readonly SessionHistoryMessage[];
   /** Sets the title when creating a workflow or sending its first message after prewarming. */
   readonly title?: string;
+  /**
+   * How this one message treats a running turn, replacing the channel's and request's
+   * `turnPolicy` as a whole.
+   */
+  readonly turnPolicy?: TurnPolicy;
 };
 
 /** Synchronous or asynchronous `onMessage` result. */
@@ -107,6 +114,23 @@ export type EveMessageResultOrPromise = EveMessageResult | Promise<EveMessageRes
 export function defaultEveAuth(ctx: EveMessageContext): SessionAuthContext | null {
   return ctx.eve.caller;
 }
+
+/** Request details passed to {@link EveChannelConfig.sessionAccess}. */
+export interface EveSessionAccessContext {
+  /** The session the request names. */
+  readonly sessionId: string;
+  readonly request: Request;
+}
+
+/**
+ * Decides whether a caller that is not a member of a session may use it. Receives the verified
+ * route-auth principal. Return `true` to admit this request; eve records nothing, so the policy
+ * runs again on the next request.
+ */
+export type EveSessionAccess = (
+  caller: SessionAuthContext,
+  context: EveSessionAccessContext,
+) => boolean | Promise<boolean>;
 
 /**
  * Configuration for {@link eveChannel}. Only {@link auth} is required;
@@ -165,6 +189,15 @@ export interface EveChannelConfig {
    */
   readonly trustedForwarders?: TrustedForwarders;
   /**
+   * Admits callers to sessions they are not members of. A session's members are the principals
+   * recorded when it was created (the route-auth caller, the principal `onMessage` chose, and
+   * any forwarded principal from a trusted forwarder). Every session route (stream, send, answer,
+   * prepare, cancel, compact, clear, end, and stubs) admits members, `localDev()` callers, and
+   * the deployment's own `vercelOidc()` `runtime` principal, and answers anyone else the way it
+   * answers a session that doesn't exist. Omit the option to admit no one else.
+   */
+  readonly sessionAccess?: EveSessionAccess;
+  /**
    * Attachment policy for inbound file parts. Omit for the framework default (25 MB cap, all media
    * types); `"disabled"` rejects every attachment; a partial config is merged onto the default. Violations in the
    * request reject with 413 (too large) or 415 (bad type). eve also checks every file it stages, including URLs, on
@@ -193,7 +226,9 @@ export interface EveChannelConfig {
    * Pre-dispatch hook for inbound eve HTTP messages. Runs after route auth and body
    * parsing, before runtime dispatch. Message-free creation skips this hook and
    * parks before session initialization. The first message supplies auth and context
-   * for initialization and its first turn.
+   * for initialization and its first turn. Throw an `HttpError` from `eve/channels/auth`,
+   * such as `TooManyRequestsError`, to refuse the message with that error's response;
+   * any other thrown error answers `500`.
    */
   readonly onMessage?: (
     ctx: EveMessageContext,

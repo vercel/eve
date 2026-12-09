@@ -1,6 +1,5 @@
 import type { InvokeToolFn } from "#channel/invoke-tool.js";
-import { withAgentApprovalOnEntries } from "#approval/agent.js";
-import { resolveAgentApproval } from "#execution/effective-agent-config.js";
+import { resolveAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
@@ -9,26 +8,53 @@ import {
   resolveNitroCompiledArtifactsSource,
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { InvokeToolTraceOrigin } from "#tracing/eve/invoke-tool-span.js";
 
-/**
- * Builds the route's `invokeTool`. The agent's static tools and sandbox load on
- * the first call, so routes that never invoke a tool pay nothing.
- */
+function invokeToolRuntimeFromBundle(input: {
+  readonly bundle: AgentNodeBundle;
+  readonly callbackBaseUrl: string;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+}): LoadedInvokeToolRuntime {
+  const node = input.bundle.graph.root;
+  const tools = withAgentApprovalOnEntries(
+    createNodeHarnessTools({ node }),
+    resolveAgentApproval(input.bundle),
+  );
+  return {
+    ...(input.bundle.appRoot !== undefined && { appRoot: input.bundle.appRoot }),
+    bundle: input.bundle,
+    callbackBaseUrl: input.callbackBaseUrl,
+    compiledArtifactsSource: input.compiledArtifactsSource,
+    manifest: { tools: node.agent.tools },
+    nodeId: node.nodeId,
+    ...(input.bundle.sandboxPreparedArtifacts !== undefined && {
+      preparedArtifacts: input.bundle.sandboxPreparedArtifacts,
+    }),
+    sandboxRegistry: node.sandboxRegistry,
+    tools,
+  };
+}
+
 export function createRouteInvokeTool(input: {
-  /** The agent's name, on every call's span and in its trace policy input. */
   readonly agentName: string;
   readonly config: NitroArtifactsConfig;
-  /** The channel this route belongs to; trace policy classifies calls by it. */
   readonly origin?: InvokeToolTraceOrigin;
   readonly requestUrl: string;
 }): InvokeToolFn {
   let runtime: Promise<LoadedInvokeToolRuntime> | undefined;
   return async (name, toolInput, options) => {
+    const inProcess =
+      input.config.kind === "development" && input.config.inProcess !== undefined
+        ? input.config.inProcess
+        : undefined;
+    if (inProcess !== undefined) {
+      await inProcess.getAgent().sandbox();
+    }
+    const callbackBaseUrl = resolveWorkflowCallbackBaseUrl(new URL(input.requestUrl).origin);
     runtime ??= loadInvokeToolRuntime({
-      callbackBaseUrl: resolveWorkflowCallbackBaseUrl(new URL(input.requestUrl).origin),
+      callbackBaseUrl,
       compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.config),
     }).catch((error: unknown) => {
       runtime = undefined;
@@ -44,32 +70,17 @@ export function createRouteInvokeTool(input: {
   };
 }
 
-/** The part of `InvokeToolRuntime` that comes from the compiled agent. */
 export type LoadedInvokeToolRuntime = Omit<InvokeToolRuntime, "agentName" | "origin">;
 
-/** Loads the root agent's static tools and sandbox. Dynamic resolvers are not run. */
 export async function loadInvokeToolRuntime(input: {
   readonly callbackBaseUrl: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }): Promise<LoadedInvokeToolRuntime> {
   const { compiledArtifactsSource } = input;
-  const [bundle, manifest] = await Promise.all([
-    getCompiledRuntimeAgentBundle({ compiledArtifactsSource }),
-    loadCompiledManifest({ compiledArtifactsSource }),
-  ]);
-  const node = bundle.graph.root;
-  // A channel's direct `invokeTool` runs under the same agent-wide policy as a model's call.
-  const tools = withAgentApprovalOnEntries(
-    createNodeHarnessTools({ node }),
-    resolveAgentApproval(bundle),
-  );
-  return {
+  const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+  return invokeToolRuntimeFromBundle({
     bundle,
     callbackBaseUrl: input.callbackBaseUrl,
     compiledArtifactsSource,
-    manifest,
-    nodeId: node.nodeId,
-    sandboxRegistry: node.sandboxRegistry,
-    tools,
-  };
+  });
 }

@@ -9,7 +9,10 @@ import {
   type AgentActionInput,
   type SubagentStartTarget,
 } from "#execution/agent-sessions/target.js";
+import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
+import { resolveOpenAgentModel } from "#runtime/agent/gateway-model-resolution.js";
 import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
@@ -19,83 +22,117 @@ import {
   resolveSessionAgent,
 } from "#runtime/sessions/runtime-context-keys.js";
 import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
+import {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+} from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { SubagentSandboxGraph } from "#subagents/tool.js";
-import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
-import { readAgentToolModels } from "#tools/agent-models.js";
+import type {
+  AgentSessionModelSelection,
+  AgentSessionOptions,
+} from "#tools/workflow-definition.js";
+import type { AgentToolModelsConfig } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 
-// The agents a call's session can open, and where each runs: `SessionAgent.roster`. A compiled
-// agent's is its bundle's subagent registry (here); another kind of agent brings its own.
-
-/** A local child a roster resolved: where it starts, and the runtime its sessions run on. */
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
 
-/** The agents a session can delegate to, by the names its tools and `ctx.agent(name)` use. */
+const VALID_REASONING_LIST = ["provider-default", ...EXPLICIT_REASONING_LEVELS]
+  .map((level) => JSON.stringify(level))
+  .join(", ");
+
 export interface AgentRoster {
-  /** The dispatch request a call to `input.target` makes. Throws for a name it doesn't have. */
   resolveAction(callId: string, input: AgentActionInput): RuntimeAgentDispatchRequest;
-  /** The names {@link resolveAction} resolves to a remote agent. */
   remoteAgentNames(): readonly string[];
-  /** Where a fresh child for `action` starts. Throws when it can't start from this session. */
   startTarget(action: RuntimeAgentDispatchRequest, isRootSession: boolean): SubagentStartTarget;
-  /** What the child's runtime runs, with `overrides` of its model. */
   childRuntime(
     target: LocalStartTarget,
     overrides: AgentSessionRuntimeOverrides | undefined,
   ): SessionRuntimeConfig;
-  /**
-   * `ctx.agent(name, { model })`'s model, as the child's overrides. `toolName` names the workflow
-   * tool whose run opens the session, whose `agent({ models })` keys `model` may name.
-   */
   runtimeOverrides(
     name: string,
-    model: AgentSessionModelSelection,
+    selection: AgentSessionOptions,
     toolName?: string,
   ): Promise<AgentSessionRuntimeOverrides>;
-  /** Which children share their parent's sandbox. Absent: only a copy of the parent does. */
   readonly graph?: SubagentSandboxGraph;
-  /** The registry remote agents and their credentials resolve from: a compiled agent's only. */
   readonly remote?: CompiledBundle["subagentRegistry"];
 }
 
-/** The roster of the agent that owns `context`'s call. */
 export async function loadAgentRoster(context: AgentSessionContext): Promise<AgentRoster> {
   return (await resolveSessionAgent(ownerReference(context))).roster(context.dynamicSelections);
 }
 
-/** A compiled agent's roster, with the dynamic agents the calling turn selected. */
 export function compiledAgentRoster(
   bundle: CompiledBundle,
   dynamicSelections: DynamicSubagentSelections,
 ): AgentRoster {
   return {
-    childRuntime: (target, overrides) => ({
-      agentSessionRuntimeOverrides: overrides,
-      compiledArtifactsSource: bundle.compiledArtifactsSource,
-      dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
-      nodeId: target.action.nodeId,
-    }),
+    childRuntime: (target, overrides) => {
+      if (bundle.compiledArtifactsSource.kind !== "memory") {
+        return {
+          agentSessionRuntimeOverrides: overrides,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+          nodeId: target.action.nodeId,
+        };
+      }
+      if (bundle.agentGraph !== undefined) {
+        return {
+          agent: fromAgentGraph(bundle.agentGraph, { nodeId: target.action.nodeId }),
+          agentSessionRuntimeOverrides: overrides,
+          dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+        };
+      }
+      return {
+        agentSessionRuntimeOverrides: overrides,
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+        nodeId: target.action.nodeId,
+      };
+    },
     graph: bundle.graph,
     remote: bundle.subagentRegistry,
     remoteAgentNames: () => remoteAgentNames(bundle, dynamicSelections),
     resolveAction: (callId, input) =>
       resolveAgentAction({ bundle, callId, dynamicSelections, input }),
-    async runtimeOverrides(name, model, toolName) {
+    async runtimeOverrides(name, selection, toolName) {
+      if (selection.reasoning !== undefined && !isAgentReasoningDefinition(selection.reasoning)) {
+        throw new NonRetryableError(
+          `Invalid reasoning effort ${JSON.stringify(selection.reasoning)}. Expected one of ${VALID_REASONING_LIST}.`,
+        );
+      }
+      if (selection.model === undefined) {
+        return { reasoning: selection.reasoning };
+      }
       const tool = await loadAgentModelsTool(bundle, toolName);
       if (tool !== undefined) {
-        return { model: await resolveAgentToolModel(bundle, tool, model) };
+        return await resolveAgentToolOverrides(bundle, tool, selection.model, selection.reasoning);
+      }
+      const modelReasoning =
+        typeof selection.model === "object" && selection.model !== null
+          ? selection.model.reasoning
+          : undefined;
+      if (
+        modelReasoning !== undefined &&
+        selection.reasoning !== undefined &&
+        modelReasoning !== selection.reasoning
+      ) {
+        throw new NonRetryableError(
+          `ctx.agent("${name}") received conflicting reasoning values: model.reasoning is ${JSON.stringify(modelReasoning)} while reasoning is ${JSON.stringify(selection.reasoning)}.`,
+        );
       }
       try {
-        const selection = await resolveRuntimeModelSelection({
+        const resolved = await resolveRuntimeModelSelection({
           durability: "durable",
           modelMetadata: bundle.modelMetadata,
-          selection: model,
+          selection: selection.model,
         });
-        return { model: selection.reference };
+        return {
+          model: resolved.reference,
+          ...(selection.reasoning !== undefined && { reasoning: selection.reasoning }),
+        };
       } catch (error) {
         if (error instanceof InvalidRuntimeModelSelectionError) {
           throw new NonRetryableError(
@@ -112,10 +149,9 @@ export function compiledAgentRoster(
 
 interface AgentModelsTool {
   readonly definition: CompiledBundle["resolvedAgent"]["tools"][number];
-  readonly models: NonNullable<ReturnType<typeof readAgentToolModels>>;
+  readonly models: AgentToolModelsConfig;
 }
 
-/** The `agent({ models })` tool whose run opens the session, if that is what opens it. */
 async function loadAgentModelsTool(
   bundle: CompiledBundle,
   toolName: string | undefined,
@@ -123,60 +159,79 @@ async function loadAgentModelsTool(
   const definition =
     toolName === undefined
       ? undefined
-      : bundle.resolvedAgent.tools.find((candidate) => candidate.name === toolName);
-  // Only a workflow tool's run opens sessions, and only `agent({ models })` carries models.
+      : bundle.resolvedAgent?.tools.find((candidate) => candidate.name === toolName);
   if (definition?.behavior?.handling?.kind !== "workflow-tool") return undefined;
-  const models = readAgentToolModels(
-    await loadResolvedModuleExport({
-      definition,
-      kindLabel: "tool",
-      moduleMap: bundle.moduleMap,
-      nodeId: bundle.nodeId,
-    }),
-  );
+  const models = definition.agentToolModels;
   return models === undefined ? undefined : { definition, models };
 }
 
-/**
- * An `agent({ models })` tool names its model by option key. A live model's reference points
- * back at the tool and key, so the child reads the model again from its own module map, and
- * replay opens the same option.
- */
-async function resolveAgentToolModel(
+async function resolveAgentToolOverrides(
   bundle: CompiledBundle,
   { definition, models }: AgentModelsTool,
   model: AgentSessionModelSelection,
-): Promise<RuntimeModelReference> {
-  const option = typeof model === "string" ? models.get(model) : undefined;
-  if (option === undefined) {
-    throw new NonRetryableError(
-      `The "${definition.name}" tool has no model ${JSON.stringify(model)}. Use one of its agent({ models }) keys, or omit model to use the current model.`,
-    );
-  }
-  let reference: RuntimeModelReference;
-  try {
-    ({ reference } = await resolveRuntimeModelSelection({
-      durability: "live",
-      modelMetadata: bundle.modelMetadata,
-      selection: option.selection,
-    }));
-  } catch (error) {
-    if (error instanceof InvalidRuntimeModelSelectionError) {
+  reasoning: AgentReasoningDefinition | undefined,
+): Promise<AgentSessionRuntimeOverrides> {
+  if (models.kind === "static") {
+    const option = typeof model === "string" ? models.options.get(model) : undefined;
+    if (option === undefined) {
       throw new NonRetryableError(
-        `The "${definition.name}" tool could not resolve its model "${option.key}": ${toErrorMessage(error)}`,
+        `The "${definition.name}" tool has no model ${JSON.stringify(model)}. Use one of its agent({ models }) keys, or omit model to use the current model.`,
       );
     }
-    throw error;
+    let reference: RuntimeModelReference;
+    try {
+      ({ reference } = await resolveRuntimeModelSelection({
+        durability: "live",
+        modelMetadata: bundle.modelMetadata,
+        selection: option.selection,
+      }));
+    } catch (error) {
+      if (error instanceof InvalidRuntimeModelSelectionError) {
+        throw new NonRetryableError(
+          `The "${definition.name}" tool could not resolve its model "${option.key}": ${toErrorMessage(error)}`,
+        );
+      }
+      throw error;
+    }
+    return {
+      model:
+        typeof selectionModel(option.selection) === "string"
+          ? reference
+          : {
+              ...reference,
+              source: toolModuleSource(definition),
+              sourceModelOption: option.key,
+            },
+      ...(reasoning !== undefined && { reasoning }),
+    };
   }
-  if (typeof selectionModel(option.selection) === "string") return reference;
+
+  if (typeof model !== "string") {
+    throw new NonRetryableError(
+      `The "${definition.name}" tool expects model to be an AI Gateway model ID or model name string.`,
+    );
+  }
+  const resolved = await resolveOpenAgentModel({
+    model,
+    modelMetadata: bundle.modelMetadata,
+    reasoning,
+    toolName: definition.name,
+  });
   return {
-    ...reference,
-    source: {
-      exportName: definition.exportName,
-      logicalPath: definition.logicalPath,
-      sourceId: definition.sourceId,
-      sourceKind: "module",
-    },
-    sourceModelOption: option.key,
+    model:
+      models.kind === "resolver"
+        ? { ...resolved, source: toolModuleSource(definition), sourceModelResolver: true }
+        : resolved,
+  };
+}
+
+function toolModuleSource(
+  definition: CompiledBundle["resolvedAgent"]["tools"][number],
+): NonNullable<RuntimeModelReference["source"]> {
+  return {
+    exportName: definition.exportName,
+    logicalPath: definition.logicalPath,
+    sourceId: definition.sourceId,
+    sourceKind: "module",
   };
 }

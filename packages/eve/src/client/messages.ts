@@ -1,10 +1,11 @@
-import { callState } from "#protocol/session-projection/selectors.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
-import { callLabel } from "#protocol/session-projection/selectors.js";
+import { callRun } from "#protocol/session-projection/selectors.js";
+import { callState } from "#protocol/session-projection/ui-selectors.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
+import { callLabel } from "#protocol/session-projection/ui-selectors.js";
 import type { EveMessage, EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
-import { callOutputSource } from "#protocol/session-projection/selectors.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type {
   CallPreview,
   CallRow,
@@ -12,38 +13,28 @@ import type {
   SessionPreviews,
   SessionView,
 } from "#protocol/session-projection/tables.js";
-import { callPlace, partPlace, runPlace } from "#protocol/session-projection/reader.js";
+import { callPlace, partPlace, runPlace } from "#protocol/session-projection/ui-selectors.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
-/** What a turn's message derives from: the tables, their previews, and the interactions shown. */
 export interface MessageSources {
   readonly view: SessionView;
   readonly previews: SessionPreviews;
   readonly interactions: Readonly<Record<string, Interaction>>;
 }
 
-/** A part and where it sorts in its turn: by the line that introduced it, previews last. */
 interface Placed {
   readonly at: number;
   readonly rank: number;
   readonly part: EveMessagePart;
 }
 
-/** A message and the stream position it sorts at among its turn's messages. */
 export interface PlacedMessage {
   readonly at: number;
   readonly message: EveMessage;
 }
 
-/**
- * The agent's messages for each of `turnIds` (every turn when absent): what its runs wrote and
- * called, and what it asked that no call carries, in the order the stream introduced them. A
- * message a person sent while the turn worked splits it, so what the agent did before it reads
- * above it and the rest below; each piece sorts at its first part, the last at the end. A turn
- * that has requested no run and shows nothing has no message.
- */
 export function assistantMessages(
   sources: MessageSources,
   turnIds?: ReadonlySet<string>,
@@ -59,7 +50,6 @@ export function assistantMessages(
     else entries.push(entry);
   };
 
-  // An approval or a question about one of the session's calls shows on that call.
   const onCall = new Map<string, Interaction>();
   for (const interaction of Object.values(interactions)) {
     const row = view.interactions[interaction.interactionId];
@@ -80,7 +70,11 @@ export function assistantMessages(
     }
   }
 
+  const abandonedRun = (runId: string | undefined) =>
+    runId !== undefined && view.runs[runId]?.outcome === "abandoned";
+
   for (const row of Object.values(view.parts)) {
+    if (abandonedRun(row.runId)) continue;
     const at = partPlace(view, row);
     if (!shows(at?.turnId)) continue;
     if (row.kind === "result") results.set(at.turnId, row.value);
@@ -94,8 +88,7 @@ export function assistantMessages(
   }
 
   for (const row of Object.values(view.calls)) {
-    // A run a retry replaced leaves its calls behind; the replacement asks again.
-    if (row.outcome === "abandoned") continue;
+    if (row.outcome === "abandoned" || abandonedRun(callRun(view, row))) continue;
     const at = callPlace(view, row.callId);
     if (!shows(at?.turnId)) continue;
     const part = toolPart(
@@ -148,7 +141,6 @@ export function assistantMessages(
     });
   }
 
-  // Where each turn took in a message a person sent: those after it showed something split it.
   const received = new Map<string, { readonly deliveryId: string; readonly at: number }[]>();
   for (const row of Object.values(view.deliveries)) {
     if (!shows(row.turnId) || row.consumedAt === undefined || !sendsMessage(row)) continue;
@@ -166,13 +158,11 @@ export function assistantMessages(
       messages.set(turn.turnId, []);
       continue;
     }
-    // Content commits as it completes, so the line that introduced a row is its place.
     entries.sort((a, b) => a.at - b.at || a.rank - b.rank);
     const first = entries[0]?.at ?? Infinity;
     const openers = (received.get(turn.turnId) ?? [])
       .filter((entry) => entry.at > first)
       .sort((a, b) => a.at - b.at);
-    // One piece before the first opener, then one after each.
     const pieces: Placed[][] = [[], ...openers.map((): Placed[] => [])];
     for (const entry of entries) {
       pieces[openers.filter((opener) => opener.at < entry.at).length]?.push(entry);
@@ -186,7 +176,6 @@ export function assistantMessages(
         );
     const shown: PlacedMessage[] = [];
     pieces.forEach((parts, index) => {
-      // The last piece stands while the turn works on, so what comes next has somewhere to go.
       if (parts.length === 0 && !(index === last && (running || last === 0))) return;
       const metadata: Mutable<NonNullable<EveMessage["metadata"]>> = {
         status: index === last && running ? "streaming" : "complete",
@@ -212,12 +201,10 @@ export function assistantMessages(
   return messages;
 }
 
-/** The content kinds a message shows as text: its text and its reasoning. */
 function textKind(kind: string): "text" | "reasoning" | undefined {
   return kind === "text" || kind === "reasoning" ? kind : undefined;
 }
 
-/** A call as its row stands, with the latest preview of its output while it runs. */
 function toolPart(
   view: SessionView,
   row: CallRow,
@@ -237,6 +224,7 @@ function toolPart(
     type: "tool",
   };
   if (row.capability.hidden === true) part.hidden = true;
+  if ("callId" in row.owner) part.parentCallId = row.owner.callId;
   if (row.input !== undefined) part.input = row.input;
   const output = running
     ? preview?.output
@@ -250,14 +238,12 @@ function toolPart(
   return part;
 }
 
-/** Whether a delivery carries something a person sent, not only answers or context. */
 function sendsMessage(
   row: DeliveryRow,
 ): row is DeliveryRow & { readonly parts: readonly UserPart[] } {
   return row.parts !== undefined && row.parts.length > 0;
 }
 
-/** What a person sent, as the turn that consumed it received it. An answer sends no message. */
 export function userMessage(row: DeliveryRow): EveMessage | undefined {
   if (row.turnId === undefined || !sendsMessage(row)) return undefined;
   return {
@@ -268,10 +254,6 @@ export function userMessage(row: DeliveryRow): EveMessage | undefined {
   };
 }
 
-/**
- * The earlier conversation a delivery imported, as messages. They name no turn, so a turn's reply
- * never streams into an imported assistant message.
- */
 export function importedMessages(
   deliveryId: string,
   history: readonly ImportedMessage[],
@@ -282,22 +264,73 @@ export function importedMessages(
       message.id === undefined
         ? { imported: true, status: "complete" }
         : { historyId: message.id, imported: true, status: "complete" },
-    parts: [{ state: "done", text: message.text, type: "text" }],
+    parts: importedMessageParts(deliveryId, index, message),
     role: message.role,
   }));
 }
 
-/** A person's parts as message parts: text, and files by their metadata. */
+function importedMessageParts(
+  deliveryId: string,
+  messageIndex: number,
+  message: ImportedMessage,
+): readonly EveMessagePart[] {
+  if (message.parts === undefined) {
+    return [{ state: "done", text: message.text, type: "text" }];
+  }
+  if (message.role === "user") {
+    return message.parts.flatMap((part): EveMessagePart[] => {
+      if (part.type === "text") return [{ state: "done", text: part.text, type: "text" }];
+      if (part.type === "file") return [toEveFilePart(part)];
+      return [];
+    });
+  }
+  let stepIndex = 0;
+  let sawToolInStep = false;
+  return message.parts.flatMap((part, partIndex): EveMessagePart[] => {
+    if (part.type === "text") {
+      if (sawToolInStep) {
+        stepIndex += 1;
+        sawToolInStep = false;
+      }
+      return [{ state: "done", stepIndex, text: part.text, type: "text" }];
+    }
+    if (part.type !== "tool") return [];
+    sawToolInStep = true;
+    const base = {
+      callId: `${deliveryId}:imported:${String(messageIndex)}:tool:${String(partIndex)}`,
+      input: part.input ?? {},
+      kind: "tool" as const,
+      label: displayTitle(part.name),
+      name: part.name,
+      stepIndex,
+      type: "tool" as const,
+    };
+    if (part.error === undefined) {
+      return [{ ...base, output: part.output, state: "completed" as const }];
+    }
+    return [
+      { ...base, error: { code: "tool_error", message: part.error }, state: "failed" as const },
+    ];
+  });
+}
+
 function receivedParts(parts: readonly UserPart[]): readonly EveMessagePart[] {
   return parts.map((part) =>
-    part.kind === "text"
-      ? { state: "done", text: part.text, type: "text" }
-      : {
-          filename: part.filename,
-          mediaType: part.mediaType,
-          size: part.size,
-          type: "file",
-          url: part.url,
-        },
+    part.kind === "text" ? { state: "done", text: part.text, type: "text" } : toEveFilePart(part),
   );
+}
+
+function toEveFilePart(part: {
+  readonly filename?: string;
+  readonly mediaType: string;
+  readonly size?: number;
+  readonly url?: string;
+}): EveMessagePart {
+  return {
+    filename: part.filename,
+    mediaType: part.mediaType,
+    size: part.size,
+    type: "file",
+    url: part.url,
+  };
 }

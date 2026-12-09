@@ -4,16 +4,17 @@ import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
 } from "#instrumentation/providers.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
+import {
+  textStreamResult,
+  toolCallStreamResult,
+  toolCallsStreamResult,
+} from "#internal/testing/approval-resume.js";
 import { withInterruptedSession } from "#internal/testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
-
-// A turn step that published and then lost its checkpoint, or whose stream died, runs again from
-// the checkpoint. The in-process host loses the step's completion after it ran, as a process that
-// exits before its checkpoint saves does, or fails its writes, and runs it again as its next
-// attempt. That Workflow retries a lost completion or a step that fails every attempt the same way
-// is the host battery's (`internal/testing/session-host/`).
+import type { ToolContext } from "#tools/definition.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -23,9 +24,6 @@ const ofType = <T extends SessionStreamEvent["type"]>(
 ) =>
   events.filter((event): event is Extract<SessionStreamEvent, { type: T }> => event.type === type);
 
-// A short conversation whose first turn runs a workflow tool and an ordinary tool, and whose
-// second only replies. The model answers from what the prompt holds, so a retry that reads
-// what its interrupted attempt did comes to the same replies.
 const respondToConversation = (prompt: string, call: number) =>
   prompt.includes("Thanks!")
     ? textStreamResult("You're welcome.")
@@ -39,7 +37,6 @@ const respondToConversation = (prompt: string, call: number) =>
         ? toolCallStreamResult({ input: "{}", toolCallId: `lookup-${call}`, toolName: "lookup" })
         : textStreamResult("Billing is deployed, and Alice's record is ready.");
 
-/** Each turn's outcome and reply. */
 function transcript(events: readonly SessionStreamEvent[]) {
   const texts = new Map(
     ofType(events, "content.completed").map(({ data }) => [data.partId, data.value]),
@@ -50,7 +47,6 @@ function transcript(events: readonly SessionStreamEvent[]) {
   }));
 }
 
-/** Runs the conversation, losing turn-step completion `lost`, if any. */
 async function converse(lost: number | undefined) {
   let completions = 0;
   const { prompts, ran } = await withInterruptedSession(
@@ -74,7 +70,6 @@ async function converse(lost: number | undefined) {
         { outcome: "completed", reply: ["Billing is deployed, and Alice's record is ready."] },
         { outcome: "completed", reply: ["You're welcome."] },
       ]);
-      // The workflow ran once: a retry reads its result instead of asking for it again.
       const deploys = new Set(
         ofType(session.events(), "call.requested")
           .filter(({ data }) => data.capability.name === "deploy")
@@ -85,18 +80,15 @@ async function converse(lost: number | undefined) {
           ({ data }) => deploys.has(data.callId) && data.outcome === "completed",
         ),
       ).toHaveLength(1);
-      // The last step may lose its completion only after the reader saw what it wrote.
       await vi.waitFor(() => expect(session.interrupted()).toBe(lost === undefined ? 0 : 1));
     },
   );
   expect(ran).toEqual(["lookup"]);
-  // The second turn reads the first's input and reply.
   expect(prompts.at(-1)).toContain("Help Alice with her account.");
   expect(prompts.at(-1)).toContain("Billing is deployed, and Alice's record is ready.");
   return completions;
 }
 
-/** How many turn steps the conversation runs when none loses its completion. */
 const TURN_STEPS = 4;
 
 it("runs the conversation in its turn steps when none loses its completion", async () => {
@@ -110,15 +102,10 @@ it.each(Array.from({ length: TURN_STEPS }, (_, index) => index + 1))(
   },
 );
 
-// What the conversation above doesn't reach: approvals, and steps that lose their completion
-// more than once.
-
 it("does not run an approved call again when the step that ran it is interrupted", async () => {
   const { prompts, ran } = await withInterruptedSession(
     "retry-approved",
     {
-      // The step that runs the approved deploy asks for a notify approval, then loses its
-      // checkpoint.
       interruptAfter: { nth: 2, type: "interaction.opened" },
       respond: (_prompt, call) =>
         call === 1
@@ -137,7 +124,6 @@ it("does not run an approved call again when the step that ran it is interrupted
       await session.answer(deploy!.data.interactionId, "approve");
       await session.next("notify approval");
       await vi.waitFor(() => expect(session.interrupted()).toBe(1));
-      // The retry closes the approval its attempt asked for, and the model asks again.
       await session.next("notify approval again");
       const opened = ofType(session.events(), "interaction.opened").map(
         (event) => event.data.interactionId,
@@ -158,7 +144,6 @@ it("does not run an approved call again when the step that ran it is interrupted
   );
   expect(ran).toEqual(["deploy", "notify"]);
   expect(prompts).toHaveLength(4);
-  // The model reads that deploy ran, and doesn't read the applied approval again as new input.
   expect(prompts[2]).toContain("result was lost");
   expect(prompts[2]).not.toContain("earlier interactive prompt");
 });
@@ -168,13 +153,11 @@ it("fails the turn, not the session, when its steps are interrupted too many tim
   const { ran, prompts } = await withInterruptedSession(
     "retry-too-often",
     {
-      // Each of the first turn's steps loses its first completion; its retry completes.
       loseTurnStep: (completion) => completion % 2 === 1 && completion <= 7,
       respond: (prompt, call) =>
         prompt.includes("Try again")
           ? textStreamResult("Done.")
-          : // Providers name each call afresh: the turn's lost calls never reach history.
-            toolCallStreamResult({
+          : toolCallStreamResult({
               input: JSON.stringify({ operation: `lookup-${call}` }),
               toolCallId: `lookup-${call}`,
               toolName: "lookup",
@@ -261,7 +244,6 @@ it("retries a step whose stream write failed, and each model attempt settles onc
   const { prompts } = await withInterruptedSession(
     name,
     {
-      // The answer's first content write fails; the host retries the step with a fresh stream.
       failWriteOf: '"content.',
       respond: () => textStreamResult("Alice's account is ready."),
       tools: [],
@@ -272,9 +254,7 @@ it("retries a step whose stream write failed, and each model attempt settles onc
       expect(session.failedWrites()).toBe(1);
     },
   );
-  // The failed step called the model once, without retrying the call itself.
   expect(prompts).toHaveLength(2);
-  // The retry closes the cut attempt as abandoned; nothing else settles it.
   expect(started).toHaveLength(2);
   expect(settled.map(({ key }) => key)).toEqual(started);
   expect(settled.map(({ outcome }) => outcome)).toEqual(["abandoned", "completed"]);
@@ -290,7 +270,6 @@ it("cancels a turn stopped while its step kept failing, and the session goes on"
       tools: [],
     },
     async (session) => {
-      // Alice stops the turn while its first attempt is failing.
       await vi.waitFor(() => expect(session.failedWrites()).toBeGreaterThan(0));
       await session.cancel();
       const turn = await session.next("cancelled turn");
@@ -301,6 +280,312 @@ it("cancels a turn stopped while its step kept failing, and the session goes on"
       expect(ofType(next, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
     },
   );
-  // The stopped turn's input stays in history, as a cancel before the model read it keeps it.
   expect(prompts.at(-1)).toContain("Help Alice with her account.");
+});
+
+it("runs an approved workflow call after a crash between approval settlement and checkpoint", async () => {
+  const { prompts } = await withInterruptedSession(
+    "restart-approved-workflow",
+    {
+      interruptAfter: { type: "interaction.settled" },
+      respond: (prompt, call) =>
+        prompt.includes("plan:billing")
+          ? textStreamResult("Billing is deployed.")
+          : call === 1
+            ? toolCallStreamResult({
+                input: JSON.stringify({ service: "billing" }),
+                toolCallId: "deploy-1",
+                toolName: "deploy",
+              })
+            : textStreamResult("Unexpected prompt."),
+      tools: [{ approval: true, name: "deploy", workflow: true }],
+    },
+    async (session) => {
+      await session.next("deploy approval");
+      const [first] = ofType(session.events(), "interaction.opened");
+      await session.answer(first!.data.interactionId, "approve");
+      const settled = await session.next("reply after approved workflow deploy");
+      expect(ofType(session.events(), "interaction.opened")).toHaveLength(1);
+      expect(transcript(settled)).toEqual([
+        { outcome: "completed", reply: ["Billing is deployed."] },
+      ]);
+      const { view } = viewOfEvents(session.events());
+      expect(view.calls["deploy-1"]?.status).toBe("settled");
+      expect(view.calls["deploy-1"]?.outcome).toBe("completed");
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+    },
+  );
+  expect(prompts).toHaveLength(2);
+});
+
+it("closes an unstarted approved workflow call when a sibling call interrupts the step, so the next approval pauses", async () => {
+  const { prompts, ran } = await withInterruptedSession(
+    "restart-mixed-approved-workflow",
+    {
+      interruptAfter: { type: "call.settled" },
+      respond: (prompt, call) =>
+        prompt.includes("plan:billing")
+          ? textStreamResult("Billing is deployed.")
+          : call === 1
+            ? toolCallsStreamResult([
+                { input: "{}", toolCallId: "notify-1", toolName: "notify" },
+                {
+                  input: JSON.stringify({ service: "billing" }),
+                  toolCallId: "deploy-1",
+                  toolName: "deploy",
+                },
+              ])
+            : call === 2
+              ? toolCallStreamResult({
+                  input: JSON.stringify({ service: "billing" }),
+                  toolCallId: "deploy-2",
+                  toolName: "deploy",
+                })
+              : textStreamResult("Unexpected prompt."),
+      tools: [
+        { approval: true, name: "notify" },
+        { approval: true, name: "deploy", workflow: true },
+      ],
+    },
+    async (session) => {
+      await session.next("initial approvals");
+      const initial = ofType(session.events(), "interaction.opened");
+      expect(initial).toHaveLength(2);
+      for (const opened of initial) {
+        await session.answer(opened.data.interactionId, "approve");
+      }
+      const initialIds = new Set(initial.map((event) => event.data.interactionId));
+      await session.until(
+        "second deploy approval",
+        (event) => event.type === "interaction.opened" && !initialIds.has(event.data.interactionId),
+      );
+      const { view } = viewOfEvents(session.events());
+      expect(view.calls["deploy-1"]?.status).toBe("settled");
+      expect(waiting(view, "turn_0")?.on).toBe("interaction");
+      const paused = await session.next("pause for the second approval");
+      expect(ofType(paused, "turn.paused")).toHaveLength(1);
+      const second = ofType(session.events(), "interaction.opened").at(-1)!;
+      await session.answer(second.data.interactionId, "approve");
+      const settled = await session.next("reply");
+      expect(transcript(settled)).toEqual([
+        { outcome: "completed", reply: ["Billing is deployed."] },
+      ]);
+    },
+  );
+  expect(ran).toEqual(["notify"]);
+  expect(prompts[1]).toContain(
+    "This call was approved, but the step was interrupted before it started.",
+  );
+});
+
+const REPRO_BOB = {
+  attributes: {},
+  authenticator: "repro",
+  issuer: "repro",
+  principalId: "bob",
+  principalType: "user" as const,
+};
+
+const REPRO_ALICE = {
+  attributes: {},
+  authenticator: "repro",
+  issuer: "repro",
+  principalId: "alice",
+  principalType: "user" as const,
+};
+
+function authRecorder() {
+  const seen: {
+    readonly authenticator: string | undefined;
+    readonly caller: string | null;
+    readonly steeredBy: readonly string[] | undefined;
+  }[] = [];
+  const record = (ctx: ToolContext) => {
+    seen.push({
+      authenticator: ctx.session.auth.current?.authenticator,
+      caller: ctx.session.auth.current?.principalId ?? null,
+      steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
+    });
+  };
+  return {
+    checkTool: {
+      execute: (ctx: ToolContext) => {
+        record(ctx);
+        return { ok: true };
+      },
+      name: "check",
+    },
+    record,
+    seen,
+  };
+}
+
+it("recovers a new caller's interrupted turn-starting step and accepts that caller's steering follow-up", async () => {
+  const toolStarted = Promise.withResolvers<void>();
+  const releaseTool = Promise.withResolvers<void>();
+  const auth = authRecorder();
+
+  await withInterruptedSession(
+    "retry-new-caller-steering",
+    {
+      initialAuth: REPRO_BOB,
+      loseTurnStep: (completion) => completion === 2,
+      respond: (prompt, call) => {
+        if (prompt.includes("follow-up from Bob")) {
+          return prompt.includes("bob-check")
+            ? textStreamResult("Done for Bob.")
+            : toolCallStreamResult({ input: "{}", toolCallId: "bob-check", toolName: "check" });
+        }
+        if (prompt.includes("follow-up from Alice")) {
+          return prompt.includes("alice-steered-check")
+            ? textStreamResult("Handled Alice's follow-up.")
+            : toolCallStreamResult({
+                input: "{}",
+                toolCallId: "alice-steered-check",
+                toolName: "check",
+              });
+        }
+        if (prompt.includes("run slow tool for Alice")) {
+          return toolCallStreamResult({
+            input: "{}",
+            toolCallId: `slow-${call}`,
+            toolName: "slow_wait",
+          });
+        }
+        return textStreamResult("Hello Bob.");
+      },
+      tools: [
+        {
+          execute: async (ctx) => {
+            auth.record(ctx);
+            toolStarted.resolve();
+            await releaseTool.promise;
+            return { waited: true };
+          },
+          name: "slow_wait",
+        },
+        auth.checkTool,
+      ],
+    },
+    async (session) => {
+      const first = await session.next("Bob's turn");
+      expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+
+      await session.send("run slow tool for Alice", { auth: REPRO_ALICE });
+      await toolStarted.promise;
+      try {
+        await session.send("follow-up from Alice", { auth: REPRO_ALICE });
+      } finally {
+        releaseTool.resolve();
+      }
+
+      const second = await session.next("Alice's steered turn");
+      expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+
+      await session.send("follow-up from Bob", { auth: REPRO_BOB });
+      const third = await session.next("Bob's follow-up turn");
+      expect(ofType(third, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+      expect(transcript(session.events())).toEqual([
+        { outcome: "completed", reply: ["Hello Bob."] },
+        { outcome: "completed", reply: ["Handled Alice's follow-up."] },
+        { outcome: "completed", reply: ["Done for Bob."] },
+      ]);
+      expect(session.interrupted()).toBe(1);
+    },
+  );
+
+  expect(auth.seen).toEqual([
+    { authenticator: "repro", caller: "alice", steeredBy: undefined },
+    { authenticator: "repro", caller: "alice", steeredBy: undefined },
+    { authenticator: "repro", caller: "bob", steeredBy: undefined },
+  ]);
+});
+
+it("uses the new caller's auth when a retain-policy turn-starting step reruns", async () => {
+  const auth = authRecorder();
+
+  await withInterruptedSession(
+    "retry-retain-new-caller",
+    {
+      initialAuth: REPRO_BOB,
+      loseTurnStep: (completion) => completion === 2,
+      respond: (prompt, call) => {
+        if (prompt.includes("Alice starts turn")) {
+          if (prompt.includes('"toolName":"check"')) {
+            return textStreamResult("Done for Alice.");
+          }
+          return prompt.includes("result was lost")
+            ? toolCallStreamResult({ input: "{}", toolCallId: "alice-check", toolName: "check" })
+            : toolCallStreamResult({ input: "{}", toolCallId: `work-${call}`, toolName: "work" });
+        }
+        return textStreamResult("Hello Bob.");
+      },
+      tools: [{ name: "work" }, auth.checkTool],
+    },
+    async (session) => {
+      const first = await session.next("Bob's turn");
+      expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+
+      await session.send("Alice starts turn", { auth: REPRO_ALICE, principalPolicy: "retain" });
+      const second = await session.next("Alice's turn");
+      expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+      expect(session.interrupted()).toBe(1);
+    },
+  );
+
+  expect(auth.seen).toEqual([{ authenticator: "repro", caller: "alice", steeredBy: undefined }]);
+});
+
+it("keeps the running turn's caller when a mid-turn retain-policy steering step settles before losing completion", async () => {
+  const toolStarted = Promise.withResolvers<void>();
+  const releaseTool = Promise.withResolvers<void>();
+  const auth = authRecorder();
+
+  await withInterruptedSession(
+    "retry-retain-midturn-settled",
+    {
+      initialAuth: REPRO_ALICE,
+      loseTurnStep: (completion) => completion === 2,
+      respond: (prompt) => {
+        if (prompt.includes("Verify caller")) {
+          return prompt.includes('"toolName":"check"')
+            ? textStreamResult("Verified.")
+            : toolCallStreamResult({ input: "{}", toolCallId: "verify-check", toolName: "check" });
+        }
+        if (prompt.includes("Bob chimes in")) {
+          return textStreamResult("Acknowledged Bob while keeping Alice.");
+        }
+        return toolCallStreamResult({ input: "{}", toolCallId: "hold-1", toolName: "hold" });
+      },
+      tools: [
+        {
+          execute: async () => {
+            toolStarted.resolve();
+            await releaseTool.promise;
+            return { held: true };
+          },
+          name: "hold",
+        },
+        auth.checkTool,
+      ],
+    },
+    async (session) => {
+      await toolStarted.promise;
+      try {
+        await session.send("Bob chimes in", { auth: REPRO_BOB, principalPolicy: "retain" });
+      } finally {
+        releaseTool.resolve();
+      }
+
+      const first = await session.next("Alice's steered turn");
+      expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+
+      await session.send("Verify caller", { auth: undefined });
+      const second = await session.next("follow-up turn");
+      expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+    },
+  );
+
+  expect(auth.seen).toEqual([{ authenticator: "repro", caller: "alice", steeredBy: undefined }]);
 });

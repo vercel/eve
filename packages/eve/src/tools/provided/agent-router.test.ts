@@ -94,9 +94,27 @@ describe("agentRouter", () => {
     );
     expect(decideFor).not.toHaveBeenCalled();
   });
+
+  it("fails when the routed agent's turn is cancelled on its own", async () => {
+    const send = vi.fn(async () => ({
+      result: async () => ({
+        data: undefined,
+        reply: undefined,
+        sessionEnded: false,
+        status: "cancelled" as const,
+      }),
+    }));
+    const ctx = workflowContext({
+      agent: vi.fn(() => ({ send })),
+      agents: { researcher: { description: "Investigate and explain." } },
+    });
+
+    await expect(runAgentRouterTask({ message: "Investigate" }, ctx)).rejects.toThrow(
+      'Agent "researcher" was cancelled before completing.',
+    );
+  });
 });
 
-/** An agent whose session replies to every message with `message`. */
 function replyingAgent(message: string) {
   const send = vi.fn(async () => ({
     result: async () => ({

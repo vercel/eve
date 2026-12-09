@@ -1,6 +1,7 @@
 import type {
   AgentMessageResult,
   AgentSession,
+  AgentSessionOptions,
   WorkflowServeCall,
   WorkflowServeContext,
   WorkflowServeReceive,
@@ -11,42 +12,23 @@ export interface AgentToolInput {
   readonly message: string;
 }
 
-/** The model's input to an `agent({ models })` tool: `model` is one of the tool's model keys. */
+/** The model's input to an `agent({ models })` tool. */
 export interface AgentModelsToolInput extends AgentToolInput {
+  /** Model key, AI Gateway model ID, or model name for a new task. */
   readonly model?: string;
+  /** Reasoning effort for a new task when configured with open-ended model selection. */
+  readonly reasoning?: Exclude<NonNullable<AgentSessionOptions["reasoning"]>, "provider-default">;
 }
 
 type AgentToolCall = WorkflowServeCall<AgentToolInput>;
 
-type AgentToolReceive = WorkflowServeReceive<AgentToolInput>;
-
-type AgentModelsToolCall = WorkflowServeCall<AgentModelsToolInput>;
-
-type AgentModelsToolReceive = WorkflowServeReceive<AgentModelsToolInput>;
-
-/** One turn of the agent's session, and the signal of the calls it answers. */
 interface AgentTurn {
   readonly result: Promise<AgentMessageResult>;
-  /** Aborts when the task is cancelled, which cancels the turn. */
   readonly signal: AbortSignal;
 }
 
-type AgentTurnEvent =
-  | { readonly kind: "call"; readonly call: AgentToolCall }
-  | { readonly kind: "result"; readonly result: AgentMessageResult };
-
-type AgentModelsTurnEvent =
-  | { readonly kind: "call"; readonly call: AgentModelsToolCall }
-  | { readonly kind: "result"; readonly result: AgentMessageResult };
-
-/**
- * The `serve` body of every agent tool: local, remote, dynamic, and the
- * `agent` copy of the root. Each task talks to one session with the agent. A
- * call that arrives while the agent works joins its turn, and the turn's final
- * response settles every call it answered.
- */
 export async function agentToolServeWorkflow(
-  receive: AgentToolReceive,
+  receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
 ): Promise<never> {
   "use workflow";
@@ -54,156 +36,98 @@ export async function agentToolServeWorkflow(
   return await serveAgentTool(receive, ctx);
 }
 
-/** {@link agentToolServeWorkflow}'s body, for a host that runs it without Workflow. */
 export async function serveAgentTool(
-  receive: AgentToolReceive,
+  receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
 ): Promise<never> {
   const agent = ctx.agent(ctx.toolName);
-  let turn = sendToAgent(agent, await receive());
-  let next = receive();
-  for (;;) {
-    const event = await nextCallOrResult(next, turn);
-    if (event.kind === "call") {
-      turn = await forwardCall(agent, turn, event.call);
-      next = receive();
-      continue;
-    }
-    // A cancel already settled the turn's calls, and the task stays available.
-    if (!turn.signal.aborted) {
-      if (event.result.status === "failed") {
-        // The throw ends this task, so the model can only retry with a new one.
-        throw new Error(
-          `The agent's turn failed: ${event.result.error.message}\nThis task has ended; to retry, call ${ctx.toolName} without taskId.`,
-        );
-      }
-      // `next` can take a call after the result wins the race, and the reply
-      // would settle that call unread. `receive()` returns `next` only while
-      // it's pending, so another promise means the agent reads that call
-      // first. Nothing may await between this check and the reply. The
-      // session's end aborts the turn, so `following` can't reject here.
-      const following = receive();
-      if (following !== next) {
-        turn = sendToAgent(agent, await next);
-        next = following;
-        continue;
-      }
-      ctx.reply(event.result.reply ?? "");
-    }
-    turn = sendToAgent(agent, await next);
-    next = receive();
-  }
+  return await serveAgentLoop(await receive(), receive, ctx, (call) => sendToAgent(agent, call));
 }
 
-/**
- * The `serve` body of `agent({ models })`: each task talks to one root-copy session on the model
- * its first call chose, or on the current model when that call named none.
- */
 export async function agentModelsServeWorkflow(
-  receive: AgentModelsToolReceive,
+  receive: WorkflowServeReceive<AgentModelsToolInput>,
   ctx: WorkflowServeContext<string>,
 ): Promise<never> {
   "use workflow";
 
   const first = await receive();
   const model = first.input.model;
-  // The model is the option's key. The step that opens the session reads the option from this
-  // tool, so a live model never crosses the workflow boundary.
-  const agent = ctx.agent("agent", model === undefined ? undefined : { model });
-  let turn = sendToModelAgent(agent, first, model);
+  const reasoning = first.input.reasoning;
+  const options =
+    model === undefined && reasoning === undefined
+      ? undefined
+      : {
+          ...(model !== undefined && { model }),
+          ...(reasoning !== undefined && { reasoning }),
+        };
+  const agent = ctx.agent("agent", options);
+  return await serveAgentLoop(first, receive, ctx, (call) => {
+    if (call.input.model !== undefined && call.input.model !== model) {
+      throw new Error(
+        "An agent task keeps the model it started with. This task has ended; start a new task to use another model.",
+      );
+    }
+    if (call.input.reasoning !== undefined && call.input.reasoning !== reasoning) {
+      throw new Error(
+        "An agent task keeps the reasoning effort it started with. This task has ended; start a new task to use another reasoning effort.",
+      );
+    }
+    return sendToAgent(agent, call);
+  });
+}
+
+async function serveAgentLoop<TCall extends AgentToolCall>(
+  first: TCall,
+  receive: () => Promise<TCall>,
+  ctx: WorkflowServeContext<string>,
+  send: (call: TCall) => AgentTurn,
+): Promise<never> {
+  let turn = send(first);
   let next = receive();
   for (;;) {
-    const event = await nextModelCallOrResult(next, turn);
+    const event = await Promise.race([
+      turn.result.then((result) => ({ kind: "result", result }) as const),
+      next.then((call) => ({ call, kind: "call" }) as const),
+    ]);
     if (event.kind === "call") {
-      turn = await forwardModelCall(agent, turn, event.call, model);
+      if (turn.signal.aborted) await turn.result.catch(() => undefined);
+      turn = send(event.call);
       next = receive();
       continue;
     }
     if (!turn.signal.aborted) {
-      if (event.result.status === "failed") {
-        throw new Error(
-          `The agent's turn failed: ${event.result.error.message}\nThis task has ended; to retry, call ${ctx.toolName} without taskId.`,
-        );
-      }
+      const reply = turnReply(event.result, ctx.toolName);
       const following = receive();
       if (following !== next) {
-        turn = sendToModelAgent(agent, await next, model);
+        turn = send(await next);
         next = following;
         continue;
       }
-      ctx.reply(event.result.reply ?? "");
+      ctx.reply(reply);
     }
-    turn = sendToModelAgent(agent, await next, model);
+    turn = send(await next);
     next = receive();
   }
 }
 
-/** A cancel aborts the call's `abortSignal`, which cancels the agent's turn. */
+function turnReply(result: AgentMessageResult, toolName: string): string {
+  switch (result.status) {
+    case "completed":
+      return result.reply ?? "";
+    case "failed":
+      throw new Error(
+        `The agent's turn failed: ${result.error.message}\nThis task has ended; to retry, call ${toolName} without taskId.`,
+      );
+    case "cancelled":
+      throw new Error(
+        `The agent's turn was cancelled before it finished, so it has no result.\nThis task has ended; to retry, call ${toolName} without taskId.`,
+      );
+  }
+}
+
 function sendToAgent(agent: AgentSession, call: AgentToolCall): AgentTurn {
   const result = agent
     .send(call.input.message, { signal: call.abortSignal })
     .then((response) => response.result());
   return { result, signal: call.abortSignal };
-}
-
-/** A later call may omit the model, but it can't name another one. */
-function sendToModelAgent(
-  agent: AgentSession,
-  call: AgentModelsToolCall,
-  model: string | undefined,
-): AgentTurn {
-  if (call.input.model !== undefined && call.input.model !== model) {
-    throw new Error(
-      "An agent task keeps the model it started with. This task has ended; start a new task to use another model.",
-    );
-  }
-  const result = agent
-    .send(call.input.message, { signal: call.abortSignal })
-    .then((response) => response.result());
-  return { result, signal: call.abortSignal };
-}
-
-/** `next` may take a call even when the turn's result wins, so the loop keeps it until it's read. */
-async function nextCallOrResult(
-  next: Promise<AgentToolCall>,
-  turn: AgentTurn,
-): Promise<AgentTurnEvent> {
-  return await Promise.race([
-    turn.result.then((result) => ({ kind: "result", result }) as const),
-    next.then((call) => ({ call, kind: "call" }) as const),
-  ]);
-}
-
-async function nextModelCallOrResult(
-  next: Promise<AgentModelsToolCall>,
-  turn: AgentTurn,
-): Promise<AgentModelsTurnEvent> {
-  return await Promise.race([
-    turn.result.then((result) => ({ kind: "result", result }) as const),
-    next.then((call) => ({ call, kind: "call" }) as const),
-  ]);
-}
-
-/**
- * The message joins the running turn, or starts the next one if it just
- * ended. A cancelled turn is left to end first, so the message starts a turn
- * that answers it instead of joining one whose calls were already settled.
- */
-async function forwardCall(
-  agent: AgentSession,
-  turn: AgentTurn,
-  call: AgentToolCall,
-): Promise<AgentTurn> {
-  if (turn.signal.aborted) await turn.result.catch(() => undefined);
-  return sendToAgent(agent, call);
-}
-
-async function forwardModelCall(
-  agent: AgentSession,
-  turn: AgentTurn,
-  call: AgentModelsToolCall,
-  model: string | undefined,
-): Promise<AgentTurn> {
-  if (turn.signal.aborted) await turn.result.catch(() => undefined);
-  return sendToModelAgent(agent, call, model);
 }

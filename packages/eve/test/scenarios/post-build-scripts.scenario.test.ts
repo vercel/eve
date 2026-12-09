@@ -50,6 +50,7 @@ async function createPostBuildFixture(
       "catalog:",
       '  ai: "2.0.0"',
       '  better-auth: "1.6.26"',
+      '  "@vercel/connect": "2.9.2"',
       '  next: "16.2.6"',
       '  react: "19.2.6"',
       '  react-dom: "19.2.6"',
@@ -99,7 +100,6 @@ describe("post-build scripts", () => {
                 "fs.cp = (source, destination, options) => copy(source, destination, {",
                 "  ...options,",
                 "  filter: async (source, destination) => {",
-                // Release the lock after cp has enumerated it, before it stats the entry.
                 "    if (source === lockPath) await fs.rm(lockPath, { recursive: true });",
                 "    return options.filter?.(source, destination) ?? true;",
                 "  },",
@@ -163,6 +163,7 @@ describe("post-build scripts", () => {
       [
         'export const ai = "__AI_SDK_VERSION__";',
         'export const betterAuth = "__BETTER_AUTH_VERSION__";',
+        'export const connect = "__CONNECT_VERSION__";',
         'export const next = "__NEXT_VERSION__";',
         'export const react = "__REACT_VERSION__";',
         'export const reactDom = "__REACT_DOM_VERSION__";',
@@ -190,6 +191,7 @@ describe("post-build scripts", () => {
       [
         'export const ai = "2.0.0";',
         'export const betterAuth = "1.6.26";',
+        'export const connect = "2.9.2";',
         'export const next = "16.2.6";',
         'export const react = "19.2.6";',
         'export const reactDom = "19.2.6";',

@@ -10,6 +10,7 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import {
   bindTurnCallerContext,
   NOT_PENDING_RETRY_DELAYS_MS,
+  notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
 } from "#subagents/parent-notification.js";
@@ -26,7 +27,6 @@ vi.mock("#compiled/@workflow/core/runtime.js", () => ({
   resumeHook: vi.fn(),
 }));
 
-// Workflow is this realm's durable host, as `createWorkflowRuntime` makes it in a deployment.
 installWorkflowHost();
 
 const resumeHookMock = vi.mocked(resumeHook);
@@ -105,6 +105,38 @@ describe("turn caller notification", () => {
       callId: "call-1",
       replyTo: { kind: "hook", token: "invocation-reply-hook" },
       subagentName: "research",
+    });
+  });
+
+  it("propagates replyId from initial adapter state through settled and cancelled notifications", async () => {
+    const caller = await resolveInitialTurnCallerStep({
+      serializedContext: createSerializedContext({ replyId: "0" }),
+    });
+    expect(caller).toEqual({
+      callId: "call-1",
+      replyId: "0",
+      replyTo: { kind: "hook", token: "parent-tok" },
+      subagentName: "research",
+    });
+
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-session",
+      settled: { output: "answer" },
+    });
+    expect(resumeHookMock).toHaveBeenLastCalledWith("parent-tok", {
+      kind: "runtime-action-result",
+      results: [expect.objectContaining({ callId: "call-1", replyId: "0" })],
+    });
+
+    await notifyCancelledTaskCallerStep({
+      caller: caller!,
+      sessionId: "child-session",
+    });
+    expect(resumeHookMock).toHaveBeenLastCalledWith("parent-tok", {
+      kind: "runtime-action-result",
+      results: [expect.objectContaining({ callId: "call-1", replyId: "0" })],
     });
   });
 
@@ -358,7 +390,6 @@ describe("turn caller notification", () => {
     });
 
     it("leaves the session alive when the caller already took the result or stopped waiting", async () => {
-      // A delivery whose 202 was lost: the caller applied it, so its repeat finds nothing pending.
       fetchMock.mockImplementation(async () => notPending());
       const notified = notify();
       await vi.runAllTimersAsync();
@@ -425,6 +456,7 @@ describe("turn caller binding", () => {
       bindTurnCallerContext(
         {
           callId: "call-new",
+          replyId: "1",
           replyTo: { kind: "hook", token: "turn-new" },
           subagentName: "research",
         },
@@ -435,6 +467,42 @@ describe("turn caller binding", () => {
               callId: "call-old",
               parentContinuationToken: "turn-old",
               parentSessionId: "parent",
+              replyId: "0",
+              subagentName: "research",
+            },
+          },
+        },
+      ),
+    ).toEqual({
+      [ChannelKey.name]: {
+        kind: SUBAGENT_ADAPTER_KIND,
+        state: {
+          callId: "call-new",
+          parentContinuationToken: "turn-new",
+          parentSessionId: "parent",
+          replyId: "1",
+          subagentName: "research",
+        },
+      },
+    });
+  });
+
+  it("clears a previous replyId when rebinding to a caller without one", () => {
+    expect(
+      bindTurnCallerContext(
+        {
+          callId: "call-new",
+          replyTo: { kind: "hook", token: "turn-new" },
+          subagentName: "research",
+        },
+        {
+          [ChannelKey.name]: {
+            kind: SUBAGENT_ADAPTER_KIND,
+            state: {
+              callId: "call-old",
+              parentContinuationToken: "turn-old",
+              parentSessionId: "parent",
+              replyId: "0",
               subagentName: "research",
             },
           },

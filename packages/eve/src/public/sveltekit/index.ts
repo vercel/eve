@@ -2,6 +2,13 @@ import type { Plugin } from "vite";
 
 import { createEveVitePlugin, type EveVitePluginOptions } from "#shared/vite-eve-plugin.js";
 
+export {
+  createEveHandle,
+  type EveSvelteKitHandleEvent,
+  type EveSvelteKitHandleInput,
+  type EveSvelteKitHandleOptions,
+} from "./handle.js";
+
 /**
  * Options for the eve SvelteKit Vite plugin.
  */
@@ -24,8 +31,8 @@ export type EveSvelteKitPluginOptions = EveVitePluginOptions;
  */
 export function eveSvelteKit(options: EveSvelteKitPluginOptions = {}): Plugin {
   return createEveVitePlugin({
+    adapterWritesVercelOutput: true,
     host: { label: "SvelteKit", slug: "sveltekit" },
     options,
-    vercelOutputAfterSsrBundle: true,
   });
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import {
   answerLabelOf,
   buildAnsweredBlocks,
@@ -69,7 +69,6 @@ describe("private HITL routes", () => {
     });
   });
 
-  // A code channel's session has no thread, so its route says so instead of leaving it empty.
   it("round-trips a code channel route and rejects an empty thread", () => {
     const route = { channelId: "C123", codeChannel: true } as const;
     const blocks = renderInteractionBlocks(
@@ -99,10 +98,6 @@ describe("answerFromSlackAction", () => {
   });
 
   it("decodes a button click with a requestId that contains underscores", () => {
-    // `requestId` is the AI SDK `action.callId`, which always starts
-    // with `call_…` and contains underscores. The old encoding
-    // split the action id on `_`, silently producing `requestId =
-    // "call"`. The suffix-based encoding survives any requestId shape.
     const response = answerFromSlackAction({
       actionId: `${ANSWER_ACTION_PREFIX}call_abc123:button:0`,
       value: "approve",
@@ -207,6 +202,36 @@ describe("renderInteractionBlocks", () => {
     });
   });
 
+  it("renders options with long labels or descriptions as radio buttons", () => {
+    for (const options of [
+      [
+        { id: "repo", label: "Attach the repository for inspection" },
+        { id: "logs", label: "Share logs" },
+      ],
+      [
+        { id: "a", label: "A", description: "The first approach." },
+        { id: "b", label: "B" },
+      ],
+    ]) {
+      const blocks = renderInteractionBlocks(makeRequest({ options }));
+      const widget = (blocks.at(-1) as { elements: Array<{ type: string }> }).elements[0]!;
+      expect(widget.type).toBe("radio_buttons");
+    }
+  });
+
+  it("renders more options than a card holds as radio buttons", () => {
+    const blocks = renderInteractionBlocks(
+      makeRequest({
+        options: ["a", "b", "c", "d"].map((id) => ({ id, label: id.toUpperCase() })),
+      }),
+    );
+
+    const widget = (blocks.at(-1) as { elements: Array<{ options: unknown[]; type: string }> })
+      .elements[0]!;
+    expect(widget.type).toBe("radio_buttons");
+    expect(widget.options).toHaveLength(4);
+  });
+
   it("renders an approval with tool input as one container: prompt, input, then buttons", () => {
     const request = makeRequest({
       call: {
@@ -223,8 +248,8 @@ describe("renderInteractionBlocks", () => {
       prompt: "Approve tool call: mongodb-mutate",
       interactionId: "approval_1",
       options: [
-        { id: "approve", label: "Approve" },
-        { id: "deny", label: "Deny" },
+        { id: "approve", label: "Approve", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
       ],
     });
 
@@ -263,14 +288,15 @@ describe("renderInteractionBlocks", () => {
             elements: [
               {
                 type: "button",
-                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:1`,
+                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:0`,
                 style: "primary",
                 text: { type: "plain_text", text: "Approve", emoji: false },
                 value: "approve",
               },
               {
                 type: "button",
-                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:0`,
+                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:1`,
+                style: "danger",
                 text: { type: "plain_text", text: "Deny", emoji: false },
                 value: "deny",
               },
@@ -371,7 +397,6 @@ describe("renderInteractionBlocks", () => {
     const [container] = renderInteractionBlocks(request) as [
       { child_blocks: unknown[]; title: { text: string; type: string } },
     ];
-    // `plain_text` and `rich_text` text never parse mentions, links, or formatting.
     expect(container.title).toEqual({ type: "plain_text", text: request.request.prompt });
     expect(JSON.stringify(container.child_blocks[0])).toContain(
       '{"type":"text","text":"<!here> *bold*"}',
@@ -467,7 +492,6 @@ describe("renderInteractionBlocks", () => {
     expect(answerFromSlackAction({ actionId: button.action_id, value: button.value })).toEqual({
       response: { interactionId: "call_abc123", optionId: "team_1" },
     });
-    // A click on the button reads as the option it submits, not as the button's text.
     expect(answerLabelOf({ blockId: actions.block_id, label: button.text.text })).toBe("Team 1");
   });
 
@@ -495,9 +519,6 @@ describe("renderInteractionBlocks", () => {
         options: [{ id: "yes", label: "Approve" }],
       }),
     );
-    // current behavior: options take precedence; freeform button is the
-    // fallback when no options are supplied. This documents the
-    // option-only path; freeform-with-options is left as future work.
     expect(blocks).toHaveLength(1);
     const card = blocks[0] as { actions: Array<{ action_id: string }> };
     const ids = card.actions.map((e) => e.action_id);

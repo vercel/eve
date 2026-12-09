@@ -13,14 +13,16 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { defineSkill } from "#public/definitions/skill.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { evaluateValues } from "#definitions/step.js";
-import { installDefinitions, restoreDefinitions } from "./kernel.js";
-import { forgetSessionLive } from "#definitions/state.js";
+import { evaluateValues } from "#definitions/harness/stack.js";
+import {
+  forgetSessionLive,
+  installStack as installDefinitions,
+  restoreStack as restoreDefinitions,
+} from "#definitions/cached-slot.js";
+import { DefaultSandbox } from "#sandbox/providers/default.js";
+import { HostSandbox } from "#sandbox/providers/host.js";
+import { modelSkillRootOf } from "./skills.js";
 
-/**
- * A sandbox that records the paths written to it, under its own identity. Queued work runs in
- * order, and `get()` and `settle()` wait for it, as the runtime's access does.
- */
 function sandbox(id: string) {
   const written: string[] = [];
   const removed: string[] = [];
@@ -63,7 +65,6 @@ function sandbox(id: string) {
     failNextWrite() {
       failingWrites += 1;
     },
-    /** Holds every open until the returned function is called. */
     hold() {
       let release!: () => void;
       gate = new Promise((resolve) => {
@@ -80,7 +81,6 @@ function sandbox(id: string) {
   };
 }
 
-/** Runs a step's work, then waits for the sandbox work it queued, as a step's commit does. */
 async function step(
   ctx: ContextContainer,
   box: ReturnType<typeof sandbox>,
@@ -92,7 +92,6 @@ async function step(
 
 const policySkill = (slug: string, reference: string) => ({
   logicalPath: `skills/${slug}.ts`,
-  // Each returns a skill named "policy", as a map of skills does.
   evaluate: () => ({
     policy: defineSkill({
       description: `The ${slug} policy.`,
@@ -104,7 +103,6 @@ const policySkill = (slug: string, reference: string) => ({
   sourceId: `skills/${slug}.ts`,
 });
 
-/** A session whose one dynamic skill builds a supporting file, which its slot doesn't hold. */
 function session(skills?: readonly object[]) {
   const ctx = new ContextContainer();
   ctx.set(SessionIdKey, `session-${Math.random()}`);
@@ -117,6 +115,7 @@ function session(skills?: readonly object[]) {
     fromCompiledBundle({
       graph: { nodesByNodeId: new Map() },
       resolvedAgent: {
+        channels: [],
         definitions: (
           skills ?? [
             {
@@ -187,11 +186,9 @@ describe("dynamic skill files", () => {
     await step(ctx, first, () => evaluateValues(ctx, { conversation: [] }));
     expect(first.written).toEqual(PACKAGE);
 
-    // The same sandbox already has the package: the next step writes nothing.
     await step(ctx, first, () => installDefinitions(ctx));
     expect(first.written).toEqual(PACKAGE);
 
-    // A fresh process with a new sandbox renders the skill again from its record to write it.
     forgetSessionLive(ctx.get(SessionIdKey)!);
     const next = sandbox("next");
     ctx.set(SandboxKey, next.access as never);
@@ -222,7 +219,6 @@ describe("dynamic skill files", () => {
     await step(ctx, box, () => evaluateValues(ctx, { conversation: [] }));
     expect(box.written).toEqual(PACKAGE);
 
-    // `start()` stamps a new generation; the provider names the sandbox as before.
     box.state.generation = "recreated";
     await step(ctx, box, () => installDefinitions(ctx));
     expect(box.written).toEqual([...PACKAGE, ...PACKAGE]);
@@ -244,6 +240,193 @@ describe("dynamic skill files", () => {
       "/home/user/.agents/skills/policy/SKILL.md",
       "/home/user/.agents/skills/policy/references/first.md",
     ]);
+  });
+
+  it("writes multiple dynamic skills in a single writeFiles call after removals settle and retries cleanly", async () => {
+    const writeBatches: string[][] = [];
+    const events: string[] = [];
+    let removeGate: PromiseWithResolvers<void> | undefined;
+    let alphaThrown: PromiseWithResolvers<void> | undefined;
+    let failAlphaRemoval = false;
+    let failFirstWrite = true;
+    let queue: Promise<void> = Promise.resolve();
+    const state: { id: string; generation?: string } = { id: "batch-box" };
+    const open = async () => ({
+      removePath: async ({ path }: { readonly path: string }) => {
+        events.push(`rm:start:${path}`);
+        if (failAlphaRemoval && path.endsWith("/alpha")) {
+          failAlphaRemoval = false;
+          alphaThrown?.resolve();
+          throw new Error("rm alpha failed");
+        }
+        if (removeGate !== undefined && path.endsWith("/beta")) {
+          await removeGate.promise;
+        }
+        events.push(`rm:done:${path}`);
+      },
+      run: async () => ({ exitCode: 0, stderr: "", stdout: "/home/user\n" }),
+      writeFiles: async ({ files }: { readonly files: readonly { readonly path: string }[] }) => {
+        events.push(`write:${files.length}`);
+        if (failFirstWrite) {
+          failFirstWrite = false;
+          throw new Error("write failed");
+        }
+        writeBatches.push(files.map((file) => file.path));
+      },
+    });
+    const access = {
+      captureState: async () => ({ session: { ...state } }),
+      get: async () => {
+        await queue;
+        return await open();
+      },
+      open,
+      prepare(work?: (open: () => Promise<unknown>) => Promise<void>) {
+        queue = queue.then(() => work?.(open));
+      },
+      settle: () => queue,
+      stop: async () => {},
+    };
+    const alpha = {
+      evaluate: () =>
+        defineSkill({
+          content: "# Alpha",
+          description: "Alpha",
+          files: { "references/a.md": "a" },
+        }),
+      logicalPath: "skills/alpha.ts",
+      slug: "alpha",
+      sourceId: "skills/alpha.ts",
+    };
+    const beta = {
+      evaluate: () =>
+        defineSkill({
+          content: "# Beta",
+          description: "Beta",
+          files: { "references/b.md": "b" },
+        }),
+      logicalPath: "skills/beta.ts",
+      slug: "beta",
+      sourceId: "skills/beta.ts",
+    };
+
+    const ctx = session([alpha, beta]);
+    ctx.set(SandboxKey, access as never);
+
+    await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: [] }));
+    await expect(access.settle()).rejects.toThrow("write failed");
+    expect(writeBatches).toEqual([]);
+
+    events.length = 0;
+    failAlphaRemoval = true;
+    alphaThrown = Promise.withResolvers<void>();
+    removeGate = Promise.withResolvers<void>();
+    queue = Promise.resolve();
+    await contextStorage.run(ctx, () => installDefinitions(ctx));
+    const failedPrepare = access.settle();
+    let settledEarly = false;
+    void failedPrepare.catch(() => {
+      settledEarly = true;
+      events.push("prepare:rejected");
+    });
+    await alphaThrown.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settledEarly).toBe(false);
+    removeGate.resolve();
+    await expect(failedPrepare).rejects.toThrow("rm alpha failed");
+    expect(events).toContain("rm:done:/home/user/.agents/skills/beta");
+    expect(events.indexOf("rm:done:/home/user/.agents/skills/beta")).toBeLessThan(
+      events.indexOf("prepare:rejected"),
+    );
+
+    events.length = 0;
+    removeGate = undefined;
+    alphaThrown = undefined;
+    queue = Promise.resolve();
+    await contextStorage.run(ctx, () => installDefinitions(ctx));
+    await access.settle();
+    expect(writeBatches).toEqual([
+      [
+        "/home/user/.agents/skills/alpha/SKILL.md",
+        "/home/user/.agents/skills/alpha/references/a.md",
+        "/home/user/.agents/skills/beta/SKILL.md",
+        "/home/user/.agents/skills/beta/references/b.md",
+      ],
+    ]);
+    expect(events.lastIndexOf("rm:done:/home/user/.agents/skills/beta")).toBeLessThan(
+      events.lastIndexOf("write:4"),
+    );
+  });
+
+  it("bounds removal concurrency to 8 and halts before later chunks when an earlier chunk fails", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const removed: string[] = [];
+    let failSkill2 = false;
+    let failWrite = true;
+    let queue: Promise<void> = Promise.resolve();
+    const state = { id: "chunk-box" };
+    const open = async () => ({
+      removePath: async ({ path }: { readonly path: string }) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        removed.push(path.split("/").at(-1)!);
+        try {
+          await Promise.resolve();
+          if (failSkill2 && path.endsWith("/skill-2")) {
+            failSkill2 = false;
+            throw new Error("chunk 1 failure");
+          }
+        } finally {
+          active -= 1;
+        }
+      },
+      run: async () => ({ exitCode: 0, stderr: "", stdout: "/home/user\n" }),
+      writeFiles: async () => {
+        if (failWrite) throw new Error("block initial write");
+      },
+    });
+    const access = {
+      captureState: async () => ({ session: { ...state } }),
+      get: async () => {
+        await queue;
+        return await open();
+      },
+      open,
+      prepare(work?: (open: () => Promise<unknown>) => Promise<void>) {
+        queue = queue.then(() => work?.(open));
+      },
+      settle: () => queue,
+      stop: async () => {},
+    };
+    const many = Array.from({ length: 10 }, (_, i) => ({
+      evaluate: () =>
+        defineSkill({
+          content: `# Skill ${i}`,
+          description: `Skill ${i}`,
+          files: { [`references/r${i}.md`]: `ref ${i}` },
+        }),
+      logicalPath: `skills/skill-${i}.ts`,
+      slug: `skill-${i}`,
+      sourceId: `skills/skill-${i}.ts`,
+    }));
+
+    const ctx = session(many);
+    ctx.set(SandboxKey, access as never);
+    await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: [] }));
+    await access.settle().catch(() => undefined);
+
+    removed.length = 0;
+    maxActive = 0;
+    failWrite = false;
+    failSkill2 = true;
+    queue = Promise.resolve();
+    await contextStorage.run(ctx, () => installDefinitions(ctx));
+    await expect(access.settle()).rejects.toThrow("chunk 1 failure");
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(removed).toHaveLength(8);
+    expect(removed).not.toContain("skill-8");
+    expect(removed).not.toContain("skill-9");
   });
 });
 
@@ -363,7 +546,6 @@ describe("dynamic skill files after a change", () => {
     ctx.set(SandboxKey, box.access as never);
     await step(ctx, box, () => evaluateValues(ctx, { conversation: [] }));
 
-    // The sandbox may already provide the files, for example from its snapshot.
     const before = box.removed.length;
     files = false;
     await step(ctx, box, () => evaluateValues(ctx, { conversation: [] }));
@@ -402,5 +584,41 @@ describe("dynamic skill files after a change", () => {
     await step(ctx, next, () => evaluateValues(ctx, { conversation: [] }));
 
     expect(next.removed).toEqual([]);
+  });
+
+  it("advertises $EVE_SKILLS_DIR for HostSandbox agents and their inheriting subagents, and $HOME/.agents/skills otherwise", () => {
+    const hostEnv = HostSandbox.environment();
+    const defaultEnv = DefaultSandbox.environment();
+    const containerWith = (bundle: object) => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionAgentKey, fromCompiledBundle(bundle as never));
+      return ctx;
+    };
+
+    const hostRoot = containerWith({
+      graph: { root: { sandboxRegistry: { sandbox: null } } },
+      resolvedAgent: { sandbox: { environment: hostEnv, kind: "independent" } },
+    });
+    const defaultRoot = containerWith({
+      graph: {},
+      resolvedAgent: { sandbox: { environment: defaultEnv, kind: "independent" } },
+    });
+    const hostSubagent = containerWith({
+      graph: {
+        root: {
+          sandboxRegistry: {
+            sandbox: {
+              definition: { kind: "parent" },
+              inheritance: { definition: { environment: hostEnv, kind: "independent" } },
+            },
+          },
+        },
+      },
+      resolvedAgent: { sandbox: { kind: "parent" } },
+    });
+
+    expect(modelSkillRootOf(hostRoot)).toBe("$EVE_SKILLS_DIR");
+    expect(modelSkillRootOf(hostSubagent)).toBe("$EVE_SKILLS_DIR");
+    expect(modelSkillRootOf(defaultRoot)).toBe("$HOME/.agents/skills");
   });
 });

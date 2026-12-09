@@ -1,10 +1,24 @@
+import * as core from "#compiled/@workflow/core/index.js";
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+
 export * from "#compiled/@workflow/core/index.js";
 
-/**
- * Workflow-safe fetch helper retained for generated or authored workflow code
- * that imports `fetch` from the historical `workflow` package surface.
- */
-export async function fetch(...args: Parameters<typeof globalThis.fetch>): Promise<Response> {
-  "use step";
-  return await globalThis.fetch(...args);
-}
+export const createHook = ((...args: Parameters<typeof core.createHook>) => {
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined ? shim.createHook(...args) : core.createHook(...args);
+}) as typeof core.createHook;
+
+export const createWebhook = ((...args: Parameters<typeof core.createWebhook>) => {
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined ? shim.createWebhook(...args) : core.createWebhook(...args);
+}) as typeof core.createWebhook;
+
+export const getWorkflowMetadata = (() => {
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined ? shim.getWorkflowMetadata() : core.getWorkflowMetadata();
+}) as typeof core.getWorkflowMetadata;
+
+export const sleep = ((...args: Parameters<typeof core.sleep>) => {
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined ? shim.sleep(...args) : core.sleep(...args);
+}) as typeof core.sleep;

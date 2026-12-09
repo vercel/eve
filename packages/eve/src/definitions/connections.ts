@@ -5,73 +5,63 @@ import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { CONNECTION_SLUG_PATTERN } from "#discover/grammar.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
-import { resolveDynamicConnectionValue } from "#runtime/resolve-connection.js";
-import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
-import { entryVersions, slotsOf } from "#definitions/state.js";
+import {
+  authoredEvaluate,
+  dynamicConnectionVersions,
+  dynamicSlotLayer,
+  sessionConnectionNames,
+  slotsOf,
+} from "./cached-slot.js";
+import type { HarnessLayer } from "./harness/stack.js";
 import { namedEntries, type EntryKind } from "./named.js";
-import { authoredEvaluate, type Definition } from "./definition.js";
 import { dynamicToolNames } from "./tools.js";
 
-/** The agent's connections: the session's registry, its own and those its dynamic files keep. */
-export const connections: Definition = {
-  contribute: ({ container }) => ({
-    arrange: (draft) => ({
-      tools: async () => {
-        const tools = await draft.tools();
-        await installDynamicConnections(container);
-        return {
-          ...tools,
-          connections: container.get(ConnectionRegistryKey)?.getConnections() ?? [],
-        };
-      },
-    }),
-  }),
+export { dynamicConnectionVersions, sessionConnectionNames };
+
+export const connectionsLayer: HarnessLayer = {
   id: "eve.connections",
   install: installDynamicConnections,
   label: "the agent's connections",
+  resolveTools: async (run, below) => {
+    const tools = await below();
+    await installDynamicConnections(run.container);
+    return {
+      ...tools,
+      connections: run.container.get(ConnectionRegistryKey)?.getConnections() ?? [],
+    };
+  },
 };
 
-/**
- * A `defineDynamic()` in `agent/connections/`: one connection named after the file, or a map. What
- * it keeps reaches the model through the session's registry, which it installs. Callbacks are
- * rebuilt even when the target is unchanged: the current policy can have changed.
- */
-export function connectionDefinition(
-  resolver: ResolvedDynamicDefinition<"connection">,
-): Definition {
+export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection">): HarnessLayer {
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return {
-    contribute: (ctx) => ({
-      tools: async () => {
-        await ctx.keep(async (evaluation) => {
-          const resolved = namedEntries(resolver, await evaluate(evaluation), CONNECTIONS).map(
-            ({ entry: value, name }) =>
-              resolveDynamicConnectionValue(value, {
-                connectionName: name,
-                exportName: resolver.exportName,
-                logicalPath: resolver.logicalPath,
-                sourceId: resolver.sourceId,
-                sourceKind: "module",
-              }),
-          );
-          assertOwnsNoEntries(evaluation.ctx, resolved, resolver);
-          if (resolved.length === 0) return null;
-          return { live: resolved, value: resolved.map(target) };
-        });
-        return {};
-      },
-    }),
-    id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
-    label: resolver.logicalPath,
-  };
+  return dynamicSlotLayer(
+    {
+      id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
+      label: resolver.logicalPath,
+    },
+    async (evaluation) => {
+      const resolved = namedEntries(resolver, await evaluate(evaluation), CONNECTIONS).map(
+        ({ entry: value, name }) =>
+          resolveDynamicConnectionValue(value, {
+            connectionName: name,
+            exportName: resolver.exportName,
+            logicalPath: resolver.logicalPath,
+            sourceId: resolver.sourceId,
+            sourceKind: "module",
+          }),
+      );
+      assertOwnsNoEntries(evaluation.ctx, resolved, resolver);
+      if (resolved.length === 0) return null;
+      return { live: resolved, value: resolved.map(target) };
+    },
+    { tools: (lower) => lower },
+  );
 }
 
-/**
- * What a connection's slot records: its name and where it reaches, so a render that points the
- * same name somewhere else doesn't match. Equal names don't make two connections the same.
- */
 function target(connection: ResolvedConnectionDefinition): JsonObject {
   const authorization = connection.authorization;
   const principalType =
@@ -87,7 +77,6 @@ function target(connection: ResolvedConnectionDefinition): JsonObject {
   };
 }
 
-/** Installs the slots' connections in the step's registry, which starts with the static ones. */
 export async function installDynamicConnections(ctx: Pick<ContextReader, "get">): Promise<void> {
   const registry = ctx.get(ConnectionRegistryKey);
   if (!(registry instanceof ConnectionRegistryImpl)) return;
@@ -101,35 +90,6 @@ export async function installDynamicConnections(ctx: Pick<ContextReader, "get">)
   );
 }
 
-/**
- * Every connection name the session has: the agent's own, and those dynamic connections this
- * evaluation already kept. The registry still holds the last call's dynamic connections until
- * every connection has evaluated and it installs them again.
- */
-export function sessionConnectionNames(ctx: Pick<ContextReader, "get">): readonly string[] {
-  const registry = ctx.get(ConnectionRegistryKey);
-  const own =
-    registry instanceof ConnectionRegistryImpl
-      ? registry.getStaticConnectionNames()
-      : (registry?.getConnectionNames() ?? []);
-  return [...new Set([...own, ...dynamicConnectionVersions(ctx).keys()])];
-}
-
-/** The version of each dynamic connection, by name: what it reaches, and its memo results. */
-export function dynamicConnectionVersions(
-  ctx: Pick<ContextReader, "get">,
-): ReadonlyMap<string, string> {
-  const versions = new Map<string, string>();
-  for (const { id, slot } of slotsOf(ctx, "connection")) {
-    const versionOf = entryVersions(ctx, id);
-    for (const target of Array.isArray(slot.value) ? slot.value : []) {
-      const name = (target as { readonly name?: unknown } | null)?.name;
-      if (typeof name === "string" && !versions.has(name)) versions.set(name, versionOf(target));
-    }
-  }
-  return versions;
-}
-
 const CONNECTIONS: EntryKind = {
   is: (value) => readStampedConnectionProtocol(value) !== undefined,
   made: "defineMcpClientConnection() or defineOpenAPIConnection()",
@@ -138,7 +98,6 @@ const CONNECTIONS: EntryKind = {
   rule: "Expected lowercase ASCII letters, digits, and dashes only, starting with a letter, up to 64 characters.",
 };
 
-/** No dynamic connection may own a tool's or subagent's name. */
 function assertOwnsNoEntries(
   ctx: ContextContainer,
   connections: readonly ResolvedConnectionDefinition[],

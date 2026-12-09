@@ -1,76 +1,66 @@
 import { sessionOffersTasks } from "#execution/catalog/step-catalog.js";
 import { withTaskTools } from "#execution/tasks/model-step.js";
 import { FINAL_REPLY_TASK_SYSTEM_BLOCK, TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
-import {
-  type Definition,
-  once,
-  section,
-  SECTION_ORDER,
-  type StepInfo,
-  type ToolEntry,
-} from "./definition.js";
+import { cachedSlot } from "./cached-slot.js";
+import type { HarnessLayer, InternalLayerRun, StepInfo, ToolEntry } from "./harness/stack.js";
 
-/**
- * What eve adds for its own features, seeing everything the agent declares: the task tools and
- * their note when the session offers tasks.
- */
-export const builtins: Definition = {
-  contribute: ({ container, step }) => ({
-    arrange: (draft) => {
-      const offersTasks = once(
-        async () =>
-          step !== undefined &&
-          (hasRunningTask(step) ||
-            sessionOffersTasks({
-              ctx: container,
-              session: step.session,
-              tools: [...(await draft.tools()).entries.values()].map(
-                ({ definition }) => definition,
-              ),
-            })),
-      );
-      return {
-        system: async () => [
-          ...(await draft.system()),
-          ...((await offersTasks())
-            ? [
-                section(
-                  "eve.tasks",
-                  step!.finalReplyOnly ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK,
-                  { order: SECTION_ORDER.tasks, part: "own" },
-                ),
-              ]
-            : []),
-        ],
-        tools: async () => {
-          const tools = await draft.tools();
-          if (!(await offersTasks())) return tools;
-          const definitions = new Map(
-            [...tools.entries].map(([name, entry]) => [name, entry.definition]),
-          );
-          const added = [...withTaskTools(definitions)].filter(
-            ([name]) => !tools.entries.has(name),
-          );
-          return {
-            ...tools,
-            entries: new Map([
-              ...tools.entries,
-              ...added.map(([name, definition]): [string, ToolEntry] => [name, { definition }]),
-            ]),
-          };
-        },
-      };
-    },
-  }),
-  id: "eve.builtins",
-  label: "eve's builtins",
-};
+const SPEC = { id: "eve.builtins", label: "eve's builtins" };
 
-/**
- * A dynamic tool can stop being offered while a task it started still runs; the task tools stay
- * so the model can still wait for or cancel that task.
- */
-function hasRunningTask(step: StepInfo): boolean {
+function hasSessionTasks(step: StepInfo): boolean {
   const tasks = step.view?.().projection.view.tasks ?? {};
-  return Object.values(tasks).some((task) => task.status === "running");
+  return Object.keys(tasks).length > 0;
 }
+
+async function hasTasks(run: InternalLayerRun): Promise<boolean> {
+  const step = run.where.step;
+  if (step === undefined) return false;
+  const active = hasSessionTasks(step);
+  const kept = await cachedSlot(run, SPEC, (_evaluation, previous) =>
+    previous === true || active ? { value: true } : null,
+  );
+  return active || kept?.value === true;
+}
+
+export const builtinsLayer: HarnessLayer = {
+  ...SPEC,
+  resolveAnnouncements: async (run, below) => {
+    const existing = await below();
+    const step = run.where.step;
+    if (step === undefined || !(await hasTasks(run))) return existing;
+    const variant = step.finalReplyOnly ? "final-reply" : "root";
+    const block = step.finalReplyOnly ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK;
+    return {
+      ...existing,
+      "eve.tasks": {
+        initial: "",
+        kind: "context.state",
+        render: () => block,
+        value: variant,
+      },
+    };
+  },
+  resolveTools: async (run, below) => {
+    const tools = await below();
+    const step = run.where.step;
+    if (step === undefined) return tools;
+    const offers =
+      (await hasTasks(run)) ||
+      sessionOffersTasks({
+        ctx: run.container,
+        session: step.session,
+        tools: [...tools.entries.values()].map(({ definition }) => definition),
+      });
+    if (!offers) return tools;
+    const definitions = new Map(
+      [...tools.entries].map(([name, entry]) => [name, entry.definition]),
+    );
+    const added = [...withTaskTools(definitions)].filter(([name]) => !tools.entries.has(name));
+    return {
+      ...tools,
+      entries: new Map([
+        ...tools.entries,
+        ...added.map(([name, definition]): [string, ToolEntry] => [name, { definition }]),
+      ]),
+    };
+  },
+};

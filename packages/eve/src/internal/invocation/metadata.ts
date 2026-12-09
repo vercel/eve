@@ -1,24 +1,20 @@
-import { createHash } from "node:crypto";
-
 import { principalIdentity } from "#channel/principal-identity.js";
-import type { RunInput, SessionAuthContext } from "#channel/types.js";
+import type { ExternalInvocation, SessionAuthContext } from "#shared/session-types.js";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
   INVOCATION_TOKEN_ATTRIBUTE,
 } from "#internal/invocation/attributes.js";
+import { sha256Hex } from "#shared/sha256.js";
 
 export { INVOCATION_OWNER_ATTRIBUTE, INVOCATION_TOKEN_ATTRIBUTE };
 
-type ExternalInvocationMetadata = NonNullable<RunInput["externalInvocation"]>;
-
-/** Fixed-width fingerprint used to bind an invocation to its initiating principal. */
 export function invocationOwnerKey(auth: SessionAuthContext | null): string {
   const identity = auth === null ? ["anonymous"] : principalIdentity(auth);
-  return createHash("sha256").update(JSON.stringify(identity), "utf8").digest("hex");
+  return sha256Hex(JSON.stringify(identity));
 }
 
 export function buildInvocationAttributes(
-  metadata: ExternalInvocationMetadata,
+  metadata: ExternalInvocation,
 ): Readonly<Record<string, string>> {
   return {
     [INVOCATION_OWNER_ATTRIBUTE]: metadata.ownerKey,

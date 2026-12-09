@@ -21,13 +21,12 @@ import {
 } from "#internal/authored-module.js";
 import {
   AGENT_WORKFLOW_RETENTION_VALUES,
-  ANTHROPIC_PROMPT_CACHE_TTLS,
-  type AgentPromptCacheDefinition,
-  type AnthropicPromptCacheTtl,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
+import { isDefinedModel } from "#models/definition.js";
+import { isHarness } from "#shared/harness-definition.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -37,12 +36,6 @@ type NormalizedAgentDefinition = Omit<AgentDefinition, "build"> & {
   };
 };
 
-/**
- * Normalizes one authored agent definition into the canonical internal shape.
- *
- * Authored `name` fields are rejected — agent identity is derived at compile
- * time from `manifest.agentId` (package name or app-root basename).
- */
 export function normalizeAgentDefinition(
   value: unknown,
   message: string,
@@ -95,12 +88,12 @@ export function normalizeAgentDefinition(
     definition.defaultTools = expectBoolean(record.defaultTools, message);
   }
 
-  if (record.compaction !== undefined) {
-    definition.compaction = normalizeAgentCompactionDefinition(record.compaction, message);
-  }
-
   if (record.build !== undefined) {
     definition.build = normalizeAgentBuildDefinition(record.build, message);
+  }
+
+  if (record.compaction !== undefined) {
+    definition.compaction = normalizeAgentCompactionDefinition(record.compaction, message);
   }
 
   if (record.experimental !== undefined) {
@@ -137,11 +130,9 @@ export function normalizeAgentDefinition(
   return definition as Readonly<NormalizedAgentDefinition>;
 }
 
-/** A static model passes through; a dynamic one is its `defineDynamic(fn)` value. */
 function normalizeAgentModel(value: unknown, message: string): NormalizedAgentDefinition["model"] {
   if (!isDynamicSentinel(value)) return value as NormalizedAgentDefinition["model"];
   assertDynamicSentinelKeys(value, `${message} The dynamic "model":`);
-  // Keep the sentinel itself: eve's own resolvers, such as auto(), carry internal hooks on it.
   return value as NormalizedAgentDefinition["model"];
 }
 
@@ -153,7 +144,6 @@ function normalizeAgentReasoningDefinition(
   return value;
 }
 
-/** `false` explicitly disables one numeric runtime limit. */
 function expectPositiveIntegerOrFalse(value: unknown, message: string): number | false {
   if (value === false) {
     return false;
@@ -267,8 +257,22 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["workflow"], message);
+  if ("compaction" in record) {
+    throw new Error(
+      `${message} Move "experimental.compaction" to "experimental.harness: defineHarness({ compact })" (import defineHarness from "eve/experimental/harness").`,
+    );
+  }
+  expectOnlyKnownKeys(record, ["harness", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
+
+  if (record.harness !== undefined) {
+    if (!isHarness(record.harness)) {
+      throw new Error(
+        `${message} "experimental.harness" must be a harness returned by defineHarness().`,
+      );
+    }
+    normalizedDefinition.harness = record.harness;
+  }
 
   if (record.workflow !== undefined) {
     normalizedDefinition.workflow = normalizeAgentWorkflowDefinition(record.workflow, message);
@@ -296,32 +300,12 @@ function normalizeAgentModelOptions(
   return options;
 }
 
-/** Validates an authored `modelOptions.promptCache` value. */
-export function normalizeAgentPromptCache(
-  value: unknown,
-  message: string,
-): AgentPromptCacheDefinition {
-  const record = expectObjectRecord(
-    value,
-    `${message} "modelOptions.promptCache" must be an object.`,
-  );
-  expectOnlyKnownKeys(record, ["anthropic"], `${message} In "modelOptions.promptCache":`);
-  if (record.anthropic === undefined) return {};
+import {
+  normalizeAgentPromptCache,
+  normalizeInstructionsDefinition,
+} from "#shared/authored-guards.js";
 
-  const anthropic = expectObjectRecord(
-    record.anthropic,
-    `${message} "modelOptions.promptCache.anthropic" must be an object.`,
-  );
-  expectOnlyKnownKeys(anthropic, ["ttl"], `${message} In "modelOptions.promptCache.anthropic":`);
-  const ttl = anthropic.ttl;
-  if (ttl === undefined) return { anthropic: {} };
-  if (!ANTHROPIC_PROMPT_CACHE_TTLS.includes(ttl as AnthropicPromptCacheTtl)) {
-    throw new Error(
-      `${message} "modelOptions.promptCache.anthropic.ttl" must be "5m" or "1h"; received ${JSON.stringify(ttl)}.`,
-    );
-  }
-  return { anthropic: { ttl: ttl as AnthropicPromptCacheTtl } };
-}
+export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
 
 function normalizeAgentCompactionDefinition(
   value: unknown,
@@ -340,6 +324,11 @@ function normalizeAgentCompactionDefinition(
     if (isDynamicSentinel(record.model)) {
       throw new Error(
         `${message} "compaction.model" does not support defineDynamic — provide a static model.`,
+      );
+    }
+    if (isDefinedModel(record.model)) {
+      throw new Error(
+        `${message} "compaction.model" takes a model ID or a model instance. A defineModel value needs a credential, and the summary call can't hold the turn for a sign-in.`,
       );
     }
     normalizedDefinition.model = record.model as PublicAgentStaticModelDefinition;
@@ -370,38 +359,6 @@ function normalizeAgentCompactionDefinition(
   return normalizedDefinition;
 }
 
-/**
- * Normalizes one authored instructions definition into the canonical
- * internal shape.
- *
- * Authored `name` fields are rejected — instructions prompt identity is
- * derived from the file path (`instructions.md` or
- * `instructions.{ts,...}`).
- */
-export function normalizeInstructionsDefinition(
-  value: unknown,
-  message: string,
-): { readonly content: string; readonly role: "system" | "user" } {
-  const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["content", "role"], message);
-
-  const role = record.role === undefined ? "system" : expectString(record.role, message);
-  if (role !== "system" && role !== "user") {
-    throw new Error(`${message} Expected "role" to be one of: system, user.`);
-  }
-  return {
-    content: expectString(record.content, message),
-    role,
-  };
-}
-
-/**
- * Normalizes one authored skill definition into the canonical internal
- * shape.
- *
- * Authored `name` fields are rejected — skill identity is derived from
- * the file path under `agent/skills/`.
- */
 export function normalizeSkillDefinition(value: unknown, message: string): SkillDefinition {
   const record = expectObjectRecord(value, message);
   expectOnlyKnownKeys(
@@ -453,15 +410,6 @@ function normalizeSkillFiles(
   return normalized;
 }
 
-/**
- * Normalizes one authored schedule definition into the canonical internal
- * shape.
- *
- * Authored `name` fields are rejected — schedule identity is derived from
- * the file path under `agent/schedules/`. Exactly one of `content` (the
- * fire-and-forget agent prompt) or `run` (the cron handler function)
- * must be provided.
- */
 export function normalizeScheduleDefinition(value: unknown, message: string): ScheduleDefinition {
   const record = expectObjectRecord(value, message);
   expectOnlyKnownKeys(record, ["cron", "timezone", "content", "run"], message);

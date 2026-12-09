@@ -2,6 +2,7 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { expect } from "vitest";
 import { z } from "zod";
+import type { PrincipalPolicy, SessionAuthContext } from "#channel/types.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
@@ -13,7 +14,8 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#internal/testing/events.js";
-import type { StepAttempt, StepFaults } from "#execution/in-process/step-attempts.js";
+import type { StepAttempt } from "#internal/testing/workflow-emulator/step-attempts.js";
+import type { StepFaults } from "#internal/testing/workflow-emulator/step-faults.js";
 import { startTestSession } from "#internal/testing/test-session-hosts.js";
 import {
   deployServiceBody,
@@ -22,14 +24,10 @@ import {
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
+import { workflow } from "#public/tools/workflow.js";
 import { always } from "#tools/approval/policies.js";
-import { defineTool } from "#tools/definition.js";
+import { defineTool, type ToolContext } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
-
-// A session whose turn steps lose their completion after they ran, as a process that exits
-// before its checkpoint saves does, or fail their session writes, so the step runs again. The
-// in-process host's step faults inject them; the host battery (`session-host/`) checks that
-// Workflow retries the same way.
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 
@@ -43,45 +41,41 @@ const ALICE = {
 
 export interface InterruptedSession {
   readonly next: (label: string) => Promise<SessionStreamEvent[]>;
+  readonly until: (
+    label: string,
+    matches: (event: SessionStreamEvent) => boolean,
+  ) => Promise<SessionStreamEvent[]>;
   readonly answer: (interactionId: string, optionId: string) => Promise<void>;
-  readonly send: (message: string) => Promise<void>;
-  /** Alice stops the turn that is running. */
+  readonly send: (
+    message: string,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly principalPolicy?: PrincipalPolicy;
+    },
+  ) => Promise<void>;
   readonly cancel: () => Promise<void>;
   readonly events: () => readonly SessionStreamEvent[];
   readonly interrupted: () => number;
-  /** How many session writes the faults failed so far. */
   readonly failedWrites: () => number;
 }
 
 export interface InterruptedSessionOptions {
+  readonly initialAuth?: SessionAuthContext;
   readonly tools: readonly {
     readonly name: string;
     readonly approval?: boolean;
-    /** Runs as a workflow, whose result the turn waits on. */
+    readonly execute?: (ctx: ToolContext) => unknown | Promise<unknown>;
+    readonly program?: true;
     readonly workflow?: true;
   }[];
-  /** What the model answers each call, from the prompt it reads. */
   readonly respond: (prompt: string, call: number) => StreamResult;
-  /** The turn step that publishes the `nth` of these facts loses its completion once. */
   readonly interruptAfter?: { readonly type: string; readonly nth?: number };
-  /** Which turn-step completions, counted from 1, are lost. */
   readonly loseTurnStep?: (completion: number) => boolean;
-  /** How many turn-step attempts, from the first, fail their first session write. */
   readonly failTurnStepWrites?: number;
-  /** The first session write containing this fails, and so does every later write of its attempt. */
   readonly failWriteOf?: string;
-  /**
-   * A turn step that threw runs again only once its turn is stopped, as a cancel during
-   * Workflow's retry delay finds it.
-   */
   readonly holdRetryUntilStopped?: true;
 }
 
-/**
- * Runs `body` against a session of an agent with `options.tools`, losing the turn-step
- * completions `options` names. Once `body` returns, checks the session's stream: every line
- * follows the one before it, and no fact is written twice.
- */
 export async function withInterruptedSession(
   name: string,
   options: InterruptedSessionOptions,
@@ -105,7 +99,6 @@ export async function withInterruptedSession(
   let interrupted = 0;
   let turnSteps = 0;
   const failed = { writes: 0 };
-  /** Whether the turn step completing now loses its completion. */
   const loses = (): boolean => {
     const lost = options.loseTurnStep?.(++turnSteps) === true || armed;
     if (lost) {
@@ -121,28 +114,25 @@ export async function withInterruptedSession(
       }),
       name,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              [options.interruptAfter?.type ?? "session.started"]() {
-                seen += 1;
-                if (
-                  options.interruptAfter !== undefined &&
-                  seen === (options.interruptAfter.nth ?? 1)
-                )
-                  armed = true;
-              },
-            },
-          }),
-        }),
-        logicalPath: "hooks/interrupt.ts",
-      },
-      ...options.tools.map((tool) => ({
-        loadNamespace: async () => ({
-          default: tool.workflow
+    hooks: {
+      interrupt: defineHook({
+        events: {
+          [options.interruptAfter?.type ?? "session.started"]() {
+            seen += 1;
+            if (options.interruptAfter !== undefined && seen === (options.interruptAfter.nth ?? 1))
+              armed = true;
+          },
+        },
+      }),
+    },
+    tools: Object.fromEntries(
+      options.tools.map((tool) => [
+        tool.name,
+        tool.program
+          ? workflow({ mode: "execute", tools: true })
+          : tool.workflow
             ? defineWorkflowTool({
+                approval: tool.approval === true ? { request: always() } : undefined,
                 description: `Run ${tool.name} for Alice.`,
                 execute: deployServiceWorkflow,
                 inputSchema: { properties: { service: { type: "string" } }, type: "object" },
@@ -150,16 +140,15 @@ export async function withInterruptedSession(
             : defineTool({
                 approval: tool.approval === true ? { request: always() } : undefined,
                 description: `Run ${tool.name} for Alice.`,
-                execute: () => {
+                execute: async (_input, ctx) => {
                   ran.push(tool.name);
+                  if (tool.execute !== undefined) return await tool.execute(ctx);
                   return { done: tool.name };
                 },
                 inputSchema: z.object({}).passthrough(),
               }),
-        }),
-        logicalPath: `tools/${tool.name}.ts`,
-      })),
-    ],
+      ]),
+    ),
   });
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];
@@ -171,7 +160,11 @@ export async function withInterruptedSession(
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+          ...buildSerializedContext({
+            auth: { ...(options.initialAuth ?? ALICE) },
+            channelKind: "http",
+            continuationToken,
+          }),
           "eve.capabilities": { requestInput: true },
         },
       },
@@ -180,6 +173,25 @@ export async function withInterruptedSession(
     const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     try {
+      const read = async (label: string, pending: Promise<SessionStreamEvent[]>) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const batch = await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
+                  ),
+                ),
+              60_000,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        events.push(...batch);
+        return batch;
+      };
       await body({
         async answer(interactionId, optionId) {
           await resumeRoutedHook(commandInbox, {
@@ -199,31 +211,18 @@ export async function withInterruptedSession(
         events: () => events,
         failedWrites: () => failed.writes,
         interrupted: () => interrupted,
-        async next(label) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const read = await Promise.race([
-            stream.nextTurn(),
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(
-                    new Error(
-                      `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
-                    ),
-                  ),
-                60_000,
-              );
-            }),
-          ]).finally(() => clearTimeout(timer));
-          events.push(...read);
-          return read;
-        },
-        async send(message) {
+        next: (label) => read(label, stream.nextTurn()),
+        until: (label, matches) => read(label, stream.nextUntil(matches)),
+        async send(message, sendOptions) {
+          const auth = sendOptions && "auth" in sendOptions ? sendOptions.auth : ALICE;
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth: ALICE,
+            ...(auth !== undefined && { auth }),
             delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
             kind: "send",
             payload: { message },
+            ...(sendOptions?.principalPolicy !== undefined && {
+              principalPolicy: sendOptions.principalPolicy,
+            }),
           });
         },
       });
@@ -232,7 +231,6 @@ export async function withInterruptedSession(
       await run.cancel().catch(() => {});
     }
   });
-  // Every line follows the one before it, and no fact is written twice.
   const lines = [...new Set(events.map(({ meta }) => meta.position.line))];
   expect(lines).toEqual(Array.from({ length: lines.length }, (_, index) => index + lines[0]!));
   const ids = {
@@ -250,7 +248,6 @@ export async function withInterruptedSession(
   return { prompts, ran, observed: seen };
 }
 
-/** The in-process host's step faults for `options`. */
 function inProcessFaults(
   options: InterruptedSessionOptions,
   loses: () => boolean,

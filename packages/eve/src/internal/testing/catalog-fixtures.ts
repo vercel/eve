@@ -1,17 +1,11 @@
-/**
- * Building blocks for tests of the step catalog: agent entries of each kind,
- * a session bundle with skills, in-memory connections, and a session context
- * that holds them.
- */
-
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import { stepCatalog } from "#definitions/step.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { CallbackBaseUrlKey } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
@@ -25,11 +19,10 @@ import {
   defineInteractiveAuthorization,
 } from "#shared/connection-types.js";
 import type { JsonObject } from "#shared/json.js";
-import { toInputSchema } from "#tools/schema.js";
+import { defineJsonSchema, toInputSchema } from "#tools/schema.js";
 
 const OBJECT_SCHEMA: JsonObject = { type: "object", additionalProperties: false };
 
-/** A tool with an inline `execute` that echoes its name and input. */
 export function inlineTool(
   name: string,
   overrides: Partial<HarnessToolDefinition> & { readonly schema?: JsonObject } = {},
@@ -44,7 +37,6 @@ export function inlineTool(
   };
 }
 
-/** A workflow tool; `task` runs each call as a background task. */
 export function workflowTool(
   name: string,
   entryPoint: "execute" | "task" = "execute",
@@ -67,7 +59,6 @@ export function workflowTool(
   };
 }
 
-/** A declared subagent; every call to it starts a child session. */
 export function subagentTool(
   name: string,
   overrides: Partial<HarnessToolDefinition> = {},
@@ -103,12 +94,10 @@ export interface CatalogSkillSource {
   readonly name: string;
 }
 
-/** The parts of a session bundle the catalog reads: authored skills and dynamic subagent resolvers. */
 export function catalogBundle(
   input: {
-    /** The agent's `approval` from `agent.ts`. */
     readonly approval?: ApprovalPolicy;
-    /** The connections the agent declares. */
+    readonly channels?: readonly unknown[];
     readonly connections?: readonly ResolvedConnectionDefinition[];
     readonly dynamicSubagents?: readonly string[];
     readonly skills?: readonly CatalogSkillSource[];
@@ -117,16 +106,15 @@ export function catalogBundle(
   return {
     adapterRegistry: undefined as never,
     compiledArtifactsSource: undefined as never,
-    // The root session: its agent is the graph's root node.
     graph: {
       nodesByNodeId: new Map([
         [ROOT_RUNTIME_AGENT_NODE_ID, { agent: { config: { approval: input.approval } } }],
       ]),
     } as never,
     modelMetadata: undefined as never,
-    moduleMap: undefined as never,
     nodeId: undefined,
     resolvedAgent: {
+      channels: input.channels ?? [],
       config: { approval: input.approval, name: "test-agent" },
       connections: input.connections ?? [],
       definitions: [],
@@ -148,26 +136,22 @@ export function catalogBundle(
   };
 }
 
-/** How a fake connection answers a request to list its tools. */
 export type ConnectionListing = "listed" | "sign-in" | Error;
 
 export interface FakeConnection {
-  /** Each tool call the connection received, in order. */
   readonly calls: { readonly input: unknown; readonly tool: string }[];
   readonly client: ConnectionClient;
+  readonly eventCalls: { readonly input: unknown; readonly name: string }[];
+  readonly eventListCalls: number[];
   readonly definition: ResolvedConnectionDefinition;
   listing: ConnectionListing;
-  /** Callback URLs of the interactive sign-ins it started, in order. */
   readonly signIns: string[];
 }
 
-/**
- * An in-memory connection. With `signIn`, it supports interactive sign-in and
- * lists its tools once a sign-in completes, unless it `rejectsToken`.
- */
 export function fakeConnection(input: {
   readonly approval?: ResolvedConnectionDefinition["approval"];
   readonly description?: string;
+  readonly events?: readonly string[];
   readonly listing?: ConnectionListing;
   readonly name: string;
   readonly rejectsToken?: boolean;
@@ -176,7 +160,14 @@ export function fakeConnection(input: {
   readonly tools: readonly ConnectionToolMetadata[];
 }): FakeConnection {
   const calls: FakeConnection["calls"] = [];
+  const eventCalls: FakeConnection["eventCalls"] = [];
+  const eventListCalls: number[] = [];
   const signIns: string[] = [];
+  const eventDefinitions = (input.events ?? []).map((event) => ({
+    description: `Watch ${event}.`,
+    inputSchema: defineJsonSchema({ type: "object" }),
+    name: event,
+  }));
   const definition: ResolvedConnectionDefinition = {
     approval: input.approval,
     connectionName: input.name,
@@ -187,12 +178,30 @@ export function fakeConnection(input: {
     sourceKind: "module",
     toolCall: input.toolCall,
     url: `https://${input.name}.example.com/mcp`,
+    ...(input.events !== undefined && { experimental_events: {} as never }),
   };
   const connection: FakeConnection = {
     calls,
+    eventCalls,
+    eventListCalls,
     client: {
       close: async () => {},
       connect: async () => {},
+      ...(input.events !== undefined && {
+        eventActions: {
+          execute: async (name: string, args: unknown) => {
+            eventCalls.push({ input: args, name });
+            return { id: "subscription-1", status: "active" };
+          },
+          getEvents: async () => {
+            eventListCalls.push(eventListCalls.length + 1);
+            if (connection.listing === "sign-in") {
+              throw new ConnectionAuthorizationRequiredError(input.name);
+            }
+            return eventDefinitions;
+          },
+        },
+      }),
       executeTool: async (tool, args) => {
         calls.push({ input: args, tool });
         return { content: [{ type: "text", text: JSON.stringify({ tool, args }) }] };
@@ -232,7 +241,6 @@ export function fakeConnection(input: {
   return connection;
 }
 
-/** A registry over `connections`; the array may change to model dynamic connections. */
 export function connectionRegistry(connections: readonly FakeConnection[]): ConnectionRegistry {
   const find = (name: string) => {
     const connection = connections.find((entry) => entry.definition.connectionName === name);
@@ -248,7 +256,6 @@ export function connectionRegistry(connections: readonly FakeConnection[]): Conn
   };
 }
 
-/** Connection tool metadata with a JSON Schema input. */
 export function connectionTool(
   name: string,
   inputSchema: JsonObject = { type: "object", properties: {} },
@@ -257,17 +264,15 @@ export function connectionTool(
   return { description, inputSchema, name };
 }
 
-/**
- * Alice's session with `tools`, `skills`, and `connections`, and the step
- * catalog built from it. `run` runs code inside the session's context.
- */
 export async function catalogContext(
   input: {
     readonly approval?: ApprovalPolicy;
+    readonly channels?: readonly unknown[];
     readonly connections?: readonly FakeConnection[];
     readonly dynamicSubagents?: readonly string[];
     readonly session?: { readonly rootSessionId?: string };
     readonly skills?: readonly CatalogSkillSource[];
+    readonly tasks?: Readonly<Record<string, { readonly status: "running" | "ended" }>>;
     readonly tools?: readonly HarnessToolDefinition[];
   } = {},
 ) {
@@ -285,6 +290,7 @@ export async function catalogContext(
     fromCompiledBundle(
       catalogBundle({
         approval: input.approval,
+        channels: input.channels,
         connections: input.connections?.map((connection) => connection.definition),
         dynamicSubagents: input.dynamicSubagents,
         skills: input.skills,
@@ -299,17 +305,13 @@ export async function catalogContext(
     ctx,
     endsTurn: true,
     session: input.session ?? {},
+    ...(input.tasks !== undefined && { tasks: input.tasks }),
   });
   return { catalog, ctx, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };
 }
 
-/** Names in eve's namespace, which nothing authored or dynamic may take. */
 export const EVE_NAMESPACE_NAMES = ["eve", "eve__search", "eve__anything"];
 
-/**
- * Names outside eve's namespace: the built-in tools' former names, which are
- * free again, and names that only contain "eve".
- */
 export const NAMES_OUTSIDE_EVE_NAMESPACE = [
   "search",
   "execute",
@@ -321,15 +323,14 @@ export const NAMES_OUTSIDE_EVE_NAMESPACE = [
   "my__eve__x",
 ];
 
-/** How every reserved-name error explains the rule. */
 export const EVE_NAMESPACE_RESERVATION = 'eve reserves the "eve" namespace for its built-in tools';
 
-/** The catalog eve's own harness gives a step with `agentTools` in `ctx`. */
 export async function nativeCatalog(input: {
   readonly agentTools: HarnessToolMap;
   readonly ctx: ContextContainer;
   readonly endsTurn: boolean;
   readonly session: { readonly rootSessionId?: string };
+  readonly tasks?: Readonly<Record<string, { readonly status: "running" | "ended" }>>;
 }): Promise<StepCatalog> {
   return await stepCatalog({
     config: { tools: input.agentTools },
@@ -337,5 +338,8 @@ export async function nativeCatalog(input: {
     endsTurn: input.endsTurn,
     finalReplyOnly: false,
     session: input.session,
+    ...(input.tasks !== undefined && {
+      view: () => ({ projection: { view: { tasks: input.tasks } } }) as never,
+    }),
   });
 }

@@ -3,7 +3,15 @@ import type { ApprovalContext, ApprovalPolicy } from "#approval/definition.js";
 import type { AgentModelOptionsDefinition } from "#shared/agent-definition.js";
 import { decideFor } from "#ai/decide.js";
 import { approvalEvaluation } from "#approval/evaluation.js";
+import {
+  isSteeredApprovalPolicy,
+  markSteeredApprovalPolicy,
+  recordSteeredAsk,
+  trackSteeredAsk,
+} from "#approval/steered-marker.js";
 import { parseJsonValue } from "#shared/json.js";
+
+export { isSteeredApprovalPolicy, markSteeredApprovalPolicy, trackSteeredAsk };
 
 const MAX_ACTION_BYTES = 64 * 1024;
 
@@ -11,6 +19,10 @@ const DEFAULT_INSTRUCTIONS = `Review the exact tool action for dangerous effects
 const DEFAULT_CLEAR_DESCRIPTION = "The action is routine and low impact.";
 const DEFAULT_CAUTION_DESCRIPTION = "The action is dangerous or its important effects are unclear.";
 
+/**
+ * Options for the {@link auto} approval policy: the decision model, its instructions, and the
+ * criteria that describe each approval outcome.
+ */
 export interface AutoApprovalOptions {
   /** Decision model instance or ID. Defaults to TypeSafe Jev. */
   readonly model?: DecisionModel;
@@ -97,7 +109,26 @@ export function once<TInput = unknown>(): ApprovalPolicy<TInput> {
     const evaluation = approvalEvaluation(context as ApprovalContext);
     if (evaluation === undefined) return "user-approval";
     const { entry, pending } = evaluation.read("once");
-    // An approval still waiting on its own answer stays a separate question.
     return entry?.outcome === "accepted" && !pending ? "approved" : evaluation.ask({ key: "once" });
   };
+}
+
+const STEERED_WITHOUT_CALLER =
+  "Other people's messages steered this turn, and it has no signed-in caller to approve the call.";
+
+/**
+ * Returns an `approval` callback that asks the turn's caller before a call made while other
+ * people's messages steer the turn (`session.auth.steeredBy` is non-empty). It leaves every
+ * other call to the tool's and agent's other policies.
+ */
+export function steered<TInput = unknown>(): ApprovalPolicy<TInput> {
+  const policy: ApprovalPolicy<TInput> = ({ session }) => {
+    if ((session.auth.steeredBy ?? []).length === 0) return undefined;
+    if (session.auth.current?.principalType !== "user") {
+      return { type: "denied", reason: STEERED_WITHOUT_CALLER };
+    }
+    recordSteeredAsk();
+    return "user-approval";
+  };
+  return markSteeredApprovalPolicy(policy);
 }

@@ -6,12 +6,14 @@ import {
   fakeConnection,
   inlineTool,
   subagentTool,
+  workflowTool,
   type CatalogSkillSource,
 } from "#internal/testing/catalog-fixtures.js";
 
 import { catalogAnnouncements } from "./listing.js";
 
 interface CatalogState {
+  readonly channels?: readonly unknown[];
   readonly connections?: readonly { readonly description?: string; readonly name: string }[];
   readonly skills?: readonly CatalogSkillSource[];
   readonly tools?: readonly HarnessToolDefinition[];
@@ -19,13 +21,13 @@ interface CatalogState {
 
 async function announce(state: CatalogState, announced?: Readonly<Record<string, string>>) {
   const { catalog } = await catalogContext({
+    channels: state.channels,
     connections: (state.connections ?? []).map((connection) =>
       fakeConnection({ ...connection, tools: [] }),
     ),
     skills: state.skills,
     tools: state.tools,
   });
-  // What the harness would announce: a key it never announced stays quiet at its initial value.
   return Object.fromEntries(
     Object.entries(catalogAnnouncements(catalog)).filter(
       ([key, announcement]) =>
@@ -34,15 +36,10 @@ async function announce(state: CatalogState, announced?: Readonly<Record<string,
   );
 }
 
-/** The listing a session's first step appends. */
 async function baseline(state: CatalogState): Promise<string | undefined> {
   return (await announce(state)).catalog?.render(undefined);
 }
 
-/**
- * What the model reads when the catalog goes from `previous` to `next`. Like
- * the harness, nothing is appended while the recorded value stays the same.
- */
 async function appended(previous: CatalogState, next: CatalogState): Promise<string | undefined> {
   const before = (await announce(previous)).catalog!.value;
   const after = (await announce(next, { catalog: before })).catalog;
@@ -51,7 +48,6 @@ async function appended(previous: CatalogState, next: CatalogState): Promise<str
 
 const deferred = (name: string) => inlineTool(name, { deferred: true });
 
-/** `count` deferred tools under `namespace`. */
 const namespace = (name: string, count: number) =>
   Array.from({ length: count }, (_, index) => deferred(`${name}__tool_${index}`));
 
@@ -62,7 +58,6 @@ const NAMESPACES =
 const CONNECTIONS =
   'Connections, whose tools are named <connection>__<tool>; search one connection\'s tools with "<connection>__":';
 
-/** A catalog shaped like a real agent's: vendored namespaces, loose entries, and connections. */
 const INK: CatalogState = {
   connections: [
     { description: "Pet store inventory API", name: "petstore" },
@@ -93,6 +88,7 @@ describe("catalogAnnouncements", () => {
       [
         `You have more tools, agents, and skills ${HEADER_GUIDANCE} Call tools with eve__tool({ name, input }) and load skills with eve__skill({ name }).`,
         `${NAMESPACES} d0, index, sre, support`,
+        "Some entries have no namespace; search with words describing the capability you need.",
         CONNECTIONS,
         "- linear: Linear issues and projects",
         "- petstore: Pet store inventory API",
@@ -146,6 +142,28 @@ describe("catalogAnnouncements", () => {
     expect((await baseline(state))?.split("\n")[0]).toBe(header);
   });
 
+  it("hints at unnamespaced deferred entries only", async () => {
+    const hint =
+      "Some entries have no namespace; search with words describing the capability you need.";
+    expect(await baseline({ tools: [deferred("export_ledger")] })).toContain(hint);
+    expect(await baseline({ skills: [{ deferred: true, name: "pdf-forms" }] })).toContain(hint);
+    expect(await baseline({ tools: [deferred("ops__export"), inlineTool("add")] })).not.toContain(
+      hint,
+    );
+    expect(
+      await appended(
+        { tools: [deferred("ops__export")] },
+        { tools: [deferred("ops__export"), deferred("export_ledger")] },
+      ),
+    ).toContain(hint);
+    expect(
+      await appended(
+        { tools: [deferred("ops__export"), deferred("export_ledger")] },
+        { tools: [deferred("ops__export")] },
+      ),
+    ).not.toContain(hint);
+  });
+
   it("lists the 20 largest namespaces by name, then 'and more', and a connection's namespace only as the connection", async () => {
     const large = Array.from(
       { length: 20 },
@@ -154,7 +172,6 @@ describe("catalogAnnouncements", () => {
     const listing = await baseline({
       connections: [{ description: "Linear issues", name: "linear" }],
       tools: [
-        // Smaller than every listed namespace, though first by name.
         ...namespace("aa", 1),
         ...namespace("ab", 1),
         ...large.flatMap((name, index) => namespace(name, 2 + (index % 3))),
@@ -239,7 +256,6 @@ describe("catalogAnnouncements", () => {
         connections: twenty.map((name) => ({ name: `svc_${name}` })),
         tools: twenty.flatMap((name) => namespace(name, 2)),
       };
-      // A larger namespace and an earlier connection push ns20 and svc_ns20 past their caps.
       const next: CatalogState = {
         connections: [{ name: "svc_ns00" }, ...previous.connections!],
         tools: [...namespace("top", 3), ...previous.tools!],
@@ -265,6 +281,29 @@ describe("catalogAnnouncements", () => {
       ).toBe(await baseline(returned));
     });
 
+    it("lists subscribable sources and sends the model to eve__search for their events", async () => {
+      const channels = [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }];
+
+      expect(await baseline({ channels })).toBe(
+        'Subscribable sources: github. Find their events with eve__search ("subscriptions__<source>__") before calling eve__subscribe.',
+      );
+      expect(await baseline({ channels, tools: [deferred("tenant__sync")] })).toContain(
+        "Subscribable sources: github.",
+      );
+    });
+
+    it("caps subscribable sources at 20 by name, then 'and more'", async () => {
+      const channels = Array.from({ length: 21 }, (_, index) => ({
+        name: `src${String(index + 1).padStart(2, "0")}`,
+        definition: { onEvent: () => null, catalog: () => [] },
+      }));
+      const names = channels.slice(0, 20).map(({ name }) => name);
+
+      expect(await baseline({ channels })).toContain(
+        `Subscribable sources: ${names.join(", ")}, and more.`,
+      );
+    });
+
     it("treats an unreadable recorded value as a fresh baseline", async () => {
       const recorded = "not json";
 
@@ -272,5 +311,44 @@ describe("catalogAnnouncements", () => {
         await baseline(INK),
       );
     });
+  });
+
+  it("mentions batching from a tools-enabled workflow tool when tools or connections are deferred", async () => {
+    const programTool: HarnessToolDefinition = {
+      ...workflowTool("workflow", "execute"),
+      workflowProgram: { maxSubagents: 10, tools: true },
+    };
+    const agentsOnlyWorkflow: HarnessToolDefinition = {
+      ...workflowTool("workflow", "task"),
+      workflowProgram: { maxSubagents: 10 },
+    };
+
+    expect(
+      await baseline({
+        connections: [{ name: "linear" }],
+        skills: [{ deferred: true, name: "triage" }],
+        tools: [deferred("sre__list_alerts"), programTool],
+      }),
+    ).toContain(
+      "Call tools with eve__tool({ name, input }), or call several from workflow as `tools.<name>(input)`, and load skills with eve__skill({ name }).",
+    );
+    expect(
+      await baseline({
+        tools: [deferred("sre__list_alerts"), programTool],
+      }),
+    ).toContain(
+      "Call them with eve__tool({ name, input }), or call several from workflow as `tools.<name>(input)`.",
+    );
+    expect(
+      await baseline({
+        skills: [{ deferred: true, name: "triage" }],
+        tools: [programTool],
+      }),
+    ).toContain("Load them with eve__skill({ name }).");
+    expect(
+      await baseline({
+        tools: [deferred("sre__list_alerts"), agentsOnlyWorkflow],
+      }),
+    ).toContain("Call them with eve__tool({ name, input }).");
   });
 });

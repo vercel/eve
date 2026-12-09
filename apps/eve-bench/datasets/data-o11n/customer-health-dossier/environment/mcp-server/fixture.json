@@ -1,0 +1,479 @@
+{
+  "schemaVersion": 3,
+  "taskId": "customer-health-dossier",
+  "customer": "team_fixture_beacon",
+  "tools": {
+    "resolve_customer_identity": [
+      {
+        "input": {
+          "queries": ["FixtureCo Beacon (beacon.example)"]
+        },
+        "output": {
+          "results": [
+            {
+              "query": "FixtureCo Beacon (beacon.example)",
+              "selected": {
+                "companyName": "FixtureCo Beacon",
+                "vercelTeamId": "team_fixture_beacon",
+                "sfdcAccountId": "acct_fixture_beacon",
+                "matchQuality": "exact"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "queries": ["beacon.example"]
+        },
+        "output": {
+          "results": [
+            {
+              "query": "beacon.example",
+              "selected": {
+                "companyName": "FixtureCo Beacon",
+                "vercelTeamId": "team_fixture_beacon",
+                "sfdcAccountId": "acct_fixture_beacon",
+                "matchQuality": "exact"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "queries": ["FixtureCo Beacon"]
+        },
+        "output": {
+          "results": [
+            {
+              "query": "FixtureCo Beacon",
+              "selected": {
+                "companyName": "FixtureCo Beacon",
+                "vercelTeamId": "team_fixture_beacon",
+                "sfdcAccountId": "acct_fixture_beacon",
+                "matchQuality": "exact"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "search_context": [
+      {
+        "input": {
+          "query": "customer health snapshot",
+          "terms": [],
+          "limit": 5
+        },
+        "output": {
+          "matches": [
+            {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "title": "Customer health snapshot methodology",
+              "kind": "methodology",
+              "status": "published",
+              "aliases": ["customer health", "usage and health snapshot"],
+              "semanticRefs": ["customer_commit_consumption", "customer_seats"],
+              "matchedOn": ["title"],
+              "sourceKinds": ["benchmark_fixture"],
+              "trustNotice": "Frozen benchmark context; use executable fixture results for values."
+            }
+          ],
+          "nextStepHint": "Read selected context IDs before using their guidance.",
+          "queryTerms": ["customer", "health", "snapshot"],
+          "truncated": false
+        }
+      }
+    ],
+    "read_context": [
+      {
+        "input": {
+          "ids": ["00000000-0000-4000-8000-000000000001"]
+        },
+        "output": {
+          "contextMemoryReads": [
+            {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "status": "published",
+              "title": "Customer health snapshot methodology"
+            }
+          ],
+          "memories": [
+            {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "title": "Customer health snapshot methodology",
+              "kind": "methodology",
+              "status": "published",
+              "bodyMd": "Use the 2026-08-28 commercial snapshot, the complete 30-day usage window ending 2026-08-27, billed divided by entitled for seat utilization, and consumed divided by committed for flex-credit utilization.",
+              "applicabilityMd": "Frozen customer-health benchmark task.",
+              "semanticRefs": ["customer_commit_consumption", "customer_seats"],
+              "sourceKinds": ["benchmark_fixture"],
+              "trustNotice": "Frozen benchmark context; use executable fixture results for values."
+            }
+          ],
+          "nextStepHint": "Use executable fixture data for current values.",
+          "totalEstimatedTokens": 96
+        }
+      }
+    ],
+    "get_customer_summary": [
+      {
+        "input": {
+          "customers": ["team_fixture_beacon"]
+        },
+        "output": {
+          "customers": [
+            {
+              "customer": "FixtureCo Beacon",
+              "vercelTeamId": "team_fixture_beacon",
+              "plan": "enterprise",
+              "contractType": "flex_commit",
+              "annualRecurringRevenue": 480000,
+              "flexPoolDollars": 360000,
+              "adoption": {
+                "v0": true,
+                "aiGateway": true,
+                "secureCompute": false,
+                "eaa": true
+              },
+              "dataFreshnessDate": "2026-08-28"
+            }
+          ]
+        }
+      }
+    ],
+    "lookup_metrics": [
+      {
+        "input": {
+          "queries": ["commit consumption", "daily burn", "seat utilization", "product usage"],
+          "limit": 10,
+          "metricSetLimit": 5
+        },
+        "output": {
+          "results": [
+            {
+              "label": "Commit and consumption",
+              "metricId": "customer_commit_consumption",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["customer_commit_consumption"],
+                  "time": {
+                    "startDate": "2026-08-28",
+                    "endDate": "2026-08-28",
+                    "grain": "day"
+                  },
+                  "customer": "team_fixture_beacon"
+                }
+              ]
+            },
+            {
+              "label": "Daily burn",
+              "metricId": "customer_daily_burn",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["customer_daily_burn"],
+                  "time": {
+                    "startDate": "2026-07-29",
+                    "endDate": "2026-08-27",
+                    "grain": "day"
+                  },
+                  "customer": "team_fixture_beacon"
+                }
+              ]
+            },
+            {
+              "label": "Seat utilization",
+              "metricId": "customer_seats",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["customer_seats"],
+                  "time": {
+                    "startDate": "2026-08-28",
+                    "endDate": "2026-08-28",
+                    "grain": "day"
+                  },
+                  "customer": "team_fixture_beacon"
+                }
+              ]
+            },
+            {
+              "label": "Product usage",
+              "metricId": "customer_product_usage",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["customer_product_usage"],
+                  "time": {
+                    "startDate": "2026-07-29",
+                    "endDate": "2026-08-27"
+                  },
+                  "customer": "team_fixture_beacon"
+                }
+              ]
+            }
+          ],
+          "truncated": false
+        }
+      }
+    ],
+    "resolve_semantic_sql": [
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["customer_commit_consumption"],
+          "time": {
+            "startDate": "2026-08-28",
+            "endDate": "2026-08-28",
+            "grain": "day"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://customer-health-dossier/commit-consumption",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["customer_daily_burn"],
+          "time": {
+            "startDate": "2026-07-29",
+            "endDate": "2026-08-27",
+            "grain": "day"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://customer-health-dossier/daily-burn",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["customer_seats"],
+          "time": {
+            "startDate": "2026-08-28",
+            "endDate": "2026-08-28",
+            "grain": "day"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://customer-health-dossier/seats",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["customer_product_usage"],
+          "time": {
+            "startDate": "2026-07-29",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://customer-health-dossier/products",
+          "violations": []
+        }
+      }
+    ],
+    "execute_sql": [
+      {
+        "input": {
+          "sql": "fixture://customer-health-dossier/commit-consumption"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "COMMITTED_FLEX_CREDITS": 300000,
+              "CONSUMED_FLEX_CREDITS": 225000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://customer-health-dossier/daily-burn"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "USAGE_DATE": "2026-07-29",
+              "FLEX_CREDITS_CONSUMED": 7000
+            },
+            {
+              "USAGE_DATE": "2026-07-30",
+              "FLEX_CREDITS_CONSUMED": 8000
+            },
+            {
+              "USAGE_DATE": "2026-07-31",
+              "FLEX_CREDITS_CONSUMED": 7200
+            },
+            {
+              "USAGE_DATE": "2026-08-01",
+              "FLEX_CREDITS_CONSUMED": 7800
+            },
+            {
+              "USAGE_DATE": "2026-08-02",
+              "FLEX_CREDITS_CONSUMED": 6800
+            },
+            {
+              "USAGE_DATE": "2026-08-03",
+              "FLEX_CREDITS_CONSUMED": 8200
+            },
+            {
+              "USAGE_DATE": "2026-08-04",
+              "FLEX_CREDITS_CONSUMED": 7500
+            },
+            {
+              "USAGE_DATE": "2026-08-05",
+              "FLEX_CREDITS_CONSUMED": 7500
+            },
+            {
+              "USAGE_DATE": "2026-08-06",
+              "FLEX_CREDITS_CONSUMED": 7300
+            },
+            {
+              "USAGE_DATE": "2026-08-07",
+              "FLEX_CREDITS_CONSUMED": 7700
+            },
+            {
+              "USAGE_DATE": "2026-08-08",
+              "FLEX_CREDITS_CONSUMED": 7000
+            },
+            {
+              "USAGE_DATE": "2026-08-09",
+              "FLEX_CREDITS_CONSUMED": 8000
+            },
+            {
+              "USAGE_DATE": "2026-08-10",
+              "FLEX_CREDITS_CONSUMED": 7200
+            },
+            {
+              "USAGE_DATE": "2026-08-11",
+              "FLEX_CREDITS_CONSUMED": 7800
+            },
+            {
+              "USAGE_DATE": "2026-08-12",
+              "FLEX_CREDITS_CONSUMED": 6800
+            },
+            {
+              "USAGE_DATE": "2026-08-13",
+              "FLEX_CREDITS_CONSUMED": 8200
+            },
+            {
+              "USAGE_DATE": "2026-08-14",
+              "FLEX_CREDITS_CONSUMED": 7500
+            },
+            {
+              "USAGE_DATE": "2026-08-15",
+              "FLEX_CREDITS_CONSUMED": 7500
+            },
+            {
+              "USAGE_DATE": "2026-08-16",
+              "FLEX_CREDITS_CONSUMED": 7300
+            },
+            {
+              "USAGE_DATE": "2026-08-17",
+              "FLEX_CREDITS_CONSUMED": 7700
+            },
+            {
+              "USAGE_DATE": "2026-08-18",
+              "FLEX_CREDITS_CONSUMED": 7000
+            },
+            {
+              "USAGE_DATE": "2026-08-19",
+              "FLEX_CREDITS_CONSUMED": 8000
+            },
+            {
+              "USAGE_DATE": "2026-08-20",
+              "FLEX_CREDITS_CONSUMED": 7200
+            },
+            {
+              "USAGE_DATE": "2026-08-21",
+              "FLEX_CREDITS_CONSUMED": 7800
+            },
+            {
+              "USAGE_DATE": "2026-08-22",
+              "FLEX_CREDITS_CONSUMED": 6800
+            },
+            {
+              "USAGE_DATE": "2026-08-23",
+              "FLEX_CREDITS_CONSUMED": 8200
+            },
+            {
+              "USAGE_DATE": "2026-08-24",
+              "FLEX_CREDITS_CONSUMED": 7500
+            },
+            {
+              "USAGE_DATE": "2026-08-25",
+              "FLEX_CREDITS_CONSUMED": 7500
+            },
+            {
+              "USAGE_DATE": "2026-08-26",
+              "FLEX_CREDITS_CONSUMED": 7300
+            },
+            {
+              "USAGE_DATE": "2026-08-27",
+              "FLEX_CREDITS_CONSUMED": 7700
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://customer-health-dossier/seats"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "ENTITLED_SEATS": 150,
+              "BILLED_SEATS": 132
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://customer-health-dossier/products"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PRODUCT": "Functions",
+              "FLEX_CREDITS_CONSUMED": 92000
+            },
+            {
+              "PRODUCT": "AI Gateway",
+              "FLEX_CREDITS_CONSUMED": 61000
+            },
+            {
+              "PRODUCT": "Edge Network",
+              "FLEX_CREDITS_CONSUMED": 44000
+            },
+            {
+              "PRODUCT": "Web Analytics",
+              "FLEX_CREDITS_CONSUMED": 28000
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

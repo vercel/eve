@@ -103,6 +103,15 @@ pnpm dlx https://pkg.eve.dev/pr/<pull-request-id>/eve.tgz dev
 `pnpm dlx` may reuse a cached package for the same PR URL. To test a newer
 commit, use its full-SHA URL: `https://pkg.eve.dev/<full-sha>/eve.tgz`.
 
+Every public package in `packages/` is published the same way, named like its
+`npm pack` tarball without the version. Install an extension next to the eve
+build from the same PR:
+
+```bash
+npm install https://pkg.eve.dev/pr/<pull-request-id>/eve.tgz \
+  https://pkg.eve.dev/pr/<pull-request-id>/eve-recall.tgz
+```
+
 ## Linting and formatting
 
 ```bash
@@ -284,6 +293,14 @@ Run `pnpm guard:invariants` to validate changeset summaries. CI also checks the 
 The release workflow classifies from the immutable commit that introduced the changeset, not the editable PR title. Unrecognized commit subjects do not block the release; review them through the compare link under the version heading. That link compares with the newest earlier version that has a tag; without one, it opens the repository history at the new tag. To generate a release locally, run `pnpm version-packages` with `GITHUB_TOKEN` or `GH_TOKEN` set; use this command rather than `changeset version` so the release sections are assembled. The date is the UTC date when the release notes are generated, which can be earlier than the publication date.
 
 The published packages contain only their own release notes in `CHANGELOG.md`, with a link to the full changelog at that release's tag. Packing fails if the package version has no changelog entry. Git preview builds use the base version's notes, identify them as such, and link to the source commit when it contains that version's newest notes. Use `pnpm pack` in the package directory; the build stages the package without modifying the repository changelog.
+
+### Crediting contributors
+
+When a change builds on an external contributor's issue, reproduction, prompt, implementation plan, or closed outside pull request, credit them by GitHub handle:
+
+- Thank them in the changeset body (for example, `Thanks @octocat for the original implementation in #1234.` or `Thanks @octocat for reporting this in #1234.`). If the change needs no changeset, put the thanks in the PR description.
+- When they wrote code or an implementation plan that the change follows, add a `Co-authored-by: Name <email>` trailer to the commit and keep it in the squash-merge message. Use their GitHub noreply address (`<id>+<login>@users.noreply.github.com`) when they have no public email.
+- Link their issue or pull request from the PR description.
 
 ## Developer Certificate of Origin (DCO)
 

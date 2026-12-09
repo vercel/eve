@@ -7,6 +7,7 @@ import {
   classifySkillPackageEntry,
   classifySkillsDirectoryEntry,
   getDirectoryEntryType,
+  type DirectoryEntryType,
   getSupportedModuleBaseName,
   normalizeLogicalPath,
 } from "#discover/filesystem.js";
@@ -21,11 +22,12 @@ import {
   createSkillPackageSourceRef,
   type SkillSourceRef,
 } from "#discover/manifest.js";
-import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
+import {
+  createDiskProjectSource,
+  type ProjectSource,
+  type ProjectSourceEntry,
+} from "#discover/project-source.js";
 
-/**
- * Diagnostics emitted by skill discovery.
- */
 const DISCOVER_SKILLS_DIRECTORY_INVALID = "discover/skills-directory-invalid";
 export const DISCOVER_SKILL_COLLISION = "discover/skill-collision";
 export const DISCOVER_SKILL_ENTRY_NOT_DIRECTORY = "discover/skill-entry-not-directory";
@@ -33,33 +35,18 @@ export const DISCOVER_SKILL_FRONTMATTER_INVALID = "discover/skill-frontmatter-in
 export const DISCOVER_SKILL_MARKDOWN_MISSING = "discover/skill-markdown-missing";
 export const DISCOVER_SKILL_NAME_INVALID = "discover/skill-name-invalid";
 
-/**
- * Input for discovering authored skills.
- */
 interface DiscoverSkillsInput {
   agentRoot: string;
-  /**
-   * Optional {@link ProjectSource} used for all filesystem reads. Defaults to
-   * a disk-backed source so disk callers keep their current behaviour.
-   */
   source?: ProjectSource;
   skillsDirectoryPath?: string;
   skillsLogicalPath?: string;
 }
 
-/**
- * Result of discovering authored skills.
- */
 interface DiscoverSkillsResult {
   diagnostics: DiscoverDiagnostic[];
   skills: SkillSourceRef[];
 }
 
-/**
- * Discovers authored skills from either flat
- * `skills/<name>.md|ts|cts|mts|js|cjs|mjs`
- * entries or Agent Skills packages rooted at `skills/<name>/SKILL.md`.
- */
 export async function discoverSkills(input: DiscoverSkillsInput): Promise<DiscoverSkillsResult> {
   const source = input.source ?? createDiskProjectSource();
   const agentRoot = resolve(input.agentRoot);
@@ -103,7 +90,7 @@ export async function discoverSkills(input: DiscoverSkillsInput): Promise<Discov
   for (const entry of entries) {
     const discoveredSkill = await discoverOneSkill({
       entryName: entry.name,
-      entryType: getDirectoryEntryType(entry),
+      entryType: await getResolvedDirectoryEntryType(source, skillsDirectoryPath, entry),
       skillsDirectoryPath,
       skillsLogicalPath,
       source,
@@ -227,9 +214,13 @@ async function discoverPackagedSkill(input: {
   skillId: string | null;
 }> {
   const entries = await readSortedDirectoryEntries(input.source, input.skillRootPath);
-  const skillFileName = entries.find(
-    (entry) => entry.isFile() && entry.name.toLowerCase() === "skill.md",
-  )?.name;
+  const skillFileEntry = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
+  const skillFileName =
+    skillFileEntry !== undefined &&
+    (await getResolvedDirectoryEntryType(input.source, input.skillRootPath, skillFileEntry)) ===
+      "file"
+      ? skillFileEntry.name
+      : undefined;
   const skillFilePath = join(input.skillRootPath, skillFileName ?? "SKILL.md");
   const logicalPath = normalizeLogicalPath(
     join(input.logicalSkillsPath, input.skillId, skillFileName ?? "SKILL.md"),
@@ -422,11 +413,12 @@ async function discoverSkillPackagePaths(
   } = {};
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) {
+    const entryType = await getResolvedDirectoryEntryType(source, skillRootPath, entry);
+    if (entryType !== "directory") {
       continue;
     }
 
-    switch (classifySkillPackageEntry(entry.name, getDirectoryEntryType(entry))) {
+    switch (classifySkillPackageEntry(entry.name, entryType)) {
       case "skill-assets-directory":
         packagePaths.assetsPath = join(skillRootPath, entry.name);
         break;
@@ -442,6 +434,24 @@ async function discoverSkillPackagePaths(
   }
 
   return packagePaths;
+}
+
+async function getResolvedDirectoryEntryType(
+  source: ProjectSource,
+  directoryPath: string,
+  entry: ProjectSourceEntry,
+): Promise<DirectoryEntryType> {
+  const entryType = getDirectoryEntryType(entry);
+
+  if (entryType !== "other") {
+    return entryType;
+  }
+
+  const resolvedEntryType = await source.stat(join(directoryPath, entry.name));
+
+  return resolvedEntryType === "directory" || resolvedEntryType === "file"
+    ? resolvedEntryType
+    : "other";
 }
 
 function formatSkillDiscoveryError(skillFilePath: string, error: unknown): string {

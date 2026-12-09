@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,15 +25,14 @@ const EVE_CATALOG_FINGERPRINT_FILES = [
 ] as const;
 const COMPILED_VENDOR_ROOT = join(EVE_PACKAGE_ROOT, ".generated", "compiled");
 const DIST_SOURCE_ROOT = join(EVE_PACKAGE_ROOT, "dist", "src");
-// Package entry points that app bundlers compile for the browser.
 const BROWSER_ENTRY_FILES = [
   "client/index.js",
   "react/index.js",
+  "solid/index.js",
   "svelte/index.js",
   "vue/index.js",
 ] as const;
 
-/** The version of `name` that `from` resolves, for packages that do not export their manifest. */
 function installedVersion(name: string, from: string): string {
   let directory = dirname(createRequire(from).resolve(name));
   for (;;) {
@@ -58,12 +57,36 @@ const VERCEL_SANDBOX_DIST_ROOT = join(
   "dist",
 );
 
+async function installDualBuildOpentelemetryApi(appDir: string): Promise<string> {
+  const sourceRoot = dirname(dirname(dirname(require.resolve("@opentelemetry/api"))));
+  const peerRoot = join(appDir, "node_modules", "@opentelemetry", "api");
+  await mkdir(dirname(peerRoot), { recursive: true });
+  await cp(sourceRoot, peerRoot, { recursive: true });
+  const manifestPath = join(peerRoot, "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+    exports?: unknown;
+    version: string;
+  };
+  const previousVersion = manifest.version;
+  for (const variant of ["esm", "esnext", "src"]) {
+    const versionFile = join(peerRoot, "build", variant, "version.js");
+    const source = await readFile(versionFile, "utf8");
+    await writeFile(versionFile, source.replaceAll(previousVersion, "1.10.0"));
+  }
+  await cp(join(peerRoot, "build", "src"), join(peerRoot, "esm-build"), { recursive: true });
+  await writeFile(join(peerRoot, "index.mjs"), 'export * from "./esm-build/index.js";\n');
+  manifest.version = "1.10.0";
+  manifest.exports = {
+    ".": { require: "./build/src/index.js", default: "./index.mjs" },
+  };
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return previousVersion;
+}
+
 function containsSourceMapComment(source: string): boolean {
   return /(?:^|\n)\s*\/\/# sourceMappingURL=/u.test(source);
 }
 
-// Resolves an import in the published dist tree the way the package `imports`
-// map does. Bare specifiers are app-provided peers (`react`, `vue`, ...).
 function resolveDistImport(importer: string, specifier: string): string | undefined {
   if (specifier.startsWith("#compiled/")) {
     return join(DIST_SOURCE_ROOT, "compiled", specifier.slice("#compiled/".length));
@@ -201,8 +224,6 @@ type Note = 'request from "./not-an-import"';`,
   });
 
   it("leaves Zod's process-global configuration to the app", async () => {
-    // Every Zod copy in a process shares `globalThis.__zod_globalConfig`, so a
-    // vendored side effect there would rewrite the app's own schemas too.
     const zodUrl = pathToFileURL(join(COMPILED_VENDOR_ROOT, "zod", "index.js")).href;
     const { z } = await import(zodUrl);
     const schema = z.object({ id: z.string() });
@@ -322,6 +343,134 @@ type Note = 'request from "./not-an-import"';`,
     expect(result.childParentSpanId).toBe(result.parentSpanId);
   });
 
+  it("uses an installed @opentelemetry/api 1.10 peer at runtime and falls back to vendored when absent", async () => {
+    const appDir = await createTemporaryDirectory("eve-otel-peer-runtime-");
+    const previousVersion = await installDualBuildOpentelemetryApi(appDir);
+
+    const apiUrl = pathToFileURL(
+      join(COMPILED_VENDOR_ROOT, "@opentelemetry", "api", "index.js"),
+    ).href;
+    const vercelOtelUrl = pathToFileURL(
+      join(COMPILED_VENDOR_ROOT, "@vercel", "otel", "index.js"),
+    ).href;
+    const { stdout: peerStdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--conditions=eve-source",
+        "--input-type=module",
+        "--eval",
+        [
+          'import { createRequire } from "node:module";',
+          `const appRequire = createRequire(${JSON.stringify(join(appDir, "package.json"))});`,
+          'const appApi = appRequire("@opentelemetry/api");',
+          "appApi.diag.setLogger(new appApi.DiagConsoleLogger(), appApi.DiagLogLevel.WARN);",
+          'const appEsmApi = await import("@opentelemetry/api");',
+          'const cachedTracer = appEsmApi.trace.getTracer("cached-before-registration");',
+          `const vendoredApi = await import(${JSON.stringify(apiUrl)});`,
+          `const { registerOTel } = await import(${JSON.stringify(vercelOtelUrl)});`,
+          "const endedSpans = [];",
+          "registerOTel({",
+          "  autoDetectResources: false,",
+          "  instrumentations: [],",
+          '  serviceName: "eve-peer-otel-test",',
+          "  spanProcessors: [{ forceFlush: async () => {}, onEnd: (span) => endedSpans.push(span.name), onStart: () => {}, shutdown: async () => {} }],",
+          "});",
+          'const span = appApi.trace.getTracer("app").startSpan("app-span");',
+          "const recording = span.isRecording();",
+          "span.end();",
+          'const cachedSpan = cachedTracer.startSpan("cached-span");',
+          "const cachedRecording = cachedSpan.isRecording();",
+          "cachedSpan.end();",
+          'vendoredApi.trace.getTracer("eve").startSpan("eve-span").end();',
+          "process.stdout.write(JSON.stringify({",
+          "  globalVersion: globalThis[Symbol.for('opentelemetry.js.api.1')]?.version,",
+          "  recording,",
+          "  cachedRecording,",
+          "  endedSpans,",
+          "}));",
+        ].join("\n"),
+      ],
+      {
+        cwd: appDir,
+        env: { ...process.env, EVE_DEV_WORKER_APP_ROOT: appDir },
+      },
+    );
+    expect(JSON.parse(peerStdout)).toEqual({
+      globalVersion: "1.10.0",
+      recording: true,
+      cachedRecording: true,
+      endedSpans: ["app-span", "cached-span", "eve-span"],
+    });
+
+    const isolatedDir = await createTemporaryDirectory("eve-otel-fallback-runtime-");
+    const copiedApiPath = join(isolatedDir, "api.mjs");
+    await copyFile(join(COMPILED_VENDOR_ROOT, "@opentelemetry", "api", "index.js"), copiedApiPath);
+    const { stdout: fallbackStdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        [
+          `const api = await import(${JSON.stringify(pathToFileURL(copiedApiPath).href)});`,
+          "api.diag.setLogger(new api.DiagConsoleLogger(), api.DiagLogLevel.WARN);",
+          'const span = api.trace.getTracer("fallback").startSpan("noop");',
+          "process.stdout.write(JSON.stringify({",
+          "  globalVersion: globalThis[Symbol.for('opentelemetry.js.api.1')]?.version,",
+          "  hasTraceId: typeof span.spanContext().traceId === 'string',",
+          "}));",
+        ].join("\n"),
+      ],
+      {
+        cwd: isolatedDir,
+        env: { ...process.env, EVE_DEV_WORKER_APP_ROOT: "" },
+      },
+    );
+    expect(JSON.parse(fallbackStdout)).toEqual({
+      globalVersion: previousVersion,
+      hasTraceId: true,
+    });
+  });
+
+  it("delegates app CommonJS and ESM tracers cached before registerOtelPipeline from a separate dev-worker app root", async () => {
+    const appDir = await createTemporaryDirectory("eve-otel-dev-worker-app-");
+    await installDualBuildOpentelemetryApi(appDir);
+    const registrationUrl = pathToFileURL(
+      join(DIST_SOURCE_ROOT, "tracing", "eve", "otel-registration.js"),
+    ).href;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        [
+          'import { createRequire } from "node:module";',
+          `const appRequire = createRequire(${JSON.stringify(join(appDir, "package.json"))});`,
+          'const appCjsApi = appRequire("@opentelemetry/api");',
+          'const appEsmApi = await import("@opentelemetry/api");',
+          'const cjsCached = appCjsApi.trace.getTracer("cjs-cached");',
+          'const esmCached = appEsmApi.trace.getTracer("esm-cached");',
+          `const { registerOtelPipeline } = await import(${JSON.stringify(registrationUrl)});`,
+          "const endedSpans = [];",
+          "const pipeline = registerOtelPipeline({",
+          '  serviceName: "eve-dev-worker-otel-test",',
+          "  otel: { spanProcessors: [{ forceFlush: async () => {}, onEnd: (span) => endedSpans.push(span.name), onStart: () => {}, shutdown: async () => {} }] },",
+          "});",
+          'cjsCached.startSpan("cjs-cached").end();',
+          'esmCached.startSpan("esm-cached").end();',
+          'appCjsApi.trace.getTracer("late").startSpan("cjs-late").end();',
+          'appEsmApi.trace.getTracer("late").startSpan("esm-late").end();',
+          "await pipeline.forceFlush();",
+          "process.stdout.write(JSON.stringify(endedSpans));",
+        ].join("\n"),
+      ],
+      {
+        cwd: appDir,
+        env: { ...process.env, EVE_DEV_WORKER_APP_ROOT: appDir },
+      },
+    );
+    expect(JSON.parse(stdout)).toEqual(["cjs-cached", "esm-cached", "cjs-late", "esm-late"]);
+  });
+
   it("does not generate source maps for vendored packages", async () => {
     const entries = await readdir(COMPILED_VENDOR_ROOT, {
       recursive: true,
@@ -337,11 +486,6 @@ type Note = 'request from "./not-an-import"';`,
   });
 
   it("keeps class expressions out of shared declarations in browser modules", async () => {
-    // webpack before 5.90 credits the declarators after `var a = class {}, b = f()`
-    // to the class. When the class is unused it drops the `f` import binding but
-    // keeps the call, so the bundle throws `f is not defined` (#5037).
-    // Walk every published module a browser entry reaches: eve's own code and
-    // the vendored chunks alike.
     const visited = new Set<string>();
     const pending = BROWSER_ENTRY_FILES.map((entry) => join(DIST_SOURCE_ROOT, entry));
     const joinedClasses: string[] = [];
@@ -373,6 +517,11 @@ type Note = 'request from "./not-an-import"';`,
     expect(visited).toContain("client/client-error.js");
     expect([...visited].some((path) => path.startsWith("compiled/_chunks/client/"))).toBe(true);
     expect(joinedClasses).toEqual([]);
+  });
+
+  it("emits no node_modules path under dist", async () => {
+    const entries = await readdir(join(EVE_PACKAGE_ROOT, "dist"), { recursive: true });
+    expect(entries.filter((entry) => entry.split(/[\\/]/u).includes("node_modules"))).toEqual([]);
   });
 
   it("copies the complete @vercel/blob declaration tree", async () => {

@@ -21,22 +21,17 @@ describe("delegated agent approval answers", () => {
     const executions: string[] = [];
     const runtime = await createTestRuntime({
       agent: { name: "delegated-answer" },
-      modules: [
-        {
-          logicalPath: "tools/approve_change.ts",
-          loadNamespace: async () => ({
-            default: defineTool({
-              approval: always(),
-              description: "Apply a change after it is approved.",
-              execute: () => {
-                executions.push("approve_change");
-                return { applied: true };
-              },
-              inputSchema: {},
-            }),
-          }),
-        },
-      ],
+      tools: {
+        approve_change: defineTool({
+          approval: always(),
+          description: "Apply a change after it is approved.",
+          execute: () => {
+            executions.push("approve_change");
+            return { applied: true };
+          },
+          inputSchema: {},
+        }),
+      },
     });
     const childContinuationToken = "subagent:parent-session:call-1";
 
@@ -91,7 +86,6 @@ describe("delegated agent approval answers", () => {
           }),
         ).resolves.toMatchObject({ sessionId: child.runId, status: "accepted" });
 
-        // The parent's message steers the held turn, so it withdraws the approval instead of answering it.
         const resumed = await withTimeout(stream.nextTurn(), "delegated approval answer");
         const outcomes = filterEventsByType(resumed, "interaction.settled")
           .filter(({ data }) => data.interactionId === approval!.data.interactionId)

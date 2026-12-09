@@ -1,6 +1,6 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { signInEndedText, signInOf } from "#channel/sign-in.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import { failureNotice } from "#public/channels/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";
@@ -18,6 +18,7 @@ import type {
   LinearInboundResult,
   LinearSessionContext,
 } from "#public/channels/linear/linearChannel.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 /** Default Linear auth projection for Agent Session webhook actors. */
 export function defaultLinearAuth(event: LinearAgentSessionEvent): SessionAuthContext {
@@ -51,7 +52,6 @@ export function defaultLinearAuth(event: LinearAgentSessionEvent): SessionAuthCo
   };
 }
 
-/** Default Agent Session hook: dispatch created/prompted events with Linear user auth. */
 export function defaultOnAgentSession(
   _ctx: LinearSessionContext,
   event: LinearAgentSessionEvent,
@@ -60,13 +60,11 @@ export function defaultOnAgentSession(
   return { auth: defaultLinearAuth(event) };
 }
 
-/** Options used by built-in Linear event handlers. */
 interface LinearDefaultEventOptions {
   readonly api?: LinearApiOptions;
   readonly credentials?: LinearChannelCredentials;
 }
 
-/** Built-in Linear event handlers for Agent Activity progress, replies, HITL, and errors. */
 export function createDefaultEvents(options: LinearDefaultEventOptions = {}): LinearChannelEvents {
   async function showPrompt(channel: LinearEventContext, request: Interaction): Promise<void> {
     await postActivity(
@@ -77,12 +75,12 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
     );
   }
 
-  // A reply can only answer the elicitation it sees, so they post one at a time.
   const prompts = promptQueue(showPrompt);
 
   return {
-    async "turn.started"(_event, { channel }) {
+    async "turn.started"(event, { channel, view }) {
       channel.state.pendingToolCallMessage = null;
+      if (startsReplyTurn(event, view)) return;
       await postActivity(
         channel,
         options,
@@ -97,6 +95,7 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
     },
 
     async "call.requested"({ data }, { channel }) {
+      if ("callId" in data.owner) return;
       const buffered = channel.state.pendingToolCallMessage;
       channel.state.pendingToolCallMessage = null;
       if (buffered) {
@@ -113,7 +112,6 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
         );
         return;
       }
-      // eve's own task controls, and tools that set `label: false`, stay out of view.
       if (!showsActivity(data.capability)) return;
       await postActivity(
         channel,
@@ -133,7 +131,6 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
       const { data } = fact;
       const { channel } = ctx;
       const event = signInOf(sessionTables(ctx.view), data.interactionId);
-      // One waiting on a card already shown completes with that card's answer.
       if (event === undefined || event.waitsOn !== undefined) return;
       const { displayName, url } = event;
       const userId = linearUserId(ctx);
@@ -187,7 +184,6 @@ export function createDefaultEvents(options: LinearDefaultEventOptions = {}): Li
 
     async "content.completed"({ data }, { channel }) {
       if (data.kind !== "text" || typeof data.value !== "string") return;
-      // Narration before calls posts as a thought with the next call.
       if (contentPhase(data.phase) === "narration") {
         channel.state.pendingToolCallMessage = data.value
           ? (firstNonEmptyLine(data.value) ?? null)

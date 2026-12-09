@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
+import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
 import {
@@ -11,6 +12,14 @@ import {
   stringifyNitroDataImportSpecifier,
 } from "#internal/application/import-specifier.js";
 import { resolvePackageRoot, resolveWorkflowModulePath } from "#internal/application/package.js";
+import {
+  extensionModuleType,
+  parseExtensionMountId,
+  resolveExtensionMountForId,
+  tagExtensionMountId,
+  type WorkflowExtensionMount,
+} from "#internal/bundler/extension-mount-plugin.js";
+import { stripUnusedNodeEsmCompatBanner } from "#internal/node-esm-compat-banner.js";
 import {
   applyWorkflowTransform,
   getImportPath,
@@ -26,18 +35,14 @@ export interface AuthoredWorkflowModules {
 
 export interface WorkflowBundleBuilderOptions {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
+  readonly extensionMounts?: readonly ExtensionMountMetadata[];
+  readonly extensionOverridePaths?: ReadonlyMap<string, string>;
   agentName: string;
   appRoot: string;
   compiledArtifactsBootstrapPath: string;
   outDir: string;
   rootDir: string;
-  /** Test-harness-only: also scans `src/internal/testing/`. */
   includeTestFixtures?: boolean;
-  /**
-   * Inlines a source map into the workflow driver code so errors thrown in workflow functions
-   * point at their source. Development builds keep it; production omits it, since every cold
-   * start would otherwise load the map with the code. Defaults to true.
-   */
   inlineSourcemap?: boolean;
 }
 const NODE_BUILTIN_MODULES = new Set([
@@ -153,6 +158,11 @@ export async function collectWorkflowInputFiles(root: string): Promise<string[]>
 }
 
 export function createWorkflowImport(filePath: string, workingDir: string): string {
+  const parsed = parseExtensionMountId(filePath);
+  if (parsed.mountId !== undefined) {
+    return `import ${JSON.stringify(tagExtensionMountId(parsed.filePath, parsed.mountId))};`;
+  }
+
   const { importPath, isPackage } = getImportPath(filePath, workingDir);
 
   if (isPackage) {
@@ -186,11 +196,6 @@ export function createWorkflowVirtualEntryPlugin(source: string): WorkflowRolldo
   };
 }
 
-/**
- * `eve/workflow` resolves to the body-side shim. An `eve/workflow/api` import still live
- * after step bodies were stubbed means a body calls the runtime API; fail the
- * build here rather than the driver later.
- */
 export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRolldownPlugin {
   return {
     name: "eve-workflow-driver-aliases",
@@ -211,7 +216,18 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
         );
       }
 
-      if (source !== "eve/workflow" && source !== "workflow") {
+      if (source === "eve/extension") {
+        return resolveFirstExistingPath([
+          join(workingDir, "src", "public", "extension", "index.ts"),
+          join(workingDir, "dist", "src", "public", "extension", "index.js"),
+        ]);
+      }
+
+      if (
+        source !== "eve/workflow" &&
+        source !== "eve/experimental/workflow" &&
+        source !== "workflow"
+      ) {
         return undefined;
       }
 
@@ -223,12 +239,7 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
   };
 }
 
-export function createEvePackageImportsPlugin(
-  workingDir: string,
-  options: { workflowCondition?: boolean } = {},
-): WorkflowRolldownPlugin {
-  // Production builds from eve's package root. Fixtures that build from another
-  // directory still need eve's own modules, e.g. the step wrapper the transform injects.
+export function createEvePackageImportsPlugin(workingDir: string): WorkflowRolldownPlugin {
   const roots = [...new Set([workingDir, resolvePackageRoot()])];
   return {
     name: "eve-package-imports",
@@ -236,7 +247,7 @@ export function createEvePackageImportsPlugin(
       const compiledSubpath = source.match(/^#compiled\/(.+)$/)?.[1];
 
       if (compiledSubpath !== undefined) {
-        if (options.workflowCondition === true && compiledSubpath === "@workflow/core/index.js") {
+        if (compiledSubpath === "@workflow/core/index.js") {
           return resolveFirstExistingPath(
             roots.flatMap((root) => [
               join(root, "src", "internal", "workflow-bundle", "workflow-core-shim.ts"),
@@ -272,44 +283,70 @@ export function createEvePackageImportsPlugin(
 }
 
 export function createWorkflowTransformPlugin(input: {
+  extensionMounts?: readonly WorkflowExtensionMount[];
   manifest: WorkflowManifest;
-  mode?: "step" | "workflow";
   projectRoot: string;
   sideEffectFiles?: readonly string[];
   workingDir: string;
 }): WorkflowRolldownPlugin {
   const sideEffectFiles = new Set(
-    input.sideEffectFiles?.map((filePath) => filePath.replaceAll("\\", "/")) ?? [],
+    input.sideEffectFiles?.map((filePath) => normalizeWorkflowModuleKey(filePath)) ?? [],
   );
 
   return {
     name: "eve-workflow-transform",
     async load(id: string) {
-      if (!isJavaScriptLikePath(id)) {
+      if (id.startsWith("\0")) {
+        return undefined;
+      }
+      const { filePath, mountId } = parseExtensionMountId(id);
+      if (!isJavaScriptLikePath(filePath)) {
         return undefined;
       }
 
-      const code = await readFile(id, "utf8");
-      const relativeFilepath = createManifestRelativeFilepath(input.workingDir, id);
+      const code = await readFile(filePath, "utf8");
+      const relativeFilepath = createManifestRelativeFilepath(input.workingDir, filePath);
+      const extensionMount = resolveExtensionMountForId(id, input.extensionMounts);
       const transformed = await applyWorkflowTransform(
         relativeFilepath,
         code
           .replace(/require\(\s*(['"])server-only\1\s*\)/g, "void 0")
           .replace(/require\(\s*(['"])client-only\1\s*\)/g, "void 0"),
-        input.mode ?? "workflow",
-        id,
+        "workflow",
+        filePath,
         input.projectRoot,
+        undefined,
+        extensionMount,
       );
 
       mergeWorkflowManifest(input.manifest, transformed.workflowManifest);
 
-      return {
-        code: transformed.code,
+      const transformedCode = await stripUnusedNodeEsmCompatBanner(filePath, transformed.code);
+
+      const result: {
+        code: string;
+        map: null;
+        moduleSideEffects?: true;
+        moduleType?: ReturnType<typeof extensionModuleType>;
+      } = {
+        code: transformedCode,
         map: null,
-        moduleSideEffects: sideEffectFiles.has(id.replaceAll("\\", "/")) || undefined,
       };
+      if (sideEffectFiles.has(normalizeWorkflowModuleKey(id))) {
+        result.moduleSideEffects = true;
+      }
+      if (mountId !== undefined) {
+        result.moduleType = extensionModuleType(filePath);
+      }
+      return result;
     },
   };
+}
+
+function normalizeWorkflowModuleKey(id: string): string {
+  const { filePath, mountId } = parseExtensionMountId(id);
+  const normalized = filePath.replaceAll("\\", "/");
+  return mountId === undefined ? normalized : tagExtensionMountId(normalized, mountId);
 }
 
 export function createWorkflowNodeBuiltinGuardPlugin(): WorkflowRolldownPlugin {
@@ -322,8 +359,6 @@ export function createWorkflowNodeBuiltinGuardPlugin(): WorkflowRolldownPlugin {
         return undefined;
       }
 
-      // Name the importer so the offending edge is obvious instead of
-      // failing later at run time with a bare "require is not defined".
       const via = importer ? ` (imported by "${importer}")` : "";
       throw new Error(
         `Workflow bundle cannot import Node.js builtin "${source}"${via}. ` +
@@ -340,8 +375,6 @@ export async function bundleFinalWorkflowOutput(input: {
   queueNamespace: string;
   stepRegistrationsPath?: string;
 }): Promise<void> {
-  // The driver code ships as a text asset beside the entrypoint, so the host bundles it as a plain
-  // string: nothing decodes it at startup, and Nitro's `replace` cannot rewrite tokens inside it.
   const codePath = workflowDriverCodePath(input.outfile);
   await writeWorkflowBundleAtomically(
     codePath,
@@ -359,19 +392,12 @@ export async function bundleFinalWorkflowOutput(input: {
   await writeWorkflowBundleAtomically(input.outfile, workflowFunctionCode);
 }
 
-/** Where the driver code for the entrypoint at `outfile` is written. */
 export function workflowDriverCodePath(outfile: string): string {
   return join(dirname(outfile), `${basename(outfile, extname(outfile))}.code.txt`);
 }
 
-// The transform emits bare `.set(...)` calls, so the Map must exist before any chunk runs.
 const WORKFLOW_REGISTRY_BANNER = `globalThis.${WORKFLOW_REGISTRY_GLOBAL} = new Map();`;
 
-/**
- * Chunks share state only through globals (the workflow registry, the serde
- * class registry, `Symbol.for` keys), so each runs in its own IIFE and their
- * top-level declarations never collide.
- */
 export function composeWorkflowDriverCode(chunks: readonly string[]): string {
   const bodies = chunks
     .map((chunk) => chunk.trim())

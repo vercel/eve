@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { join } from "node:path";
 
 import {
   context,
@@ -22,18 +23,42 @@ import {
   conversationIdFromContext,
   traceSessionIdFromContext,
 } from "#tracing/eve/conversation-context.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 
 const REGISTRATION_SPAN_NAME = "eve.otel.registration";
 const REPLAY_DEDUPLICATION_LIMIT = 100_000;
 const PENDING_CHILD_SPAN_LIMIT = 10_000;
-const REPLAY_DEDUPLICATION_KEY = Symbol.for("eve.otel.replay-deduplication");
+const OTEL_GLOBAL_API_KEY = Symbol.for("opentelemetry.js.api.1");
 const require = createRequire(import.meta.url);
 
-interface ReplayDeduplicationGlobal {
-  [REPLAY_DEDUPLICATION_KEY]?: Set<string>;
+interface OtelGlobalRegistry {
+  readonly propagation?: unknown;
+  readonly trace?: unknown;
+  readonly version?: unknown;
 }
 
-const replayDeduplicationGlobal = globalThis as typeof globalThis & ReplayDeduplicationGlobal;
+function readOtelGlobalRegistry(): OtelGlobalRegistry | undefined {
+  const registry = (globalThis as Record<symbol, unknown>)[OTEL_GLOBAL_API_KEY];
+  return registry !== null && typeof registry === "object"
+    ? (registry as OtelGlobalRegistry)
+    : undefined;
+}
+
+function readExistingOtelGlobalVersion(): string | undefined {
+  const version = readOtelGlobalRegistry()?.version;
+  return typeof version === "string" ? version : undefined;
+}
+
+function hasExistingOtelGlobal(slot: "propagation" | "trace"): boolean {
+  return Boolean(readOtelGlobalRegistry()?.[slot]);
+}
+
+function otelApiVersionMismatchError(version: string): Error {
+  return new Error(
+    `eve could not register OpenTelemetry because another copy of \`@opentelemetry/api\` (v${version}) already initialized the process-wide OpenTelemetry global. Install \`@opentelemetry/api\` as a direct dependency of your app so eve and your instrumentation share one \`@opentelemetry/api\` version.`,
+  );
+}
 
 class RegistrationMarkerPropagator {
   #injected = false;
@@ -57,7 +82,6 @@ class RegistrationMarkerPropagator {
   }
 }
 
-/** Keeps eve's ownership check out of every authored destination. */
 class PrivateSpanFilteringProcessor implements SpanProcessor {
   private readonly endedSpans: Set<string>;
   private readonly forwardedSpans = new Set<string>();
@@ -128,11 +152,6 @@ class PrivateSpanFilteringProcessor implements SpanProcessor {
     await Promise.all(this.processors.map((processor) => processor.shutdown()));
   }
 
-  // A parent that never ends (lost worker, abandoned attempt) must not hold
-  // its ended children forever: flush and shutdown are the last chance to
-  // export them, and the cap bounds what one stuck parent can buffer. Spans
-  // released here precede their parent; an ordinary flush drains nothing
-  // because parents end before the per-step flush runs.
   private drainPendingSpans(): void {
     while (this.pendingByParent.size > 0) this.releaseOldestPendingParent();
   }
@@ -159,22 +178,14 @@ class PrivateSpanFilteringProcessor implements SpanProcessor {
   }
 }
 
-/**
- * Builds the process's one OpenTelemetry tracer provider from a merged
- * declaration, then proves it took the global slot.
- *
- * `registerOTel` reports a refused registration only through `diag`, which
- * goes nowhere unless `OTEL_LOG_LEVEL` is set, so a second caller would export
- * nothing and say nothing. eve primes its id generator and installs a private
- * propagator, then verifies both through the global APIs.
- */
 export function registerOtelPipeline(input: {
   readonly otel: OtelConfiguration;
   readonly serviceName: string;
 }): RegisteredOtelPipeline {
   const pipeline = input.otel;
-  // A tracer cached before registration retains this private proxy even after
-  // the vendored API takes the global slot. Delegate it only after ownership is proven.
+  const existingGlobalVersion = readExistingOtelGlobalVersion();
+  const hadGlobalTracer = hasExistingOtelGlobal("trace");
+  const hadGlobalPropagator = hasExistingOtelGlobal("propagation");
   const optionalPeerTracerProxy = captureOptionalPeerTracerProxy();
   const idGenerator = new AgentSpanIdGenerator();
   const markerPropagator = new RegistrationMarkerPropagator();
@@ -190,8 +201,6 @@ export function registerOtelPipeline(input: {
     spanProcessors,
   };
   registerOTel(
-    // Absent means "let `@vercel/otel` decide", which is not the same as
-    // passing an explicit `undefined` sampler.
     pipeline.sampler === undefined
       ? configuration
       : { ...configuration, traceSampler: pipeline.sampler },
@@ -203,11 +212,25 @@ export function registerOtelPipeline(input: {
     rollbackRegistration({ ownsPropagator, ownsTracer });
   }
   if (!ownsTracer) {
+    if (
+      !hadGlobalTracer &&
+      existingGlobalVersion !== undefined &&
+      !hasExistingOtelGlobal("trace")
+    ) {
+      throw otelApiVersionMismatchError(existingGlobalVersion);
+    }
     throw new Error(
       "eve could not register OpenTelemetry because another runtime already owns the global tracer provider. Remove the other `registerOTel` call, or move its exporters into eve's `otelIntegration({ spanProcessors: [...] })`.",
     );
   }
   if (!ownsPropagator) {
+    if (
+      !hadGlobalPropagator &&
+      existingGlobalVersion !== undefined &&
+      !hasExistingOtelGlobal("propagation")
+    ) {
+      throw otelApiVersionMismatchError(existingGlobalVersion);
+    }
     throw new Error(
       "eve could not register OpenTelemetry because another runtime already owns the global propagator. Remove the other global propagator registration and declare propagators through eve's `otel()` instead.",
     );
@@ -218,10 +241,6 @@ export function registerOtelPipeline(input: {
     throw new Error("The registered OpenTelemetry tracer provider has no lifecycle methods.");
   }
   optionalPeerTracerProxy?.setDelegate(provider);
-  // `registerOTel` also registers a global meter provider when metric readers
-  // are declared, but returns no handle to it. Capture it now so metrics get
-  // the same flush and shutdown coverage as spans; without metric readers the
-  // global is a no-op provider with no lifecycle methods.
   const meterProvider = runtimeMeterProvider();
   return {
     provider: trace.getTracerProvider() as TracerProvider,
@@ -231,8 +250,6 @@ export function registerOtelPipeline(input: {
     idGenerator,
     samplesTrace: (traceId, operation) => samplerAdmitsTrace(idGenerator, traceId, operation),
     shutdown: async () => {
-      // Stop auto-instrumentations first so nothing records into providers
-      // that are about to shut down.
       disableInstrumentations(pipeline.instrumentations);
       await Promise.all([provider.shutdown!(), meterProvider.shutdown?.()]);
     },
@@ -258,19 +275,13 @@ function privateSpanProcessors(processors: readonly SpanProcessorOrName[]): Span
 }
 
 function replayDeduplicationRegistry(): Set<string> {
-  const existing = replayDeduplicationGlobal[REPLAY_DEDUPLICATION_KEY];
-  if (existing !== undefined) return existing;
-  const created = new Set<string>();
-  replayDeduplicationGlobal[REPLAY_DEDUPLICATION_KEY] = created;
-  return created;
+  return eveGlobal("eve.otel.replay-deduplication", () => new Set<string>());
 }
 
-/** Lifecycle retained from the providers that own every destination. */
 export interface RegisteredOtelPipeline {
   readonly provider: TracerProvider;
   readonly forceFlush: () => Promise<void>;
   readonly idGenerator: AgentSpanIdGenerator;
-  /** Whether the installed sampler would record a trace with this id. */
   readonly samplesTrace: (traceId: string, operation?: SamplingOperation) => boolean;
   readonly shutdown: () => Promise<void>;
 }
@@ -359,8 +370,6 @@ function globalTracerUses(idGenerator: AgentSpanIdGenerator): boolean {
   const probe = idGenerator.withSpanId(spanId, () =>
     trace.getTracer("eve.registration").startSpan(REGISTRATION_SPAN_NAME),
   );
-  // Deliberately not ended: named processors are resolved inside @vercel/otel
-  // and cannot be wrapped, while an unended span is never exported.
   return probe.spanContext().spanId === spanId;
 }
 
@@ -418,11 +427,22 @@ interface OptionalPeerTracerProxy {
 }
 
 function captureOptionalPeerTracerProxy(): OptionalPeerTracerProxy | undefined {
-  try {
-    const api = require("@opentelemetry/api") as typeof import("@opentelemetry/api");
-    const provider = api.trace.getTracerProvider();
-    return provider instanceof api.ProxyTracerProvider ? provider : undefined;
-  } catch {
-    return undefined;
+  const api = requireOptionalPeerApi();
+  if (api === undefined) return undefined;
+  const provider = api.trace.getTracerProvider();
+  return provider instanceof api.ProxyTracerProvider ? provider : undefined;
+}
+
+function requireOptionalPeerApi(): typeof import("@opentelemetry/api") | undefined {
+  const appRoot = process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV];
+  const requirers =
+    appRoot === undefined || appRoot.length === 0
+      ? [require]
+      : [createRequire(join(appRoot, "package.json")), require];
+  for (const load of requirers) {
+    try {
+      return load("@opentelemetry/api") as typeof import("@opentelemetry/api");
+    } catch {}
   }
+  return undefined;
 }

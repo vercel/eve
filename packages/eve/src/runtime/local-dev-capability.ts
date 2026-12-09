@@ -13,18 +13,9 @@ import {
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 
-/**
- * Authored application root, published by the `eve dev` host that owns the
- * authored-source watcher.
- *
- * The runtime's own `appRoot` can point at an immutable development snapshot
- * (see `runtime/compiled-artifacts-source.ts`), so a tool that writes to it
- * mutates a directory that is about to be discarded. This variable always names
- * the directory the developer authored.
- */
 const LOCAL_DEV_APP_ROOT_ENV = "EVE_DEV_APP_ROOT";
-/** Origin of the dev host's control plane, which owns the watcher handle. */
 const LOCAL_DEV_CONTROL_URL_ENV = "EVE_DEV_CONTROL_URL";
+const IN_PROCESS_CAPABILITY_KEY = Symbol.for("eve.local-dev.in-process-capability");
 export const LOCAL_DEV_INTERACTIVE_CLIENT_HEADER = "x-eve-dev-interactive-client";
 
 /**
@@ -56,12 +47,6 @@ export interface LocalDevCapability {
   withSuspendedSource<T>(task: () => Promise<T>): Promise<T>;
 }
 
-/**
- * Publishes the local dev capability to the runtime for one dev server.
- *
- * Returns a restore function that reinstates the previous values, matching the
- * other environment installers the dev host tears down on close.
- */
 export function installLocalDevCapabilityEnvironment(input: {
   readonly appRoot: string;
   readonly serverUrl: string;
@@ -76,10 +61,6 @@ export function installLocalDevCapabilityEnvironment(input: {
   };
 }
 
-/**
- * Seeds the inherited dev-TUI hint only when the dev host signed a peer
- * address on this machine. Client-supplied address headers cannot create that hint.
- */
 export async function withLocalDevRequestScope<T>(
   request: Request,
   callback: () => Promise<T>,
@@ -103,6 +84,19 @@ export async function withLocalDevRequestScope<T>(
   );
 }
 
+export function installInProcessLocalDevCapability(capability: LocalDevCapability): () => void {
+  const host = globalThis as Record<symbol, unknown>;
+  const previous = host[IN_PROCESS_CAPABILITY_KEY];
+  host[IN_PROCESS_CAPABILITY_KEY] = capability;
+  return () => {
+    if (previous === undefined) {
+      delete host[IN_PROCESS_CAPABILITY_KEY];
+    } else {
+      host[IN_PROCESS_CAPABILITY_KEY] = previous;
+    }
+  };
+}
+
 /**
  * Resolves local development host facilities, or `undefined` when this host
  * lacks the authored root or watcher control origin installed by `eve dev`.
@@ -117,6 +111,12 @@ export async function withLocalDevRequestScope<T>(
 export function getLocalDevCapability(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): LocalDevCapability | undefined {
+  if (environment === process.env) {
+    const inProcess = (globalThis as Record<symbol, unknown>)[IN_PROCESS_CAPABILITY_KEY] as
+      | LocalDevCapability
+      | undefined;
+    if (inProcess !== undefined) return inProcess;
+  }
   const appRoot = environment[LOCAL_DEV_APP_ROOT_ENV];
   const controlUrl = environment[LOCAL_DEV_CONTROL_URL_ENV];
   if (appRoot === undefined || appRoot === "" || controlUrl === undefined || controlUrl === "") {
@@ -157,8 +157,6 @@ export function getLocalDevCapability(
         outcome = { error, ok: false };
       }
 
-      // Release is keyed by this acquisition, so retrying after a lost
-      // response cannot release another concurrent holder.
       if (
         (await resumeDevelopmentRuntimeArtifacts({ leaseId, serverUrl: controlUrl })) ===
           undefined &&

@@ -1,6 +1,7 @@
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 
-/** Invocation-bound configuration applied after the target agent is resolved. */
 export interface AgentSessionRuntimeOverrides {
-  readonly model: RuntimeModelReference;
+  readonly model?: RuntimeModelReference;
+  readonly reasoning?: AgentReasoningDefinition;
 }

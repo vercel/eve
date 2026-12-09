@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { isSessionStateIdleForHandoff } from "#execution/session/handoff-state.js";
 import { createTestSessionState } from "#internal/testing/session-state.js";
-import { positionState, withQueuedInput } from "#internal/testing/session-machine.js";
+import {
+  positionState,
+  withOpenTurn,
+  withPublished,
+  withQueuedInput,
+} from "#internal/testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
-
-// A session hands off only with nothing open: the projection reports every open turn, and
-// execution state holds queued input and retained requests.
 
 function checkpoint(session: Pick<HarnessSession, "state">) {
   const value = createTestSessionState();
@@ -42,6 +44,50 @@ describe("handoff state inspection", () => {
       expect(isSessionStateIdleForHandoff(checkpoint({ state }))).toBe(false);
     },
   );
+
+  it("refuses a projected proxy request between turns without a retained relay", () => {
+    const { session } = checkpoint(betweenTurns()).sessionState.snapshot;
+    const opened = withOpenTurn(
+      { ...session, compaction: {}, history: [] },
+      { sequence: 1, turnId: "turn_1" },
+    );
+    const between = withPublished(opened, [
+      {
+        type: "call.requested",
+        data: {
+          callId: "call_child",
+          capability: { kind: "agent", name: "helper" },
+          owner: { turnId: "turn_1" },
+        },
+      },
+      {
+        type: "task.started",
+        data: {
+          kind: "agent",
+          name: "helper",
+          startedBy: { callId: "call_child" },
+          taskId: "task_child",
+        },
+      },
+      { type: "call.started", data: { callId: "call_child", taskId: "task_child" } },
+      { type: "turn.settled", data: { outcome: "completed", turnId: "turn_1" } },
+    ]);
+    expect(isSessionStateIdleForHandoff(checkpoint(between))).toBe(true);
+
+    const pending = withPublished(between, [
+      {
+        type: "interaction.opened",
+        data: {
+          interactionId: "i_proxy",
+          origin: { interactionId: "i_child", sessionId: "child" },
+          request: { kind: "question", prompt: "Which repository?" },
+          subject: { callId: "call_child" },
+        },
+      },
+    ]);
+
+    expect(isSessionStateIdleForHandoff(checkpoint(pending))).toBe(false);
+  });
 
   it("rejects corrupt running work before a retained-request shortcut", () => {
     const state = {

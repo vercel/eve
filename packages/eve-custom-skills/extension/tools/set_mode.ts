@@ -64,8 +64,8 @@ const { approval, execute } = skillChange({
   },
 });
 
+/** Changes how a custom skill's live version applies. */
 export default defineTool({
-  // Rarely needed, so it stays out of the tool list until the model searches for it.
   deferred: true,
   label: {
     start: ({ name, mode }) => `Setting ${name} to ${mode}`,
