@@ -1,6 +1,7 @@
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ContextContainer } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
+import { steeredByAfter } from "#kernel/principal.js";
 
 export function setTurnSteeredBy(
   ctx: Pick<ContextContainer, "delete" | "set">,
@@ -63,4 +64,17 @@ export function appendSerializedTurnDeliveryIds(
 ): void {
   const current = (serialized[TurnDeliveryIdsKey.name] as readonly string[] | undefined) ?? [];
   serialized[TurnDeliveryIdsKey.name] = [...new Set([...current, ...deliveryIds])];
+}
+
+export function steerSerializedTurnByAnswer(
+  serialized: Record<string, unknown>,
+  responder: SessionAuthContext | null | undefined,
+): void {
+  const steeredBy = steeredByAfter(
+    (serialized[SteeredByKey.name] as readonly SessionAuthContext[] | undefined) ?? [],
+    serialized[AuthKey.name] as SessionAuthContext | null | undefined,
+    responder,
+  );
+  if (steeredBy.length === 0) delete serialized[SteeredByKey.name];
+  else serialized[SteeredByKey.name] = steeredBy;
 }

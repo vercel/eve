@@ -50,14 +50,14 @@ export type { SessionPredecessor } from "#protocol/session-events/families/sessi
  *
  * `current` is the caller of the most recent request.
  * `initiator` is the caller who originally created the session.
- * `steeredBy` holds the people whose messages joined the running turn.
+ * `steeredBy` holds the people whose messages or question answers joined the running turn.
  */
 export interface SessionAuth {
   readonly current: SessionAuthContext | null;
   readonly initiator: SessionAuthContext | null;
   /**
-   * The people other than `current` whose messages joined the running turn since `current` last
-   * sent a message or approved a call. Set only while there is at least one; absent otherwise,
+   * The people other than `current` whose messages or question answers joined the running turn
+   * since `current` last sent a message, answered a question, or approved a call. Set only while there is at least one; absent otherwise,
    * including in a session with one person.
    */
   readonly steeredBy?: readonly SessionAuthContext[];

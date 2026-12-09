@@ -13,7 +13,10 @@ import { hasDelegatedSessionContext } from "#execution/delegated-session-context
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { AuthKey } from "#context/keys.js";
-import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
+import {
+  appendSerializedTurnDeliveryIds,
+  steerSerializedTurnByAnswer,
+} from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
 import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
@@ -394,8 +397,18 @@ export async function routeProxiedDeliver(
   const activeParentActions = parentActions.filter(
     (action) => !withdrawn.has(action.answer.interactionId),
   );
+  const answeredQuestion = decided.some(
+    ({ answer }) => tables.interactions[answer.interactionId]?.request.kind === "question",
+  );
+  const answeredContext = { ...admitted.serializedContext };
+  if (answeredQuestion) steerSerializedTurnByAnswer(answeredContext, sourceDelivery.auth);
   const context = await commitSessionStep(
-    { ...admitted, rerun: input.rerun, sessionWritable: input.sessionWritable },
+    {
+      ...admitted,
+      rerun: input.rerun,
+      serializedContext: answeredContext,
+      sessionWritable: input.sessionWritable,
+    },
     (view) => [
       routeAnswer(view, {
         decided: [

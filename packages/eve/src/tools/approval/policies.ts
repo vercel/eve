@@ -118,8 +118,8 @@ const STEERED_WITHOUT_CALLER =
 
 /**
  * Returns an `approval` callback that asks the turn's caller before a call made while other
- * people's messages steer the turn (`session.auth.steeredBy` is non-empty). It leaves every
- * other call to the tool's and agent's other policies.
+ * people's messages or answers steer the turn (`session.auth.steeredBy` is non-empty). It leaves
+ * every other call to the tool's and agent's other policies.
  */
 export function steered<TInput = unknown>(): ApprovalPolicy<TInput> {
   const policy: ApprovalPolicy<TInput> = ({ session }) => {

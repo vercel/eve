@@ -26,6 +26,7 @@ import { defineDynamic } from "#public/definitions/model.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { byPrincipal } from "#public/memory/scope.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
+import { askQuestion } from "#public/tools/ask-question.js";
 import { always, steered } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -566,6 +567,64 @@ function textOfDelivery(event: Extract<SessionEvent, { type: "delivery.consumed"
   return event.data.parts.flatMap((part) => (part.kind === "text" ? [part.text] : []));
 }
 
+function questionThenReportModel(options: { readonly holdFirst: boolean }) {
+  return markMockModel(
+    new MockLanguageModelV4({
+      doStream: async ({ prompt }) => {
+        const results = prompt.flatMap((message) =>
+          message.role === "tool"
+            ? message.content.flatMap((part) =>
+                part.type === "tool-result" ? [part.toolName] : [],
+              )
+            : [],
+        );
+        if (options.holdFirst && !results.includes("hold_open")) {
+          return toolCallStreamResult({
+            input: "{}",
+            toolCallId: "call-hold_open",
+            toolName: "hold_open",
+          });
+        }
+        if (!results.includes("ask_question")) {
+          return toolCallStreamResult({
+            input: JSON.stringify({
+              options: [
+                { description: "Share with the team.", label: "Team" },
+                { description: "Keep it private.", label: "Private" },
+              ],
+              question: "Who should see the report?",
+            }),
+            toolCallId: "call-ask_question",
+            toolName: "ask_question",
+          });
+        }
+        return results.includes("report_access")
+          ? textStreamResult("Done.")
+          : toolCallStreamResult({
+              input: "{}",
+              toolCallId: "call-report",
+              toolName: "report_access",
+            });
+      },
+      modelId: "scripted-model",
+      provider: "eve-test",
+    }),
+  );
+}
+
+async function answerQuestionAs(
+  commandInbox: string,
+  responder: User,
+  interactionId: string,
+): Promise<void> {
+  await resumeHook(commandInbox, {
+    auth: responder,
+    kind: "send",
+    delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+    payload: { answers: [{ interactionId, optionId: "Team" }] },
+  });
+}
+
 describe("principal policy", () => {
   it("the identity hold lasts until the caller's own message in the same turn", async () => {
     const model = markMockModel(
@@ -1088,5 +1147,64 @@ describe("principal policy", () => {
       expect(settled[0]?.data.outcome).toBe("completed");
       expect(filterEventsByType([...paused, ...read, ...ended], "turn.started")).toHaveLength(1);
     });
+  }, 60_000);
+
+  it("another person's answer to the caller's question steers the turn, so steered() asks the caller", async () => {
+    await withSteeringRun(
+      "principal-policy-question-answered-by-other",
+      async (run) => {
+        const asked = await run.next("question");
+        const question = filterEventsByType(asked, "interaction.opened").find(
+          (event) => event.data.request.kind === "question",
+        )!;
+
+        await answerQuestionAs(run.commandInbox, BOB, question.data.interactionId);
+        const paused = await run.next("turn after another person answered");
+        expect(run.reports).toEqual([]);
+        const approval = filterEventsByType(paused, "interaction.opened").find(
+          (event) => event.data.request.kind === "approval",
+        );
+        expect(approval?.data.request.kind).toBe("approval");
+
+        await run.answer(ALICE, approval!.data.interactionId);
+        expect(run.reports).toEqual([
+          { caller: "alice", reason: undefined, steeredBy: undefined, token: "token-for-alice" },
+        ]);
+      },
+      {
+        approval: steered(),
+        model: questionThenReportModel({ holdFirst: false }),
+        tools: { ask_question: askQuestion },
+      },
+    );
+  }, 60_000);
+
+  it("the caller's answer to their own question counts as the caller speaking again", async () => {
+    const holdOpenCalls = new Set<string>();
+    await withSteeringRun(
+      "principal-policy-question-answered-by-caller",
+      async (run) => {
+        await run.nextUntil("hold_open started", holdOpenStarted(holdOpenCalls));
+        await run.send(BOB, "Actually include everyone.", "retain");
+        run.release();
+        const asked = await run.next("question");
+        const question = filterEventsByType(asked, "interaction.opened").find(
+          (event) => event.data.request.kind === "question",
+        )!;
+
+        await answerQuestionAs(run.commandInbox, ALICE, question.data.interactionId);
+        const turn = await run.next("turn after the caller answered");
+
+        expect(filterEventsByType(turn, "interaction.opened")).toEqual([]);
+        expect(run.reports).toEqual([
+          { caller: "alice", reason: undefined, steeredBy: undefined, token: "token-for-alice" },
+        ]);
+      },
+      {
+        approval: steered(),
+        model: questionThenReportModel({ holdFirst: true }),
+        tools: { ask_question: askQuestion },
+      },
+    );
   }, 60_000);
 });
