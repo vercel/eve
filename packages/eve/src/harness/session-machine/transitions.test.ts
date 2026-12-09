@@ -44,7 +44,7 @@ import { relayedAnswers } from "#subagents/event-proxy-step.js";
 import { respondToRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { remoteAnswers } from "#execution/proxied-deliver-step.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
-import { protocolTwoAnswersSettledOnForward } from "#subagents/protocol-two-callback.js";
+import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";

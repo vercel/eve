@@ -28,8 +28,8 @@ import {
   signalSessionOwnerActivationStep,
   endRetiredTaskRunsStep,
 } from "#execution/session/handoff-steps.js";
-import { migrateSessionCheckpoint } from "#execution/session/checkpoint-migrations.js";
-import { preV27Projection, withProjection } from "#execution/session/pre-v27-checkpoint.js";
+import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
+import { preV27Projection, withProjection } from "#backcompat/v26/pre-v27-checkpoint.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
 import {
   claimHandoffHooks,

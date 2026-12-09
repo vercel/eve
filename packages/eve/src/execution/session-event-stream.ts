@@ -3,8 +3,8 @@ import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { createV26HistoryReader, type V26HistoryReader } from "#execution/v26-history.js";
-import { isV26Line } from "#protocol/v26-lines.js";
+import { createV26HistoryReader, type V26HistoryReader } from "#backcompat/v26/history.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
 
 export interface SessionEventStreamOptions {

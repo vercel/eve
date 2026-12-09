@@ -3,7 +3,7 @@ import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-conn
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { readDurableSession } from "#execution/durable-session-store.js";
-import { importConversation, readLegacySnapshot } from "#execution/legacy-session/snapshot.js";
+import { importConversation, readLegacySnapshot } from "#backcompat/v26/legacy-session/snapshot.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { defineParentSandbox, defineSandbox } from "#public/definitions/sandbox.js";

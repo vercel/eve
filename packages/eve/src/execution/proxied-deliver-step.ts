@@ -43,7 +43,7 @@ import {
   staleRelayedAnswerReason,
 } from "#kernel/relay.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
-import { protocolTwoAnswersSettledOnForward } from "#subagents/protocol-two-callback.js";
+import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
 import { resumeRoutedSessionInbox } from "#execution/hosts.js";
 import { sendWorkflowAskAnswers } from "#execution/tools/workflow/answer.js";
 import { forwardedShareId, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";

@@ -10,7 +10,7 @@ import {
 import { findSessionHookHolder } from "#execution/session-inbox/owner.js";
 import { workflowEntry } from "#execution/session/entry.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
 import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";

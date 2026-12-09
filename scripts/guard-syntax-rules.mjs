@@ -544,7 +544,8 @@ function checkRule45(file, allowlist, violations) {
 const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = "packages/eve/src/execution/tasks/render.ts";
 const RUNNING_WORK_FILE = "packages/eve/src/execution/running-work.ts";
-const CHECKPOINT_MIGRATIONS_FILE = "packages/eve/src/execution/session/checkpoint-migrations.ts";
+const CHECKPOINT_MIGRATIONS_FILE =
+  "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts";
 const RUNNING_WORK_ACCESS_FNS = new Set(["readRunningWork", "writeRunningWork"]);
 const RUNNING_WORK_OWNER_FILES = new Set([
   RUNNING_WORK_FILE,
@@ -717,7 +718,7 @@ const HITL_PUBLIC_MODULES = new Set([
 ]);
 const HITL_REQUESTS_READERS = new Set([
   "packages/eve/src/harness/session-machine/commit.ts",
-  "packages/eve/src/execution/session/checkpoint-migrations.ts",
+  "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts",
 ]);
 
 export function checkRule50(file, violations) {
@@ -766,9 +767,9 @@ const FACT_VALUE_HELPERS = new Set([
   "usageOf",
 ]);
 const FACT_READER_PREFIXES = [
-  "packages/eve/src/execution/v26-history.ts",
-  "packages/eve/src/execution/v26-history.fixtures.ts",
-  "packages/eve/src/execution/legacy-session/snapshot.ts",
+  "packages/eve/src/backcompat/v26/history.ts",
+  "packages/eve/src/backcompat/v26/history.fixtures.ts",
+  "packages/eve/src/backcompat/v26/legacy-session/snapshot.ts",
   "packages/eve/src/instrumentation/",
   "packages/eve/src/tracing/",
   "packages/eve/src/client/",
@@ -906,7 +907,7 @@ const READER_FILE_RE =
 export function checkRule53(file, violations) {
   if (isTestFile(file.posix)) return;
   if (
-    !file.posix.includes("/execution/legacy-session/") &&
+    !file.posix.includes("/backcompat/v26/legacy-session/") &&
     !file.posix.includes("/internal/testing/") &&
     !LEGACY_INGRESS_FILES.has(file.posix) &&
     file.content.includes("legacy-session/")
@@ -1040,7 +1041,7 @@ function checkRule64(file, violations) {
 
 const HISTORY_EXEMPT = new Set([
   "packages/eve/src/harness/session-machine/history.ts",
-  "packages/eve/src/execution/legacy-session/completion-step.ts",
+  "packages/eve/src/backcompat/v26/legacy-session/completion-step.ts",
 ]);
 
 function isSessionTarget(expr) {
@@ -1248,6 +1249,28 @@ export function checkRule71(file, violations) {
   });
 }
 
+// ---------- Rule 73: core layers never import quarantined backcompat ----------
+
+const BACKCOMPAT_FORBIDDEN_DIRS = [
+  "packages/eve/src/kernel/",
+  "packages/eve/src/harness/",
+  "packages/eve/src/definitions/",
+  "packages/eve/src/embed/",
+];
+
+export function checkRule73(file, violations) {
+  if (
+    !BACKCOMPAT_FORBIDDEN_DIRS.some((dir) => file.posix.startsWith(dir)) ||
+    file.posix.endsWith(".test.ts")
+  )
+    return;
+  checkImports(file, violations, 73, (imp, resolved) =>
+    resolved.startsWith("#backcompat/") || resolved === "eve/internal/legacy-events"
+      ? `imports ${imp.specifier} (resolved: ${resolved}) from quarantined \`packages/eve/src/backcompat/\`. Keep \`kernel/\`, \`harness/\`, \`definitions/\`, and \`embed/\` free of legacy/backcompat code so it can be sunset cleanly.`
+      : undefined,
+  );
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1283,4 +1306,5 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule66(file, v);
   checkRule70(file, v);
   checkRule71(file, v);
+  checkRule73(file, v);
 }

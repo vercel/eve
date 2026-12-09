@@ -2,7 +2,7 @@ import type { ModelMessage } from "ai";
 import { withModelUsage } from "#harness/session-usage.js";
 import { SESSION_PROJECTION_STATE_KEY } from "#harness/session-machine/view.js";
 import { initialSessionProjection, type SessionProjection } from "#protocol/session-projection.js";
-import { normalizeHistory } from "#execution/session/imported-conversation.js";
+import { normalizeHistory } from "#backcompat/v26/imported-conversation.js";
 import { usageOf } from "#harness/facts.js";
 import { DURABLE_SESSION_VERSION } from "#execution/durable-session-read.js";
 import type { DurableSession, DurableSessionState } from "#execution/durable-session-store.js";

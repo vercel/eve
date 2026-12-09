@@ -8,7 +8,7 @@ import {
   v26InteractionRequest,
   v26SignInOutcome,
   v26SignInRequest,
-} from "#protocol/v26-interactions.js";
+} from "#backcompat/v26/interactions.js";
 import { jsonObjectSchema } from "#shared/json-schemas.js";
 
 export const PROTOCOL_TWO_INPUT_CALLBACK_KINDS: ReadonlySet<unknown> = new Set([

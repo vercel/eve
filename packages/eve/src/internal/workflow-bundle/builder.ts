@@ -72,6 +72,7 @@ export class WorkflowBundleBuilder {
 
   constructor(options: WorkflowBundleBuilderOptions) {
     const dirs = [
+      resolvePackageSourceDirectoryPath("src/backcompat"),
       resolvePackageSourceDirectoryPath("src/execution"),
       resolvePackageSourceDirectoryPath("src/runtime/subagents"),
       resolvePackageSourceDirectoryPath("src/runtime/subscriptions"),
@@ -104,7 +105,7 @@ export class WorkflowBundleBuilder {
 
     if (frameworkInputFiles.length === 0) {
       throw new Error(
-        `Expected framework workflow source files under eve's execution, runtime/subagents, subagents, or tools/provided source directories.`,
+        `Expected framework workflow source files under eve's backcompat, execution, runtime/subagents, subagents, or tools/provided source directories.`,
       );
     }
 

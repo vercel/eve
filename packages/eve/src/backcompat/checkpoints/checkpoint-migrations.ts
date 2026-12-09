@@ -6,8 +6,8 @@ import {
   importPreV27Checkpoint,
   isPreV27CheckpointVersion,
   type PreV27Checkpoint,
-} from "#execution/session/pre-v27-checkpoint.js";
-import { CheckpointRefusal, refuse } from "#execution/session/checkpoint-refusal.js";
+} from "#backcompat/v26/pre-v27-checkpoint.js";
+import { CheckpointRefusal, refuse } from "#backcompat/checkpoints/checkpoint-refusal.js";
 import { REACTIONS_STATE_KEY } from "#definitions/continuation.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";

@@ -4,7 +4,7 @@ import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
+import { handleExpiredLegacyAuthorization } from "#backcompat/v26/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
 import { internalSession, type Session } from "#channel/session.js";

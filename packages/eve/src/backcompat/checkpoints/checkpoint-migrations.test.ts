@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { migrateSessionCheckpoint } from "#execution/session/checkpoint-migrations.js";
+import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,

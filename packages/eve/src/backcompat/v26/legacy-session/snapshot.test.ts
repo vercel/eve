@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeHistory } from "#execution/session/imported-conversation.js";
+import { normalizeHistory } from "#backcompat/v26/imported-conversation.js";
 import { importConversation } from "./snapshot.js";
 import type { LegacySession } from "./snapshot.js";
 import { storedProjection, turnPosition } from "#harness/session-machine/view.js";

@@ -18,11 +18,11 @@ import {
   v26InteractionRequest,
   v26SignInOutcome,
   v26SignInRequest,
-} from "#protocol/v26-interactions.js";
+} from "#backcompat/v26/interactions.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { isV26Line } from "#protocol/v26-lines.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 
 type Data = Readonly<Record<string, unknown>>;
 

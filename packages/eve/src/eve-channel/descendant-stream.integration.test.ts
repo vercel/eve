@@ -19,8 +19,8 @@ import {
 import { EVE_MESSAGE_STREAM_CONTENT_TYPE } from "#protocol/session-http.js";
 import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
-import { convertLegacyEvents } from "#execution/v26-history.js";
-import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
+import { convertLegacyEvents } from "#backcompat/v26/history.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RemoteChildBinding } from "#execution/child-binding.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";

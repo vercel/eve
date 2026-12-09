@@ -22,6 +22,7 @@ import {
   checkRule62,
   checkRule70,
   checkRule71,
+  checkRule73,
 } from "./guard-syntax-rules.mjs";
 
 const makeFile = (posix, content) =>
@@ -207,7 +208,7 @@ test("rule 50 keeps requests storage private with only the save and migration ex
 
   for (const file of [
     "packages/eve/src/harness/session-machine/commit.ts",
-    "packages/eve/src/execution/session/checkpoint-migrations.ts",
+    "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts",
   ]) {
     const violations = [];
     checkRule50(
@@ -322,6 +323,27 @@ test("rule 70 and 71 enforce kernel import allowlist and synchronicity including
     v71,
   );
   assert.equal(v71.length, 3);
+});
+
+test("rule 73 blocks #backcompat and eve/internal/legacy-events imports from kernel/harness/definitions/embed", () => {
+  const violations = [];
+  checkRule73(
+    makeFile(
+      "packages/eve/src/harness/bad.ts",
+      `import { a } from "#backcompat/v26/legacy-events.js";
+       import { b } from "eve/internal/legacy-events";
+       import { c } from "../backcompat/v26/legacy-events.js";`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 3);
+
+  const allowed = [];
+  checkRule73(
+    makeFile("packages/eve/src/execution/ok.ts", `import { b } from "eve/internal/legacy-events";`),
+    allowed,
+  );
+  assert.equal(allowed.length, 0);
 });
 
 test("collectComments handles contextual-keyword division, control-flow regexes, and U+2028/U+2029 line terminators", () => {

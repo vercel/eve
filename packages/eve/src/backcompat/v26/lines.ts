@@ -1,4 +1,4 @@
-import { isStoredLine } from "./session-events/envelope.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
 
 export function isV26Line(record: unknown): boolean {
   return (

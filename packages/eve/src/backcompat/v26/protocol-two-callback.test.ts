@@ -9,7 +9,7 @@ import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
   protocolTwoAnswersSettledOnForward,
   readProtocolTwoInputCallback,
-} from "#subagents/protocol-two-callback.js";
+} from "#backcompat/v26/protocol-two-callback.js";
 
 const BASE: HarnessSession = {
   compaction: {},

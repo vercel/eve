@@ -13,7 +13,7 @@ import {
   parseProtocolTwoInputCallback,
   PROTOCOL_TWO_INPUT_CALLBACK_KINDS,
   readProtocolTwoInputCallback,
-} from "#subagents/protocol-two-callback.js";
+} from "#backcompat/v26/protocol-two-callback.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
   readCallbackProtocol,
