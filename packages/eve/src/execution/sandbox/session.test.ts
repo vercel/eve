@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { withRuntimeSandboxLifecycle } from "#context/build-callback-context.js";

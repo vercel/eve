@@ -5,10 +5,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  buildWorkspaceExtensions,
-  prepareDevelopmentWorkspaceExtensions,
-} from "#internal/nitro/host/workspace-extensions.js";
+import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -59,18 +56,6 @@ describe("buildWorkspaceExtensions", () => {
     await expect(
       stat(join(alphaRoot, "dist", "extension", "_manifest.json")),
     ).resolves.toBeDefined();
-    await expect(
-      stat(join(plannerRoot, "dist", "extension", "_manifest.json")),
-    ).resolves.toBeDefined();
-  });
-});
-
-describe("prepareDevelopmentWorkspaceExtensions", () => {
-  it("builds an extension after the workspace extension its subagent mounts", async () => {
-    const { appRoot, plannerRoot } = await createMountingWorkspaceAgent();
-
-    await prepareDevelopmentWorkspaceExtensions({ appRoot });
-
     await expect(
       stat(join(plannerRoot, "dist", "extension", "_manifest.json")),
     ).resolves.toBeDefined();

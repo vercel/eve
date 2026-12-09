@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SessionIdKey } from "#context/keys.js";
 import type { DeliverHookPayload, SubagentInteractionHookPayload } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
-import { routeProxiedDeliverStep } from "#execution/proxied-deliver-step.js";
+import { ingestDeliveryStep } from "#execution/session/ingest-delivery-step.js";
 import { restoreSessionStep } from "#execution/publish-session-events.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
@@ -72,7 +72,7 @@ async function forwardingParent() {
       kind: "deliver",
       payloads: queued.map(([, optionId]) => ({ answers: [{ interactionId, optionId }] })),
     };
-    const { stateDelta } = await routeProxiedDeliverStep({ ...step, delivery });
+    const { stateDelta } = await ingestDeliveryStep({ ...step, delivery });
     const { serializedContext, sessionState } = applySessionStateDelta(
       { ...step, history: [] },
       stateDelta,

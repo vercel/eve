@@ -7,6 +7,7 @@ import {
   acceptAnalysis,
   acceptReview,
   advance,
+  analysisPayload,
   codingComplete,
   fail,
   finish,
@@ -14,7 +15,7 @@ import {
 
 export default defineTool({
   description:
-    "Advance the private durable experiment. Enforces live app identity, delegation, expiring fenced lease, current stage, tests and release policy. Finish pending work for scheduled resumption; do not declare it shipped.",
+    "Advance the private durable experiment. Enforces live app identity, delegation, expiring fenced lease, current stage, tests and release policy. Finish pending work so the next cycle resumes it; do not declare it shipped.",
   inputSchema: z.object({
     action: z.enum(["next", "analysis", "review", "coded", "finish", "abort"]),
   }),
@@ -58,7 +59,7 @@ export default defineTool({
       case "abort":
         return finish(lease, await fail(lease));
       case "next":
-        if (e.status === "analyzing") return { action: "analyze", payload: JSON.stringify(e) };
+        if (e.status === "analyzing") return { action: "analyze", payload: analysisPayload(e) };
         if (e.status === "coding") return { action: "code", payload: JSON.stringify(e) };
         return advance(lease);
     }

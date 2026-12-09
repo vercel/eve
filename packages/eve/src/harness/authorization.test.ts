@@ -3,12 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
+import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import {
   CallbackBaseUrlKey,
   consumeAuthorizationResult,
   getHookUrl,
-  PendingAuthorizationResultKey,
-} from "#harness/authorization.js";
+} from "#harness/authorization-attempts.js";
 import {
   withSignIns,
   signInAttemptKey,

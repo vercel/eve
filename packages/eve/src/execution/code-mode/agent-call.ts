@@ -1,3 +1,4 @@
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 
@@ -5,6 +6,7 @@ export interface ProgramAgentCallInput {
   readonly target: string;
   readonly message: string;
   readonly model?: string;
+  readonly reasoning?: AgentReasoningDefinition;
   readonly outputSchema?: JsonObject;
 }
 
@@ -22,8 +24,15 @@ export async function callProgramAgent(
   ctx: WorkflowToolContext,
   name: string = ctx.toolName,
 ): Promise<JsonValue> {
-  const { message, model, outputSchema, target } = input;
-  const agent = ctx.agent(target, model === undefined ? undefined : { model });
+  const { message, model, outputSchema, reasoning, target } = input;
+  const options =
+    model === undefined && reasoning === undefined
+      ? undefined
+      : {
+          ...(model !== undefined && { model }),
+          ...(reasoning !== undefined && { reasoning }),
+        };
+  const agent = ctx.agent(target, options);
   const response = await agent.send<JsonValue>(message, { outputSchema, signal: ctx.abortSignal });
   const result = await response.result();
   ctx.abortSignal.throwIfAborted();

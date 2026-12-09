@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { DeliveryRow, SessionView, TurnRow } from "#protocol/session-projection/tables.js";
 
-vi.mock("#protocol/session-projection/selectors.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#protocol/session-projection/selectors.js")>()),
+vi.mock("#protocol/session-projection/ui-selectors.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#protocol/session-projection/ui-selectors.js")>()),
   activity: () => ({ kind: "calling", names: ["lookup_orders"] }),
 }));
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import {
   answerLabelOf,
   buildAnsweredBlocks,
@@ -202,6 +202,36 @@ describe("renderInteractionBlocks", () => {
     });
   });
 
+  it("renders options with long labels or descriptions as radio buttons", () => {
+    for (const options of [
+      [
+        { id: "repo", label: "Attach the repository for inspection" },
+        { id: "logs", label: "Share logs" },
+      ],
+      [
+        { id: "a", label: "A", description: "The first approach." },
+        { id: "b", label: "B" },
+      ],
+    ]) {
+      const blocks = renderInteractionBlocks(makeRequest({ options }));
+      const widget = (blocks.at(-1) as { elements: Array<{ type: string }> }).elements[0]!;
+      expect(widget.type).toBe("radio_buttons");
+    }
+  });
+
+  it("renders more options than a card holds as radio buttons", () => {
+    const blocks = renderInteractionBlocks(
+      makeRequest({
+        options: ["a", "b", "c", "d"].map((id) => ({ id, label: id.toUpperCase() })),
+      }),
+    );
+
+    const widget = (blocks.at(-1) as { elements: Array<{ options: unknown[]; type: string }> })
+      .elements[0]!;
+    expect(widget.type).toBe("radio_buttons");
+    expect(widget.options).toHaveLength(4);
+  });
+
   it("renders an approval with tool input as one container: prompt, input, then buttons", () => {
     const request = makeRequest({
       call: {
@@ -218,8 +248,8 @@ describe("renderInteractionBlocks", () => {
       prompt: "Approve tool call: mongodb-mutate",
       interactionId: "approval_1",
       options: [
-        { id: "approve", label: "Approve" },
-        { id: "deny", label: "Deny" },
+        { id: "approve", label: "Approve", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
       ],
     });
 
@@ -258,14 +288,15 @@ describe("renderInteractionBlocks", () => {
             elements: [
               {
                 type: "button",
-                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:1`,
+                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:0`,
                 style: "primary",
                 text: { type: "plain_text", text: "Approve", emoji: false },
                 value: "approve",
               },
               {
                 type: "button",
-                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:0`,
+                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:1`,
+                style: "danger",
                 text: { type: "plain_text", text: "Deny", emoji: false },
                 value: "deny",
               },

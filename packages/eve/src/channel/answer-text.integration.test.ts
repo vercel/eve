@@ -21,9 +21,9 @@ describe("answerText", () => {
     });
     const app = await createTestRuntime({
       agent: { name: "answer-text", limits: { sessionTimeoutMs: false } },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({

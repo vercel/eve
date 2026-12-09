@@ -56,13 +56,18 @@ function beginReleaseCommand(owner: string): string {
   ].join("\n");
 }
 
-function finishReleaseCommand(owner: string, guarded: boolean): string {
+function finishReleaseCommand(
+  owner: string,
+  guarded: boolean,
+  cleanupPaths: readonly string[] = [],
+): string {
   const lock = shellQuote(LEASE_LOCK_PATH);
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
     `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then rm -rf ${lock}; fi`,
     ...(guarded ? [`rmdir ${guard}`] : []),
+    ...(cleanupPaths.length > 0 ? [`rm -rf -- ${cleanupPaths.map(shellQuote).join(" ")}`] : []),
   ].join("\n");
 }
 
@@ -82,6 +87,8 @@ function waitForRetry(signal: AbortSignal | undefined): Promise<void> {
 
 export interface SandboxLeaseLockOptions {
   readonly cleanup?: () => PromiseLike<void>;
+  readonly cleanupPaths?: readonly string[];
+  readonly onCleanupPathsRemoved?: () => void;
   readonly signal?: AbortSignal;
 }
 
@@ -89,7 +96,7 @@ export async function withSandboxLeaseLock<T>(
   sandbox: SandboxSession,
   owner: string,
   run: () => PromiseLike<T>,
-  { cleanup, signal }: SandboxLeaseLockOptions = {},
+  { cleanup, cleanupPaths, onCleanupPathsRemoved, signal }: SandboxLeaseLockOptions = {},
 ): Promise<T> {
   const deadline = Date.now() + LEASE_WAIT_MS;
   const command = acquireCommand(owner);
@@ -136,7 +143,7 @@ export async function withSandboxLeaseLock<T>(
   try {
     return await run();
   } finally {
-    await release(sandbox, owner, cleanup);
+    await release(sandbox, owner, cleanup, cleanupPaths, onCleanupPathsRemoved);
   }
 }
 
@@ -144,6 +151,8 @@ async function release(
   sandbox: SandboxSession,
   owner: string,
   cleanup: (() => PromiseLike<void>) | undefined,
+  cleanupPaths: readonly string[] | undefined,
+  onCleanupPathsRemoved: (() => void) | undefined,
 ): Promise<void> {
   let guarded = false;
   let held: boolean | undefined;
@@ -161,8 +170,13 @@ async function release(
   try {
     if (held === undefined || held) await cleanup?.();
   } finally {
-    await Promise.resolve(sandbox.run({ command: finishReleaseCommand(owner, guarded) })).catch(
-      () => undefined,
-    );
+    try {
+      const finished = await sandbox.run({
+        command: finishReleaseCommand(owner, guarded, cleanupPaths),
+      });
+      if (finished.exitCode === 0 && cleanupPaths && cleanupPaths.length > 0) {
+        onCleanupPathsRemoved?.();
+      }
+    } catch {}
   }
 }

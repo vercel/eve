@@ -1,8 +1,9 @@
-import { durableRunEnded } from "#execution/hosts.js";
+import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { workflowEntryReference } from "#execution/workflow-references.js";
 import { installWorkflowHost, workflowHost } from "#execution/workflow-host/host.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
+import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { context, trace } from "#compiled/@opentelemetry/api/index.js";
 import {
@@ -27,6 +28,7 @@ import type {
 import {
   buildSessionAttributes,
   buildSubagentRootAttributes,
+  EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
@@ -67,6 +69,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#internal/invocation/metadata.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
@@ -79,7 +82,11 @@ import {
   endStrandedSession,
   resolveStrandedSessionId,
 } from "#execution/session-inbox/end-stranded-session.js";
-import { waitForSessionHooksRelease } from "#execution/session-inbox/hook-release.js";
+import {
+  SessionHooksReleaseTimeoutError,
+  waitForSessionHooksRelease,
+} from "#execution/session-inbox/hook-release.js";
+import { isRunInactive } from "#shared/run-errors.js";
 import {
   AcceptedSessionIdentityError,
   resolveSessionInbox,
@@ -124,13 +131,18 @@ function sessionHandle(
   };
 }
 
-export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
+export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
   const startSession = async (
     input: RunInput,
     predecessor?: SessionPredecessor,
     attempt = 0,
   ): Promise<RunHandle> => {
+    if (config === undefined) {
+      throw new Error(
+        "Creating a workflow session requires a compiledArtifactsSource or agent config.",
+      );
+    }
     const prepared = await prepareInitialEntry(config, input, predecessor);
     input = prepared.input;
     const { agent, serializedContext } = prepared;
@@ -155,8 +167,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
           });
     const attributes = {
       ...sessionAttributes,
+      [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
+      [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
       ...(input.externalInvocation === undefined
         ? {}
         : buildInvocationAttributes(input.externalInvocation)),
@@ -321,6 +335,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
       }
     },
 
+    async prewarmSession(sessionId: string): Promise<PrewarmSessionResult> {
+      return await prewarmWorkflowSession(sessionId, await resolveCurrentPrewarmDeploymentId());
+    },
+
     resolveContinuation,
   };
 }
@@ -356,20 +374,42 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
   }
 
   if (command.kind === "reset") {
-    await waitForSessionHooksRelease(
-      [
-        sessionCommandHookToken(hook.sessionId),
-        logicalSessionToken(token),
-        ...(startAddress === undefined ? [] : [startAddress]),
-      ],
-      { ownerRunId: hook.runId, sessionId: hook.sessionId },
-    );
+    await finishWorkflowReset(hook, logicalSessionToken(token), startAddress);
   }
 
   const result = activeCommandResult(command, hook.sessionId);
   return (
     result.status === "accepted" ? { ...result, inbox } : result
   ) as SessionCommandResult<TCommand>;
+}
+
+async function finishWorkflowReset(
+  hook: SessionInboxOwnerRecord,
+  addressedToken: string,
+  startAddress: string | undefined,
+): Promise<void> {
+  const stableToken = sessionCommandHookToken(hook.sessionId);
+  const tokens = [stableToken, addressedToken];
+  if (startAddress !== undefined) tokens.push(startAddress);
+  const session = { ownerRunId: hook.runId, sessionId: hook.sessionId };
+  try {
+    await waitForSessionHooksRelease(tokens, session);
+    return;
+  } catch (error) {
+    if (!(error instanceof SessionHooksReleaseTimeoutError)) throw error;
+    const holder = await findSessionHookHolder(sessionInboxHookToken(stableToken));
+    if (holder !== undefined && holder.runId !== hook.runId) throw error;
+  }
+  log.warn("Session reset timed out; cancelling its workflow run", session);
+  try {
+    await workflowHost.cancelRun(
+      hook.runId,
+      "Session reset timed out waiting for command inbox release",
+    );
+  } catch (error) {
+    if (!isRunInactive(error)) throw error;
+  }
+  await waitForSessionHooksRelease(tokens, session);
 }
 
 async function settleStrandedCommand<TCommand extends SessionCommand>(
@@ -390,7 +430,7 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-async function assertFollowableSession(sessionId: string): Promise<void> {
+export async function assertFollowableSession(sessionId: string): Promise<void> {
   try {
     await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
@@ -515,7 +555,7 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
     const pinned = pinRunId(await getWorld(), startOptions);
     const run = await start(workflow, args, {
       ...startOptions,
-      experimental_hook: claim(pinned.runId),
+      hook: claim(pinned.runId),
       world: pinned.world,
     });
     if (run.runId !== pinned.runId) {
@@ -537,6 +577,14 @@ export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   return deploymentId;
 }
 
+async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
+  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  if (hosted !== undefined && hosted.length > 0) return hosted;
+  const world = await getWorld();
+  if (world.capabilities?.deploymentAffinity !== true) return undefined;
+  return (await world.getDeploymentId?.())?.trim() || undefined;
+}
+
 async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
   const activeContext = context.active();
   const workflowContext = isAgentTraceContext(activeContext)
@@ -544,3 +592,12 @@ async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult
     : activeContext;
   return await context.with(workflowContext, callback);
 }
+
+registerDefaultSessionRuntimeFactory((options) =>
+  options?.compiledArtifactsSource === undefined
+    ? createWorkflowRuntime()
+    : createWorkflowRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      }),
+);

@@ -227,9 +227,8 @@ test("analyze asks both specialists at the same time and returns both answers", 
             const answer = `${name}-answer`;
             return {
               status: "completed",
-              ...(options?.outputSchema === undefined
-                ? { reply: answer, data: undefined }
-                : { reply: undefined, data: { answer } }),
+              reply: options?.outputSchema === undefined ? answer : undefined,
+              data: options?.outputSchema === undefined ? undefined : { answer },
               sessionEnded: false,
             };
           },

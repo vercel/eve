@@ -115,6 +115,23 @@ export function defaultEveAuth(ctx: EveMessageContext): SessionAuthContext | nul
   return ctx.eve.caller;
 }
 
+/** Request details passed to {@link EveChannelConfig.sessionAccess}. */
+export interface EveSessionAccessContext {
+  /** The session the request names. */
+  readonly sessionId: string;
+  readonly request: Request;
+}
+
+/**
+ * Decides whether a caller that is not a member of a session may use it. Receives the verified
+ * route-auth principal. Return `true` to admit this request; eve records nothing, so the policy
+ * runs again on the next request.
+ */
+export type EveSessionAccess = (
+  caller: SessionAuthContext,
+  context: EveSessionAccessContext,
+) => boolean | Promise<boolean>;
+
 /**
  * Configuration for {@link eveChannel}. Only {@link auth} is required;
  * `uploadPolicy`, `onMessage`, and `events` refine the default HTTP behavior.
@@ -171,6 +188,15 @@ export interface EveChannelConfig {
    * remote lineage.
    */
   readonly trustedForwarders?: TrustedForwarders;
+  /**
+   * Admits callers to sessions they are not members of. A session's members are the principals
+   * recorded when it was created (the route-auth caller, the principal `onMessage` chose, and
+   * any forwarded principal from a trusted forwarder). Every session route (stream, send, answer,
+   * prepare, cancel, compact, clear, end, and stubs) admits members, `localDev()` callers, and
+   * the deployment's own `vercelOidc()` `runtime` principal, and answers anyone else the way it
+   * answers a session that doesn't exist. Omit the option to admit no one else.
+   */
+  readonly sessionAccess?: EveSessionAccess;
   /**
    * Attachment policy for inbound file parts. Omit for the framework default (25 MB cap, all media
    * types); `"disabled"` rejects every attachment; a partial config is merged onto the default. Violations in the

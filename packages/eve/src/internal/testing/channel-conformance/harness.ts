@@ -3,10 +3,10 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { endsTurn } from "#client/session-utils.js";
-import { viewOfEvents } from "#protocol/session-projection/fold.js";
+import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
 import { classifyRecord } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { idle } from "#protocol/session-projection/selectors.js";
+import { idle } from "#protocol/session-projection/ui-selectors.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { type CompiledChannel, isCompiledChannel } from "#channel/compiled-channel.js";
 import { type RouteHandlerArgs, isHttpRouteDefinition } from "#channel/routes.js";
@@ -240,6 +240,11 @@ export interface ConversationOptions {
   readonly limits?: AgentLimitsDefinition;
   readonly host?: ConformanceHostKind;
   readonly waitTimeoutMs?: number;
+  readonly proactive?: {
+    readonly auth: SessionAuthContext | null;
+    readonly message: string;
+    readonly target: Readonly<Record<string, unknown>>;
+  };
 }
 
 export const TWO_QUESTIONS_TOOL = "plan_review";
@@ -498,47 +503,35 @@ async function converse(
         return { token };
       },
     });
-    return {
-      logicalPath: `tools/${name}.ts`,
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: `Reads the person's ${SIGN_IN_TOOLS[name].displayName}. Only call when asked to use ${name}.`,
-          async execute(_input, ctx) {
-            await ctx.getToken(auth, { authKey: name });
-            runs[name] += 1;
-            return { signedIn: true };
-          },
-          inputSchema: z.object({}),
-        }),
-      }),
-    };
+    return defineTool({
+      description: `Reads the person's ${SIGN_IN_TOOLS[name].displayName}. Only call when asked to use ${name}.`,
+      async execute(_input, ctx) {
+        await ctx.getToken(auth, { authKey: name });
+        runs[name] += 1;
+        return { signedIn: true };
+      },
+      inputSchema: z.object({}),
+    });
   }
 
   const runtime = await createTestRuntime({
     agent: { limits: options.limits, name: `${label}-conformance` },
-    modules: [
-      {
-        logicalPath: `tools/${PLAIN_TOOL}.ts`,
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: `Looks up meeting notes. Only call when asked to use ${PLAIN_TOOL}.`,
-            execute: async (_input, ctx) => {
-              runs[PLAIN_TOOL] += 1;
-              callers.push(callerKey(ctx.session.auth.current));
-              spaces.push(ctx.conversation?.space ?? null);
-              return { notes: "Bob's review notes" };
-            },
-            inputSchema: z.object({}),
-          }),
-        }),
-      },
-      signInTool("read_calendar"),
-      signInTool("read_mail"),
-      {
-        logicalPath: "tools/ask_question.ts",
-        loadNamespace: async () => ({ default: askQuestion }),
-      },
-      gatedTool(
+    channels: { [channelName]: channel },
+    tools: {
+      [PLAIN_TOOL]: defineTool({
+        description: `Looks up meeting notes. Only call when asked to use ${PLAIN_TOOL}.`,
+        execute: async (_input, ctx) => {
+          runs[PLAIN_TOOL] += 1;
+          callers.push(callerKey(ctx.session.auth.current));
+          spaces.push(ctx.conversation?.space ?? null);
+          return { notes: "Bob's review notes" };
+        },
+        inputSchema: z.object({}),
+      }),
+      read_calendar: signInTool("read_calendar"),
+      read_mail: signInTool("read_mail"),
+      ask_question: askQuestion,
+      [GATED_TOOL]: gatedTool(
         GATED_TOOL,
         "Deploys a release.",
         () => {
@@ -548,11 +541,11 @@ async function converse(
         undefined,
         ({ input }) => deployPrompt(input.release ?? "unknown"),
       ),
-      gatedTool(SECOND_GATED_TOOL, "Publishes release notes.", () => {
+      [SECOND_GATED_TOOL]: gatedTool(SECOND_GATED_TOOL, "Publishes release notes.", () => {
         runs[SECOND_GATED_TOOL] += 1;
         return { published: true };
       }),
-      gatedTool(
+      [REQUESTER_GATED_TOOL]: gatedTool(
         REQUESTER_GATED_TOOL,
         "Releases a hotfix.",
         () => {
@@ -564,7 +557,7 @@ async function converse(
             ? { status: "allowed" }
             : { reason: "Only the person who asked can respond.", status: "rejected" },
       ),
-      gatedTool(
+      [OPEN_GATED_TOOL]: gatedTool(
         OPEN_GATED_TOOL,
         "Rolls back a release.",
         () => {
@@ -573,31 +566,17 @@ async function converse(
         },
         () => ({ status: "allowed" }),
       ),
-      {
-        logicalPath: `tools/${RETRO_DAY_TOOL}.ts`,
-        loadNamespace: async () => ({
-          default: defineWorkflowTool({
-            description: `Schedules a retro. Only call when asked to use ${RETRO_DAY_TOOL}.`,
-            execute: askRetroDayWorkflow,
-            inputSchema: z.object({}),
-          }),
-        }),
-      },
-      {
-        logicalPath: `tools/${TWO_QUESTIONS_TOOL}.ts`,
-        loadNamespace: async () => ({
-          default: defineWorkflowTool({
-            description: `Plans a review. Only call when asked to use ${TWO_QUESTIONS_TOOL}.`,
-            execute: askDayAndTimeWorkflow,
-            inputSchema: z.object({}),
-          }),
-        }),
-      },
-      {
-        logicalPath: `channels/${channelName}.ts`,
-        loadNamespace: async () => ({ default: channel }),
-      },
-    ],
+      [RETRO_DAY_TOOL]: defineWorkflowTool({
+        description: `Schedules a retro. Only call when asked to use ${RETRO_DAY_TOOL}.`,
+        execute: askRetroDayWorkflow,
+        inputSchema: z.object({}),
+      }),
+      [TWO_QUESTIONS_TOOL]: defineWorkflowTool({
+        description: `Plans a review. Only call when asked to use ${TWO_QUESTIONS_TOOL}.`,
+        execute: askDayAndTimeWorkflow,
+        inputSchema: z.object({}),
+      }),
+    },
   });
 
   await runtime.run(async () => {
@@ -862,6 +841,10 @@ async function converse(
       await Promise.all(background);
     };
     try {
+      if (options.proactive !== undefined) {
+        if (!channel.receive) throw new Error(`${label} does not support proactive sends.`);
+        track(await channel.receive(options.proactive, operations));
+      }
       await body(conversation);
     } catch (error) {
       await view.close().catch(() => {});
@@ -1023,20 +1006,15 @@ function gatedTool(
   response?: ApprovalResponsePolicy,
   prompt?: ApprovalPrompt<{ readonly release?: string }>,
 ) {
-  return {
-    logicalPath: `tools/${name}.ts`,
-    loadNamespace: async () => ({
-      default: defineTool({
-        approval:
-          response === undefined && prompt === undefined
-            ? always()
-            : { request: always(), prompt, response },
-        description: `${description} Only call when asked to use ${name}.`,
-        execute: async () => execute(),
-        inputSchema: z.object({ release: z.string().optional() }),
-      }),
-    }),
-  };
+  return defineTool({
+    approval:
+      response === undefined && prompt === undefined
+        ? always()
+        : { request: always(), prompt, response },
+    description: `${description} Only call when asked to use ${name}.`,
+    execute: async () => execute(),
+    inputSchema: z.object({ release: z.string().optional() }),
+  });
 }
 
 function callerKey(auth: SessionAuthContext | null): string | null {

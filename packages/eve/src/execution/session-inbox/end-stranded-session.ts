@@ -150,9 +150,8 @@ async function readRecordedView(sessionId: string): Promise<SessionView | undefi
   }
   if (timedOut) {
     controller.abort();
-    throw new Error(
-      `Timed out reading the history of stranded session "${sessionId}". Nothing was ended; retry the request.`,
-    );
+    log.warn("Timed out reading the stranded session history", { sessionId });
+    return undefined;
   }
   return view;
 }

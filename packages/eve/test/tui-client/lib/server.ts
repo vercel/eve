@@ -19,8 +19,6 @@ const PREBUILT_APPS = new Set(
     .filter((name) => name.length > 0),
 );
 
-export type AgentServerMode = "built" | "dev";
-
 export interface AgentServerHandle {
   readonly baseUrl: string;
   stop(): Promise<void>;
@@ -32,31 +30,31 @@ export interface PnpmCommand {
 }
 
 export interface AgentServerCommandPlan {
-  readonly build?: PnpmCommand;
+  readonly build: PnpmCommand;
   readonly start: PnpmCommand;
 }
 
 export async function startAgentServer(input: {
   readonly appName: string;
-  readonly mode?: AgentServerMode;
   readonly port?: number;
+  readonly signal?: AbortSignal;
   readonly startEnv?: NodeJS.ProcessEnv;
 }): Promise<AgentServerHandle> {
   const plan = createAgentServerCommandPlan(input);
-  const mode = input.mode ?? "built";
   const port = input.port ?? DEFAULT_PORT;
   const baseUrl = `http://localhost:${port}`;
 
-  if (plan.build !== undefined) {
-    if (PREBUILT_APPS.has(input.appName)) {
-      console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
-    } else {
-      console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
-      await runPnpmCommand({ ...plan.build, env: process.env });
-    }
+  input.signal?.throwIfAborted();
+
+  if (PREBUILT_APPS.has(input.appName)) {
+    console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
+  } else {
+    console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
+    await runPnpmCommand({ ...plan.build, env: process.env });
   }
 
-  console.log(theme.muted(`[tui] starting "${input.appName}" ${mode} server on ${baseUrl} ...`));
+  input.signal?.throwIfAborted();
+  console.log(theme.muted(`[tui] starting "${input.appName}" built server on ${baseUrl} ...`));
 
   const serverEnv = { ...(input.startEnv ?? process.env), EVE_DEV: "1" };
 
@@ -94,32 +92,22 @@ export async function startAgentServer(input: {
       appName: input.appName,
       baseUrl,
       child,
+      signal: input.signal,
     });
   } catch (error) {
     await stop();
     throw error;
   }
 
-  console.log(theme.muted(`[tui] "${input.appName}" ${mode} server is ready.`));
+  console.log(theme.muted(`[tui] "${input.appName}" built server is ready.`));
   return { baseUrl, stop };
 }
 
 export function createAgentServerCommandPlan(input: {
   readonly appName: string;
-  readonly mode?: AgentServerMode;
   readonly port?: number;
 }): AgentServerCommandPlan {
-  const mode = input.mode ?? "built";
   const port = input.port ?? DEFAULT_PORT;
-
-  if (mode === "dev") {
-    return {
-      start: {
-        args: ["--filter", input.appName, "run", "dev", "--no-ui", "--port", String(port)],
-        label: `start ${input.appName}`,
-      },
-    };
-  }
 
   return {
     build: {
@@ -193,23 +181,35 @@ async function waitForAgentServer(input: {
   readonly appName: string;
   readonly baseUrl: string;
   readonly child: ChildProcess;
+  readonly signal?: AbortSignal;
 }): Promise<void> {
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
+    input.signal?.throwIfAborted();
     if (input.child.exitCode !== null) {
       throw new Error(
         `Agent server process exited (code=${input.child.exitCode}) before becoming healthy.`,
       );
     }
 
+    const requestSignal =
+      input.signal === undefined
+        ? AbortSignal.timeout(2_000)
+        : AbortSignal.any([AbortSignal.timeout(2_000), input.signal]);
     const healthResponse = await fetch(`${input.baseUrl}/eve/v1/health`, {
-      signal: AbortSignal.timeout(2_000),
+      signal: requestSignal,
     }).catch(() => undefined);
+    input.signal?.throwIfAborted();
     if (healthResponse?.ok) {
+      const infoSignal =
+        input.signal === undefined
+          ? AbortSignal.timeout(2_000)
+          : AbortSignal.any([AbortSignal.timeout(2_000), input.signal]);
       const infoResponse = await fetch(`${input.baseUrl}/eve/v1/info`, {
-        signal: AbortSignal.timeout(2_000),
+        signal: infoSignal,
       }).catch(() => undefined);
+      input.signal?.throwIfAborted();
       if (infoResponse?.ok) {
         const agentName = getAgentNameFromInfoPayload(await infoResponse.json());
         if (agentName === input.appName) return;
@@ -224,7 +224,7 @@ async function waitForAgentServer(input: {
       }
     }
 
-    await sleep(HEALTH_POLL_INTERVAL_MS);
+    await sleep(HEALTH_POLL_INTERVAL_MS, undefined, { signal: input.signal });
   }
 
   throw new Error(

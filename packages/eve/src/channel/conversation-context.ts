@@ -9,7 +9,7 @@ import {
   type ConversationContext,
   type ConversationEnvironment,
 } from "#shared/conversation-context.js";
-import { readForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
+import { readForwardedTraceAssertion } from "#shared/trace-policy.js";
 
 type ConversationSource =
   | RunInput

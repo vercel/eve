@@ -4,8 +4,9 @@ import {
   type WorkflowToolEntryPoint,
 } from "#tools/workflow-definition.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { TASK_ID_INPUT, withTaskIdSchema } from "#execution/tasks/task-id-input.js";
-import { isObject } from "#shared/guards.js";
+import { randomUUID } from "node:crypto";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
+import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import type { JsonObject } from "#shared/json.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
 import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
@@ -216,8 +217,11 @@ function readCompiledWorkflowEntry(
   message: string,
 ): CompiledWorkflowEntry {
   const [entryPoint] = readWorkflowToolEntryPoints(record);
-  const workflowId =
-    entryPoint === undefined ? undefined : readWorkflowFunctionId(record[entryPoint]);
+  const fn = entryPoint === undefined ? undefined : record[entryPoint];
+  let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
+  if (workflowId === undefined && typeof fn === "function" && isInProcessCompile()) {
+    workflowId = `in-process-workflow:${entryPoint}:${randomUUID()}`;
+  }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(
       `${message} defineWorkflowTool() requires a compiled workflow executor. Start execute, task, or serve with "use workflow" and export defineWorkflowTool() as the default export of a static tool module.`,
@@ -231,13 +235,9 @@ function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
   return serializeModelInputSchema(serve ? withTaskIdSchema(schema) : schema);
 }
 
-export function assertNoOwnTaskIdInput(inputSchema: JsonObject | null, message: string): void {
-  const properties = inputSchema?.properties;
-  if (!isObject(properties) || !(TASK_ID_INPUT in properties)) return;
-  throw new Error(
-    `${message} inputSchema declares "${TASK_ID_INPUT}", which eve adds to a serve tool's model input to send a call to a running task. Rename the field.`,
-  );
-}
+import { assertNoOwnTaskIdInput } from "#shared/authored-guards.js";
+
+export { assertNoOwnTaskIdInput };
 
 function expectOneOf<const T extends string>(
   value: unknown,

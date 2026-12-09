@@ -2,12 +2,15 @@ import {
   getRuntimeCompiledArtifactsCacheKey,
   type RuntimeCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import {
   type BundledCompiledArtifacts,
   readBundledCompiledArtifacts,
 } from "#runtime/loaders/bundled-artifacts.js";
-import { loadCompileMetadata } from "#runtime/loaders/compile-metadata.js";
+import {
+  CompileMetadataVersionMismatchError,
+  loadCompileMetadata,
+} from "#runtime/loaders/compile-metadata.js";
 
 const bundledKeys = new WeakMap<BundledCompiledArtifacts, string>();
 const diskKeys = new Map<string, { readonly key: string; readonly mtimeMs: number }>();
@@ -59,7 +62,8 @@ async function resolveVersionedKey(
           : `${baseKey}:${sourceGraphHash}${mtimeSuffix}`,
       loaded: true,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof CompileMetadataVersionMismatchError) throw error;
     return { key: `${baseKey}${mtimeSuffix}`, loaded: false };
   }
 }

@@ -17,7 +17,7 @@ describe("AppHarness", () => {
     await runtime.run(async () => {
       expect(getActiveRuntimeSession()).toBe(runtime.session);
       expect(runtime.session.compiledArtifacts).not.toBeNull();
-      expect(runtime.session.compiledArtifacts?.manifest.config.name).toBe("scope-probe");
+      expect(runtime.session.compiledArtifacts?.hostMetadata?.agentName).toBe("scope-probe");
     });
 
     const defaultSession = getActiveRuntimeSession();

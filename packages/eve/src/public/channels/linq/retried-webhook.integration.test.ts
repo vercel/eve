@@ -79,24 +79,18 @@ describe("Linq webhook retries", () => {
       let turns = 0;
       const app = await createTestRuntime({
         agent: { name: "linq-retry", limits: { sessionTimeoutMs: false } },
-        modules: [
-          {
-            logicalPath: "channels/linq.ts",
-            loadNamespace: async () => ({ default: firstInstance }),
-          },
-          {
-            logicalPath: "hooks/record.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "turn.started"() {
-                    turns += 1;
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        channels: {
+          linq: firstInstance,
+        },
+        hooks: {
+          record: defineHook({
+            events: {
+              "turn.started"() {
+                turns += 1;
+              },
+            },
+          }),
+        },
       });
 
       await app.run(async () => {

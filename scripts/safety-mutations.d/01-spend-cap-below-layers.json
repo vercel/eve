@@ -1,0 +1,9 @@
+{
+  "id": "01-spend-cap-below-layers",
+  "invariant": "A session that has reached limits.sessionUsage never starts another model call: the model step enforces the cap itself, below every harness layer.",
+  "file": "packages/eve/src/execution/model-port/call/run.ts",
+  "find": "const overBudget = await enforceBudget(runtime, store, prompt.messages);",
+  "replace": "const overBudget = undefined;",
+  "test": "src/embed/core-session.test.ts",
+  "filter": "enforces the agent's configured session usage limit on embedded turns"
+}

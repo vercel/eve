@@ -1,16 +1,11 @@
 // @linux-only: MCP protocol over loopback HTTP
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  ROOT_COMPILED_AGENT_NODE_ID,
-  type CompiledConnectionDefinition,
-} from "#compiler/manifest.js";
-import { normalizeMcpClientConnectionDefinition } from "#internal/authored-definition/connection.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import {
-  resolveConnectionDefinition,
+  resolveConnectionValue,
   resolveDynamicConnectionValue,
-} from "#runtime/resolve-connection.js";
+} from "#runtime/resolve-resources.js";
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey } from "#context/keys.js";
@@ -36,30 +31,20 @@ describe.each(["static", "dynamic"] as const)(
         protocolVersionDiscovery,
         url: "https://mcp.example.com/mcp",
       });
-      const normalized = normalizeMcpClientConnectionDefinition(authored, "Invalid connection:");
-      const compiled: CompiledConnectionDefinition = {
+      const source = {
         connectionName: "plain",
-        description: normalized.description,
         logicalPath: "connections/plain.ts",
-        protocol: "mcp",
         sourceId: "connections/plain",
-        sourceKind: "module",
-        url: normalized.url,
+        sourceKind: "module" as const,
       };
       const resolved =
         kind === "dynamic"
-          ? resolveDynamicConnectionValue(authored, compiled)
-          : await resolveConnectionDefinition(
-              compiled,
-              {
-                nodes: {
-                  [ROOT_COMPILED_AGENT_NODE_ID]: {
-                    modules: { [compiled.sourceId]: { default: authored } },
-                  },
-                },
-              },
-              undefined,
-            );
+          ? resolveDynamicConnectionValue(authored, source)
+          : (() => {
+              const res = resolveConnectionValue(source, authored, { kind: "application" });
+              if (res.kind !== "connection") throw new Error("Expected static connection.");
+              return res.definition;
+            })();
       client = new McpConnectionClient(resolved);
       return client;
     }
@@ -469,5 +454,106 @@ describe("MCP bearer refresh with the bundled client", () => {
     await expect(call()).rejects.toThrow();
     expect(requests.filter((request) => request.method === "tools/call")).toHaveLength(2);
     expect(evict).not.toHaveBeenCalled();
+  });
+});
+
+describe("MCP tools/list pagination with the bundled client", () => {
+  let client: McpConnectionClient;
+
+  afterEach(async () => {
+    await client?.close();
+    vi.unstubAllGlobals();
+  });
+
+  it("follows nextCursor across pages, caches discovery, and calls page-2 tools", async () => {
+    const requestedCursors: (string | undefined)[] = [];
+    const calledTools: { arguments: unknown; name: string }[] = [];
+    const page1Tools = [
+      {
+        description: "Write tool",
+        inputSchema: { type: "object", properties: {} },
+        name: "writeTool_1",
+      },
+    ];
+    const page2Tools = [
+      {
+        description: "Read a Jira issue",
+        inputSchema: { type: "object", properties: { key: { type: "string" } } },
+        name: "getJiraIssue",
+      },
+      {
+        description: "Search Jira issues with JQL",
+        inputSchema: { type: "object", properties: { jql: { type: "string" } } },
+        name: "searchJiraIssuesUsingJql",
+      },
+    ];
+
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const message = (await request.json()) as {
+        id?: number;
+        method: string;
+        params?: { arguments?: unknown; cursor?: string; name?: string };
+      };
+      let result: Record<string, unknown>;
+      switch (message.method) {
+        case "initialize":
+          result = {
+            capabilities: { tools: {} },
+            protocolVersion: "2025-11-25",
+            serverInfo: { name: "paginated-fixture", version: "1.0.0" },
+          };
+          break;
+        case "notifications/initialized":
+          return new Response(null, { status: 202 });
+        case "tools/list": {
+          const cursor = message.params?.cursor;
+          requestedCursors.push(cursor);
+          result =
+            cursor === undefined
+              ? { nextCursor: "page-2", tools: page1Tools }
+              : cursor === "page-2"
+                ? { tools: page2Tools }
+                : { tools: [] };
+          break;
+        }
+        case "tools/call":
+          calledTools.push({
+            arguments: message.params?.arguments,
+            name: String(message.params?.name ?? ""),
+          });
+          result = { content: [{ type: "text", text: "ISSUE-42" }] };
+          break;
+        default:
+          throw new Error(`Unexpected MCP method: ${message.method}`);
+      }
+      return Response.json({ jsonrpc: "2.0", id: message.id, result });
+    });
+
+    client = new McpConnectionClient({
+      connectionName: "paginated",
+      description: "Paginated MCP server",
+      logicalPath: "connections/paginated.ts",
+      protocol: "mcp",
+      protocolVersionDiscovery: false,
+      sourceId: "connections/paginated",
+      sourceKind: "module",
+      url: "https://mcp.example.com/mcp",
+    });
+
+    const allTools = await client.getToolMetadata();
+    expect(allTools.map((tool) => tool.name)).toEqual([
+      "writeTool_1",
+      "getJiraIssue",
+      "searchJiraIssuesUsingJql",
+    ]);
+    await expect(client.getToolMetadata()).resolves.toEqual(allTools);
+
+    await expect(
+      client.executeTool("getJiraIssue", { key: "ISSUE-42" }, { callId: "call-1" }),
+    ).resolves.toMatchObject({ content: [{ text: "ISSUE-42" }] });
+
+    expect(requestedCursors).toEqual([undefined, "page-2"]);
+    expect(calledTools).toEqual([{ arguments: { key: "ISSUE-42" }, name: "getJiraIssue" }]);
   });
 });

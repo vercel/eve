@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isObject, isErrnoCode } from "#shared/guards.js";
+import { markMissingModelCredential } from "./development-broker-protocol.js";
 import { readVercelSession, writeVercelSession, type VercelSession } from "./store.js";
 
 export const VERCEL_MODEL_CLIENT_ID = "cl_HYyOPBNtFMfHhaUn9L4QPfTZz6TP47bp";
@@ -111,7 +112,7 @@ export function sessionFromToken(
 
 export async function resolveVercelSession(rejectedToken?: string): Promise<VercelSession> {
   let session = await readVercelSession(VERCEL_MODEL_CLIENT_ID);
-  if (!session) throw new Error("Sign in to Vercel with /login.");
+  if (!session) throw markMissingModelCredential(new Error("Sign in to Vercel with /login."));
   if (session.expiresAt > Date.now() + 60_000 && session.accessToken !== rejectedToken)
     return session;
   const dir = join(homedir(), ".eve", "auth");
@@ -136,7 +137,7 @@ export async function resolveVercelSession(rejectedToken?: string): Promise<Verc
   }
   try {
     session = await readVercelSession(VERCEL_MODEL_CLIENT_ID);
-    if (!session) throw new Error("Sign in to Vercel with /login.");
+    if (!session) throw markMissingModelCredential(new Error("Sign in to Vercel with /login."));
     if (session.expiresAt > Date.now() + 60_000 && session.accessToken !== rejectedToken)
       return session;
     const endpoints = await vercelOAuthEndpoints();

@@ -7,9 +7,10 @@ import {
 } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
-import { contextStorage } from "#context/container.js";
-import { SteeredByKey } from "#context/keys.js";
-import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#tools/approval/policies.js";
+import { isTurnSteered } from "#context/turn-authority.js";
+import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 
 function rank(status: ApprovalStatus): number {
   const normalized = normalizeApprovalStatus(status);
@@ -37,7 +38,7 @@ function withSteeredResponseGuard<TInput>(
   response: ApprovalResponsePolicy<TInput>,
 ): ApprovalResponsePolicy<TInput> {
   return (ctx) => {
-    if ((contextStorage.getStore()?.get(SteeredByKey) ?? []).length > 0) {
+    if (isTurnSteered()) {
       const callerOnly = requesterOnlyResponse(ctx);
       if (callerOnly.status === "rejected") return callerOnly;
     }
@@ -78,4 +79,14 @@ export function withAgentApprovalOnEntries<
         : { ...entry, approval: withAgentApproval(agent, entry.approval) },
     ]),
   );
+}
+
+export function resolveAgentApproval(
+  bundle: Pick<CompiledBundle, "graph" | "nodeId" | "resolvedAgent">,
+): ApprovalPolicy | undefined {
+  const root = bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.approval;
+  if (bundle.nodeId === undefined || bundle.nodeId === ROOT_RUNTIME_AGENT_NODE_ID) return root;
+  const own = bundle.resolvedAgent.config?.approval;
+  if (own === undefined) return root;
+  return root === undefined ? own : strictestApproval([root, own]);
 }

@@ -31,6 +31,7 @@ export interface ConnectionFastPaths {
 
 export interface InternalCommandOptions extends SandboxRunOptions {
   readonly maxOutputBytes?: number;
+  readonly readOnly?: boolean;
 }
 
 export type SessionCommandRunner = (
@@ -112,7 +113,7 @@ export async function runInternalCommand(
   if (runner !== undefined) {
     return await runner(options);
   }
-  const { maxOutputBytes: _maxOutputBytes, ...runOptions } = options;
+  const { maxOutputBytes: _maxOutputBytes, readOnly: _readOnly, ...runOptions } = options;
   return await sandbox.run(runOptions);
 }
 

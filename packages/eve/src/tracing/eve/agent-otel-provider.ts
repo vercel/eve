@@ -10,7 +10,11 @@ import { eveActivationMetadata } from "#tracing/eve/metadata.js";
 import { createAgentMemoryInstrumentation } from "#tracing/eve/agent-memory-instrumentation.js";
 import { createEveSessionTracing } from "#tracing/eve/session.js";
 import type { TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
+import { registerCoreHost } from "#execution/core-host.js";
+import { eveLoggingTelemetrySink } from "#tracing/eve/logging-telemetry-sink.js";
 import { isSampledTrace } from "#shared/trace-policy.js";
+
+registerCoreHost({ telemetry: eveLoggingTelemetrySink });
 import { createEveCapturePolicy } from "#tracing/eve/policy.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import type {
@@ -159,16 +163,26 @@ export function createAgentOtelInstrumentation(
   };
 
   const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
-    const failure = attemptFailed(event) ? { error: event.error } : undefined;
-    await drainOpenSpans(event);
-    await tools.drain(attemptIdempotencyKey(event.scope), failure);
-    const attempt =
-      steps.get(attemptIdempotencyKey(event.scope)) ?? (await attemptFor(event.scope));
-    steps.delete(attemptIdempotencyKey(event.scope));
-    if (failure !== undefined) {
-      await attempt?.fail(failure.error);
-      await tools.forgetAttempt(event.scope);
-    } else await attempt?.complete();
+    const key = attemptIdempotencyKey(event.scope);
+    const failure = attemptFailed(event)
+      ? {
+          outcome: "failed" as const,
+          error: event.error,
+          errorType:
+            event.errorCode ?? (event.error instanceof Error ? event.error.name : undefined),
+        }
+      : undefined;
+    for (const operation of modelSpans.get(key)?.values() ?? []) {
+      await operation.complete(
+        failure ?? { outcome: "completed", result: { finishReason: "unknown", usage: {} } },
+      );
+    }
+    modelSpans.delete(key);
+    await tools.drain(key, failure);
+    const attempt = steps.get(key) ?? (await attemptFor(event.scope));
+    steps.delete(key);
+    await attempt?.complete(failure);
+    if (failure !== undefined) await tools.forgetAttempt(event.scope);
   };
 
   const onSessionEnded = async (event: InstrumentationSessionEndedEvent): Promise<void> => {
@@ -297,18 +311,6 @@ export function createAgentOtelInstrumentation(
       return model !== undefined && !model.finished ? model.run(execute, ceiling) : inTurn();
     },
   };
-
-  async function drainOpenSpans(event: InstrumentationModelTerminalEvent): Promise<void> {
-    for (const operation of modelSpans.get(attemptIdempotencyKey(event.scope))?.values() ?? []) {
-      if (attemptFailed(event)) await operation.fail(event.error);
-      else
-        await operation.complete({
-          outcome: "completed",
-          result: { finishReason: "unknown", usage: {} },
-        });
-    }
-    modelSpans.delete(attemptIdempotencyKey(event.scope));
-  }
 }
 
 function attemptFailed(event: InstrumentationModelTerminalEvent): boolean {

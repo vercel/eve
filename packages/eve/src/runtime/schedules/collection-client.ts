@@ -5,7 +5,11 @@ import { loadContext } from "#context/container.js";
 import { createScheduleProviderContext } from "#runtime/schedules/dispatch-occurrence.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import type { Runtime } from "#channel/types.js";
-import { installedDurableHost } from "#execution/hosts.js";
+import {
+  activeSessionRuntime,
+  installedDurableHost,
+  installedInProcessRuntime,
+} from "#execution/hosts.js";
 import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import type {
   ScheduleClient,
@@ -123,10 +127,14 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       application: callContext.application,
       bundle: () => requireCompiledBundle(loadContext()),
       collection: callContext.collection,
-      runtime: () =>
-        installedDurableHost()?.createRuntime({
+      runtime: () => {
+        const inProcess = installedInProcessRuntime();
+        if (inProcess !== undefined) return inProcess;
+        if (installedDurableHost() === undefined) return NO_SCHEDULED_RUNS;
+        return activeSessionRuntime({
           compiledArtifactsSource: requireCompiledBundle(loadContext()).compiledArtifactsSource,
-        }) ?? NO_SCHEDULED_RUNS,
+        });
+      },
       definition,
       operationId: nextOperationId(),
       scope,

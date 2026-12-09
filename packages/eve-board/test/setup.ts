@@ -1,10 +1,47 @@
 import { mock } from "node:test";
 
+import * as realVercelBoard from "@vercel/board";
+
 let store = new Map<string, unknown>();
 
 export function resetTestState(): void {
   store = new Map<string, unknown>();
 }
+
+export interface VercelBoardInterceptor {
+  board(
+    options: Parameters<typeof realVercelBoard.board>[0],
+  ): ReturnType<typeof realVercelBoard.board>;
+  listBoards(
+    options: Parameters<typeof realVercelBoard.listBoards>[0],
+  ): ReturnType<typeof realVercelBoard.listBoards>;
+}
+
+let boardInterceptor: VercelBoardInterceptor | null = null;
+
+export function setVercelBoardInterceptor(interceptor: VercelBoardInterceptor | null): void {
+  boardInterceptor = interceptor;
+}
+
+export const realBoard = realVercelBoard.board;
+
+mock.module("@vercel/board", {
+  exports: {
+    ...realVercelBoard,
+    board(options?: Parameters<typeof realVercelBoard.board>[0]) {
+      if (boardInterceptor !== null && options?.backend === undefined && !process.env.BOARD_URL) {
+        return boardInterceptor.board(options);
+      }
+      return realVercelBoard.board(options);
+    },
+    listBoards(options?: Parameters<typeof realVercelBoard.listBoards>[0]) {
+      if (boardInterceptor !== null) {
+        return boardInterceptor.listBoards(options);
+      }
+      return realVercelBoard.listBoards(options);
+    },
+  },
+});
 
 mock.module("eve/context", {
   exports: {

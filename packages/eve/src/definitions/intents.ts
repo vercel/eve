@@ -4,8 +4,8 @@ import { currentProjection } from "#harness/session-machine/current.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { createLogger } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { coalesceDeliveries } from "#harness/messages.js";
-import { readDefinitionsState, writeDefinitionsState, type PendingIntent } from "./state.js";
+import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
+import { readDefinitionsState, writeDefinitionsState, type PendingIntent } from "./cached-slot.js";
 
 const log = createLogger("hooks");
 

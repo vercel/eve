@@ -111,6 +111,9 @@ export function validateConfig(input) {
     );
   }
   const agentPaths = parseAgentPaths(input.agentPaths);
+  const hasRepository =
+    typeof input.agentRepository === "string" && input.agentRepository.length > 0;
+  const hasRef = typeof input.agentRef === "string" && input.agentRef.length > 0;
   if (needsAgent) {
     for (const key of ["agentRef", "agentRepository"])
       if (typeof input[key] !== "string" || input[key].length === 0)
@@ -121,14 +124,15 @@ export function validateConfig(input) {
       throw new Error(
         `agentPaths is required for ${harnessList.filter((name) => EVE_FAMILY.has(name)).join(", ")}`,
       );
-    if (!/^[\w.-]+\/[\w.-]+$/u.test(input.agentRepository))
-      throw new Error("agent-repository must be owner/repository");
-    if (!/^[0-9a-f]{40}$/u.test(input.agentRef))
-      throw new Error("agent-ref must be an immutable 40-character commit SHA");
   } else {
-    for (const key of ["agentRef", "agentRepository", "agentPaths"])
-      if (input[key]) throw new Error(`${key} only applies to the eve harness`);
+    if (input.agentPaths) throw new Error("agentPaths only applies to the eve harness");
+    if (hasRepository !== hasRef)
+      throw new Error("agent-repository and agent-ref must be provided together");
   }
+  if (hasRepository && !/^[\w.-]+\/[\w.-]+$/u.test(input.agentRepository))
+    throw new Error("agent-repository must be owner/repository");
+  if (hasRef && !/^[0-9a-f]{40}$/u.test(input.agentRef))
+    throw new Error("agent-ref must be an immutable 40-character commit SHA");
   if (!/^[0-9a-f]{40}$/u.test(input.runnerRevision))
     throw new Error("runner-revision must be an immutable 40-character commit SHA");
   if (isAbsolute(input.output) || input.output.split(/[\\/]/u).includes(".."))
@@ -185,7 +189,7 @@ export function validateConfig(input) {
     keepTemplate,
     contenders,
     eve: input.eve || "installed",
-    ...(needsAgent ? { agentRef, agentRepository } : {}),
+    ...(hasRepository ? { agentRef, agentRepository } : {}),
   };
 }
 
@@ -381,6 +385,15 @@ export function baselinePath(harness) {
  * baselines and references are recorded per harness. `harness` names the first harness for
  * consumers that expect one identity.
  */
+function sourceMetadata(config) {
+  if (!config.agentRepository) return null;
+  return {
+    repository: config.agentRepository,
+    revision: config.agentRef,
+    path: config.agentPath ?? ".",
+  };
+}
+
 export function buildManifest(config, results, store = emptyStore()) {
   const harnessList = config.harnesses ?? [results[0]?.harness].filter(Boolean);
   const first = results.find((result) => result?.harness === harnessList[0]) ?? results[0];
@@ -408,9 +421,7 @@ export function buildManifest(config, results, store = emptyStore()) {
     executionTopology:
       config.execution === "local" ? "local-docker-per-trial" : "vercel-sandbox-per-trial",
     runnerRevision: config.runnerRevision,
-    source: config.agentRepository
-      ? { repository: config.agentRepository, revision: config.agentRef, path: config.agentPath }
-      : null,
+    source: sourceMetadata(config),
     dataset: first?.dataset ?? null,
     task: config.task || null,
     cohort: config.cohort || null,
@@ -484,7 +495,8 @@ export function checkCompatibility(baseline, candidate) {
     }
     // A baseline is "the same harness at another agent revision"; run references are recorded, not gated.
     if (!bp.source?.revision) issues.push("baseline source revision is missing");
-    if (bp.source?.path !== cp.source?.path) issues.push("agent source path differs");
+    if (EVE_FAMILY.has(candidate.harness) && bp.source?.path !== cp.source?.path)
+      issues.push("agent source path differs");
     if (!cp.source?.revision) issues.push("candidate source revision is missing");
   }
   const candidateExpected = cp?.execution?.attempts ?? candidate.summary?.attempts;
@@ -685,7 +697,7 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
   if (!resultStoreToken(env)) return emptyStore("unavailable", [STORE_UNAVAILABLE_ISSUE]);
   if (!config.agentRepository)
     return emptyStore("unavailable", [
-      "The result store is keyed by agent repository; runs without an eve-family harness are not compared with stored results.",
+      "The result store is keyed by repository; runs without agent-repository and agent-ref are not compared with stored results.",
     ]);
   const store = {
     status: "resolved",
@@ -1398,7 +1410,7 @@ export function sandboxBackendOptions(config, actionRoot, env = process.env) {
     sourceUrl: "https://github.com/vercel/eve.git",
     sourceRevision: config.runnerRevision,
     runnerArchive: { checkout: actionRoot, requireHead: true },
-    ...(config.agentRepository
+    ...(config.agentRepository && config.agentPath
       ? {
           agentSource: {
             repository: config.agentRepository,
@@ -1474,23 +1486,18 @@ export async function run(config, options = {}) {
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  const source = sourceMetadata(config);
   const provenance = (result) =>
     config.execution === "local"
       ? {
           ...result.provenance,
           runner: { repository: "vercel/eve", revision: config.runnerRevision },
-          ...(config.agentRepository
-            ? {
-                source: {
-                  repository: config.agentRepository,
-                  revision: config.agentRef,
-                  path: config.agentPath,
-                },
-              }
-            : {}),
+          ...(source ? { source } : {}),
           run: githubRunProvenance(env),
         }
-      : result.provenance;
+      : source && !result.provenance?.source
+        ? { ...result.provenance, source }
+        : result.provenance;
   let modelVersion;
   const persist = async (entry, result) => {
     const dir = join(output, "jobs", entry.harness);
@@ -1509,15 +1516,7 @@ export async function run(config, options = {}) {
     // Nothing was measured, so there is no mean reward; summarize([]) has this shape.
     summary: { tasks: 0, attempts: 0, resolved: 0, gaps: 0, meanReward: null },
     provenance: {
-      ...(config.agentRepository
-        ? {
-            source: {
-              repository: config.agentRepository,
-              revision: config.agentRef,
-              path: config.agentPath,
-            },
-          }
-        : {}),
+      ...(source ? { source } : {}),
       run: githubRunProvenance(env),
     },
   });
@@ -1745,7 +1744,7 @@ async function publishResults(config, assessments, capabilities, env, report) {
     );
   if (!config.agentRepository)
     return fail(
-      "Publishing requires an eve-family harness: stored results are keyed by the agent repository and revision.",
+      "Publishing requires agent-repository and agent-ref: stored results are keyed by repository and revision.",
     );
   const provenance = githubRunProvenance(env);
   if (!provenance || !env.GITHUB_EVENT_NAME)
@@ -1762,7 +1761,7 @@ async function publishResults(config, assessments, capabilities, env, report) {
       const published = await capabilities.results.publish({
         result: assessment.result,
         repository: config.agentRepository,
-        source: { revision: config.agentRef, path: config.agentPath },
+        source: { revision: config.agentRef, path: config.agentPath ?? "." },
         run: {
           id: provenance.id,
           attempt: provenance.attempt,

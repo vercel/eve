@@ -1,38 +1,31 @@
-import type { CompiledAgentManifest, CompiledSubagentNode } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import {
-  type NitroArtifactsConfig,
-  resolveNitroCompiledArtifactsSource,
-} from "#internal/nitro/routes/runtime-artifacts.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { resolveSchedules } from "#runtime/schedules/resolve-schedule.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
+import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { ResolvedScheduleDefinition } from "#runtime/types.js";
 
-export interface AgentInfoManifestData {
-  readonly manifest: CompiledAgentManifest;
+export interface AgentInfoData {
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
   readonly schedules: readonly ResolvedScheduleDefinition[];
 }
 
-export async function loadAgentInfoManifestData(input: {
+export async function loadAgentInfoData(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-}): Promise<AgentInfoManifestData> {
-  const manifest = await loadCompiledManifest({
+}): Promise<AgentInfoData> {
+  const bundle = await getCompiledRuntimeAgentBundle({
     compiledArtifactsSource: input.compiledArtifactsSource,
   });
-  const schedules = await resolveSchedules({
-    manifest,
-  });
+  const hostMetadata =
+    bundle.hostMetadata ??
+    (await loadHostMetadata({ compiledArtifactsSource: input.compiledArtifactsSource }));
 
   return {
-    manifest,
-    schedules,
+    graph: bundle.graph,
+    hostMetadata,
+    schedules: [...(bundle.resolvedAgent.schedules ?? [])],
   };
 }
 
-export function resolveAgentInfoCompiledArtifactsSource(
-  input: NitroArtifactsConfig,
-): RuntimeCompiledArtifactsSource {
-  return resolveNitroCompiledArtifactsSource(input);
-}
-
-export type { CompiledAgentManifest, CompiledSubagentNode, ResolvedScheduleDefinition };
+export type { HostBuildMetadata, ResolvedScheduleDefinition };

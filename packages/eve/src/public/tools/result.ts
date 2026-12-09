@@ -1,7 +1,7 @@
 import type { CallObservation } from "#protocol/session-projection/observations.js";
 import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
 import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
-import { readDefinitionSource } from "#internal/authored-definition/source-identity.js";
+import { matchDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
 /**
@@ -31,8 +31,6 @@ export interface MatchedConnectionResult {
   readonly output: unknown;
   readonly toolName: string;
 }
-
-const CONNECTION_TOOL_SEPARATOR = "__";
 
 type ConnectionDefinition = McpClientConnectionDefinition | OpenAPIConnectionDefinition;
 
@@ -94,28 +92,20 @@ function toolResultFromImpl(
   const result = completedToolCall(source);
   if (result === undefined) return undefined;
 
-  const entry = readDefinitionSource(definition);
-  if (entry === undefined) return undefined;
-  if (entry.kind === "ambiguous") return undefined;
+  const match = matchDefinitionSource(definition, result.toolName);
+  if (match === undefined) return undefined;
 
-  if (entry.kind === "tool") {
-    if (!entry.names.has(result.toolName)) return undefined;
+  if (match.kind === "tool") {
     return {
       callId: result.callId,
       output: result.output,
       toolName: result.toolName,
     };
   }
-
-  for (const name of entry.names) {
-    const prefix = name + CONNECTION_TOOL_SEPARATOR;
-    if (!result.toolName.startsWith(prefix)) continue;
-    return {
-      callId: result.callId,
-      connectionToolName: result.toolName.slice(prefix.length),
-      output: result.output,
-      toolName: result.toolName,
-    };
-  }
-  return undefined;
+  return {
+    callId: result.callId,
+    connectionToolName: match.connectionToolName,
+    output: result.output,
+    toolName: result.toolName,
+  };
 }

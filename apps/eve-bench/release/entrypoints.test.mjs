@@ -109,9 +109,18 @@ test("the action forwards inputs that do not apply, so validateConfig rejects th
     [
       { INPUT_AGENT_REPOSITORY: "vercel/eve" },
       "--agent-repository",
-      /agentRepository only applies to the eve harness/u,
+      /agent-repository and agent-ref must be provided together/u,
     ],
-    [{ INPUT_AGENT_REF: "main" }, "--agent-ref", /agentRef only applies to the eve harness/u],
+    [
+      { INPUT_AGENT_REF: "main" },
+      "--agent-ref",
+      /agent-repository and agent-ref must be provided together/u,
+    ],
+    [
+      { INPUT_AGENT_REPOSITORY: "vercel/eve", INPUT_AGENT_REF: "main" },
+      "--agent-ref",
+      /agent-ref must be an immutable 40-character commit SHA/u,
+    ],
   ]) {
     const args = await run(extra);
     assert.ok(args.includes(flag), `${flag} forwarded`);

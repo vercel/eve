@@ -107,16 +107,22 @@ export function reportHeadlessSetupCompletion(input: {
 }): RegistrySetupCompletion | undefined {
   if (input.completion === false) return undefined;
   if (input.nonInteractive === true) {
+    const base = {
+      version: 1 as const,
+      type: "completed" as const,
+      item: input.item,
+      completedItems: [input.item],
+    };
     input.logger.log(
-      serializeHeadlessSetupEvent({
-        version: 1,
-        type: "completed",
-        item: input.item,
-        completedItems: [input.item],
-        ...(input.completion.deploymentRequired === true
-          ? { deploymentRequired: true as const, next: { command: "eve", args: ["deploy"] } }
-          : {}),
-      }),
+      serializeHeadlessSetupEvent(
+        input.completion.deploymentRequired === true
+          ? {
+              ...base,
+              deploymentRequired: true as const,
+              next: { command: "eve", args: ["deploy"] },
+            }
+          : base,
+      ),
     );
   }
   return input.completion;

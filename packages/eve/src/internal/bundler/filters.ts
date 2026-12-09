@@ -21,7 +21,9 @@ export function pathsRegex(
   paths: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): RegExp {
-  const alternatives = paths.map((path) => escapeRegex(path.replaceAll("\\", "/")));
+  const alternatives = paths.map((path) =>
+    platform === "win32" ? pathSource(path) : escapeRegex(path.replaceAll("\\", "/")),
+  );
   return new RegExp(
     `^(?:${alternatives.join("|")})(?:[?#].*)?$`,
     platform === "win32" ? "i" : undefined,

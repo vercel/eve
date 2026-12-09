@@ -240,4 +240,5 @@ export interface GitHubCommentTrigger {
   readonly kind: "mention";
   readonly message: string;
   readonly token: string;
+  readonly typedText: string;
 }

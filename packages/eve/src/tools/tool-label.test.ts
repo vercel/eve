@@ -5,7 +5,7 @@ import { glob } from "#tools/provided/glob.js";
 import { grep } from "#tools/provided/grep.js";
 import { readFile } from "#tools/provided/read-file.js";
 import { webFetch } from "#tools/provided/web-fetch.js";
-import { resolveWebSearchActivityLabel } from "#harness/provider-tool-schemas.js";
+import { resolveWebSearchActivityLabel } from "#execution/model-port/provider-tool-schemas.js";
 import { writeFile } from "#tools/provided/write-file.js";
 import { labelCallbacks } from "#internal/testing/tool-labels.js";
 

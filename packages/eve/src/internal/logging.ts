@@ -1,13 +1,12 @@
-import { type Span, SpanStatusCode, trace } from "#compiled/@opentelemetry/api/index.js";
 import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
-import { inspect } from "node:util";
 
+import { resolvedCoreHost } from "#execution/core-host.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
-import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
+import { readEnv } from "#shared/node-runtime.js";
 
 const MAX_INSPECT_STRING_LENGTH = 8 * 1024;
+const MAX_INSPECT_ARRAY_LENGTH = 100;
 const MAX_DETAIL_BYTES = 16 * 1024;
 const INSPECT_DEPTH = 10;
 
@@ -122,23 +121,8 @@ function truncateForDisplay(value: string, maxChars = 160): string {
   return `${value.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-export function recordErrorOnSpan(span: Span, error: unknown): void {
-  if (currentCapture()?.recordOutputs === false) {
-    span.setStatus({ code: SpanStatusCode.ERROR });
-    return;
-  }
-  const message = truncateTelemetryText(
-    error instanceof Error ? error.message : getErrorMessage(error),
-    4096,
-  );
-  const name = error instanceof Error ? truncateTelemetryText(error.name, 128) : "Error";
-
-  span.setStatus({ code: SpanStatusCode.ERROR, message });
-  span.recordException({ message, name, stack: inspectError(error) });
-}
-
 function resolveThreshold(): number {
-  const configured = process.env.EVE_LOG_LEVEL?.toLowerCase();
+  const configured = readEnv("EVE_LOG_LEVEL")?.toLowerCase();
   if (
     configured === "debug" ||
     configured === "info" ||
@@ -179,7 +163,7 @@ function write(level: LogLevel, namespace: string, message: string, fields?: Log
       subscriber(
         fields === undefined
           ? { level, namespace, message }
-          : { level, namespace, message, fields: renderFields(fields) },
+          : { level, namespace, message, fields: renderLogFields(fields) },
       );
       return;
     } catch {}
@@ -190,10 +174,10 @@ function write(level: LogLevel, namespace: string, message: string, fields?: Log
     sink(line);
     return;
   }
-  sink(line, renderFields(fields));
+  sink(line, renderLogFields(fields));
 }
 
-function renderFields(fields: LogFields): JsonObject {
+export function renderLogFields(fields: LogFields): JsonObject {
   const out: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) {
@@ -209,63 +193,81 @@ function renderFields(fields: LogFields): JsonObject {
 }
 
 function recordOnActiveSpan(message: string, fields?: LogFields): void {
-  const span = trace.getActiveSpan();
-  if (span === undefined) {
-    return;
-  }
-
-  const error = fields?.error;
-  if (currentCapture()?.recordOutputs === false) {
-    if (error instanceof Error || isFormattedError(error)) {
-      span.setStatus({ code: SpanStatusCode.ERROR });
-    }
-    return;
-  }
-  if (error instanceof Error) {
-    recordErrorOnSpan(span, error);
-    return;
-  }
-
-  if (isFormattedError(error)) {
-    const message = truncateTelemetryText(error.message, 4096);
-    span.setStatus({ code: SpanStatusCode.ERROR, message });
-    span.recordException({
-      message,
-      name: typeof error.name === "string" ? truncateTelemetryText(error.name, 128) : "Error",
-      stack:
-        typeof error.detail === "string" ? truncateTelemetryText(error.detail, 8192) : undefined,
-    });
-    return;
-  }
-
-  span.addEvent(message, fields ? (renderFields(fields) as Record<string, string>) : undefined);
-}
-
-function isFormattedError(
-  value: unknown,
-): value is { message: string; name?: string; detail?: string } {
-  return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
+  resolvedCoreHost().telemetry.recordErrorOnActiveSpan(message, fields);
 }
 
 export function inspectError(error: unknown): string {
-  return truncate(
-    inspect(error, {
-      breakLength: Number.POSITIVE_INFINITY,
-      compact: false,
-      depth: INSPECT_DEPTH,
-      maxStringLength: MAX_INSPECT_STRING_LENGTH,
-    }),
-    MAX_DETAIL_BYTES,
-  );
+  return truncate(formatDetail(error, 0, []), MAX_DETAIL_BYTES);
+}
+
+type DetailEntry =
+  | readonly [string, { readonly raw: string }]
+  | readonly [string, { readonly value: unknown }];
+
+function descriptorEntry(value: object, key: string, label = key): DetailEntry | undefined {
+  const desc = Object.getOwnPropertyDescriptor(value, key);
+  if (desc === undefined) return undefined;
+  if (desc.get !== undefined) {
+    return [label, { raw: desc.set !== undefined ? "[Getter/Setter]" : "[Getter]" }];
+  }
+  if (desc.set !== undefined) return [label, { raw: "[Setter]" }];
+  return [label, { value: desc.value }];
+}
+
+function errorHeadline(error: Error): string {
+  try {
+    return String(error.stack ?? `${error.name}: ${error.message}`);
+  } catch {
+    return "[Error]";
+  }
+}
+
+function formatDetail(value: unknown, depth: number, ancestors: readonly object[]): string {
+  if (typeof value === "string") {
+    const clipped =
+      value.length > MAX_INSPECT_STRING_LENGTH
+        ? `${value.slice(0, MAX_INSPECT_STRING_LENGTH)}…`
+        : value;
+    return depth === 0 ? clipped : JSON.stringify(clipped);
+  }
+  if (typeof value === "bigint") return `${value}n`;
+  if (typeof value === "function") return `[Function ${value.name || "(anonymous)"}]`;
+  if (typeof value !== "object" || value === null) return String(value);
+  if (ancestors.includes(value)) return "[Circular]";
+  if (depth > INSPECT_DEPTH) return Array.isArray(value) ? "[Array]" : "[Object]";
+  const isArray = Array.isArray(value);
+  const entries: DetailEntry[] = isArray
+    ? value
+        .slice(0, MAX_INSPECT_ARRAY_LENGTH)
+        .map((item: unknown) => ["", { value: item }] as const)
+    : Object.keys(value).flatMap((key) => {
+        const entry = descriptorEntry(value, key);
+        return entry === undefined ? [] : [entry];
+      });
+  if (value instanceof AggregateError) {
+    const entry = descriptorEntry(value, "errors", "[errors]");
+    if (entry !== undefined) entries.unshift(entry);
+  }
+  if (value instanceof Error && "cause" in value) {
+    const entry = descriptorEntry(value, "cause", "[cause]");
+    if (entry !== undefined) entries.push(entry);
+  }
+  const indent = "  ".repeat(depth + 1);
+  const nested = [...ancestors, value];
+  const body = entries.map(([key, item]) => {
+    const rendered = "raw" in item ? item.raw : formatDetail(item.value, depth + 1, nested);
+    return `${indent}${key && `${key}: `}${rendered}`;
+  });
+  if (isArray && value.length > MAX_INSPECT_ARRAY_LENGTH) {
+    body.push(`${indent}... ${value.length - MAX_INSPECT_ARRAY_LENGTH} more`);
+  }
+  const head = value instanceof Error ? errorHeadline(value) : "";
+  const [open, close] = isArray ? ["[", "]"] : ["{", "}"];
+  if (body.length === 0) return head || `${open}${close}`;
+  return `${head && `${head} `}${open}\n${body.join(",\n")}\n${"  ".repeat(depth)}${close}`;
 }
 
 function truncate(value: string, maxBytes: number): string {
-  if (Buffer.byteLength(value, "utf8") <= maxBytes) {
-    return value;
-  }
-  let sliced = value.slice(0, maxBytes);
-  while (Buffer.byteLength(sliced, "utf8") > maxBytes && sliced.length > 0) {
-    sliced = sliced.slice(0, -1);
-  }
-  return `${sliced}<…truncated>`;
+  const { read } = new TextEncoder().encodeInto(value, new Uint8Array(maxBytes));
+  return read === value.length ? value : `${value.slice(0, read)}<…truncated>`;
 }
