@@ -9,7 +9,7 @@ import {
   evictScopedToken,
   isScopedAuthorizationRequiredError,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import { isRuntimeLanguageModel } from "#internal/runtime-model.js";
 import { ModelCredentialFailure, type ModelCredentialFailureCode } from "./errors.js";

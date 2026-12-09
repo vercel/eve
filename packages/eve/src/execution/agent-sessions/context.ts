@@ -17,7 +17,7 @@ import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 import {
   resolveToolCallAgentTrace,
   type AgentChildTraceDispatch,
-} from "#tracing/eve/agent-invocation-coordinator.js";
+} from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
 
 export type AgentSessionContext = AgentSessionLineage & AgentSessionOwner;
 

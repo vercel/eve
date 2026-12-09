@@ -412,10 +412,10 @@ function checkRule37(file, violations) {
       return `imports from "ai". Lifecycle event payloads are eve's own shape, so an AI SDK type reaching them makes an SDK upgrade a breaking change for every provider. Add an eve type here and map to it in ai-sdk-hook-bridge.ts.`;
     }
     if (productionHarness) {
+      if (spec.startsWith("#instrumentation/tracing/"))
+        return `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`;
       if (spec.startsWith("#instrumentation/") && spec !== "#instrumentation/runtime.js")
         return `imports "${spec}" directly. Harness code may consume instrumentation only through the bound SessionInstrumentation facade from "#instrumentation/runtime.js".`;
-      if (spec.startsWith("#tracing/"))
-        return `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`;
       if (
         spec === "#instrumentation/runtime.js" &&
         !hasOnlyAllowedNamedImports(imp.statement, HARNESS_RUNTIME_IMPORTS)
@@ -427,6 +427,7 @@ function checkRule37(file, violations) {
     if (
       productionExecution &&
       spec.startsWith("#instrumentation/") &&
+      !spec.startsWith("#instrumentation/tracing/") &&
       !hasOnlyAllowedNamedImports(
         imp.statement,
         EXECUTION_INSTRUMENTATION_IMPORTS.get(spec) ?? new Map(),
@@ -782,7 +783,6 @@ const FACT_READER_PREFIXES = [
   "packages/eve/src/backcompat/v26/history.fixtures.ts",
   "packages/eve/src/backcompat/v26/legacy-session/snapshot.ts",
   "packages/eve/src/instrumentation/",
-  "packages/eve/src/tracing/",
   "packages/eve/src/client/",
   "packages/eve/src/evals/",
   "packages/eve/src/cli/",
@@ -1458,7 +1458,8 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/apply-run-messages.js",
     ],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
-    "internal/a2a/execution.ts": ["invocation/owned-run.js"],
+    "channels/a2a/execution.ts": ["invocation/owned-run.js"],
+    "channels/mcp/index.ts": ["invocation/workflow-execution.js"],
     "internal/application/compiled-artifacts.ts": ["build.js", "world-target.js"],
     "internal/application/paths.ts": ["references.js"],
     "internal/authored-module-loader.ts": ["authored-directives.js", "build.js", "transform.js"],
@@ -1473,7 +1474,6 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
     "internal/node-esm-compat-banner.ts": ["source-ast.js"],
-    "channels/mcp.ts": ["invocation/workflow-execution.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
     "public/workflow/api.ts": ["public-api.js"],
     "public/workflow/index.ts": ["public-sdk.js"],

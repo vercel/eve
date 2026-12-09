@@ -16,7 +16,7 @@ import {
 } from "#protocol/routes.js";
 import { connectionEventRoute } from "#runtime/subscriptions/path.js";
 import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import {
@@ -33,7 +33,7 @@ import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runt
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
+} from "#schedules/internal/consumer-route.js";
 import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";

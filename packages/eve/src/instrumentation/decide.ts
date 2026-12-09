@@ -20,11 +20,14 @@ import { readInstrumentationSessionContext } from "#instrumentation/session-cont
 import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
-import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
-import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
-import { withOperationTraceContext } from "#tracing/eve/conversation-context.js";
-import { gatewayCostAttributes, readGatewayCostData } from "#tracing/eve/gateway.js";
-import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
+import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
+import { withOperationTraceContext } from "#instrumentation/tracing/eve/conversation-context.js";
+import {
+  gatewayCostAttributes,
+  readGatewayCostData,
+} from "#instrumentation/tracing/eve/gateway.js";
+import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
 import { resolveTraceRootSessionId } from "#context/trace-root.js";
 
 export async function decideWithTracing<

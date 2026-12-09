@@ -4,7 +4,7 @@ import type { ConnectedModel } from "#shared/model-connection.js";
 import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
 import { parseChatGptFastModelId } from "#shared/chatgpt-model.js";
 import { measureLoginStage, withLoginProgress } from "./model-login-progress.js";
-import { availableHelperModels } from "#internal/model-auth/available-models.js";
+import { availableHelperModels } from "#models/auth/available-models.js";
 import { fetchGatewayCatalog } from "../boxes/select-model.js";
 import { inspectApplication } from "#services/inspect-application.js";
 import {
@@ -12,8 +12,8 @@ import {
   readDefaultConnection,
   writeDefaultConnection,
   type ModelConnectionSelection,
-} from "#internal/model-auth/store.js";
-import { MODEL_CONNECTION_ENV } from "#internal/model-auth/transport.js";
+} from "#models/auth/store.js";
+import { MODEL_CONNECTION_ENV } from "#models/auth/transport.js";
 import { parseModelHelper, MODEL_HELPERS } from "#shared/model-helper.js";
 import {
   readProviderSelection,

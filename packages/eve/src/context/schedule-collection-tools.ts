@@ -22,10 +22,10 @@ import type {
   DynamicSchedulesDefinition,
   ScheduleCreateApproval,
 } from "#schedules/subscription.js";
-import type { PreparedScheduleWrite } from "#runtime/schedules/collection-client.js";
-import { turnSteeredMessage } from "#runtime/connections/identity-hold.js";
-import { scheduleDisplayName } from "#runtime/schedules/record.js";
-import { MAX_SCHEDULE_DELAY_MINUTES } from "#runtime/schedules/validation.js";
+import type { PreparedScheduleWrite } from "#schedules/runtime/collection-client.js";
+import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
+import { scheduleDisplayName } from "#schedules/runtime/record.js";
+import { MAX_SCHEDULE_DELAY_MINUTES } from "#schedules/runtime/validation.js";
 import { isObject } from "#shared/guards.js";
 import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.js";
 import { always } from "#tools/approval/policies.js";

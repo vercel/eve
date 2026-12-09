@@ -30,8 +30,8 @@ vi.mock("#internal/logging.js", async (importOriginal) => ({
     warn: runtime.logWarn,
   }),
 }));
-vi.mock("#internal/model-auth/transport.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/model-auth/transport.js")>()),
+vi.mock("#models/auth/transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#models/auth/transport.js")>()),
   localGatewayDecisionModel: runtime.localDecisionModel,
 }));
 

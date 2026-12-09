@@ -21,7 +21,7 @@ import {
 } from "#execution/agent-sessions/start.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { NonRetryableError } from "#shared/run-errors.js";
-import { turnSteeredMessage } from "#runtime/connections/identity-hold.js";
+import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import type { SessionAuth } from "#context/keys.js";
 import { turnCapabilities } from "#context/session-schedule.js";
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";

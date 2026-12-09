@@ -13,11 +13,11 @@ import {
 } from "#context/keys.js";
 import type { DefinedDynamicSchedules, ScheduleClient } from "#schedules/subscription.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-import { namedScopeDefinition } from "#runtime/schedules/named-scope.js";
+import { namedScopeDefinition } from "#schedules/runtime/named-scope.js";
 import {
   createScheduleCollectionClient,
   type ScheduleCollectionClient,
-} from "#runtime/schedules/collection-client.js";
+} from "#schedules/runtime/collection-client.js";
 
 /**
  * Binds a dynamic schedules definition to a client whose scope is authorized on every operation.

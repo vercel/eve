@@ -4,13 +4,13 @@ import {
 } from "#connections/errors.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
 import { createLogger } from "#internal/logging.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
-import { passesToolFilter } from "#runtime/connections/tool-filter.js";
-import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
+import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import { passesToolFilter } from "#connections/runtime/tool-filter.js";
+import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
   createAuthorizationExecution,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import {
   supportsInteractiveAuthorization,

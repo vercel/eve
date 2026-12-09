@@ -18,7 +18,7 @@ import type { ChannelReference } from "#channel/compiled-channel.js";
 import type { InferReceiveTarget } from "#channel/receive-target.js";
 import type { Delivery } from "#shared/delivery.js";
 import { SCHEDULE_COLLECTION_DEFINITION_BRAND } from "#shared/schedule-collection-definition.js";
-import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
 

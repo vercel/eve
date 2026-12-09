@@ -29,14 +29,17 @@ import {
   type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
 import type { HandleEventFn } from "#harness/types.js";
-import { recordErrorOnSpan } from "#tracing/eve/logging-telemetry-sink.js";
+import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 import "#runtime/register-eve-host.js";
 import {
   prepareTurnTraceContext,
   type PrepareTurnTraceContextInput,
 } from "#instrumentation/prepare-trace-context.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
-import type { OtelHarnessSettings, RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
+import type {
+  OtelHarnessSettings,
+  RuntimeContextResolver,
+} from "#instrumentation/tracing/eve/otel-declaration.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
@@ -46,9 +49,9 @@ import {
 import { ConversationIdKey, ParentSessionKey } from "#context/keys.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
 import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
-import type { SamplingOperation as AgentSamplingOperation } from "#tracing/eve/otel-registration.js";
+import type { SamplingOperation as AgentSamplingOperation } from "#instrumentation/tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
+import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
 import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
 import { readConversationId } from "#context/conversation-identity.js";
@@ -59,7 +62,7 @@ import {
 } from "#instrumentation/runtime-global.js";
 import { initializeSessionInstrumentation } from "#instrumentation/session-init.js";
 import { ensureAiSdkWarningLogger } from "#instrumentation/ai-sdk-warnings.js";
-import { createGatewayTraceContextHeaders } from "#tracing/eve/gateway.js";
+import { createGatewayTraceContextHeaders } from "#instrumentation/tracing/eve/gateway.js";
 
 export { getInstrumentationRuntime, registerInstrumentationRuntime };
 export { initializeSessionInstrumentation };

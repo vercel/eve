@@ -72,7 +72,7 @@ import type { ConnectionToolCallDefinition } from "#definitions/authoring/connec
 import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
 import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import { registerLiveRuntimeModel } from "#runtime/agent/resolve-model.js";
-import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
+import { createConnectionInstanceId } from "#connections/runtime/instance-identity.js";
 import {
   assembleRuntimeAgentNode,
   attachInheritedSandboxWorkspaceResources,
@@ -80,7 +80,7 @@ import {
   type ResolvedRuntimeAgentNode,
   ROOT_RUNTIME_AGENT_NODE_ID,
 } from "#runtime/graph.js";
-import { namedScopeCollectionName, namedScopeDefinition } from "#runtime/schedules/named-scope.js";
+import { namedScopeCollectionName, namedScopeDefinition } from "#schedules/runtime/named-scope.js";
 import type {
   DynamicDefinitionKind,
   ResolvedAgent,

@@ -5,7 +5,7 @@ import type {
   AgentSkillSpec,
   AgentSubagentSpec,
   AgentToolSpec,
-} from "#agent-graph/spec.js";
+} from "#compiler/agent-graph/spec.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import type { HostBuildMetadata } from "#compiler/host-metadata.js";

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
-import { passesToolFilter } from "#runtime/connections/tool-filter.js";
-import { createMcpTraceFetch } from "#runtime/connections/mcp-tracing.js";
-import { createMcpTracing } from "#tracing/eve/mcp.js";
-import { withConnectionEventSpan } from "#tracing/eve/connection-events.js";
+import { passesToolFilter } from "#connections/runtime/tool-filter.js";
+import { createMcpTraceFetch } from "#connections/runtime/mcp-tracing.js";
+import { createMcpTracing } from "#instrumentation/tracing/eve/mcp.js";
+import { withConnectionEventSpan } from "#instrumentation/tracing/eve/connection-events.js";
 import { principalOf } from "#execution/session/principal.js";
 import { defineJsonSchema, toInputSchema } from "#tools/schema.js";
 import { connectionSubscriptionId } from "#runtime/subscriptions/keys.js";
@@ -22,8 +22,8 @@ import type { ManagedEventSubscribeInput } from "#shared/connection-events.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { closestNames } from "#execution/catalog/rank.js";
-import { principalKey, resolveConnectionPrincipal } from "#runtime/connections/principal.js";
-import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
+import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
+import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import {
   heldByCaller,
   type ConnectionBinding,

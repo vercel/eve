@@ -5,16 +5,16 @@ import type {
 } from "#compiled/@vercel/schedules/index.js";
 
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { isVercelSchedulesDevEnvironment } from "#internal/schedules/dev-environment.js";
+import { isVercelSchedulesDevEnvironment } from "#schedules/internal/dev-environment.js";
 import type {
   ScheduleExpression,
   SchedulePage,
   ScheduleProvider,
   ScheduleRecord,
 } from "#schedules/subscription.js";
-import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
-import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
+import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 
 const DEVELOPMENT_PROVIDER: ScheduleProvider = {
   ...inMemoryScheduleProvider(),

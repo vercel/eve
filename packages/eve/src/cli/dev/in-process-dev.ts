@@ -625,7 +625,7 @@ export function createInProcessDevelopmentServer(
             ] = await Promise.all([
               import("#compiled/@vercel/queue/index.js"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
-              import("#internal/schedules/consumer-route.js"),
+              import("#schedules/internal/consumer-route.js"),
               import("#runtime/types.js"),
             ]);
             assertOpen();

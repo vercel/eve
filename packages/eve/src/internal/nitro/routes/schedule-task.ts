@@ -6,9 +6,9 @@ import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { areSchedulesDisabled, EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
+import { areSchedulesDisabled, EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadResolvedCompiledScheduleByTaskName } from "#runtime/schedules/resolve-schedule.js";
+import { loadResolvedCompiledScheduleByTaskName } from "#schedules/runtime/resolve-schedule.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
 const log = createLogger("schedule.dispatch");

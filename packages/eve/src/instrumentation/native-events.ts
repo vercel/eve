@@ -34,7 +34,7 @@ import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationEnvironment } from "#context/conversation-context.js";
 import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
-import { authorizationReasonCode } from "#tracing/eve/connection-authorization.js";
+import { authorizationReasonCode } from "#instrumentation/tracing/eve/connection-authorization.js";
 
 export interface CreateInstrumentationHandleEventInput {
   readonly deliveryInput?: DeliverHookPayload;

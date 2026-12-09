@@ -6,7 +6,7 @@ import { eventTracing } from "#testing/event-tracing.js";
 import { parseJsonValue } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
-import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
+import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
@@ -35,7 +35,7 @@ import {
   fanOutEventStep,
   openSubscriptionStep,
 } from "#hosts/workflow/subscriptions/steps.js";
-import { isMcpAuthRequiredError } from "#runtime/connections/mcp-client.js";
+import { isMcpAuthRequiredError } from "#connections/runtime/mcp-client.js";
 import { listToolMetadata } from "#execution/catalog/connection-auth.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {

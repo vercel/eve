@@ -1,1 +1,1 @@
-export * from "#channels/mcp.js";
+export * from "#channels/mcp/index.js";

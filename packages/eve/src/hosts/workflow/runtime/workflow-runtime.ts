@@ -70,7 +70,7 @@ import {
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
-import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
+import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionCommandHookToken,

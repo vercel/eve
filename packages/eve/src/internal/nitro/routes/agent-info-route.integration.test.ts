@@ -2,7 +2,7 @@ import type { H3Event } from "nitro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { AgentNodeSpec } from "#agent-graph/spec.js";
+import type { AgentNodeSpec } from "#compiler/agent-graph/spec.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";

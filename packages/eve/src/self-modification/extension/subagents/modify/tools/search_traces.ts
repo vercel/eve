@@ -8,11 +8,20 @@ import { pathExists } from "#shared/path-exists.js";
 import {
   localTraceConversationMarker,
   localTraceIndexedMarker,
-} from "#tracing/local/trace-discovery-index.js";
-import { queryLocalTraceSummaries, type LocalTraceSortBy } from "#tracing/local/trace-query.js";
-import { listLocalTraceIds, readLocalTraceActivityMs } from "#tracing/local/trace-reader.js";
-import { resolveLocalTraceSchemaDirectory } from "#tracing/local/trace-span-processor.js";
-import { summarizeLocalTrace, type LocalTraceSummary } from "#tracing/local/trace-summary.js";
+} from "#instrumentation/tracing/local/trace-discovery-index.js";
+import {
+  queryLocalTraceSummaries,
+  type LocalTraceSortBy,
+} from "#instrumentation/tracing/local/trace-query.js";
+import {
+  listLocalTraceIds,
+  readLocalTraceActivityMs,
+} from "#instrumentation/tracing/local/trace-reader.js";
+import { resolveLocalTraceSchemaDirectory } from "#instrumentation/tracing/local/trace-span-processor.js";
+import {
+  summarizeLocalTrace,
+  type LocalTraceSummary,
+} from "#instrumentation/tracing/local/trace-summary.js";
 
 import { defineLocalOnlyDynamic } from "../../../local-only.js";
 import {

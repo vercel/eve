@@ -44,7 +44,7 @@ import {
   readForwardedAudienceBaggage,
   readForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
-import { agentDelegation } from "#tracing/eve/delegation.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 import {
   FAIL_CLOSED_FORWARDED_TRACE_ASSERTION,
   formatTraceContentCeiling,

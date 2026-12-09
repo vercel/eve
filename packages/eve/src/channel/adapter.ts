@@ -21,7 +21,7 @@ import type { ChannelSpaceProjector } from "#channel/space.js";
 import {
   recordChannelDeliveryFailure,
   withChannelDeliverySpan,
-} from "#tracing/eve/channel-delivery-span.js";
+} from "#instrumentation/tracing/eve/channel-delivery-span.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("channel.adapter");

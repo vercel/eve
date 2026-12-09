@@ -4,7 +4,7 @@ import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbo
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
 
 import type { RouteContext } from "#definitions/authoring/channel.js";
-import { buildAuthorizationCallbackPage } from "#runtime/connections/authorization-callback-page.js";
+import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export async function handleConnectionCallbackRequest(

@@ -435,7 +435,7 @@ type Note = 'request from "./not-an-import"';`,
     const appDir = await createTemporaryDirectory("eve-otel-dev-worker-app-");
     await installDualBuildOpentelemetryApi(appDir);
     const registrationUrl = pathToFileURL(
-      join(DIST_SOURCE_ROOT, "tracing", "eve", "otel-registration.js"),
+      join(DIST_SOURCE_ROOT, "instrumentation", "tracing", "eve", "otel-registration.js"),
     ).href;
     const { stdout } = await execFileAsync(
       process.execPath,

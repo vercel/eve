@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { scheduleDisplayName } from "#runtime/schedules/record.js";
+import { scheduleDisplayName } from "#schedules/runtime/record.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
@@ -19,7 +19,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
+import { PermanentScheduleMessageError } from "#schedules/internal/verify-delivery.js";
 import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
@@ -35,7 +35,7 @@ import {
   parseSchedulePayload,
   validateSchedulePayload,
   type ScheduleCollectionPayload,
-} from "#runtime/schedules/payload.js";
+} from "#schedules/runtime/payload.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";

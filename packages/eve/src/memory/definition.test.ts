@@ -11,7 +11,7 @@ import { createAgentRun, otelTelemetry } from "#compiled/@vercel/agent-runs/inde
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { byPrincipal } from "#public/memory/scope.js";
-import { withModelCall } from "#runtime/connections/identity-hold.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
 import { accumulate, memoryTools, memoryToolsLayer, resolveMemoryScope } from "./definition.js";
