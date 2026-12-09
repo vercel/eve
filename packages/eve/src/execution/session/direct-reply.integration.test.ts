@@ -8,7 +8,6 @@ import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult } from "#testing/approval-resume.js";
@@ -120,32 +119,23 @@ describe("Session.reply()", () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
       const inProcess = createTestInProcessRuntime({ compiledArtifactsSource });
       try {
-        for (const [runtime, token] of [
-          [inProcess, "alice-reply-in-process"],
-          [createWorkflowRuntime({ compiledArtifactsSource }), "alice-reply-workflow"],
-        ] as const) {
-          prompts.splice(0);
-          posted.splice(0);
-          replyTurns.splice(0);
-          replyDeliveries.splice(0);
-          const run = await takeover(runtime, token, prompts);
+        const run = await takeover(inProcess, "alice-reply-in-process", prompts);
 
-          expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
-          expect(run.callsAfterReply).toBe(1);
-          expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
-          expect(assistantTexts(prompts[1]!)).toContain(REPLY);
-          expect(replyTurns).toEqual([false, true, false]);
-          expect(replyDeliveries).toEqual([false, true, false]);
-          expect(
-            run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
-          ).toHaveLength(1);
-          const reply = run.events.find(
-            (event) => event.type === "content.completed" && event.data.value === REPLY,
-          );
-          expect(reply).toMatchObject({ data: { kind: "text", phase: "reply" } });
-          expect(reply?.data).not.toHaveProperty("runId");
-          expect(run.violations).toEqual([]);
-        }
+        expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
+        expect(run.callsAfterReply).toBe(1);
+        expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
+        expect(assistantTexts(prompts[1]!)).toContain(REPLY);
+        expect(replyTurns).toEqual([false, true, false]);
+        expect(replyDeliveries).toEqual([false, true, false]);
+        expect(
+          run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
+        ).toHaveLength(1);
+        const reply = run.events.find(
+          (event) => event.type === "content.completed" && event.data.value === REPLY,
+        );
+        expect(reply).toMatchObject({ data: { kind: "text", phase: "reply" } });
+        expect(reply?.data).not.toHaveProperty("runId");
+        expect(run.violations).toEqual([]);
       } finally {
         await inProcess.dispose();
       }

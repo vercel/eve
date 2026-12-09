@@ -1,3 +1,4 @@
+// @linux-only: chat-sdk adapter registry templates (pure HTTP-mocked, covered on Linux CI)
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";

@@ -7,7 +7,7 @@ import {
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationFailedError,
 } from "#connections/errors.js";
-import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -17,8 +17,7 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
-import { startSessionOwner } from "#testing/workflow-test-helpers.js";
-import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
@@ -128,7 +127,7 @@ async function answerAs(
   approver: User | null,
   interactionId: string,
 ): Promise<void> {
-  await resumeHook(commandInbox, {
+  await resumeRoutedHook(commandInbox, {
     auth: approver,
     kind: "send",
     delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
@@ -167,17 +166,15 @@ async function withSession(
   const continuationToken = `${channelKind}:${name}`;
 
   await runtime.run(async () => {
-    const run = await startSessionOwner(workflowEntry, [
-      {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        input: { message: input.message },
-        serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind, continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
+    const run = await startInProcessTestSession({
+      kind: "initial",
+      ownerDeploymentId: "dpl_inline",
+      input: { message: input.message },
+      serializedContext: {
+        ...buildSerializedContext({ auth: ALICE, channelKind, continuationToken }),
+        "eve.capabilities": { requestInput: true },
       },
-    ]);
+    });
     const stream = captureTurnEvents(run);
     const next = async (label: string) => {
       return await withTimeout(stream.nextTurn(), label);
@@ -192,7 +189,7 @@ async function withSession(
         nextUntil,
         release: input.release ?? (() => {}),
         async send(auth, message, principalPolicy) {
-          await resumeHook(sessionInboxHookToken(continuationToken), {
+          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
             kind: "send",
             delivery: createChannelDeliveryMetadata({ channelKind, channelName: "test" }),
@@ -934,7 +931,8 @@ describe("principal policy", () => {
         (event) => event.data.request.kind === "sign-in",
       )!;
       await run.send(BOB, "Actually include everyone.", "retain");
-      await resumeHook(run.commandInbox, {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await resumeRoutedHook(run.commandInbox, {
         kind: "authorization-callback",
         payloads: [
           {
@@ -1064,6 +1062,7 @@ describe("principal policy", () => {
       const turnId = filterEventsByType(paused, "turn.started")[0]!.data.turnId;
 
       await run.send(BOB, "Bob joins.", "retain");
+      await new Promise((resolve) => setTimeout(resolve, 20));
       await run.answer(ALICE, approval.data.interactionId);
       const read = await run.nextUntil(
         "bob's message read in the wait",
