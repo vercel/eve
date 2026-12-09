@@ -79,6 +79,7 @@ export interface StepHost {
 export interface LocalRuntimeOptions {
   readonly callbackBaseUrl?: string;
   readonly disposeGraceMs?: number;
+  readonly now?: () => number;
   readonly storage?: SessionStorage;
   readonly stepHost?: StepHost;
 }
@@ -118,11 +119,13 @@ export function createLocalRuntime(
   options: LocalRuntimeOptions = {},
 ): LocalRuntime {
   const { stepHost } = options;
+  const now = options.now ?? Date.now;
   const cross = stepHost?.cross ?? (async <T>(value: T) => value);
   const actor = createLocalActor({
     cross,
     disposeGraceMs: options.disposeGraceMs,
     deliveries: stepHost?.deliveries,
+    now,
   });
   const { mailbox, timers } = actor;
   const lines = createStoredLineStore(options.storage ?? createMemoryStorage());
@@ -138,7 +141,7 @@ export function createLocalRuntime(
         },
       ));
     expirations.set(sessionId, expire);
-    timers.schedule(Date.now() + 50, () => void expire().catch(() => {}));
+    timers.schedule(now() + 50, () => void expire().catch(() => {}));
   };
   const toolStubs = createInProcessToolStubs();
   const streams = new Set<string>();

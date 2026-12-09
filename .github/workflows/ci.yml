@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2, packages]
+        shard: [1/4, 2/4, 3/4, 4/4, packages]
 
     steps:
       - name: Checkout code
@@ -71,6 +71,13 @@ jobs:
             ./e2e/fixtures/*
             ./apps/docs/registry
 
+      - name: Compute shard cache key
+        id: shard-key
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: echo "key=${SHARD//\//-}" >> "$GITHUB_OUTPUT"
+
       # Vitest runs the files it has timings for longest first, and files
       # without timings by size. Restoring main's timings lets the longest
       # files start first instead of trailing the run.
@@ -79,10 +86,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/*/node_modules/.vite/vitest
-          key: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-${{ github.sha }}
-          restore-keys: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-
+          key: vitest-results-${{ runner.os }}-integration-${{ steps.shard-key.outputs.key }}-${{ github.sha }}
+          restore-keys: vitest-results-${{ runner.os }}-integration-${{ steps.shard-key.outputs.key }}-
 
-      # eve's integration suite splits by file across 1/2 and 2/2; the other
+      # eve's integration suite splits by file across 1/4..4/4; the other
       # workspace packages run concurrently in the `packages` shard.
       - name: Run integration tests
         shell: bash

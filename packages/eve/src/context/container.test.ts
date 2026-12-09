@@ -156,4 +156,69 @@ describe("createFallbackScopeStorage", () => {
     );
     expect(observed).toBe("outer-port");
   });
+
+  it("suspends outer fallback scopes around awaited nested child scopes and restores them", async () => {
+    const fallback = createFallbackScopeStorage<{
+      readonly context?: ContextContainer;
+    }>();
+    const parentCtx = new ContextContainer();
+    const childCtx = new ContextContainer();
+
+    const seen = await fallback.run({ context: parentCtx }, async () => {
+      await Promise.resolve();
+      const childSeen = await fallback.suspend!(async () =>
+        fallback.run({ context: childCtx }, async () => {
+          await Promise.resolve();
+          return fallback.getStore()?.context;
+        }),
+      );
+      return [childSeen, fallback.getStore()?.context];
+    });
+
+    expect(seen).toEqual([childCtx, parentCtx]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
+
+  it("does not restore suspended frames that already settled while suspended", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const ctxA = new ContextContainer();
+    const ctxB = new ContextContainer();
+    let releaseInner!: () => void;
+    let suspendedPromise!: Promise<void>;
+
+    await fallback.run({ context: ctxA }, async () => {
+      suspendedPromise = fallback.suspend!(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseInner = resolve;
+          }),
+      );
+    });
+
+    releaseInner();
+    await suspendedPromise;
+
+    expect(fallback.getStore()).toBeUndefined();
+    const after = await fallback.run({ context: ctxB }, async () => {
+      await Promise.resolve();
+      return fallback.getStore()?.context;
+    });
+    expect(after).toBe(ctxB);
+  });
+
+  it("preserves live synchronous ancestor frames across synchronous suspend", () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const outer = new ContextContainer();
+    const inner = new ContextContainer();
+
+    const observed = fallback.run({ context: outer }, () => {
+      const during = fallback.suspend!(() =>
+        fallback.run({ context: inner }, () => fallback.getStore()?.context),
+      );
+      return [during, fallback.getStore()?.context];
+    });
+
+    expect(observed).toEqual([inner, outer]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
 });

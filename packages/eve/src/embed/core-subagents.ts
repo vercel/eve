@@ -1,6 +1,6 @@
 import type { ToolResultPart } from "ai";
 
-import { contextStorage } from "#context/container.js";
+import { contextStorage, withoutActiveContextScope } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
   CORE_SUBAGENT_TOOL_NAME,
@@ -608,7 +608,7 @@ export function createCoreSubagentDriver(
       const cid = found?.state?.childSessionId || childIdOf(store.session().sessionId, callId);
       let usage: TokenUsage | undefined;
       if (child) {
-        await stopChild(child, cid);
+        await withoutActiveContextScope(() => stopChild(child, cid));
         usage = positiveUsageOf(await child.getRecord(cid));
       }
       await settleContinuationCall(runtime, store, callId, found?.toolName, err(CANCELLED), usage);
@@ -779,29 +779,31 @@ export function createCoreSubagentDriver(
         return answer ? [{ answer, interactionId: childId }] : [];
       });
       const deliveryId = `relay:${answered[0]?.answer.responseId}`;
-      let delivered = await child.deliver(
-        childSessionId,
-        answered.length === 0
-          ? {
-              deliveries: [
-                { deliveryId: promptDeliveryId, parts: [{ kind: "text", text: task.prompt }] },
-              ],
-              message: task.prompt,
-            }
-          : {
-              answers: answered.map(({ answer, interactionId }) => ({
-                deliveryId,
-                interactionId,
-                responseId: answer.responseId,
-                ...answerOf(answer),
-              })),
-              deliveries: [{ deliveryId, parts: [] }],
-            },
-        opts,
+      let delivered = await withoutActiveContextScope(() =>
+        child.deliver(
+          childSessionId,
+          answered.length === 0
+            ? {
+                deliveries: [
+                  { deliveryId: promptDeliveryId, parts: [{ kind: "text", text: task.prompt }] },
+                ],
+                message: task.prompt,
+              }
+            : {
+                answers: answered.map(({ answer, interactionId }) => ({
+                  deliveryId,
+                  interactionId,
+                  responseId: answer.responseId,
+                  ...answerOf(answer),
+                })),
+                deliveries: [{ deliveryId, parts: [] }],
+              },
+          opts,
+        ),
       );
       throwIfTurnAborted(abortSignal);
       if (delivered.duplicate && delivered.status !== "idle") {
-        const woken = await child.wake(childSessionId, opts);
+        const woken = await withoutActiveContextScope(() => child.wake(childSessionId, opts));
         throwIfTurnAborted(abortSignal);
         if (woken) delivered = woken;
       }

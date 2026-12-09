@@ -81,7 +81,7 @@ export function createInProcessRuns(host: {
         const hook = createHook<T>(token);
         return { ...hook, dispose: async () => (release(), await hook.dispose()) };
       },
-      sleep: (ms) => host.timers.until(Date.now() + ms),
+      sleep: (ms) => host.timers.until(host.timers.now() + ms),
       resumeHook: resumeHookWherever,
       resolveWorkflow: (id) => bodies.get(id) ?? FRAMEWORK_BODIES.get(id) ?? lookupCodeWorkflow(id),
       toolStubs: host.toolStubs,
