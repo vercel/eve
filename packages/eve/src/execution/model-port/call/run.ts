@@ -7,6 +7,7 @@ import {
   type TypedToolCall,
 } from "ai";
 
+import { hasNativeAsyncContext } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
@@ -801,7 +802,7 @@ export async function runModelStep(
         await store.publish(publication, published);
       };
       const eager =
-        runtime.config.eagerToolExecution === true
+        runtime.config.eagerToolExecution === true && hasNativeAsyncContext
           ? createEagerInlineCalls({
               abortSignal: generation.signal,
               approvalMemory,

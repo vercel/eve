@@ -57,7 +57,10 @@ interface PendingEmission {
   deltaChars: number;
   deltaParts?: string[];
   event: SessionEvent;
+  messages?: readonly ModelMessage[];
   publication?: SessionPublication;
+  reject?: (error: unknown) => void;
+  resolve?: () => void;
   sourceEvents: number;
 }
 
@@ -111,13 +114,17 @@ function createCoalescingEmitter(emitFn: HarnessEmitFn) {
                   ...next.event,
                   data: { ...next.event.data, delta: next.deltaParts.join("") },
                 }) as Progress),
+          next.messages,
         );
+        next.resolve?.();
       } catch (error) {
         if (!failed) {
           failure = error;
           failed = true;
           failureController.abort(error);
         }
+        next.reject?.(error);
+        for (const dropped of pending) dropped.reject?.(error);
         pending.length = 0;
         pendingChars = 0;
         pendingCount = 0;
@@ -167,8 +174,33 @@ function createCoalescingEmitter(emitFn: HarnessEmitFn) {
     if (failed) throw failure;
   };
 
+  const emitAndAwait = async (
+    publication: SessionPublication,
+    messages?: readonly ModelMessage[],
+  ) => {
+    if (failed) throw failure;
+    const events = eventsOf(publication);
+    const event = events[0];
+    if (event === undefined) return;
+    const settled = new Promise<void>((resolve, reject) => {
+      pending.push({
+        deltaChars: 0,
+        event,
+        ...(messages !== undefined && { messages }),
+        publication,
+        reject,
+        resolve,
+        sourceEvents: events.length,
+      });
+    });
+    pendingCount += events.length;
+    void pump();
+    await settled;
+  };
+
   return {
     emit,
+    emitAndAwait,
     failureSignal: failureController.signal,
     async drain() {
       void pump();
@@ -188,11 +220,7 @@ export async function emitStreamContent(
   const emitter = createCoalescingEmitter(emitFn);
   let drain: Promise<void> | undefined;
   const coordinatedPublish: HarnessEmitFn = async (publication, messages) => {
-    if (drain === undefined) {
-      if (messages === undefined) return await emitter.emit(publication);
-      await emitter.drain();
-      return await emitFn(publication, messages);
-    }
+    if (drain === undefined) return await emitter.emitAndAwait(publication, messages);
     await drain;
     return await emitFn(publication, messages);
   };
