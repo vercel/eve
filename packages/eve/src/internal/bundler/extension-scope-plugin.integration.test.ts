@@ -186,6 +186,29 @@ describe("extension-scope plugin (bundled)", () => {
     ).rejects.toThrow(/multiple extension mounts/);
   });
 
+  it("rejects an import from another package that two mounts share", async () => {
+    const { modulePath, sourceRoot } = scratchModule("export const value = 1;");
+    writeFileSync(join(sourceRoot, "..", "package.json"), JSON.stringify({ name: "@acme/test" }));
+    const appRoot = mkdtempSync(join(tmpdir(), "eve-ext-scope-app-"));
+    roots.push(appRoot);
+    writeFileSync(join(appRoot, "package.json"), JSON.stringify({ name: "app" }));
+    const entry = join(appRoot, "consumer.ts");
+    writeFileSync(entry, `export { value } from ${JSON.stringify(modulePath)};`);
+    const mounts = ["extensions/research", "extensions/support"].map((mountId) => ({
+      mountId,
+      sourceRoot,
+      packageName: "@acme/test",
+      specifier: "@acme/test",
+    }));
+    await expect(bundle(entry, [createExtensionMountPlugin(mounts)])).rejects.toThrow(
+      /multiple extension mounts \(extensions\/research, extensions\/support\)/,
+    );
+    const helper = join(sourceRoot, "..", "setup.ts");
+    writeFileSync(helper, 'export { value } from "./extension/tools/budget.ts";');
+    const code = await bundle(helper, [createExtensionMountPlugin(mounts)]);
+    expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).value).toBe(1);
+  });
+
   it("binds an application import to the application's mount over another extension's nested mount", async () => {
     const { sourceRoot } = scratchModule("export const value = 1;");
     const { sourceRoot: hostRoot } = scratchModule("export const host = 1;");

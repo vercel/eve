@@ -407,14 +407,17 @@ export function createExtensionMountPlugin(
       );
       const candidates = applicationOwners.length > 0 ? applicationOwners : owners;
       if (candidates.length === 1) return await tagTarget(candidates[0]!, false, false);
+      if (candidates.length === 0) return undefined;
       const importerPackage =
         importerPath === undefined ? null : packageDirectory(dirname(importerPath));
       if (
-        candidates.length === 0 ||
-        (importerPackage !== null &&
-          candidates.every((owner) => packageDirectory(owner.root) === importerPackage))
+        importerPackage !== null &&
+        candidates.every((owner) => packageDirectory(owner.root) === importerPackage)
       ) {
-        return undefined;
+        const reachesHandle = await Promise.all(
+          candidates.map((owner) => isHandleFile(path, owner.root)),
+        );
+        if (!reachesHandle.includes(true)) return undefined;
       }
       throw new Error(
         `Import "${source}" from "${importer}" refers to multiple extension mounts (${candidates.map((owner) => owner.mountId).join(", ")}). Import it from an owned mount or contribution instead.`,
