@@ -9,7 +9,7 @@ import {
   SessionIdKey,
   type DurableDynamicSkillMetadata,
 } from "#context/keys.js";
-import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
+import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
 import { announcementDigest } from "#harness/announcements.js";
 import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
