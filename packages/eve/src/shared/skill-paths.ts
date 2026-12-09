@@ -1,5 +1,3 @@
-import { posix } from "node:path";
-
 import { getSessionSkillsRoot, runInternalCommand } from "#execution/sandbox/internal-shell.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
@@ -51,20 +49,6 @@ export async function resolveSandboxSkillWritePath(input: {
 }): Promise<string> {
   const root = await resolveSandboxSkillRoot({ sandbox: input.sandbox });
   return `${root === "/" ? "" : root}/${input.name}/${input.relativePath}`;
-}
-
-export async function resolveSandboxSkillManifestPath(input: {
-  readonly sandbox: SandboxSession;
-}): Promise<string> {
-  const skillsRoot = sessionSkillsRoot(input.sandbox);
-  const root =
-    skillsRoot ??
-    (await resolveSandboxModelPath({ path: MODEL_SKILL_ROOT, sandbox: input.sandbox }));
-  if (skillsRoot !== undefined || root.endsWith("/.agents/skills")) {
-    const parent = posix.dirname(root);
-    return `${parent === "/" ? "" : parent}/.eve-dynamic-skills.json`;
-  }
-  return `${root === "/" ? "" : root}/.eve-dynamic-skills.json`;
 }
 
 function sessionSkillsRoot(sandbox: SandboxSession): string | undefined {

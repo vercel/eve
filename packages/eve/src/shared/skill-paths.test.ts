@@ -8,7 +8,6 @@ import {
   MODEL_HOST_SKILL_ROOT,
   MODEL_SKILL_ROOT,
   resolveSandboxModelPath,
-  resolveSandboxSkillManifestPath,
   resolveSandboxSkillRoot,
 } from "#shared/skill-paths.js";
 
@@ -27,9 +26,6 @@ describe("skill path helpers", () => {
     );
     await expect(resolveSandboxSkillRoot({ sandbox: sandbox.session })).resolves.toBe(
       "/home/agent/.agents/skills",
-    );
-    await expect(resolveSandboxSkillManifestPath({ sandbox: sandbox.session })).resolves.toBe(
-      "/home/agent/.agents/.eve-dynamic-skills.json",
     );
     expect(sandbox.commandLog).toEqual([HOME_PROBE_COMMAND]);
   });
@@ -71,9 +67,6 @@ describe("skill path helpers", () => {
     const sandbox = { ...session, resolvePath: (path: string) => posix.resolve("/srv/app", path) };
 
     await expect(resolveSandboxSkillRoot({ sandbox })).resolves.toBe("/srv/app/skills");
-    await expect(resolveSandboxSkillManifestPath({ sandbox })).resolves.toBe(
-      "/srv/app/skills/.eve-dynamic-skills.json",
-    );
     await expect(
       resolveSandboxModelPath({
         path: `${MODEL_SKILL_ROOT}/research/references/catalog.md`,
@@ -103,9 +96,6 @@ describe("skill path helpers", () => {
 
     await expect(resolveSandboxSkillRoot({ sandbox: sandbox.session })).resolves.toBe(
       "/app/.eve/sandbox/host/skills",
-    );
-    await expect(resolveSandboxSkillManifestPath({ sandbox: sandbox.session })).resolves.toBe(
-      "/app/.eve/sandbox/host/.eve-dynamic-skills.json",
     );
     await expect(
       resolveSandboxModelPath({
