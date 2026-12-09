@@ -277,19 +277,41 @@ jobs:
             }
             for (const { name, dir } of fixtures) console.log(`${name}\t${dir}`);
           ')"
-          failed=()
+          names=()
+          pids=()
+          logs=()
+          idx=0
           while IFS=$'\t' read -r fixture_name fixture_dir; do
-            echo "::group::e2e-vercel ($fixture_name)"
+            log_file="$(mktemp)"
+            names+=("$fixture_name")
+            logs+=("$log_file")
+            (
+              if [ "$idx" -gt 0 ]; then
+                sleep "$((idx * 2))"
+              fi
+              run_fixture "$fixture_name" "$fixture_dir"
+            ) </dev/null >"$log_file" 2>&1 &
+            pids+=($!)
+            idx=$((idx + 1))
+          done <<< "$fixture_entries"
+
+          failed=()
+          for i in "${!pids[@]}"; do
+            fixture_name="${names[$i]}"
+            log_file="${logs[$i]}"
             set +e
-            run_fixture "$fixture_name" "$fixture_dir" </dev/null
+            wait "${pids[$i]}"
             rc=$?
             set -e
+            echo "::group::e2e-vercel ($fixture_name)"
+            cat "$log_file"
+            rm -f "$log_file"
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then
               echo "::error::e2e-vercel ($fixture_name) failed with exit code $rc"
               failed+=("$fixture_name")
             fi
-          done <<< "$fixture_entries"
+          done
           if [ "${#failed[@]}" -gt 0 ]; then
             echo "Failed e2e-vercel fixtures: ${failed[*]}" >&2
             exit 1
