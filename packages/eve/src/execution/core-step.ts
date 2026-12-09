@@ -73,6 +73,7 @@ export interface CoreStepInput {
   readonly resolveModel: KernelConfig["resolveModel"];
   readonly tools: HarnessToolMap;
   readonly continuations?: readonly ContinuationDriver[];
+  readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;
   readonly capabilities?: SessionCapabilities;
   readonly abortSignal?: AbortSignal;
@@ -158,6 +159,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ? undefined
           : (session) => input.checkpoint!(snapshot(session)),
       continuations: input.continuations,
+      externalUsage: input.externalUsage,
       handleEvent: publish,
       hostPorts: input.hostPorts ?? {},
       now: input.now,

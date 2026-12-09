@@ -157,6 +157,9 @@ export interface KernelConfig {
   readonly environment?: string;
   readonly eveVersion?: string;
   readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly externalUsage?: (
+    sessionId: string,
+  ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;
   readonly control?: (
     runtime: import("#execution/step-session.js").StepRuntime,
     store: import("#execution/step-session.js").SessionStore,

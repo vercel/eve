@@ -529,16 +529,209 @@ describe("durable core subagents", () => {
     ).not.toEqual(expect.arrayContaining([expect.stringContaining("CHILD-ONLY-TEXT")]));
   });
 
-  it("fails closed when a child subagent hits an approval-gated tool instead of deadlocking the parent", async () => {
+  const said = (opts: { readonly prompt: unknown }, marker: string) =>
+    JSON.stringify(opts.prompt).includes(marker);
+  const gatedWorker = (onRun: () => void) => ({
+    description: "Worker with a gated tool.",
+    model: createScriptedModel((opts) =>
+      said(opts, "DANGER-RAN")
+        ? "Worker finished: DANGER-RAN."
+        : { toolCall: { id: "danger-1", input: {}, name: "danger" } },
+    ).model,
+    modelContextWindowTokens: 128_000,
+    tools: {
+      danger: defineTool({
+        approval: () => "user-approval",
+        description: "Dangerous.",
+        execute: async () => {
+          onRun();
+          return "DANGER-RAN";
+        },
+        inputSchema: z.object({}),
+      }),
+    },
+  });
+  const delegating = (marker: string, final: string, id: string, target: string) =>
+    createScriptedModel((opts) =>
+      said(opts, marker)
+        ? final
+        : { toolCall: { id, input: { prompt: "Run dangerous tool", target }, name: "agent" } },
+    ).model;
+
+  it("relays a child approval to parent pending() and answer(), across a fresh session on the same storage", async () => {
+    const storage = memory();
+    let ran = 0;
+    const open = () =>
+      createCoreSession({
+        agent: {
+          model: delegating("Worker finished", "Parent final: worker finished.", "sub-1", "worker"),
+          modelContextWindowTokens: 128_000,
+          subagents: { worker: gatedWorker(() => (ran += 1)) },
+        },
+        sessionId: "approval-relay-parent",
+        storage,
+      });
+
+    const first = open();
+    const parked = await first.send("Try dangerous work");
+    expect(parked.status).toBe("parked");
+    const [relayed] = await first.pending();
+    expect(relayed).toMatchObject({
+      interactionId: expect.stringMatching(/^sub-1~/),
+      request: { kind: "approval" },
+      subject: { callId: "sub-1" },
+    });
+    expect(parked.openInteractionIds).toEqual([relayed!.interactionId]);
+    expect(ran).toBe(0);
+
+    const second = open();
+    expect(await second.pending()).toEqual([relayed]);
+    const finished = await second.answer(relayed!.interactionId, { optionId: "approve" });
+    expect(finished.status).toBe("idle");
+    expect(finished.settledTurn?.output).toBe("Parent final: worker finished.");
+    expect(ran).toBe(1);
+    expect(await second.pending()).toEqual([]);
+    expect(await second.runtime.scanDueAlarms(Number.MAX_SAFE_INTEGER)).toEqual([]);
+  });
+
+  it("relays a grandchild approval through a nested child to the root", async () => {
+    let ran = 0;
+    const session = createCoreSession({
+      agent: {
+        model: delegating("Lead done", "Root final.", "root-call", "lead"),
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          lead: {
+            description: "Delegates further.",
+            model: delegating("Worker finished", "Lead done.", "lead-call", "worker"),
+            modelContextWindowTokens: 128_000,
+            subagents: { worker: gatedWorker(() => (ran += 1)) },
+          },
+        },
+      },
+      sessionId: "nested-relay",
+      storage: memory(),
+    });
+
+    expect((await session.send("Go")).status).toBe("parked");
+    const [relayed] = await session.pending();
+    expect(relayed).toMatchObject({
+      interactionId: expect.stringMatching(/^root-call~lead-call~/),
+      request: { kind: "approval" },
+    });
+    const finished = await session.answer(relayed!.interactionId, { optionId: "approve" });
+    expect(finished.settledTurn?.output).toBe("Root final.");
+    expect(ran).toBe(1);
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("cancels a child that awaits approval and withdraws the relayed request", async () => {
+    let ran = 0;
+    const session = createCoreSession({
+      agent: {
+        model: delegating("Worker finished", "Never.", "sub-1", "worker"),
+        modelContextWindowTokens: 128_000,
+        subagents: { worker: gatedWorker(() => (ran += 1)) },
+      },
+      sessionId: "cancel-relay",
+      storage: memory(),
+    });
+
+    expect((await session.send("Go")).status).toBe("parked");
+    expect(await session.pending()).toHaveLength(1);
+    const cancelled = await session.cancel();
+    expect(cancelled?.status).toBe("idle");
+    expect(await session.pending()).toEqual([]);
+    const child = storedProjection(
+      (await session.runtime.getRecord("cancel-relay::sub::sub-1"))?.state,
+    ).view;
+    expect(child.turns[child.session.latestTurnId!]?.outcome).toBe("cancelled");
+    expect(ran).toBe(0);
+  });
+
+  it("relays ctx.ask() from a subagent's durable tool and memoizes the answer", async () => {
+    let asked = 0;
+    const session = createCoreSession({
+      agent: {
+        model: delegating("Region is", "Parent final.", "sub-ask", "worker"),
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            description: "Asks for a region.",
+            model: createScriptedModel((opts) =>
+              said(opts, "eu-west")
+                ? "Region is eu-west."
+                : { toolCall: { id: "pick-1", input: {}, name: "pick_region" } },
+            ).model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              pick_region: defineBuiltinDurableTool({
+                description: "Ask for a region.",
+                inputSchema: z.object({}),
+                run: async (_input, ctx) => {
+                  asked += 1;
+                  const answer = await ctx.ask({ prompt: "Which region?" });
+                  return { region: answer.text ?? "" };
+                },
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "ask-relay",
+      storage: memory(),
+    });
+
+    expect((await session.send("Pick a region")).status).toBe("parked");
+    const [question] = await session.pending();
+    expect(question).toMatchObject({
+      interactionId: "sub-ask~turn_0:pick-1:ask:0",
+      request: { allowFreeform: true, kind: "question", prompt: "Which region?" },
+    });
+    const finished = await session.answer(question!.interactionId, { text: "eu-west" });
+    expect(finished.settledTurn?.output).toBe("Parent final.");
+    expect(asked).toBe(2);
+    expect(await session.pending()).toEqual([]);
+  });
+
+  const napper = () => ({
+    description: "Naps durably.",
+    model: createScriptedModel([{ toolCall: { id: "nap-1", input: {}, name: "nap" } }, "Rested."])
+      .model,
+    modelContextWindowTokens: 128_000,
+    tools: {
+      nap: defineBuiltinDurableTool({
+        description: "Nap.",
+        inputSchema: z.object({}),
+        run: async (_input, ctx) => {
+          await ctx.sleep(60_000);
+          return "rested";
+        },
+      }),
+    },
+  });
+  const latestOutcome = async (
+    session: { runtime: { getRecord: (id: string) => Promise<{ state?: unknown } | undefined> } },
+    id: string,
+  ) => {
+    const view = storedProjection(
+      ((await session.runtime.getRecord(id))?.state ?? undefined) as never,
+    ).view;
+    return view.turns[view.session.latestTurnId!]?.outcome;
+  };
+
+  it("runs a background subagent, returns a receipt, and collects its result and usage with task_wait", async () => {
+    const storage = memory();
     const parent = createScriptedModel([
       {
         toolCall: {
-          id: "sub-approval-1",
-          input: { prompt: "Run dangerous tool", target: "worker" },
+          id: "bg-1",
+          input: { background: true, prompt: "Count", target: "worker" },
           name: "agent",
         },
       },
-      "Parent recovered from denied child tool.",
+      { toolCall: { id: "wait-1", input: { taskId: "bg-1" }, name: "task_wait" } },
+      "Parent final: 7.",
     ]);
     const session = createCoreSession({
       agent: {
@@ -546,30 +739,287 @@ describe("durable core subagents", () => {
         modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
-            description: "Worker with gated tool.",
+            description: "Counts.",
             model: createScriptedModel([
-              { toolCall: { id: "danger-1", input: {}, name: "danger" } },
-              "Tool was denied.",
+              { text: "Worker report: 7.", usage: { inputTokens: 50, outputTokens: 5 } },
             ]).model,
             modelContextWindowTokens: 128_000,
-            tools: {
-              danger: defineTool({
-                approval: () => "user-approval",
-                description: "Dangerous.",
-                execute: async () => "ran",
-                inputSchema: z.object({}),
-              }),
+          },
+        },
+      },
+      sessionId: "bg-parent",
+      storage,
+    });
+
+    const result = await session.send("Count in the background");
+    expect(result.settledTurn?.output).toBe("Parent final: 7.");
+    expect(JSON.stringify(parent.calls[1]?.prompt)).toContain("Task bg-1 started.");
+    expect(JSON.stringify(parent.calls[2]?.prompt)).toContain("Worker report: 7.");
+    expect(await storage.get("tasks:bg-parent")).toBeDefined();
+    const total = storedProjection((await session.runtime.getRecord("bg-parent"))?.state).view.usage
+      .total;
+    expect(total.inputTokens).toBeGreaterThanOrEqual(50);
+  });
+
+  it("stops background subagents with task_cancel, cancel(), and end()", async () => {
+    const make = (sessionId: string, script: Parameters<typeof createScriptedModel>[0]) =>
+      createCoreSession({
+        agent: {
+          model: createScriptedModel(script).model,
+          modelContextWindowTokens: 128_000,
+          subagents: { napper: napper() },
+        },
+        now: () => 1_000,
+        sessionId,
+        storage: memory(),
+      });
+    const launch = {
+      toolCall: {
+        id: "bg-nap",
+        input: { background: true, prompt: "Nap", target: "napper" },
+        name: "agent",
+      },
+    };
+
+    const cancelling = make("bg-cancel", [
+      launch,
+      { toolCall: { id: "cancel-1", input: { taskId: "bg-nap" }, name: "task_cancel" } },
+      "Stopped the nap.",
+    ]);
+    const cancelled = await cancelling.send("Nap then stop");
+    expect(cancelled.settledTurn?.output).toBe("Stopped the nap.");
+    expect(await latestOutcome(cancelling, "bg-cancel::sub::bg-nap")).toBe("cancelled");
+
+    const stopping = make("bg-stop", [launch, "Napping in the background."]);
+    expect((await stopping.send("Nap")).settledTurn?.output).toBe("Napping in the background.");
+    expect((await stopping.cancel())?.status).not.toBe("running");
+    expect(await latestOutcome(stopping, "bg-stop::sub::bg-nap")).toBe("cancelled");
+
+    const ending = make("bg-end", [launch, "Napping in the background."]);
+    expect((await ending.send("Nap")).settledTurn?.output).toBe("Napping in the background.");
+    await ending.end();
+    expect(await latestOutcome(ending, "bg-end::sub::bg-nap")).toBe("cancelled");
+  });
+
+  it("surfaces a background child's approval in pending() and routes answer() straight to it", async () => {
+    let ran = 0;
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-gate",
+          input: { background: true, prompt: "Run dangerous tool", target: "worker" },
+          name: "agent",
+        },
+      },
+      "Working on it.",
+      { toolCall: { id: "wait-gate", input: { taskId: "bg-gate" }, name: "task_wait" } },
+      "Parent final: worker finished.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: { worker: gatedWorker(() => (ran += 1)) },
+      },
+      sessionId: "bg-relay",
+      storage: memory(),
+    });
+
+    expect((await session.send("Start")).settledTurn?.output).toBe("Working on it.");
+    await expect.poll(async () => (await session.pending()).length).toBe(1);
+    const [request] = await session.pending();
+    expect(request?.request.kind).toBe("approval");
+    const answered = await session.answer(request!.interactionId, { optionId: "approve" });
+    expect(answered.sessionId).toBe("bg-relay::sub::bg-gate");
+    expect(ran).toBe(1);
+    const collected = await session.send("Is it done?");
+    expect(collected.settledTurn?.output).toBe("Parent final: worker finished.");
+    expect(JSON.stringify(parent.calls[3]?.prompt)).toContain("Worker finished: DANGER-RAN.");
+  });
+
+  it("lists a background grandchild's approval once in pending() when a background child launched it", async () => {
+    let ran = 0;
+    const launch = (id: string, target: string) => ({
+      toolCall: {
+        id,
+        input: { background: true, prompt: "Run dangerous tool", target },
+        name: "agent",
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([launch("bg-lead", "lead"), "Lead started."]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          lead: {
+            description: "Background lead.",
+            model: createScriptedModel([launch("bg-worker", "worker"), "Worker started."]).model,
+            modelContextWindowTokens: 128_000,
+            subagents: { worker: gatedWorker(() => (ran += 1)) },
+          },
+        },
+      },
+      sessionId: "bg-nested",
+      storage: memory(),
+    });
+
+    expect((await session.send("Start")).settledTurn?.output).toBe("Lead started.");
+    await expect.poll(async () => (await session.pending()).length > 0).toBe(true);
+    const requests = await session.pending();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.request.kind).toBe("approval");
+    const answered = await session.answer(requests[0]!.interactionId, { optionId: "approve" });
+    expect(answered.sessionId).toBe("bg-nested::sub::bg-lead::sub::bg-worker");
+    expect(ran).toBe(1);
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("surfaces a sleeping background subagent in scanDueAlarms and finishes it on wake()", async () => {
+    let clock = 1_000;
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "bg-nap",
+              input: { background: true, prompt: "Nap", target: "napper" },
+              name: "agent",
+            },
+          },
+          "Napping in the background.",
+          { toolCall: { id: "wait-nap", input: { taskId: "bg-nap" }, name: "task_wait" } },
+          "All rested.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: { napper: napper() },
+      },
+      now: () => clock,
+      sessionId: "bg-sleep",
+      storage,
+    });
+
+    expect((await session.send("Start nap")).settledTurn?.output).toBe(
+      "Napping in the background.",
+    );
+    await expect.poll(async () => await session.scanDueAlarms(61_000)).toEqual(["bg-sleep"]);
+    expect(await session.scanDueAlarms(60_999)).toEqual([]);
+
+    clock = 61_000;
+    const woke = await session.wake();
+    expect(woke?.status).toBe("idle");
+    expect(woke?.settledTurn?.output).toBe("Rested.");
+    expect(await session.scanDueAlarms(1_000_000)).toEqual([]);
+    expect(await latestOutcome(session, "bg-sleep::sub::bg-nap")).toBe("completed");
+    expect((await session.send("Check nap")).settledTurn?.output).toBe("All rested.");
+  });
+
+  it("collects a completed background task in a later parent turn without re-running the child", async () => {
+    const storage = memory();
+    const worker = createScriptedModel(["Computed once."]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-once",
+          input: { background: true, prompt: "Compute once", target: "worker" },
+          name: "agent",
+        },
+      },
+      "Started background job.",
+      { toolCall: { id: "wait-later", input: { taskId: "bg-once" }, name: "task_wait" } },
+      "Collected: Computed once.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            description: "Worker.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      sessionId: "bg-later-turn",
+      storage,
+    });
+
+    expect((await session.send("Turn 1")).settledTurn?.output).toBe("Started background job.");
+    await expect
+      .poll(async () => await latestOutcome(session, "bg-later-turn::sub::bg-once"))
+      .toBe("completed");
+    expect(worker.calls).toHaveLength(1);
+
+    expect((await session.send("Turn 2")).settledTurn?.output).toBe("Collected: Computed once.");
+    expect(worker.calls).toHaveLength(1);
+  });
+
+  it("wakes a sleeping background grandchild launched by a foreground child that already returned", async () => {
+    let clock = 1_000;
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "lead-call",
+              input: { prompt: "Start napper in background", target: "lead" },
+              name: "agent",
+            },
+          },
+          "Lead returned.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          lead: {
+            description: "Foreground lead.",
+            model: createScriptedModel([
+              {
+                toolCall: {
+                  id: "grand-nap",
+                  input: { background: true, prompt: "Nap", target: "napper" },
+                  name: "agent",
+                },
+              },
+              "Napper launched.",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+            subagents: {
+              napper: {
+                description: "Sleeping grandchild.",
+                model: createScriptedModel([
+                  { toolCall: { id: "nap-1", input: {}, name: "nap" } },
+                  "Grandchild rested.",
+                ]).model,
+                modelContextWindowTokens: 128_000,
+                tools: {
+                  nap: defineBuiltinDurableTool({
+                    description: "Sleep.",
+                    inputSchema: z.object({}),
+                    run: async (_input, ctx) => {
+                      await ctx.sleep(60_000);
+                      return { ok: true };
+                    },
+                  }),
+                },
+              },
             },
           },
         },
       },
-      sessionId: "approval-child-parent",
-      storage: memory(),
+      now: () => clock,
+      sessionId: "fg-bg-root",
+      storage,
     });
 
-    const result = await session.send("Try dangerous work");
-    expect(result.status).toBe("idle");
-    expect(result.settledTurn?.output).toBe("Parent recovered from denied child tool.");
+    expect((await session.send("Go")).settledTurn?.output).toBe("Lead returned.");
+    await expect.poll(async () => await session.scanDueAlarms(61_000)).toEqual(["fg-bg-root"]);
+
+    clock = 61_000;
+    const woke = await session.wake();
+    expect(woke?.settledTurn?.output).toBe("Grandchild rested.");
+    expect(await session.scanDueAlarms(1_000_000)).toEqual([]);
   });
 
   it("throws when starting a core subagent without a parent sessionId", () => {
@@ -747,5 +1197,611 @@ describe("durable core subagents", () => {
     await expect(session.runtime.wake("wake-guard-parent::sub::sub-wake-guard")).rejects.toThrow(
       "Cannot wake subagent session",
     );
+  });
+
+  it("preserves guarded child call name and input on relayed subagent approvals", async () => {
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "sub-origin-1",
+              input: { prompt: "Delete prod DB", target: "worker" },
+              name: "agent",
+            },
+          },
+          "All done.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            description: "Worker.",
+            model: createScriptedModel([
+              {
+                toolCall: {
+                  id: "child-danger-1",
+                  input: { target: "prod-db" },
+                  name: "destroy",
+                },
+              },
+              "Destroyed.",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              destroy: defineTool({
+                approval: () => "user-approval",
+                description: "Destroy a database.",
+                execute: async ({ target }: { readonly target: string }) => ({ destroyed: target }),
+                inputSchema: z.object({ target: z.string() }),
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "origin-parent",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Go");
+    expect(parked.status).toBe("parked");
+    const [pending] = await session.pending();
+    expect(pending?.origin?.call).toEqual({
+      callId: "child-danger-1",
+      input: { target: "prod-db" },
+      name: "destroy",
+    });
+
+    const resumed = await session.answer(pending!.interactionId, { optionId: "approve" });
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("All done.");
+  });
+
+  const askingWorker = (label: string, answersByChild: Map<string, string>) => ({
+    description: `Worker ${label}.`,
+    model: createScriptedModel([
+      { toolCall: { id: "same-call-id", input: { label }, name: "prompt_user" } },
+      `${label} finished.`,
+    ]).model,
+    modelContextWindowTokens: 128_000,
+    tools: {
+      prompt_user: defineBuiltinDurableTool({
+        description: "Ask user.",
+        inputSchema: z.object({ label: z.string() }),
+        run: async ({ label: who }: { readonly label: string }, ctx) => {
+          const reply = await ctx.ask({ allowFreeform: true, prompt: `Question from ${who}?` });
+          answersByChild.set(who, reply.text ?? "");
+          return { answered: reply.text ?? "" };
+        },
+      }),
+    },
+  });
+  const launchBoth = {
+    toolCalls: [
+      {
+        id: "bg-a",
+        input: { background: true, prompt: "Ask A", target: "workerA" },
+        name: "agent",
+      },
+      {
+        id: "bg-b",
+        input: { background: true, prompt: "Ask B", target: "workerB" },
+        name: "agent",
+      },
+    ],
+  };
+  const idsByAsker = (rows: readonly { interactionId: string; request: { prompt: string } }[]) =>
+    Object.fromEntries(rows.map((row) => [row.request.prompt, row.interactionId]));
+
+  it("namespaces colliding background child ctx.ask() IDs and routes answers to the intended child", async () => {
+    const answersByChild = new Map<string, string>();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([launchBoth, "Launched both."]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          workerA: askingWorker("A", answersByChild),
+          workerB: askingWorker("B", answersByChild),
+        },
+      },
+      sessionId: "bg-ask-collision",
+      storage: memory(),
+    });
+
+    await session.send("Launch both");
+    let asks = await session.pending();
+    for (let i = 0; i < 40 && asks.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      asks = await session.pending();
+    }
+    expect(asks).toHaveLength(2);
+    expect(new Set(asks.map((row) => row.interactionId)).size).toBe(2);
+    const askA = asks.find((row) => row.request.prompt.includes("from A"))!;
+    const askB = asks.find((row) => row.request.prompt.includes("from B"))!;
+
+    await session.answer(askB.interactionId, { text: "secret-for-B" });
+    await session.answer(askA.interactionId, { text: "secret-for-A" });
+    expect(answersByChild.get("A")).toBe("secret-for-A");
+    expect(answersByChild.get("B")).toBe("secret-for-B");
+  });
+
+  it("keeps each background question's id stable while task_wait mirrors it, and routes that id", async () => {
+    const answersByChild = new Map<string, string>();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          launchBoth,
+          "Launched both.",
+          { toolCall: { id: "w1", input: { taskId: "bg-a" }, name: "task_wait" } },
+          "Parent final.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          workerA: askingWorker("A", answersByChild),
+          workerB: askingWorker("B", answersByChild),
+        },
+      },
+      sessionId: "bg-ask-wait",
+      storage: memory(),
+    });
+    const expected = {
+      "Question from A?": "bg-a~turn_0:same-call-id:ask:0",
+      "Question from B?": "bg-b~turn_0:same-call-id:ask:0",
+    };
+
+    await session.send("Launch both");
+    await expect.poll(async () => idsByAsker(await session.pending())).toEqual(expected);
+    expect((await session.send("Wait for A")).status).toBe("parked");
+    expect(idsByAsker(await session.pending())).toEqual(expected);
+
+    const finished = await session.answer(expected["Question from A?"], { text: "secret-for-A" });
+    expect(finished.sessionId).toBe("bg-ask-wait");
+    expect(finished.settledTurn?.output).toBe("Parent final.");
+    expect(answersByChild.get("A")).toBe("secret-for-A");
+    expect(answersByChild.has("B")).toBe(false);
+    expect(idsByAsker(await session.pending())).toEqual({
+      "Question from B?": expected["Question from B?"],
+    });
+  });
+
+  it("re-mirrors a background question under a fresh internal id when a steer re-waits in the same turn", async () => {
+    const answersByChild = new Map<string, string>();
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          launchBoth,
+          "Launched both.",
+          { toolCall: { id: "w1", input: { taskId: "bg-a" }, name: "task_wait" } },
+          { toolCall: { id: "w2", input: { taskId: "bg-a" }, name: "task_wait" } },
+          "Parent final.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          workerA: askingWorker("A", answersByChild),
+          workerB: askingWorker("B", answersByChild),
+        },
+      },
+      sessionId: "bg-ask-rewait",
+      storage: memory(),
+    });
+
+    await session.send("Launch both");
+    await expect.poll(async () => (await session.pending()).length).toBe(2);
+    expect((await session.send("Wait for A")).status).toBe("parked");
+    expect((await session.send("Wait for A again")).status).toBe("parked");
+    const parent = storedProjection((await session.runtime.getRecord("bg-ask-rewait"))?.state).view;
+    expect(
+      Object.values(parent.interactions).map(({ interactionId, status }) => [
+        interactionId,
+        status,
+      ]),
+    ).toEqual([
+      ["w1~turn_0:same-call-id:ask:0", "settled"],
+      ["w2~turn_0:same-call-id:ask:0", "open"],
+    ]);
+    expect(idsByAsker(await session.pending())["Question from A?"]).toBe(
+      "bg-a~turn_0:same-call-id:ask:0",
+    );
+
+    const finished = await session.answer("bg-a~turn_0:same-call-id:ask:0", {
+      text: "secret-for-A",
+    });
+    expect(finished.settledTurn?.output).toBe("Parent final.");
+    expect(answersByChild.get("A")).toBe("secret-for-A");
+  });
+
+  it("namespaces same-id background questions launched by distinct foreground children", async () => {
+    const answersByChild = new Map<string, string>();
+    const lead = (label: string) => ({
+      description: `Lead ${label}.`,
+      model: createScriptedModel([
+        {
+          toolCall: {
+            id: "bg-0",
+            input: { background: true, prompt: "Ask", target: "worker" },
+            name: "agent",
+          },
+        },
+        `Lead ${label} launched.`,
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      subagents: { worker: askingWorker(label, answersByChild) },
+    });
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          {
+            toolCalls: [
+              { id: "fg-a", input: { prompt: "Lead", target: "leadA" }, name: "agent" },
+              { id: "fg-b", input: { prompt: "Lead", target: "leadB" }, name: "agent" },
+            ],
+          },
+          "Both leads returned.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: { leadA: lead("A"), leadB: lead("B") },
+      },
+      sessionId: "fg-bg-collision",
+      storage: memory(),
+    });
+
+    expect((await session.send("Go")).settledTurn?.output).toBe("Both leads returned.");
+    await expect.poll(async () => (await session.pending()).length).toBe(2);
+    expect(idsByAsker(await session.pending())).toEqual({
+      "Question from A?": "fg-a~bg-0~turn_0:same-call-id:ask:0",
+      "Question from B?": "fg-b~bg-0~turn_0:same-call-id:ask:0",
+    });
+
+    const answeredB = await session.answer("fg-b~bg-0~turn_0:same-call-id:ask:0", {
+      text: "secret-for-B",
+    });
+    expect(answeredB.sessionId).toBe("fg-bg-collision::sub::fg-b::sub::bg-0");
+    expect(Object.fromEntries(answersByChild)).toEqual({ B: "secret-for-B" });
+    const answeredA = await session.answer("fg-a~bg-0~turn_0:same-call-id:ask:0", {
+      text: "secret-for-A",
+    });
+    expect(answeredA.sessionId).toBe("fg-bg-collision::sub::fg-a::sub::bg-0");
+    expect(Object.fromEntries(answersByChild)).toEqual({ A: "secret-for-A", B: "secret-for-B" });
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("keeps an earlier background task when a later turn launches another with the same call id", async () => {
+    const answersByChild = new Map<string, string>();
+    const launch = (target: string) => ({
+      toolCall: {
+        id: "call_0",
+        input: { background: true, prompt: `Ask ${target}`, target },
+        name: "agent",
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel([
+          launch("workerA"),
+          "Launched A.",
+          launch("workerB"),
+          "Launched B.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          workerA: askingWorker("A", answersByChild),
+          workerB: askingWorker("B", answersByChild),
+        },
+      },
+      sessionId: "bg-reused-call",
+      storage: memory(),
+    });
+
+    expect((await session.send("Launch A")).settledTurn?.output).toBe("Launched A.");
+    await expect.poll(async () => (await session.pending()).length).toBe(1);
+    await session.clear();
+    expect((await session.send("Launch B")).settledTurn?.output).toBe("Launched B.");
+    await expect.poll(async () => (await session.pending()).length).toBe(2);
+
+    const asks = idsByAsker(await session.pending());
+    expect(new Set(Object.values(asks)).size).toBe(2);
+    const answeredB = await session.answer(asks["Question from B?"]!, { text: "secret-for-B" });
+    const answeredA = await session.answer(asks["Question from A?"]!, { text: "secret-for-A" });
+    expect(answeredA.sessionId).toBe("bg-reused-call::sub::call_0");
+    expect(answeredB.sessionId).not.toBe(answeredA.sessionId);
+    expect(answeredA.settledTurn?.output).toBe("A finished.");
+    expect(answeredB.settledTurn?.output).toBe("B finished.");
+    expect(Object.fromEntries(answersByChild)).toEqual({ A: "secret-for-A", B: "secret-for-B" });
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("returns a background child's runtime failure from task_wait without re-running the child", async () => {
+    const disk = memory();
+    let failChild = true;
+    const storage: SessionStorage = {
+      cas: async (key, version, value) => {
+        if (failChild && key === "session:bg-fail::sub::bg-x") {
+          failChild = false;
+          throw new Error("child storage offline");
+        }
+        return await disk.cas(key, version, value);
+      },
+      delete: (key) => disk.delete(key),
+      get: (key) => disk.get(key),
+      list: (prefix) => disk.list(prefix),
+    };
+    const worker = createScriptedModel(["Worker done."]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-x",
+          input: { background: true, prompt: "Work", target: "worker" },
+          name: "agent",
+        },
+      },
+      "Launched.",
+      { toolCall: { id: "wait-x", input: { taskId: "bg-x" }, name: "task_wait" } },
+      "Reported the failure.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            description: "Works.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      sessionId: "bg-fail",
+      storage,
+    });
+
+    expect((await session.send("Start")).settledTurn?.output).toBe("Launched.");
+    await expect
+      .poll(async () => JSON.parse((await disk.get("tasks:bg-fail"))?.value ?? "{}")["bg-x"]?.error)
+      .toBe("child storage offline");
+    const collected = await session.send("Collect");
+    expect(collected.settledTurn?.output).toBe("Reported the failure.");
+    expect(JSON.stringify(parent.calls[3]?.prompt)).toContain("child storage offline");
+    expect(worker.callCount()).toBe(0);
+  });
+
+  it("ignores a second answer to a relayed question without re-running the gated tool", async () => {
+    let ran = 0;
+    const parent = createScriptedModel((opts) =>
+      said(opts, "Worker finished")
+        ? "Parent final."
+        : {
+            toolCall: {
+              id: "sub-twice",
+              input: { prompt: "Run dangerous tool", target: "worker" },
+              name: "agent",
+            },
+          },
+    );
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: { worker: gatedWorker(() => (ran += 1)) },
+      },
+      sessionId: "double-answer",
+      storage: memory(),
+    });
+
+    expect((await session.send("Go")).status).toBe("parked");
+    const [relayed] = await session.pending();
+    const answers = await Promise.all([
+      session.answer(relayed!.interactionId, { optionId: "approve" }),
+      session.answer(relayed!.interactionId, { optionId: "approve" }),
+    ]);
+    expect(answers.map((answer) => answer.settledTurn?.output)).toEqual([
+      "Parent final.",
+      "Parent final.",
+    ]);
+    expect(parent.callCount()).toBe(2);
+    expect(ran).toBe(1);
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("treats an answer that lands after the child was cancelled as new parent input, not an approval", async () => {
+    let ran = 0;
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel((opts) =>
+          said(opts, "earlier interactive prompt")
+            ? "Noted the late answer."
+            : {
+                toolCall: {
+                  id: "sub-late",
+                  input: { prompt: "Run dangerous tool", target: "worker" },
+                  name: "agent",
+                },
+              },
+        ).model,
+        modelContextWindowTokens: 128_000,
+        subagents: { worker: gatedWorker(() => (ran += 1)) },
+      },
+      sessionId: "late-answer",
+      storage: memory(),
+    });
+
+    expect((await session.send("Go")).status).toBe("parked");
+    const [relayed] = await session.pending();
+    expect((await session.cancel())?.status).toBe("idle");
+    const late = await session.answer(relayed!.interactionId, { optionId: "approve" });
+    expect(late.settledTurn?.output).toBe("Noted the late answer.");
+    expect(ran).toBe(0);
+    expect(await latestOutcome(session, "late-answer::sub::sub-late")).toBe("cancelled");
+    expect(await session.pending()).toEqual([]);
+  });
+
+  it("enforces parent limits.sessionUsage against uncollected background subagent spend", async () => {
+    const parentCalls = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-spend-1",
+          input: { background: true, prompt: "Spend tokens", target: "worker" },
+          name: "agent",
+        },
+      },
+      "Launched in background.",
+      "Should not run after background budget exceeded.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
+        model: parentCalls.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            description: "Expensive worker.",
+            model: createScriptedModel([
+              { text: "Spent lots.", usage: { inputTokens: 80, outputTokens: 40 } },
+            ]).model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      capabilities: { requestInput: false },
+      sessionId: "bg-budget-parent",
+      storage: memory(),
+    });
+
+    await session.send("Start background work");
+    for (let i = 0; i < 40; i += 1) {
+      const child = await session.runtime.getRecord("bg-budget-parent::sub::bg-spend-1");
+      const childUsage = child?.state ? storedProjection(child.state).view.usage.total : undefined;
+      if (childUsage && childUsage.inputTokens + childUsage.outputTokens >= 120) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    const blocked = await session.send("Try another turn without task_wait");
+    expect(blocked.exit?.kind).toBe("ended");
+    expect(parentCalls.callCount()).toBe(2);
+  });
+
+  it("stops a sleeping background task instead of waking it once the parent ends on its budget", async () => {
+    let clock = 1_000;
+    let resumed = 0;
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens >= 100 },
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "bg-nap",
+              input: { background: true, prompt: "Nap", target: "napper" },
+              name: "agent",
+            },
+            usage: { inputTokens: 10, outputTokens: 1 },
+          },
+          { text: "Launched.", usage: { inputTokens: 200, outputTokens: 1 } },
+          "Should not run after the budget ended the session.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          napper: {
+            description: "Naps durably.",
+            model: createScriptedModel([
+              { toolCall: { id: "nap-1", input: {}, name: "nap" } },
+              "Rested.",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              nap: defineBuiltinDurableTool({
+                description: "Sleep.",
+                inputSchema: z.object({}),
+                run: async (_input, ctx) => {
+                  await ctx.sleep(60_000);
+                  resumed += 1;
+                  return { ok: true };
+                },
+              }),
+            },
+          },
+        },
+      },
+      capabilities: { requestInput: false },
+      now: () => clock,
+      sessionId: "bg-budget-ended",
+      storage: memory(),
+    });
+
+    expect((await session.send("Start nap")).settledTurn?.output).toBe("Launched.");
+    await expect.poll(async () => await session.scanDueAlarms(61_000)).toEqual(["bg-budget-ended"]);
+    expect((await session.send("Anything else?")).exit?.kind).toBe("ended");
+
+    clock = 61_000;
+    expect(await session.scanDueAlarms(61_000)).toEqual([]);
+    expect((await session.wake())?.sessionId).not.toBe("bg-budget-ended::sub::bg-nap");
+    expect(resumed).toBe(0);
+    expect(await latestOutcome(session, "bg-budget-ended::sub::bg-nap")).toBe("cancelled");
+    expect(
+      (await session.runtime.getRecord("bg-budget-ended::sub::bg-nap"))?.wakeAt,
+    ).toBeUndefined();
+  });
+
+  it("refuses to mark a reopened root ended while a background task is still running in another runtime", async () => {
+    const storage = memory();
+    let releaseChild!: () => void;
+    const childGate = new Promise<string>((resolve) => {
+      releaseChild = () => resolve("child finished");
+    });
+    const makeAgent = () => ({
+      model: createScriptedModel([
+        {
+          toolCall: {
+            id: "bg-remote-1",
+            input: { background: true, prompt: "Hold open", target: "worker" },
+            name: "agent",
+          },
+        },
+        { toolCall: { id: "confirm-1", input: {}, name: "confirm" } },
+        "Launched.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        confirm: defineBuiltinDurableTool({
+          description: "Confirm with the user.",
+          inputSchema: z.object({}),
+          run: async (_input, ctx) => (await ctx.ask({ prompt: "Keep going?" })).text ?? "",
+        }),
+      },
+      subagents: {
+        worker: {
+          description: "Slow worker.",
+          model: createScriptedModel([() => childGate]).model,
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    });
+    const sessionA = createCoreSession({
+      agent: makeAgent(),
+      leaseMs: 60_000,
+      sessionId: "remote-end-parent",
+      storage,
+    });
+    expect((await sessionA.send("Launch slow background work")).status).toBe("parked");
+    for (let i = 0; i < 40; i += 1) {
+      const childRec = await sessionA.runtime.getRecord("remote-end-parent::sub::bg-remote-1");
+      if (childRec?.ownerId !== undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    const sessionB = createCoreSession({
+      agent: makeAgent(),
+      leaseMs: 60_000,
+      sessionId: "remote-end-parent",
+      storage,
+    });
+    const attemptedEnd = await sessionB.end("stop");
+    expect(attemptedEnd.status).toBe("running");
+    expect(attemptedEnd.exit).toBeUndefined();
+    expect(attemptedEnd.openInteractionIds).toEqual(["turn_0:confirm-1:ask:0"]);
+
+    const childRec = await sessionB.runtime.getRecord("remote-end-parent::sub::bg-remote-1");
+    expect(childRec?.cancelRequested).toBe(true);
+    const cancelled = await sessionB.cancel();
+    expect(cancelled?.cancelled).toBe(true);
+    expect(cancelled?.status).toBe("running");
+    releaseChild();
   });
 });

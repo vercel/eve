@@ -259,3 +259,103 @@ it("refuses to run a withdrawn durable tool body when a harness replaces it with
   expect(result.status).toBe("idle");
   expect(executed).toEqual(["replacement"]);
 });
+
+it("asks through ctx.ask(), parks until answer(), and memoizes the answer across replays", async () => {
+  let asks = 0;
+  let deploys = 0;
+  const model = createScriptedModel((opts) =>
+    JSON.stringify(opts.prompt).includes("deployedTo")
+      ? "Deployed to staging."
+      : { toolCall: { id: "deploy-1", input: { service: "api" }, name: "deploy" } },
+  );
+  const session = createCoreSession({
+    agent: {
+      model: model.model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        deploy: defineBuiltinDurableTool({
+          description: "Deploy after asking where.",
+          inputSchema: z.object({ service: z.string() }),
+          run: async ({ service }: { readonly service: string }, ctx) => {
+            asks += 1;
+            const where = await ctx.ask({
+              options: [
+                { id: "staging", label: "Staging" },
+                { id: "prod", label: "Production" },
+              ],
+              prompt: `Where should ${service} go?`,
+            });
+            await ctx.step("deploy", () => (deploys += 1));
+            return { deployedTo: where.optionId ?? "none" };
+          },
+        }),
+      },
+    },
+    sessionId: "ask-root-1",
+  });
+
+  const parked = await session.send("Deploy the api");
+  expect(parked.status).toBe("parked");
+  const [question] = await session.pending();
+  expect(question).toMatchObject({
+    interactionId: "turn_0:deploy-1:ask:0",
+    request: { kind: "question", prompt: "Where should api go?" },
+  });
+  expect(asks).toBe(1);
+  expect((await session.wake())?.status).toBe("parked");
+  expect(await session.pending()).toHaveLength(1);
+
+  const done = await session.answer(question!.interactionId, { optionId: "staging" });
+  expect(done.status).toBe("idle");
+  expect(done.settledTurn?.output).toBe("Deployed to staging.");
+  expect(await session.pending()).toEqual([]);
+  expect(asks).toBe(2);
+  expect(deploys).toBe(1);
+  expect(JSON.stringify(model.calls[1]?.prompt)).toContain('{"deployedTo":"staging"}');
+});
+
+it("opens a fresh ctx.ask() question when a later turn reuses the same tool call id", async () => {
+  let calls = 0;
+  const model = createScriptedModel(() =>
+    calls++ % 2 === 0
+      ? { toolCall: { id: "call_0", input: {}, name: "confirm" } }
+      : `Confirmed ${calls / 2}.`,
+  );
+  const session = createCoreSession({
+    agent: {
+      model: model.model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        confirm: defineBuiltinDurableTool({
+          description: "Ask for a free-form confirmation.",
+          inputSchema: z.object({}),
+          run: async (_input, ctx) => ({
+            said: (await ctx.ask({ prompt: "Confirm?" })).text ?? "",
+          }),
+        }),
+      },
+    },
+    sessionId: "ask-reused-call-id",
+  });
+
+  expect((await session.send("Confirm first")).status).toBe("parked");
+  const [first] = await session.pending();
+  expect((await session.answer(first!.interactionId, { text: "first" })).status).toBe("idle");
+  await session.clear();
+
+  expect((await session.send("Confirm second")).status).toBe("parked");
+  const [second] = await session.pending();
+  expect(second!.interactionId).not.toBe(first!.interactionId);
+  expect(
+    (await session.answer(first!.interactionId, { text: "stale" })).openInteractionIds,
+  ).toEqual([second!.interactionId]);
+  expect((await session.pending()).map((row) => row.interactionId)).toEqual([
+    second!.interactionId,
+  ]);
+  const done = await session.answer(second!.interactionId, { text: "second" });
+  expect(done.status).toBe("idle");
+  expect(model.calls).toHaveLength(4);
+  expect(JSON.stringify(model.calls[3]?.prompt)).toContain('"toolCallId":"call_0"');
+  expect(JSON.stringify(model.calls[3]?.prompt)).toContain('{"said":"second"}');
+  expect(JSON.stringify(model.calls[3]?.prompt)).not.toContain('{"said":"stale"}');
+});

@@ -27,6 +27,7 @@ import type {
   SessionPredecessor,
 } from "#protocol/session-events/families/session.js";
 import {
+  interactionOpened,
   interactionSettled,
   responseSettled,
   responseSubmitted,
@@ -50,7 +51,11 @@ import {
   openRunOf,
   type SessionProjection,
 } from "#protocol/session-projection.js";
-import type { SessionView as PublicView } from "#protocol/session-projection/tables.js";
+import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
+import type {
+  SessionView as PublicView,
+  ResponseRow,
+} from "#protocol/session-projection/tables.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Commit } from "#harness/types.js";
@@ -492,6 +497,31 @@ export function withdrawInteraction(
   outcome: "withdrawn" | "interrupted" = "withdrawn",
 ): SessionEvent {
   return interactionSettled(interactionId, outcome, { reason });
+}
+
+export function askInteractions(view: SessionView, asks: readonly InteractionOpenedData[]) {
+  return unchanged(view, asks.map(interactionOpened));
+}
+
+export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]) {
+  return unchanged(
+    view,
+    answers.flatMap(({ interactionId, responseId, value }) => [
+      responseSettled(responseId, "applied"),
+      interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
+    ]),
+  );
+}
+
+export function withdrawInteractions(
+  view: SessionView,
+  interactionIds: readonly string[],
+  reason: string,
+) {
+  return unchanged(
+    view,
+    interactionIds.map((id) => withdrawInteraction(id, reason)),
+  );
 }
 
 export function callSignIns(turn: TurnState): readonly AuthorizationChallenge[] {

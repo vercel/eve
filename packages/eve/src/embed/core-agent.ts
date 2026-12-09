@@ -24,6 +24,8 @@ const TOOL_BRAND = Symbol.for("eve:tool-brand");
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
 
 export const CORE_SUBAGENT_TOOL_NAME = "agent";
+export const CORE_TASK_WAIT_TOOL_NAME = "task_wait";
+export const CORE_TASK_CANCEL_TOOL_NAME = "task_cancel";
 
 export const defineTool = ((definition: ToolDefinition<unknown, unknown>) => {
   Object.assign(definition, { [TOOL_BRAND]: true });
@@ -110,24 +112,28 @@ export function createCoreAgent(input: CoreAgentInput): {
   }
   const targets = Object.keys(input.subagents ?? {});
   if (targets.length > 0) {
-    if (toolMap.has(CORE_SUBAGENT_TOOL_NAME)) {
-      throw new Error(
-        `Core agent "${id}" cannot define both tool "${CORE_SUBAGENT_TOOL_NAME}" and subagents.`,
-      );
-    }
     const catalog = targets
       .map((name) => `- ${name}: ${input.subagents![name]!.description}`)
       .join("\n");
-    toolMap.set(
-      CORE_SUBAGENT_TOOL_NAME,
-      coreToolDefinition(CORE_SUBAGENT_TOOL_NAME, {
-        description: `Delegate to a subagent:\n${catalog}`,
-        inputSchema: z.object({
+    const taskInput = z.object({ taskId: z.string() });
+    for (const [name, description, inputSchema] of [
+      [
+        CORE_SUBAGENT_TOOL_NAME,
+        `Delegate to a subagent. Set background to start it as a task and keep working.\n${catalog}`,
+        z.object({
+          background: z.boolean().optional(),
           prompt: z.string(),
           target: z.enum(targets as [string, ...string[]]),
         }),
-      }),
-    );
+      ],
+      [CORE_TASK_WAIT_TOOL_NAME, "Wait for a background task and return its result.", taskInput],
+      [CORE_TASK_CANCEL_TOOL_NAME, "Cancel a background task.", taskInput],
+    ] as const) {
+      if (toolMap.has(name)) {
+        throw new Error(`Core agent "${id}" cannot define both tool "${name}" and subagents.`);
+      }
+      toolMap.set(name, coreToolDefinition(name, { description, inputSchema }));
+    }
   }
 
   const instructionList =

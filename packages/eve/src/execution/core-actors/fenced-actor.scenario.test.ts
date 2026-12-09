@@ -175,6 +175,98 @@ describe("FencedActor with node:sqlite persistence", () => {
     }
   });
 
+  it("relays a subagent approval and ctx.ask() question across closing and reopening SQLite", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "eve-fenced-relay-"));
+    const dbPath = join(dir, "relay.sqlite");
+    let ran = 0;
+    let asked = 0;
+    const said = (opts: { readonly prompt: unknown }, marker: string) =>
+      JSON.stringify(opts.prompt).includes(marker);
+    const open = () =>
+      createCoreSession({
+        agent: {
+          model: createScriptedModel((opts) =>
+            said(opts, "Worker done")
+              ? "Parent final: deployed to eu-west."
+              : {
+                  toolCall: {
+                    id: "relay-sub-1",
+                    input: { prompt: "Deploy safely", target: "worker" },
+                    name: "agent",
+                  },
+                },
+          ).model,
+          modelContextWindowTokens: 128_000,
+          subagents: {
+            worker: {
+              description: "Deploys after approval and a question.",
+              model: createScriptedModel((opts) =>
+                said(opts, "eu-west")
+                  ? "Worker done: eu-west."
+                  : said(opts, "DANGER-RAN")
+                    ? { toolCall: { id: "pick-1", input: {}, name: "pick_region" } }
+                    : { toolCall: { id: "danger-1", input: {}, name: "danger" } },
+              ).model,
+              modelContextWindowTokens: 128_000,
+              tools: {
+                danger: defineTool({
+                  approval: () => "user-approval",
+                  description: "Dangerous.",
+                  execute: async () => {
+                    ran += 1;
+                    return "DANGER-RAN";
+                  },
+                  inputSchema: z.object({}),
+                }),
+                pick_region: defineBuiltinDurableTool({
+                  description: "Ask for a region.",
+                  inputSchema: z.object({}),
+                  run: async (_input, ctx) => {
+                    asked += 1;
+                    return { region: (await ctx.ask({ prompt: "Which region?" })).text ?? "" };
+                  },
+                }),
+              },
+            },
+          },
+        },
+        sessionId: "sqlite-relay-parent",
+        storage: sqlite(dbPath),
+      });
+
+    try {
+      const first = open();
+      expect((await first.send("Deploy")).status).toBe("parked");
+      const [approval] = await first.pending();
+      expect(approval?.request.kind).toBe("approval");
+      first.close();
+
+      const second = open();
+      expect(await second.pending()).toEqual([approval]);
+      const asking = await second.answer(approval!.interactionId, { optionId: "approve" });
+      expect(asking.status).toBe("parked");
+      expect(ran).toBe(1);
+      const [question] = await second.pending();
+      expect(question).toMatchObject({
+        interactionId: "relay-sub-1~turn_0:pick-1:ask:0",
+        request: { kind: "question", prompt: "Which region?" },
+      });
+      second.close();
+
+      const third = open();
+      expect(await third.pending()).toEqual([question]);
+      const finished = await third.answer(question!.interactionId, { text: "eu-west" });
+      expect(finished.status).toBe("idle");
+      expect(finished.settledTurn?.output).toBe("Parent final: deployed to eu-west.");
+      expect(ran).toBe(1);
+      expect(asked).toBe(2);
+      expect(await third.pending()).toEqual([]);
+      third.close();
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
   it("replays parent and subagent event streams across SQLite close and reopen", async () => {
     const dir = mkdtempSync(join(tmpdir(), "eve-fenced-stream-"));
     const dbPath = join(dir, "streams.sqlite");

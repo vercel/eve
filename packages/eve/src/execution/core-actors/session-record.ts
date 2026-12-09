@@ -21,6 +21,7 @@ export interface SessionRecord {
   readonly leaseExpiresAt?: number;
   readonly wakeAt?: number;
   readonly hasRunnableWork?: true;
+  readonly cancelRequested?: true;
   readonly compaction: HarnessSession["compaction"];
   readonly state?: HarnessSession["state"];
   readonly serializedContext?: Record<string, unknown>;

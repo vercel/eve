@@ -165,7 +165,9 @@ export function ownOpenRequestIds(view: Omit<SessionView, "turn">): ReadonlySet<
     openRequests(view.projection.view)
       .filter(
         (row) =>
-          row.origin === undefined &&
+          (row.origin === undefined ||
+            ("callId" in row.subject &&
+              view.projection.view.children[row.origin.sessionId] === undefined)) &&
           interactionOwner(view.projection.view, row).taskId === undefined &&
           !view.relayedRequestIds.has(row.interactionId),
       )

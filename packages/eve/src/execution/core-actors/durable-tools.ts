@@ -2,7 +2,16 @@ import type { ToolResultPart } from "ai";
 
 import { stepCatalog } from "#definitions/harness/stack.js";
 import {
-  continuationsOfKind,
+  answerOf,
+  asksAbout,
+  inspectHooked,
+  openAsks,
+  settleAsks,
+  standingAnswer,
+  withdrawAsks,
+  type AskAnswer,
+} from "#execution/core-actors/asks.js";
+import {
   findContinuation,
   replaceContinuation,
   settleContinuationCall,
@@ -16,7 +25,7 @@ import {
 } from "#execution/step-session.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { StepResult } from "#harness/types.js";
-import type { ToolContinuation } from "#kernel/continuation.js";
+import type { ContinuationWait, ToolContinuation } from "#kernel/continuation.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
@@ -27,9 +36,16 @@ export const BUILTIN_DURABLE_CONTINUATION_KIND = "builtin-durable";
 
 const DURABLE_CALL_CANCELLED = "The durable tool call was cancelled before it finished.";
 
+export interface BuiltinDurableQuestion {
+  readonly prompt: string;
+  readonly options?: readonly { readonly id: string; readonly label: string }[];
+  readonly allowFreeform?: boolean;
+}
+
 export interface BuiltinDurableContext {
   step<T extends JsonValue>(id: string, fn: () => Promise<T> | T): Promise<T>;
   sleep(ms: number): Promise<void>;
+  ask(question: BuiltinDurableQuestion): Promise<AskAnswer>;
   now(): number;
 }
 
@@ -39,10 +55,12 @@ export type BuiltinDurableBody<Input = unknown> = (
 ) => Promise<JsonValue>;
 
 interface DurableContinuationState {
+  readonly answers: Readonly<Record<string, AskAnswer>>;
   readonly completedSteps: Readonly<Record<string, JsonValue>>;
   readonly input: JsonValue;
   readonly sleepWakeAtByIndex: Readonly<Record<string, number>>;
   readonly toolName: string;
+  readonly turnId?: string;
 }
 
 export function createBuiltinDurableDriver(
@@ -53,24 +71,28 @@ export function createBuiltinDurableDriver(
 
   function readState(entry: ToolContinuation): DurableContinuationState | undefined {
     if (!isObject(entry.state)) return undefined;
-    const { completedSteps, input, sleepWakeAtByIndex, toolName } = entry.state;
+    const { answers, completedSteps, input, sleepWakeAtByIndex, toolName, turnId } = entry.state;
     if (
       typeof toolName !== "string" ||
+      (turnId !== undefined && typeof turnId !== "string") ||
       !isObject(completedSteps) ||
       !isObject(sleepWakeAtByIndex)
     ) {
       return undefined;
     }
     return {
+      answers: (isObject(answers) ? answers : {}) as Readonly<Record<string, AskAnswer>>,
       completedSteps: completedSteps as Readonly<Record<string, JsonValue>>,
       input: (input ?? null) as JsonValue,
       sleepWakeAtByIndex: sleepWakeAtByIndex as Readonly<Record<string, number>>,
       toolName,
+      ...(turnId !== undefined && { turnId }),
     };
   }
 
   return {
     async cancel(runtime, store, callId) {
+      await withdrawAsks(store, asksAbout(store, callId), DURABLE_CALL_CANCELLED);
       const work = store
         .view()
         .turn.batches.map((batch) => batch.work[callId])
@@ -80,7 +102,7 @@ export function createBuiltinDurableDriver(
         value: DURABLE_CALL_CANCELLED,
       });
     },
-    inspect: (_runtime, store) => continuationsOfKind(store, BUILTIN_DURABLE_CONTINUATION_KIND),
+    inspect: (_runtime, store) => inspectHooked(store, BUILTIN_DURABLE_CONTINUATION_KIND),
     kind: BUILTIN_DURABLE_CONTINUATION_KIND,
     async resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult> {
       const current = findContinuation(store, callId, BUILTIN_DURABLE_CONTINUATION_KIND);
@@ -93,6 +115,7 @@ export function createBuiltinDurableDriver(
         output: ToolResultPart["output"],
         result?: RuntimeActionResult,
       ): Promise<StepResult> => {
+        await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
         await settleContinuationCall(
           runtime,
           store,
@@ -116,7 +139,10 @@ export function createBuiltinDurableDriver(
       const persisted = new Map(Object.entries(state.completedSteps));
       const completedSteps = new Map(persisted);
       const sleepWakeAtByIndex: Record<string, number> = { ...state.sleepWakeAtByIndex };
+      const answers: Record<string, AskAnswer> = { ...state.answers };
+      const asking: string[] = [];
       let sleepCounter = 0;
+      let askCounter = 0;
       let saving = Promise.resolve();
       let activeSteps = 0;
       const running: Promise<unknown>[] = [];
@@ -139,16 +165,18 @@ export function createBuiltinDurableDriver(
       const never = () => new Promise<never>(() => {});
       const { waiting: _stale, ...unparked } = current;
 
-      const persist = (waiting?: { readonly wakeAt: number }): Promise<void> =>
+      const persist = (waiting?: ContinuationWait): Promise<void> =>
         (saving = saving.then(async () => {
           if (ended()) return;
           const updated: ToolContinuation = {
             ...unparked,
             state: {
+              answers: { ...answers },
               completedSteps: Object.fromEntries(persisted),
               input: state.input,
               sleepWakeAtByIndex: { ...sleepWakeAtByIndex },
               toolName: state.toolName,
+              ...(state.turnId !== undefined && { turnId: state.turnId }),
             },
             ...(waiting !== undefined && { waiting }),
           };
@@ -157,6 +185,52 @@ export function createBuiltinDurableDriver(
         }));
 
       const ctx: BuiltinDurableContext = {
+        async ask(question) {
+          if (activeSteps > 0) {
+            throw new Error("ctx.ask() cannot be called while a ctx.step() is in flight.");
+          }
+          if (ended() || sleeping) return await never();
+          const index = String(askCounter++);
+          const recorded = answers[index];
+          if (recorded !== undefined) return recorded;
+          const interactionId =
+            state.turnId !== undefined
+              ? `${state.turnId}:${callId}:ask:${index}`
+              : `${callId}:ask:${index}`;
+          const answer = standingAnswer(store, interactionId);
+          if (answer !== undefined) {
+            answers[index] = answerOf(answer);
+            await settleAsks(store, [answer]);
+            await persist();
+            return answers[index];
+          }
+          const row = store.view().projection.view.interactions[interactionId];
+          if (row === undefined) {
+            if (runtime.config.capabilities?.requestInput === false) {
+              throw new Error("ctx.ask() needs a session that can request input.");
+            }
+            const { allowFreeform, options, prompt } = question;
+            await openAsks(store, [
+              {
+                interactionId,
+                request: {
+                  allowFreeform: allowFreeform ?? options === undefined,
+                  kind: "question",
+                  prompt,
+                  ...(options !== undefined && { display: "select", options }),
+                },
+                subject: { callId },
+              },
+            ]);
+          } else if (row.status !== "open") {
+            throw new Error(
+              `The question "${question.prompt}" was withdrawn before it was answered.`,
+            );
+          }
+          asking.push(interactionId);
+          suspend();
+          return await never();
+        },
         now,
         async sleep(ms: number) {
           if (activeSteps > 0) {
@@ -219,8 +293,9 @@ export function createBuiltinDurableDriver(
         if (outcome === undefined) {
           sleeping = true;
           await Promise.race([Promise.allSettled(running), faulted, aborted]);
-          await persist({ wakeAt });
-          return parkSession(runtime, store, wakeAt);
+          const [hook, ...hooks] = asking;
+          await persist(hook === undefined ? { wakeAt } : { hookTokens: [hook, ...hooks] });
+          return parkSession(runtime, store, hook === undefined ? wakeAt : undefined);
         }
         closed = true;
         if ("value" in outcome) {
@@ -264,10 +339,12 @@ export function createBuiltinDurableDriver(
       const attachedBody = Reflect.get(input.definition, BUILTIN_DURABLE_BODY);
       if (attachedBody !== undefined && attachedBody !== bodies[input.toolName]) return undefined;
       const state = {
+        answers: {},
         completedSteps: {},
         input: (input.input ?? null) as JsonValue,
         sleepWakeAtByIndex: {},
         toolName: input.toolName,
+        turnId: input.event.turnId,
       };
       return {
         callId: input.callId,
