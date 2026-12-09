@@ -31,6 +31,12 @@ import { join } from "node:path";
 
 /** The tag that marks evals needing a live model; the world suites exclude it. */
 const REAL_MODEL_TAG = "real-model";
+/** The tag that marks evals rebuilding and redeploying a fixture via alias. */
+const REDEPLOY_TAG = "redeploy";
+const DEFAULT_LOCAL_REQUIRED_SHARDS = 16;
+const DEFAULT_LOCAL_OPTIONAL_SHARDS = 1;
+const DEFAULT_VERCEL_PACKED_SHARDS = 6;
+const DEFAULT_VERCEL_STANDALONE_FIXTURES = ["agent-workflow-stress"];
 
 export function discoverE2eFixtures({ registry, fixtures }) {
   const models = validateNamedEntries(registry.models, "models", ["id"]);
@@ -40,9 +46,15 @@ export function discoverE2eFixtures({ registry, fixtures }) {
     throw new Error("No e2e fixtures with an evals/ directory were found.");
   }
 
+  const fixturesByName = new Map(normalizedFixtures.map((fixture) => [fixture.name, fixture]));
   const modelMatrix = normalizedFixtures.flatMap((fixture) => modelSuiteLegs(fixture, models));
+  const modelShards = packModelSuiteShards(modelMatrix, fixturesByName);
 
-  const outputs = [`model_matrix=${JSON.stringify(modelMatrix)}`];
+  const outputs = [
+    `model_matrix=${JSON.stringify(modelMatrix)}`,
+    `model_shards=${JSON.stringify(modelShards)}`,
+  ];
+  const worldShards = {};
   for (const world of worlds) {
     // A world with a `fixtures` list runs only those; every fixture costs a deployment there.
     for (const name of world.fixtures ?? []) {
@@ -83,8 +95,159 @@ export function discoverE2eFixtures({ registry, fixtures }) {
       }
     }
     outputs.push(`world_matrix_${world.name}=${JSON.stringify(legs)}`);
+    if (world.task === undefined) {
+      const packed = packWorldSuiteShards(legs, fixturesByName);
+      worldShards[world.name] = packed;
+      outputs.push(`world_shards_${world.name}=${JSON.stringify(packed)}`);
+    }
   }
-  return { lines: `${outputs.join("\n")}\n`, modelMatrix, worlds, fixtures: normalizedFixtures };
+  return {
+    lines: `${outputs.join("\n")}\n`,
+    modelMatrix,
+    modelShards,
+    worldShards,
+    worlds,
+    fixtures: normalizedFixtures,
+  };
+}
+
+/**
+ * Bin-packs model-suite legs into balanced CI shards while isolating optional
+ * legs so `continue-on-error` keeps exact merge-blocking semantics.
+ */
+export function packModelSuiteShards(
+  modelMatrix,
+  fixturesByName,
+  {
+    requiredShards = DEFAULT_LOCAL_REQUIRED_SHARDS,
+    optionalShards = DEFAULT_LOCAL_OPTIONAL_SHARDS,
+  } = {},
+) {
+  const required = modelMatrix.filter((leg) => !leg.optional);
+  const optional = modelMatrix.filter((leg) => leg.optional);
+  const weightOf = (leg) => estimateLocalLegWeight(leg, fixturesByName.get(leg.name));
+  const keyOf = (leg) =>
+    `${leg.name}:${leg.model_name}${leg.shard === undefined ? "" : `:${leg.shard}`}`;
+
+  const toShards = (legs, targetCount, prefix, isOptional) => {
+    const bins = packByWeight(legs, targetCount, weightOf, keyOf);
+    const total = String(bins.length).padStart(2, "0");
+    return bins.map((items, index) => {
+      const num = String(index + 1).padStart(2, "0");
+      return {
+        shard_id: `${prefix}-${num}`,
+        label: `${prefix} ${num}/${total}`,
+        optional: isOptional,
+        packages: [...new Set(items.map((leg) => leg.package))].sort(),
+        legs: items,
+      };
+    });
+  };
+
+  return [
+    ...toShards(required, requiredShards, "shard", false),
+    ...toShards(optional, optionalShards, "optional", true),
+  ];
+}
+
+/**
+ * Bin-packs world-suite legs into balanced CI shards while keeping fixtures
+ * with dedicated workflow steps (such as stress perf reporting) standalone.
+ */
+export function packWorldSuiteShards(
+  worldLegs,
+  fixturesByName,
+  {
+    packedShards = DEFAULT_VERCEL_PACKED_SHARDS,
+    standaloneFixtures = DEFAULT_VERCEL_STANDALONE_FIXTURES,
+  } = {},
+) {
+  const standaloneSet = new Set(standaloneFixtures);
+  const standalone = worldLegs.filter((leg) => standaloneSet.has(leg.name));
+  const packable = worldLegs.filter((leg) => !standaloneSet.has(leg.name));
+
+  const standaloneShards = standalone.map((leg) => ({
+    shard_id: leg.name,
+    label: leg.name,
+    is_stress: leg.name === "agent-workflow-stress",
+    packages: [leg.package],
+    fixtures: [leg],
+  }));
+
+  const weightOf = (leg) => estimateWorldLegWeight(fixturesByName.get(leg.name));
+  const bins = packByWeight(packable, packedShards, weightOf, (leg) => leg.name);
+  const multiCount = bins.filter((items) => items.length > 1).length;
+  const totalMulti = String(multiCount).padStart(2, "0");
+  let multiIndex = 0;
+
+  const packed = bins.map((items) => {
+    if (items.length === 1) {
+      const [only] = items;
+      return {
+        shard_id: only.name,
+        label: only.name,
+        is_stress: false,
+        packages: [only.package],
+        fixtures: items,
+      };
+    }
+    multiIndex += 1;
+    const num = String(multiIndex).padStart(2, "0");
+    return {
+      shard_id: `shard-${num}`,
+      label: `shard ${num}/${totalMulti}`,
+      is_stress: false,
+      packages: [...new Set(items.map((leg) => leg.package))].sort(),
+      fixtures: items,
+    };
+  });
+
+  return [...standaloneShards, ...packed];
+}
+
+function packByWeight(items, maxBins, weightOf, keyOf) {
+  const binCount = Math.min(maxBins, items.length);
+  if (binCount === 0) return [];
+  const bins = Array.from({ length: binCount }, () => ({ weight: 0, items: [] }));
+  const sorted = [...items].sort(
+    (a, b) => weightOf(b) - weightOf(a) || keyOf(a).localeCompare(keyOf(b)),
+  );
+  for (const item of sorted) {
+    bins.sort((a, b) => a.weight - b.weight);
+    bins[0].weight += weightOf(item);
+    bins[0].items.push(item);
+  }
+  return bins
+    .filter((bin) => bin.items.length > 0)
+    .sort((a, b) => keyOf(a.items[0]).localeCompare(keyOf(b.items[0])))
+    .map((bin) => bin.items);
+}
+
+function estimateLocalLegWeight(leg, fixture) {
+  const totalIds = fixture?.modelSuiteEvals.ids.length ?? 1;
+  const taggedIds = fixture?.modelSuiteEvals.tagged.length ?? 0;
+  let realCount = 0;
+  if (leg.model_evals !== "none") {
+    if (Array.isArray(leg.eval_ids)) realCount = leg.eval_ids.length;
+    else if (leg.model_evals === "all") realCount = totalIds;
+    else realCount = taggedIds;
+  }
+  let mockCount = 0;
+  if (leg.mock_evals === true) {
+    mockCount = Array.isArray(leg.mock_eval_ids)
+      ? leg.mock_eval_ids.length
+      : Math.max(0, totalIds - taggedIds);
+  }
+  const shardPenalty = leg.shard === undefined ? 0 : 20;
+  return Math.min(realCount, 6) * 14 + Math.min(mockCount, 30) * 1.5 + shardPenalty + 5;
+}
+
+function estimateWorldLegWeight(fixture) {
+  const totalIds = fixture?.modelSuiteEvals.ids.length ?? 1;
+  const taggedIds = fixture?.modelSuiteEvals.tagged.length ?? 0;
+  const mockCount = Math.max(0, totalIds - taggedIds);
+  const redeployPenalty = fixture?.hasRedeployEval ? 60 : 0;
+  return 18 + Math.min(mockCount, 35) * 0.8 + redeployPenalty;
 }
 
 /**
@@ -170,7 +333,10 @@ function runsInWorldSuites(modelSuiteEvals) {
   return modelSuiteEvals.ids.some((evalId) => !modelSuiteEvals.tagged.includes(evalId));
 }
 
-function normalizeFixture({ name, dir, packageJson, evals = [], realModelEvals = evals }, worlds) {
+function normalizeFixture(
+  { name, dir, packageJson, evals = [], realModelEvals = evals, redeployEvals = [] },
+  worlds,
+) {
   const pkg = packageJson ?? {};
   const packageJsonPath = join(dir, "package.json");
   const packageName = validateE2ePackageName(pkg.name, packageJsonPath);
@@ -220,6 +386,7 @@ function normalizeFixture({ name, dir, packageJson, evals = [], realModelEvals =
       `${packageJsonPath}: e2e.optionalModels`,
     ),
     selectedWorlds,
+    hasRedeployEval: redeployEvals.length > 0,
   };
 }
 
@@ -238,6 +405,7 @@ function discoverFromDisk() {
         dir,
         evals: discoverEvalIds(join(dir, "evals")),
         realModelEvals: discoverEvalIds(join(dir, "evals"), isRealModelEval),
+        redeployEvals: discoverEvalIds(join(dir, "evals"), isRedeployEval),
         packageJson: existsSync(packageJsonPath)
           ? JSON.parse(readFileSync(packageJsonPath, "utf8"))
           : undefined,
@@ -250,7 +418,7 @@ function discoverFromDisk() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const result = discoverE2eFixtures(discoverFromDisk());
   console.error(
-    `Discovered ${result.fixtures.length} fixtures (${result.modelMatrix.length} model-suite jobs, ${result.worlds.length} worlds).`,
+    `Discovered ${result.fixtures.length} fixtures (${result.modelMatrix.length} model-suite legs in ${result.modelShards.length} shards, ${result.worlds.length} worlds).`,
   );
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, result.lines);
   else process.stdout.write(result.lines);
@@ -267,9 +435,18 @@ export function validateE2ePackageName(packageName, packageJsonPath) {
   return packageName;
 }
 
+function isTaggedEval(source, tag) {
+  return new RegExp(`\\btags:\\s*\\[[^\\]]*["']${tag}["']`, "u").test(source);
+}
+
 /** Whether an eval file declares the `real-model` tag, which evals write as a literal. */
 export function isRealModelEval(source) {
-  return /\btags:\s*\[[^\]]*["']real-model["']/u.test(source);
+  return isTaggedEval(source, REAL_MODEL_TAG);
+}
+
+/** Whether an eval file declares the `redeploy` tag, which evals write as a literal. */
+export function isRedeployEval(source) {
+  return isTaggedEval(source, REDEPLOY_TAG);
 }
 
 export function discoverEvalIds(root, include = () => true) {

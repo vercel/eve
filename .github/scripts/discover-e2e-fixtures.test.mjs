@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { discoverE2eFixtures, isRealModelEval } from "./discover-e2e-fixtures.mjs";
+import {
+  discoverE2eFixtures,
+  isRealModelEval,
+  isRedeployEval,
+  packModelSuiteShards,
+  packWorldSuiteShards,
+} from "./discover-e2e-fixtures.mjs";
 
 const registry = {
   models: [{ name: "model-a", id: "provider/model-a" }],
@@ -412,4 +418,109 @@ test("a world task must be defined by exactly the fixtures that world runs", () 
       ),
     /fixtures\/other\/package\.json defines "e2e:pg", but the "postgres" world does not run this fixture/u,
   );
+});
+
+test("packModelSuiteShards conserves every leg, isolates optional legs, and omits empty shards", () => {
+  const twoModels = {
+    ...registry,
+    models: [...registry.models, { name: "model-b", id: "provider/model-b" }],
+  };
+  const result = discover(
+    { e2e: { modelMatrix: "full", optionalModels: ["model-b"] } },
+    [
+      {
+        name: "second",
+        dir: "fixtures/second",
+        packageJson: { e2e: { modelMatrix: "full", optionalModels: ["model-b"] } },
+        evals: ["one", "two"],
+        realModelEvals: ["one", "two"],
+      },
+      {
+        name: "mock-only",
+        dir: "fixtures/mock-only",
+        evals: ["m1", "m2"],
+        realModelEvals: [],
+      },
+    ],
+    ["a", "b"],
+    twoModels,
+    ["a"],
+  );
+
+  const fixturesByName = new Map(result.fixtures.map((fixture) => [fixture.name, fixture]));
+  const shards = packModelSuiteShards(result.modelMatrix, fixturesByName, {
+    requiredShards: 2,
+    optionalShards: 1,
+  });
+
+  const requiredShards = shards.filter((shard) => !shard.optional);
+  const optionalShards = shards.filter((shard) => shard.optional);
+  assert.equal(requiredShards.length, 2);
+  assert.equal(optionalShards.length, 1);
+
+  for (const shard of requiredShards) {
+    assert.ok(shard.legs.every((leg) => !leg.optional));
+    assert.match(shard.shard_id, /^[a-z0-9-]+$/u);
+  }
+  for (const shard of optionalShards) {
+    assert.ok(shard.legs.every((leg) => leg.optional));
+    assert.match(shard.shard_id, /^[a-z0-9-]+$/u);
+  }
+
+  const allPackedLegs = shards.flatMap((shard) => shard.legs);
+  assert.equal(allPackedLegs.length, result.modelMatrix.length);
+  const key = (leg) => `${leg.name}:${leg.model_name}:${leg.shard ?? ""}`;
+  assert.deepEqual(allPackedLegs.map(key).sort(), result.modelMatrix.map(key).sort());
+
+  const tinyShards = packModelSuiteShards(result.modelMatrix.slice(0, 1), fixturesByName, {
+    requiredShards: 16,
+    optionalShards: 1,
+  });
+  assert.equal(tinyShards.length, 1);
+  assert.equal(tinyShards[0].optional, false);
+});
+
+test("packWorldSuiteShards keeps stress standalone, conserves all fixtures, and weights redeploy fixtures", () => {
+  const result = discover(
+    {},
+    [
+      { name: "agent-workflow-stress", dir: "fixtures/stress", evals: ["s1"], realModelEvals: [] },
+      {
+        name: "sandbox",
+        dir: "fixtures/sandbox",
+        evals: ["a", "b"],
+        realModelEvals: [],
+        redeployEvals: ["b"],
+      },
+      { name: "small-a", dir: "fixtures/small-a", evals: ["a"], realModelEvals: [] },
+      { name: "small-b", dir: "fixtures/small-b", evals: ["a"], realModelEvals: [] },
+    ],
+    ["a"],
+    registry,
+    [],
+  );
+
+  const fixturesByName = new Map(result.fixtures.map((fixture) => [fixture.name, fixture]));
+  const worldLegs = worldMatrix(result, "vercel");
+  const shards = packWorldSuiteShards(worldLegs, fixturesByName, { packedShards: 2 });
+
+  const stressShard = shards.find((shard) => shard.is_stress);
+  assert.ok(stressShard);
+  assert.equal(stressShard.shard_id, "agent-workflow-stress");
+  assert.deepEqual(
+    stressShard.fixtures.map((fixture) => fixture.name),
+    ["agent-workflow-stress"],
+  );
+
+  const sandboxShard = shards.find((shard) =>
+    shard.fixtures.some((fixture) => fixture.name === "sandbox"),
+  );
+  assert.ok(sandboxShard);
+  assert.equal(sandboxShard.fixtures.length, 1);
+  assert.equal(sandboxShard.label, "sandbox");
+
+  const allPackedNames = shards.flatMap((shard) => shard.fixtures.map((fixture) => fixture.name));
+  assert.deepEqual(allPackedNames.sort(), worldLegs.map((leg) => leg.name).sort());
+  assert.equal(isRedeployEval('defineEval({ tags: ["redeploy"] })'), true);
+  assert.equal(isRedeployEval('defineEval({ tags: ["real-model"] })'), false);
 });
