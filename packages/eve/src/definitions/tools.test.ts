@@ -230,7 +230,7 @@ describe("dynamic tools", () => {
     expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
   });
 
-  it.fails("keeps interactionOnly on an interaction-only tool returned from defineDynamic", async () => {
+  it("keeps interactionOnly on an interaction-only tool returned from defineDynamic", async () => {
     const { ctx } = definitionSession({
       tools: [{ evaluate: () => ({ no_reply: noReply }), slug: "no_reply" }],
     });
