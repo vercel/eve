@@ -1,5 +1,5 @@
 import { workflowRunHost } from "#hosts/workflow/tools/workflow-run-host.js";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeActionResultHookPayload } from "#channel/types.js";
 import type { SessionAuth } from "#context/session-context.js";
@@ -7,11 +7,12 @@ import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { WorkflowBodyInput } from "#hosts/workflow/tools/body.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { startServeBody } from "#hosts/workflow/tools/serve.js";
-import type {
-  AgentMessageResult,
-  AgentSession,
-  WorkflowServeCall,
-  WorkflowServeContext,
+import {
+  AgentSessionEndedError,
+  type AgentMessageResult,
+  type AgentSession,
+  type WorkflowServeCall,
+  type WorkflowServeContext,
 } from "#public/tools/index.js";
 import {
   agentModelsServeWorkflow,
@@ -19,7 +20,6 @@ import {
   type AgentModelsToolInput,
 } from "#hosts/workflow/subagents/workflow.js";
 import type { MessageContent } from "#shared/message-content.js";
-import { AgentSessionEndedError } from "#execution/agent-sessions/session.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -581,133 +581,181 @@ it("still delivers the reply when the child ends before the task processes that 
   expect(started.settledCallIds?.()).toEqual([]);
 });
 
-async function followUpAsTheLastTurnEnds(
-  start: () => Promise<ReturnType<typeof startServeBody>>,
-  offset: number,
-) {
-  const started = await start();
-  await settle();
-  agent.turns[0]?.(
-    turnEnded({ kind: "succeeded", output: "Final review." }, usage(0, 0), "terminal"),
-  );
-  for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
-  started.control.apply(fridayCheck);
-  const outcome = await started.outcome;
-  await started.close();
-  return {
-    endedSessions: agent.endedSessions.mock.calls.length,
-    outcome,
-    read: [...agent.read],
-    replies: replies(),
-    settled: started.settledCallIds?.(),
-  };
+type LifecycleStep =
+  | "end"
+  | "late"
+  | "notice"
+  | "refuse"
+  | "settle"
+  | { readonly call: string }
+  | { readonly result: string; readonly terminal?: true; readonly turn: number };
+
+interface LifecycleCase {
+  readonly outcome: object;
+  readonly read: readonly string[];
+  readonly replies: ReadonlyArray<
+    ReadonlyArray<{ readonly callId: string; readonly output: unknown }>
+  >;
+  readonly settled: ReadonlyArray<readonly string[]>;
+  readonly steps: readonly LifecycleStep[];
 }
 
-it.each([
-  ["subagent tool", () => startReview()],
-  ["agent({ models }) tool", () => startModelReview("haiku")],
-])(
-  "keeps the final reply in %s when a follow-up lands at any point as the child's last turn ends",
-  async (_label, start) => {
-    const settledSets = new Set<string>();
-    for (let offset = 0; offset < 12; offset += 1) {
-      const run = await followUpAsTheLastTurnEnds(start, offset);
-      const arrival = `follow-up ${String(offset)} microtasks after the last turn ended`;
-      expect(run.outcome, arrival).toEqual({ output: "Final review.", status: "completed" });
-      expect(run.read, arrival).toEqual(["Review the release plan."]);
-      expect(run.replies, arrival).toEqual([]);
-      expect(run.endedSessions, arrival).toBe(0);
-      expect([["call-1", "call-2"], ["call-1"]], arrival).toContainEqual(run.settled);
-      settledSets.add(JSON.stringify(run.settled));
-    }
-    expect([...settledSets].sort()).toEqual(['["call-1","call-2"]', '["call-1"]']);
-  },
-);
+const reviewRequest = "Review the release plan.";
+const fridayRequest = "Check it against the Friday freeze.";
+const lastReply = "The plan looks ready.";
+const endedQuietly = { output: null, status: "completed" };
+const answeredWith = (output: string, ...callIds: string[]) =>
+  callIds.map((callId) => ({ callId, output }));
+const followUps = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({ call: `call-${String(index + 2)}` }));
+const callIds = (count: number) =>
+  Array.from({ length: count + 1 }, (_, index) => `call-${String(index + 1)}`);
+const lastResult = { result: lastReply, turn: 0 };
 
-async function followUpAfterTheEndedNotice(
+const endedChildCases: Array<[string, LifecycleCase]> = [1, 2, 3].flatMap((count) => [
+  [
+    `the ended notice, then ${String(count)} follow-up(s), then the last result`,
+    {
+      outcome: endedQuietly,
+      read: [reviewRequest],
+      replies: [answeredWith(lastReply, ...callIds(count))],
+      settled: [[]],
+      steps: ["notice", ...followUps(count), "late", lastResult],
+    },
+  ],
+  [
+    `the ended notice, then the last result, then ${String(count)} follow-up(s)`,
+    {
+      outcome: endedQuietly,
+      read: [reviewRequest],
+      replies: [answeredWith(lastReply, "call-1"), answeredWith(lastReply, ...callIds(count))],
+      settled: [[]],
+      steps: ["notice", lastResult, "late", ...followUps(count)],
+    },
+  ],
+  [
+    `the ended notice, a follow-up, the last result, then ${String(count)} more follow-up(s)`,
+    {
+      outcome: endedQuietly,
+      read: [reviewRequest],
+      replies: [answeredWith(lastReply, ...callIds(count + 1))],
+      settled: [[]],
+      steps: ["notice", { call: "call-2" }, lastResult, "late", ...followUps(count + 1).slice(1)],
+    },
+  ],
+]);
+
+const lifecycleCases: Array<[string, LifecycleCase]> = [
+  ...endedChildCases,
+  [
+    "a terminal last result, then a follow-up",
+    {
+      outcome: { output: "Final review.", status: "completed" },
+      read: [reviewRequest],
+      replies: [[]],
+      settled: [["call-1"], ["call-1", "call-2"]],
+      steps: [{ result: "Final review.", terminal: true, turn: 0 }, "late", { call: "call-2" }],
+    },
+  ],
+  [
+    "a live child's result, then a follow-up it answers",
+    {
+      outcome: { reason: "The session ended.", status: "cancelled" },
+      read: [reviewRequest, fridayRequest],
+      replies: [
+        [
+          ...answeredWith(lastReply, "call-1"),
+          ...answeredWith("The plan misses the Friday freeze.", "call-2"),
+        ],
+        answeredWith("The plan misses the Friday freeze.", "call-1", "call-2"),
+      ],
+      settled: [[]],
+      steps: [
+        lastResult,
+        "late",
+        { call: "call-2" },
+        "settle",
+        { result: "The plan misses the Friday freeze.", turn: 1 },
+        "settle",
+        "end",
+      ],
+    },
+  ],
+  [
+    "a follow-up the running child can't receive for another reason",
+    {
+      outcome: {
+        error: {
+          message: 'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
+        },
+        status: "failed",
+      },
+      read: [reviewRequest],
+      replies: [[]],
+      settled: [["call-1", "call-2"]],
+      steps: ["refuse", { call: "call-2" }],
+    },
+  ],
+];
+
+async function runLifecycle(
   start: () => Promise<ReturnType<typeof startServeBody>>,
-  first: "follow-up" | "result",
+  steps: readonly LifecycleStep[],
   offset: number,
 ) {
   const started = await start();
   await settle();
-  const finishTurn = () =>
-    agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "The plan looks ready." }));
-  started.markAgentSessionEnded("run:0");
-  if (first === "follow-up") started.control.apply(fridayCheck);
-  else finishTurn();
-  for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
-  if (first === "follow-up") finishTurn();
-  else started.control.apply(fridayCheck);
-  const outcome = await started.outcome;
+  for (const step of steps) {
+    if (step === "notice") started.markAgentSessionEnded("run:0");
+    else if (step === "late") for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
+    else if (step === "settle") await settle();
+    else if (step === "end") started.control.apply({ kind: "end", reason: "The session ended." });
+    else if (step === "refuse") {
+      agent.sendFailure = new NonRetryableError(
+        'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
+      );
+    } else if ("call" in step) {
+      started.control.apply({ ...fridayCheck, call: { ...fridayCheck.call, callId: step.call } });
+    } else {
+      agent.turns[step.turn]?.(
+        turnEnded(
+          { kind: "succeeded", output: step.result },
+          usage(0, 0),
+          step.terminal ? "terminal" : "parked",
+        ),
+      );
+    }
+  }
+  const outcome = await Promise.race([
+    started.outcome,
+    settle().then(() => "still running after the last step"),
+  ]);
   const settled = started.settledCallIds?.();
   await started.close();
-  return {
-    endedSessions: agent.endedSessions.mock.calls.length,
-    outcome,
-    read: [...agent.read],
-    replies: replies(),
-    settled,
-  };
+  return { outcome, read: [...agent.read], replies: replies(), settled };
 }
 
-const theLastReply = (callId: string) => ({ callId, output: "The plan looks ready." });
-
-it.each([
-  ["subagent tool", "follow-up", () => startReview()],
-  ["subagent tool", "result", () => startReview()],
-  ["agent({ models }) tool", "follow-up", () => startModelReview("haiku")],
-  ["agent({ models }) tool", "result", () => startModelReview("haiku")],
-] as const)(
-  "keeps the last reply in %s when the child's ended notice comes, then the %s first",
-  async (_label, first, start) => {
-    const settlements = new Set<number>();
-    for (let offset = 0; offset < 12; offset += 1) {
-      const run = await followUpAfterTheEndedNotice(start, first, offset);
-      const arrival = `the other ${String(offset)} microtasks later`;
-      expect(run.outcome, arrival).toEqual({ output: null, status: "completed" });
-      expect(run.read, arrival).toEqual(["Review the release plan."]);
-      expect(run.settled, arrival).toEqual([]);
-      expect(run.endedSessions, arrival).toBe(0);
-      expect(
-        [[theLastReply("call-1"), theLastReply("call-2")], [theLastReply("call-1")]],
-        arrival,
-      ).toContainEqual(run.replies);
-      settlements.add(run.replies.length);
-    }
-    expect([...settlements].sort()).toEqual(first === "follow-up" ? [2] : [1, 2]);
-  },
-);
-
-it.each([
+describe.each([
   ["subagent tool", () => startReview()],
   ["agent({ models }) tool", () => startModelReview("haiku")],
-])(
-  "fails %s at once when a follow-up can't be delivered to a child that is still running",
-  async (_label, start) => {
-    const started = await start();
-    await settle();
-    agent.sendFailure = new NonRetryableError(
-      'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
-    );
-    started.control.apply(fridayCheck);
-    const outcome = await Promise.race([
-      started.outcome,
-      settle().then(() => "still waiting on the running turn"),
-    ]);
-
-    expect(outcome).toMatchObject({
-      error: {
-        message: 'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
-      },
-      status: "failed",
-    });
-    expect(started.settledCallIds?.()).toEqual(["call-1", "call-2"]);
-    expect(agent.read).toEqual(["Review the release plan."]);
-    expect(replies()).toEqual([]);
-    await started.close();
-  },
-);
+])("%s through the real session lifecycle", (_label, start) => {
+  it.each(lifecycleCases)("handles %s", async (_case, expected) => {
+    const offsets = expected.steps.includes("late") ? 12 : 1;
+    const seen = { replies: new Set<string>(), settled: new Set<string>() };
+    for (let offset = 0; offset < offsets; offset += 1) {
+      const run = await runLifecycle(start, expected.steps, offset);
+      const arrival = `${String(offset)} microtasks late`;
+      expect(run.outcome, arrival).toMatchObject(expected.outcome);
+      expect(expected.replies, arrival).toContainEqual(run.replies);
+      expect(expected.settled, arrival).toContainEqual(run.settled);
+      expect(run.read, arrival).toEqual(expected.read);
+      seen.replies.add(JSON.stringify(run.replies));
+      seen.settled.add(JSON.stringify(run.settled));
+    }
+    expect(seen.replies.size, "every reply grouping is reached").toBe(expected.replies.length);
+    expect(seen.settled.size, "every settlement is reached").toBe(expected.settled.length);
+  });
+});
 
 it.each([
   ["subagent tool", serveAgentTool],

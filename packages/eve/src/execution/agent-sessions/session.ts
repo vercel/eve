@@ -18,7 +18,7 @@ import type { WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
-import { NonRetryableError } from "#shared/run-errors.js";
+import { AgentSessionEndedError } from "#tools/agent-session-ended-error.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
 import { serializeOutputSchema } from "#tools/schema-emission.js";
 import type {
@@ -34,8 +34,6 @@ type AgentTurnReply = AgentSessionRequest | RuntimeActionResultHookPayload;
 type AgentTurnEnd =
   | { readonly kind: "ended"; readonly result: AgentMessageResult<unknown> }
   | { readonly kind: "failed"; readonly error: unknown };
-
-export class AgentSessionEndedError extends NonRetryableError {}
 
 export function createAgentSessions(
   run: WorkflowToolRunContext,

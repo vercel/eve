@@ -1,12 +1,12 @@
-import type {
-  AgentMessageResult,
-  AgentSession,
-  AgentSessionOptions,
-  WorkflowServeCall,
-  WorkflowServeContext,
-  WorkflowServeReceive,
+import {
+  AgentSessionEndedError,
+  type AgentMessageResult,
+  type AgentSession,
+  type AgentSessionOptions,
+  type WorkflowServeCall,
+  type WorkflowServeContext,
+  type WorkflowServeReceive,
 } from "#public/tools/index.js";
-import { AgentSessionEndedError } from "#execution/agent-sessions/session.js";
 
 /** The model's input to an agent tool; eve adds the optional `taskId`. */
 export interface AgentToolInput {
@@ -83,53 +83,65 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
   ctx: WorkflowServeContext<string>,
   send: (call: TCall) => Promise<AgentTurn>,
 ): Promise<string | undefined> {
+  let childEnded = false;
+  const sendUntilEnded = async (call: TCall): Promise<AgentTurn | undefined> => {
+    try {
+      return await send(call);
+    } catch (error) {
+      if (!AgentSessionEndedError.is(error)) throw error;
+      childEnded = true;
+      return undefined;
+    }
+  };
   const opening = send(first);
   let next = receive();
   let turn = await opening;
-  let open = true;
   for (;;) {
-    const event = open
-      ? await Promise.race([
-          turn.result.then((result) => ({ kind: "result", result }) as const),
-          next.then((call) => ({ call, kind: "call" }) as const),
-        ])
-      : ({ kind: "result", result: await turn.result } as const);
+    if (childEnded)
+      return await answerEveryCallWithTheFinalReply(await turn.result, next, receive, ctx);
+    const event = await Promise.race([
+      turn.result.then((result) => ({ kind: "result", result }) as const),
+      next.then((call) => ({ call, kind: "call" }) as const),
+    ]);
     if (event.kind === "call") {
       if (turn.signal.aborted) await turn.result.catch(() => undefined);
-      const sending = send(event.call);
+      const sending = sendUntilEnded(event.call);
       next = receive();
-      const accepted = await acceptedUnlessEnded(sending);
-      if (accepted === undefined) open = false;
-      else turn = accepted;
+      turn = (await sending) ?? turn;
       continue;
     }
     if (!turn.signal.aborted) {
       const reply = turnReply(event.result, ctx.toolName);
       if (event.result.sessionEnded) return reply;
-      const following = open ? receive() : next;
+      const following = receive();
       if (following !== next) {
-        const accepted = await acceptedUnlessEnded(send(await next));
+        const sending = sendUntilEnded(await next);
         next = following;
-        if (accepted !== undefined) {
-          turn = accepted;
-          continue;
-        }
+        turn = (await sending) ?? turn;
+        continue;
       }
       ctx.reply(reply);
     } else if (event.result.sessionEnded) {
       return undefined;
     }
-    turn = await send(await next);
+    const sending = sendUntilEnded(await next);
     next = receive();
+    turn = (await sending) ?? turn;
   }
 }
 
-async function acceptedUnlessEnded(sending: Promise<AgentTurn>): Promise<AgentTurn | undefined> {
-  try {
-    return await sending;
-  } catch (error) {
-    if (error instanceof AgentSessionEndedError) return undefined;
-    throw error;
+async function answerEveryCallWithTheFinalReply<TCall extends AgentToolCall>(
+  result: AgentMessageResult,
+  next: Promise<TCall>,
+  receive: () => Promise<TCall>,
+  ctx: WorkflowServeContext<string>,
+): Promise<string> {
+  const reply = turnReply(result, ctx.toolName);
+  if (result.sessionEnded) return reply;
+  for (;;) {
+    ctx.reply(reply);
+    await next;
+    next = receive();
   }
 }
 
