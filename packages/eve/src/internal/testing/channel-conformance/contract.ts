@@ -153,7 +153,7 @@ async function expectNotDeployed(conversation: ChannelConversation) {
 }
 
 function expectAnswered(output: unknown, answer: string) {
-  expect(output, `ask_question returned ${JSON.stringify(output)}`).toEqual({
+  expect(output, `ask_question returned ${JSON.stringify(output)}`).toMatchObject({
     answer,
     status: "answered",
   });

@@ -51,6 +51,7 @@ describe("slackChannel interactionCard", () => {
       await conversation.press(options.find((option) => option.label === "Saturday")!);
       expect(await conversation.waitForToolResult("ask_question")).toEqual({
         answer: "Saturday",
+        responder: { id: "slack:T01:U_ALICE", issuer: "slack:T01", type: "user" },
         status: "answered",
       });
       const shown = await conversation.shownPrompt(DAY_PROMPT);

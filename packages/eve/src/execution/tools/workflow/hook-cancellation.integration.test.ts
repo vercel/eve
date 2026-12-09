@@ -379,7 +379,7 @@ describe("workflow typed answers", () => {
       execute: executeAskQuestionTool,
       inputSchema: ASK_QUESTION_INPUT_SCHEMA,
       message: "Run ask_question and ask which region to deploy to.",
-      output: { answer: "us-east", status: "answered" },
+      output: { answer: "us-east", responder: { id: "alice", type: "user" }, status: "answered" },
       toolName: "ask_question",
     },
   ])(
