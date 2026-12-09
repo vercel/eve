@@ -231,6 +231,10 @@
       "cache": false,
       "tags": ["ci"]
     },
+    "//#guard:eve-core": {
+      "inputs": ["packages/eve/src/**", "packages/eve/package.json", "scripts/guard-eve-core.mjs"],
+      "tags": ["ci"]
+    },
     "//#guard:fixtures": {
       "inputs": ["packages/eve/test/fixtures/**", "scripts/guard-test-fixtures.mjs"],
       "tags": ["ci"]

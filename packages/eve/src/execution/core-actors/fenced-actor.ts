@@ -1,0 +1,655 @@
+import { randomUUID } from "node:crypto";
+
+import type { ModelMessage } from "ai";
+
+import type { SessionCapabilities } from "#channel/types.js";
+import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { HostPorts } from "#execution/core-host.js";
+import { runCoreStep, type CoreSnapshot, type CoreStop } from "#execution/core-step.js";
+import { eventsOf } from "#harness/publication.js";
+import { sessionView } from "#harness/session-machine/commit.js";
+import type {
+  HarnessStepInput,
+  HarnessToolMap,
+  KernelConfig,
+  SessionPublication,
+  SettledTurn,
+  StepOutcome,
+} from "#harness/types.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { createLogger } from "#internal/logging.js";
+import type { UserPart } from "#protocol/session-events/envelope.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import {
+  casSessionRecord,
+  chunksOutside,
+  createInitialSessionRecord,
+  deleteHistoryChunks,
+  deliveryIdOf,
+  deriveSessionStatus,
+  hydrateHarnessSession,
+  isSessionDue,
+  isSessionLeaseActive,
+  parseSessionRecord,
+  saveHistoryChunks,
+  SESSION_KEY_PREFIX,
+  type SessionActorStatus,
+  type SessionRecord,
+  sessionStorageKey,
+} from "./session-record.js";
+import type { SessionStorage } from "./storage.js";
+
+const log = createLogger("execution.fenced-actor");
+
+export interface FencedActorConfig {
+  readonly storage: SessionStorage;
+  readonly agent: SessionAgent;
+  readonly resolveModel: KernelConfig["resolveModel"];
+  readonly tools: HarnessToolMap;
+  readonly continuations?: readonly ContinuationDriver[];
+  readonly hostPorts?: HostPorts;
+  readonly capabilities?: SessionCapabilities;
+  readonly leaseMs?: number;
+  readonly maxStepsPerSlice?: number;
+  readonly maxStepsPerTurn?: number;
+  readonly now?: () => number;
+  readonly ownerId?: string;
+  readonly onEvent?: (
+    sessionId: string,
+    publication: SessionPublication,
+    messages?: readonly ModelMessage[],
+  ) => Promise<void> | void;
+}
+
+export interface ActorDeliverResult {
+  readonly sessionId: string;
+  readonly deliveryId?: string;
+  readonly fence: number;
+  readonly status: SessionActorStatus;
+  readonly queuedOnly: boolean;
+  readonly duplicate?: true;
+  readonly cancelled?: true;
+  readonly exit?: StepOutcome;
+  readonly settledTurn?: SettledTurn;
+  readonly wakeAt?: number;
+  readonly openInteractionIds: readonly string[];
+}
+
+type Outcome = Pick<ActorDeliverResult, "cancelled" | "deliveryId" | "exit" | "settledTurn">;
+
+const DEFAULT_LEASE_MS = 30_000;
+const DEFAULT_MAX_STEPS_PER_SLICE = 1;
+const DEFAULT_MAX_STEPS_PER_TURN = 50;
+const DELIVERED_ID_LIMIT = 256;
+
+export interface FencedActorRuntime {
+  deliver(
+    sessionId: string,
+    input: HarnessStepInput,
+    options?: { readonly abortSignal?: AbortSignal },
+  ): Promise<ActorDeliverResult>;
+  wake(
+    sessionId: string,
+    options?: { readonly abortSignal?: AbortSignal },
+  ): Promise<ActorDeliverResult | undefined>;
+  cancel(sessionId: string): Promise<ActorDeliverResult | undefined>;
+  scanDueAlarms(at?: number): Promise<readonly string[]>;
+  getRecord(sessionId: string): Promise<SessionRecord | undefined>;
+}
+
+interface Waiter {
+  fence?: number;
+  readonly resolve: (result: ActorDeliverResult) => void;
+  readonly reject: (error: unknown) => void;
+  readonly signal?: AbortSignal;
+}
+
+interface LocalSession {
+  claims: number;
+  driving: number;
+  fence?: number;
+  cancelling: boolean;
+  slice?: AbortController;
+  steering?: AbortController;
+  readonly waiters: Map<string, Set<Waiter>>;
+}
+
+interface Claim {
+  readonly acquired: boolean;
+  readonly duplicate?: true;
+  readonly record: SessionRecord;
+}
+
+function textPartsOf(message: HarnessStepInput["message"]): UserPart[] {
+  return typeof message === "string" ? [{ kind: "text", text: message }] : [];
+}
+
+function takeWaiters(local: LocalSession, id: string): ReadonlySet<Waiter> {
+  const waiters = local.waiters.get(id) ?? new Set();
+  local.waiters.delete(id);
+  return waiters;
+}
+
+export function createFencedActorRuntime(config: FencedActorConfig): FencedActorRuntime {
+  const leaseMs = config.leaseMs ?? DEFAULT_LEASE_MS;
+  const maxStepsPerSlice = config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE;
+  const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
+  const now = config.now ?? (() => Date.now());
+  const ownerId = config.ownerId ?? `owner:${randomUUID()}`;
+  const locals = new Map<string, LocalSession>();
+
+  const localOf = (sessionId: string): LocalSession => {
+    let local = locals.get(sessionId);
+    if (local === undefined) {
+      local = { cancelling: false, claims: 0, driving: 0, waiters: new Map() };
+      locals.set(sessionId, local);
+    }
+    return local;
+  };
+
+  const forget = (sessionId: string, local: LocalSession) => {
+    if (local.claims === 0 && local.driving === 0 && local.waiters.size === 0) {
+      locals.delete(sessionId);
+    }
+  };
+
+  const claimed = async <T>(sessionId: string, run: (local: LocalSession) => Promise<T>) => {
+    const local = localOf(sessionId);
+    local.claims += 1;
+    try {
+      return await run(local);
+    } finally {
+      local.claims -= 1;
+      forget(sessionId, local);
+    }
+  };
+
+  function acquireOrEnqueue(sessionId: string, input: HarnessStepInput): Promise<Claim>;
+  function acquireOrEnqueue(sessionId: string): Promise<Claim | undefined>;
+  function acquireOrEnqueue(sessionId: string, input?: HarnessStepInput) {
+    return casSessionRecord<Claim | undefined>(config.storage, sessionId, (existing) => {
+      if (existing === undefined && input === undefined) return { kind: "done", result: undefined };
+      const ts = now();
+      const current = existing ?? createInitialSessionRecord(sessionId, ts);
+      const id = deliveryIdOf(input);
+      const active = isSessionLeaseActive(current, ts);
+      const queued =
+        id !== undefined && current.pendingInputs.some((pending) => deliveryIdOf(pending) === id);
+      if ((id !== undefined && current.deliveredIds?.includes(id) === true) || (queued && active)) {
+        return { kind: "done", result: { acquired: false, duplicate: true, record: current } };
+      }
+      const pendingInputs =
+        input === undefined || queued ? current.pendingInputs : [...current.pendingInputs, input];
+      if (active) {
+        if (input === undefined)
+          return { kind: "done", result: { acquired: false, record: current } };
+        const queued: SessionRecord = { ...current, pendingInputs, updatedAt: ts };
+        return { kind: "write", record: queued, result: { acquired: false, record: queued } };
+      }
+      const record: SessionRecord = {
+        ...current,
+        fence: current.fence + 1,
+        leaseExpiresAt: ts + leaseMs,
+        ownerId,
+        pendingInputs,
+        updatedAt: ts,
+      };
+      return { kind: "write", record, result: { acquired: true, record } };
+    });
+  }
+
+  const ownedBy = (latest: SessionRecord | undefined, fence: number): latest is SessionRecord =>
+    latest !== undefined && latest.fence === fence && latest.ownerId === ownerId;
+
+  const updateOwned = (
+    sessionId: string,
+    fence: number,
+    update: (latest: SessionRecord) => SessionRecord | undefined,
+  ) =>
+    casSessionRecord(config.storage, sessionId, (latest) => {
+      const record = ownedBy(latest, fence) ? update(latest) : undefined;
+      return record === undefined
+        ? { kind: "done", result: undefined }
+        : { kind: "write", record, result: undefined };
+    });
+
+  function startHeartbeat(
+    sessionId: string,
+    fence: number,
+    lost: AbortController,
+  ): () => Promise<void> {
+    let renewing: Promise<unknown> = Promise.resolve();
+    const timer = setInterval(
+      () => {
+        renewing = renewing
+          .then(async () => {
+            const owned = await casSessionRecord(config.storage, sessionId, (latest) => {
+              if (!ownedBy(latest, fence)) return { kind: "done", result: false };
+              if (latest.leaseExpiresAt === undefined) return { kind: "done", result: true };
+              const record = { ...latest, leaseExpiresAt: now() + leaseMs };
+              return { kind: "write", record, result: true };
+            });
+            if (!owned) lost.abort();
+          })
+          .catch((error: unknown) => {
+            log.warn("a lease heartbeat failed", { error, fence, sessionId });
+          });
+      },
+      Math.max(1, Math.floor(leaseMs / 3)),
+    );
+    timer.unref?.();
+    return async () => {
+      clearInterval(timer);
+      await renewing;
+    };
+  }
+
+  const report = (
+    record: SessionRecord,
+    queuedOnly: boolean,
+    outcome?: Outcome,
+  ): ActorDeliverResult => {
+    const openInteractionIds = openRequests(storedProjection(record.state).view).map(
+      (request) => request.interactionId,
+    );
+    return {
+      ...outcome,
+      fence: record.fence,
+      openInteractionIds,
+      queuedOnly,
+      sessionId: record.sessionId,
+      status: deriveSessionStatus(record, openInteractionIds.length, now()),
+      ...(record.wakeAt !== undefined && { wakeAt: record.wakeAt }),
+    };
+  };
+
+  const observe = async (
+    sessionId: string,
+    publication: SessionPublication,
+    messages?: readonly ModelMessage[],
+  ) => {
+    try {
+      await config.onEvent?.(sessionId, publication, messages);
+    } catch (error) {
+      log.warn("a session observer failed", { error, sessionId });
+    }
+  };
+
+  const missingDriver = (state: SessionRecord["state"]) =>
+    (sessionView(storedProjection(state), state).turn.continuations ?? []).find(
+      ({ kind }) => config.continuations?.some((driver) => driver.kind === kind) !== true,
+    );
+
+  async function driveClaimed(
+    sessionId: string,
+    { record: claim }: Claim,
+    local: LocalSession,
+    claimSignal?: AbortSignal,
+  ): Promise<ActorDeliverResult> {
+    const { fence } = claim;
+    local.driving += 1;
+    local.fence = fence;
+    let driving = true;
+    const leaseLost = new AbortController();
+    const stopHeartbeat = startHeartbeat(sessionId, fence, leaseLost);
+    let record = claim;
+    let taken: HarnessStepInput | undefined;
+    let written: string[] | undefined;
+    let buffered: (readonly [SessionPublication, (readonly ModelMessage[])?])[] = [];
+    let committing: Promise<void> = Promise.resolve();
+    const takenIds = new Set<string>();
+    const turnOf = new Map<string, string>();
+    const settledOf = new Map<string, Outcome>();
+
+    const commit = (
+      snapshot: CoreSnapshot,
+      runnable: boolean,
+      wakeAt: number | undefined,
+      turnSteps: SessionRecord["turnSteps"],
+    ): Promise<void> => {
+      const flushed = buffered;
+      buffered = [];
+      committing = committing.then(async () => {
+        written = [];
+        const previous = record;
+        const historyChunkIds = await saveHistoryChunks(
+          config.storage,
+          sessionId,
+          snapshot.session.history,
+          previous.historyChunkIds,
+          written,
+        );
+        record = await casSessionRecord(config.storage, sessionId, (latest) => {
+          if (!ownedBy(latest, fence)) {
+            throw new Error(
+              `Lost fenced actor lease for session "${sessionId}" at fence ${fence}.`,
+            );
+          }
+          const ts = now();
+          const pendingInputs =
+            taken === undefined ? latest.pendingInputs : latest.pendingInputs.slice(1);
+          const id = deliveryIdOf(taken);
+          const leased = runnable || pendingInputs.length > 0;
+          const next: SessionRecord = {
+            compaction: snapshot.session.compaction,
+            continuationToken: snapshot.session.continuationToken,
+            deliveredIds:
+              id === undefined
+                ? latest.deliveredIds
+                : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT),
+            fence,
+            hasRunnableWork: runnable || undefined,
+            historyChunkIds,
+            leaseExpiresAt: leased ? ts + leaseMs : undefined,
+            ownerId: leased ? ownerId : undefined,
+            pendingInputs,
+            retiredChunkIds: chunksOutside(latest.historyChunkIds, historyChunkIds),
+            schemaVersion: latest.schemaVersion,
+            serializedContext: snapshot.serializedContext,
+            sessionId,
+            state: snapshot.session.state,
+            turnSteps,
+            updatedAt: ts,
+            wakeAt,
+          };
+          return { kind: "write", record: next, result: next };
+        });
+        taken = written = undefined;
+        await deleteHistoryChunks(
+          config.storage,
+          chunksOutside(previous.retiredChunkIds, record.historyChunkIds, record.retiredChunkIds),
+        ).catch(() => undefined);
+        for (const [publication, messages] of flushed)
+          await observe(sessionId, publication, messages);
+        const beforeReactJson = JSON.stringify(snapshot.serializedContext);
+        const afterReact = await snapshot
+          .react(flushed.flatMap(([publication]) => eventsOf(publication)))
+          .catch((error: unknown) => {
+            log.warn("the harness event handlers failed", { error, sessionId });
+            return undefined;
+          });
+        if (afterReact !== undefined && JSON.stringify(afterReact) !== beforeReactJson) {
+          const outcome = await casSessionRecord<"saved" | "stale">(
+            config.storage,
+            sessionId,
+            (latest) =>
+              latest !== undefined && latest.fence === fence
+                ? {
+                    kind: "write",
+                    record: { ...latest, serializedContext: afterReact, updatedAt: now() },
+                    result: "saved",
+                  }
+                : { kind: "done", result: "stale" },
+          ).catch((error: unknown) => {
+            log.warn("failed to persist harness event handler state", { error, fence, sessionId });
+            return "failed" as const;
+          });
+          if (outcome === "saved") record = { ...record, serializedContext: afterReact };
+          else if (outcome === "stale") {
+            log.warn("dropped harness event handler state update after lease fence advanced", {
+              fence,
+              sessionId,
+            });
+          }
+        }
+      });
+      return committing;
+    };
+
+    const settle = (exit: StepOutcome, final: boolean) => {
+      const projection = storedProjection(record.state);
+      const active = activeTurnIdOf(projection);
+      const working = exit.kind === "continue" || record.pendingInputs.length > 0;
+      for (const id of takenIds) {
+        if (!local.waiters.has(id)) continue;
+        const turnId = projection.view.deliveries[id]?.turnId ?? turnOf.get(id);
+        const pending = record.pendingInputs.some((input) => deliveryIdOf(input) === id);
+        const settled =
+          turnId === undefined || turnId === active ? undefined : settledOf.get(turnId);
+        if (!final && (pending || (settled === undefined && working))) continue;
+        const result = report(record, pending, { ...settled, deliveryId: id, exit });
+        for (const waiter of takeWaiters(local, id)) waiter.resolve(result);
+      }
+    };
+
+    try {
+      let session = await hydrateHarnessSession(config.storage, record);
+      const missing = missingDriver(session.state);
+      if (missing !== undefined) {
+        throw new Error(
+          `Session "${sessionId}" has a pending durable call "${missing.callId}" of kind "${missing.kind}", but this runtime registers no continuation driver for it. Wake the session from a runtime that registers that driver.`,
+        );
+      }
+      let { serializedContext } = record;
+      let settledTurn: SettledTurn | undefined;
+
+      while (true) {
+        const turnId = activeTurnIdOf(storedProjection(session.state));
+        const counted = record.turnSteps;
+        const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
+        const stop: CoreStop | undefined = local.cancelling
+          ? "cancel"
+          : turnId !== undefined && record.hasRunnableWork === true && steps >= maxStepsPerTurn
+            ? { code: "TURN_STEP_LIMIT", message: `The turn ran ${steps} steps without settling.` }
+            : undefined;
+        taken = stop === undefined ? record.pendingInputs[0] : undefined;
+        const takenId = deliveryIdOf(taken);
+        if (takenId !== undefined) takenIds.add(takenId);
+        local.slice = new AbortController();
+        local.steering = new AbortController();
+        const signals = [
+          local.slice.signal,
+          leaseLost.signal,
+          claimSignal,
+          ...[...local.waiters].flatMap(([id, waiters]) =>
+            id === takenId || (turnId !== undefined && turnOf.get(id) === turnId)
+              ? [...waiters].map((waiter) => waiter.signal)
+              : [],
+          ),
+        ].filter((signal) => signal !== undefined);
+
+        let sliceOpen = true;
+        const slice = await runCoreStep({
+          abortSignal: AbortSignal.any(signals),
+          agent: config.agent,
+          capabilities: config.capabilities,
+          checkpoint: async (snapshot) => {
+            if (sliceOpen) await commit(snapshot, true, undefined, record.turnSteps);
+          },
+          continuations: config.continuations,
+          hostPorts: config.hostPorts,
+          input: taken,
+          maxSteps: maxStepsPerSlice,
+          now,
+          onEvent: (publication, messages) => {
+            if (!sliceOpen) return;
+            if (Array.isArray(publication)) buffered.push([publication, messages]);
+            else return observe(sessionId, publication, messages);
+          },
+          resolveModel: config.resolveModel,
+          serializedContext,
+          session,
+          steeringSignal: local.steering.signal,
+          stop,
+          tools: config.tools,
+        }).finally(() => (sliceOpen = false));
+        local.slice = local.steering = undefined;
+        if (stop === "cancel" || slice.cancelled === true) local.cancelling = false;
+
+        const after = storedProjection(slice.session.state);
+        const afterTurnId = activeTurnIdOf(after);
+        const latestTurnId = after.view.session.latestTurnId;
+        const takenTurnId =
+          takenId === undefined
+            ? undefined
+            : (after.view.deliveries[takenId]?.turnId ?? afterTurnId ?? latestTurnId);
+        if (takenTurnId !== undefined) turnOf.set(takenId!, takenTurnId);
+        await commit(
+          slice,
+          slice.outcome.kind === "continue",
+          slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined,
+          afterTurnId === undefined
+            ? undefined
+            : { steps: (afterTurnId === turnId ? steps : 0) + slice.stepsRun, turnId: afterTurnId },
+        );
+        session = slice.session;
+        serializedContext = record.serializedContext;
+        const turn = slice.outcome.kind === "settled" ? slice.outcome.turn : undefined;
+        settledTurn = turn ?? settledTurn;
+        if (
+          latestTurnId !== undefined &&
+          latestTurnId !== afterTurnId &&
+          !settledOf.has(latestTurnId)
+        )
+          settledOf.set(latestTurnId, {
+            cancelled: slice.cancelled,
+            settledTurn: turn,
+          });
+        const released = record.ownerId !== ownerId;
+        settle(slice.outcome, released);
+        if (released) {
+          return report(record, false, {
+            cancelled: slice.cancelled,
+            exit: slice.outcome,
+            settledTurn,
+          });
+        }
+      }
+    } catch (error) {
+      local.driving -= 1;
+      driving = false;
+      if (local.driving === 0) local.slice = local.steering = undefined;
+      for (const [id, waiters] of local.waiters) {
+        for (const waiter of waiters) {
+          if (waiter.fence !== fence) continue;
+          waiters.delete(waiter);
+          if (takenIds.has(id) || takenIds.size === 0) waiter.reject(error);
+          else waiter.resolve(report(record, true, { deliveryId: id }));
+        }
+        if (waiters.size === 0) local.waiters.delete(id);
+      }
+      const staged = written;
+      if (staged !== undefined) {
+        const latest = await readRecord(sessionId).catch(() => null);
+        if (latest !== null) {
+          await deleteHistoryChunks(
+            config.storage,
+            chunksOutside(staged, latest?.historyChunkIds, latest?.retiredChunkIds),
+          ).catch(() => undefined);
+        }
+      }
+      const dropTaken = staged === undefined && taken !== undefined;
+      await updateOwned(sessionId, fence, (latest) => ({
+        ...latest,
+        leaseExpiresAt: undefined,
+        ownerId: undefined,
+        pendingInputs: dropTaken ? latest.pendingInputs.slice(1) : latest.pendingInputs,
+        updatedAt: now(),
+      })).catch(() => undefined);
+      throw error;
+    } finally {
+      if (driving) local.driving -= 1;
+      forget(sessionId, local);
+      await stopHeartbeat();
+    }
+  }
+
+  async function readRecord(sessionId: string): Promise<SessionRecord | undefined> {
+    const entry = await config.storage.get(sessionStorageKey(sessionId));
+    return entry === undefined ? undefined : parseSessionRecord(entry.value);
+  }
+
+  return {
+    cancel: (sessionId) =>
+      claimed(sessionId, async (local) => {
+        if (local.driving > 0) {
+          local.cancelling = true;
+          local.slice?.abort();
+          return undefined;
+        }
+        const claim = await acquireOrEnqueue(sessionId);
+        if (claim === undefined) return undefined;
+        if (!claim.acquired) return report(claim.record, false);
+        local.cancelling = true;
+        return await driveClaimed(sessionId, claim, local);
+      }),
+
+    deliver: (sessionId, input, options) =>
+      claimed(sessionId, async (local) => {
+        const deliveryId = deliveryIdOf(input) ?? `d_${randomUUID()}`;
+        const addressed: HarnessStepInput =
+          deliveryIdOf(input) === undefined
+            ? { ...input, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }
+            : input;
+        let waiter!: Waiter;
+        const outcome = new Promise<ActorDeliverResult>((resolve, reject) => {
+          waiter = { reject, resolve, signal: options?.abortSignal };
+        });
+        outcome.catch(() => undefined);
+        const waiters = local.waiters.get(deliveryId) ?? new Set();
+        local.waiters.set(deliveryId, waiters.add(waiter));
+        const leave = () => {
+          waiters.delete(waiter);
+          if (waiters.size === 0 && local.waiters.get(deliveryId) === waiters)
+            local.waiters.delete(deliveryId);
+        };
+        const claim = await acquireOrEnqueue(sessionId, addressed).catch((error: unknown) => {
+          leave();
+          throw error;
+        });
+        if (claim.acquired) {
+          waiter.fence = claim.record.fence;
+          driveClaimed(sessionId, claim, local).catch((error: unknown) => {
+            leave();
+            waiter.reject(error);
+          });
+        } else if (
+          claim.duplicate === true ||
+          claim.record.ownerId !== ownerId ||
+          local.driving === 0 ||
+          local.fence !== claim.record.fence
+        ) {
+          leave();
+          return {
+            ...report(claim.record, claim.duplicate !== true, { deliveryId }),
+            duplicate: claim.duplicate,
+          };
+        } else {
+          waiter.fence = claim.record.fence;
+          if (input.message !== undefined) local.steering?.abort();
+        }
+        return await outcome.catch((error: unknown) => {
+          if (error instanceof Error && !("deliveryId" in error)) {
+            Object.assign(error, { deliveryId });
+          }
+          throw error;
+        });
+      }),
+
+    getRecord: readRecord,
+
+    async scanDueAlarms(at = now()) {
+      const due: string[] = [];
+      for (const key of await config.storage.list(SESSION_KEY_PREFIX)) {
+        try {
+          const entry = await config.storage.get(key);
+          if (entry === undefined) continue;
+          const record = parseSessionRecord(entry.value);
+          if (isSessionDue(record, at)) due.push(record.sessionId);
+        } catch (error) {
+          log.warn("skipped an unreadable session record while scanning alarms", { error, key });
+        }
+      }
+      return due;
+    },
+
+    wake: (sessionId, options) =>
+      claimed(sessionId, async (local) => {
+        const claim = await acquireOrEnqueue(sessionId);
+        if (claim?.acquired !== true) return undefined;
+        return await driveClaimed(sessionId, claim, local, options?.abortSignal);
+      }),
+  };
+}

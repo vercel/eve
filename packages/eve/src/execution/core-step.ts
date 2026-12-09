@@ -1,0 +1,304 @@
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { harnessContext } from "#definitions/harness/context.js";
+import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
+import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import { withCoreHost, type HostPorts } from "#execution/core-host.js";
+import { createKernel } from "#execution/kernel-host.js";
+import { runSlice } from "#execution/model-call-batching.js";
+import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
+import { createUserMessage, normalizeMessage, userContentOf } from "#harness/messages.js";
+import {
+  applyTransition,
+  dropClosedRecords,
+  sessionView,
+  unchangedBy,
+} from "#harness/session-machine/commit.js";
+import {
+  appliedSession,
+  currentProjection,
+  enterSessionProjection,
+  foldPublication,
+  recordAppliedSession,
+  saveSessionProjection,
+} from "#harness/session-machine/current.js";
+import { admitDeliveries } from "#harness/session-machine/deliveries.js";
+import { changeHistory } from "#harness/session-machine/history.js";
+import { cancel, fail, interruptStartedCalls } from "#harness/session-machine/transitions.js";
+import { turnPosition } from "#harness/session-machine/view.js";
+import { isTurnCancellation } from "#harness/turn-cancellation.js";
+import {
+  MAX_TURN_INTERRUPTIONS,
+  turnInterruptions,
+  withTurnInterruptions,
+} from "#kernel/session-state.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
+import type {
+  HarnessSession,
+  HarnessStepInput,
+  HarnessToolMap,
+  KernelConfig,
+  SessionPublication,
+  StepOutcome,
+} from "#harness/types.js";
+import { createLogger } from "#internal/logging.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionCapabilities } from "#channel/types.js";
+
+const log = createLogger("execution.core-step");
+
+export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
+
+export interface CoreSnapshot {
+  readonly session: HarnessSession;
+  readonly serializedContext: Record<string, unknown>;
+  readonly react: (facts: readonly SessionEvent[]) => Promise<Record<string, unknown> | undefined>;
+}
+
+export interface CoreStepInput {
+  readonly agent: SessionAgent;
+  readonly resolveModel: KernelConfig["resolveModel"];
+  readonly tools: HarnessToolMap;
+  readonly continuations?: readonly ContinuationDriver[];
+  readonly hostPorts?: HostPorts;
+  readonly capabilities?: SessionCapabilities;
+  readonly abortSignal?: AbortSignal;
+  readonly steeringSignal?: AbortSignal;
+  readonly session: HarnessSession;
+  readonly serializedContext?: Record<string, unknown>;
+  readonly input?: HarnessStepInput;
+  readonly onEvent?: (
+    publication: SessionPublication,
+    messages?: readonly import("ai").ModelMessage[],
+  ) => Promise<void> | void;
+  readonly checkpoint?: (snapshot: CoreSnapshot) => Promise<void>;
+  readonly stop?: CoreStop;
+  readonly now?: () => number;
+  readonly maxSteps?: number;
+}
+
+export interface CoreStepResult extends CoreSnapshot {
+  readonly outcome: StepOutcome;
+  readonly stepsRun: number;
+  readonly cancelled?: true;
+}
+
+const DEFAULT_MAX_CORE_STEPS = 50;
+const TURN_INTERRUPTED: CoreStop = {
+  code: "STEP_INTERRUPTED",
+  message: "This turn was interrupted too many times to continue.",
+};
+
+async function settleInterruptedCalls(
+  ctx: ContextContainer,
+  from: HarnessSession,
+  publish: (publication: SessionPublication) => Promise<void>,
+  continuations: readonly ContinuationDriver[] | undefined,
+): Promise<{ readonly exhausted: boolean; readonly session: HarnessSession }> {
+  const interrupted = interruptStartedCalls(
+    sessionView(currentProjection(ctx), from.state),
+    continuations,
+  );
+  if (interrupted === undefined) return { exhausted: false, session: from };
+  const session = await applyTransition(from, interrupted, publish);
+  const turnId = activeTurnIdOf(currentProjection(ctx));
+  if (turnId === undefined) return { exhausted: false, session };
+  const count = turnInterruptions(session.state, turnId) + 1;
+  return {
+    exhausted: count > MAX_TURN_INTERRUPTIONS,
+    session: withTurnInterruptions(session, turnId, count),
+  };
+}
+
+export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
+  const execute = async (): Promise<CoreStepResult> => {
+    const ctx = await hydrateCoreContext(input.serializedContext);
+    ctx.set(SessionIdKey, input.session.sessionId);
+    ctx.set(SessionAgentKey, input.agent);
+    if (input.capabilities !== undefined) {
+      ctx.set(CapabilitiesKey, input.capabilities);
+    }
+    ctx.setVirtualContext(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: input.session.sessionId,
+    } as never);
+
+    const publish = async (
+      publication: SessionPublication,
+      messages?: readonly import("ai").ModelMessage[],
+    ) => {
+      const materialized = foldPublication(ctx, publication);
+      await input.onEvent?.(materialized, messages);
+    };
+    const snapshot = (session: HarnessSession): CoreSnapshot => ({
+      react: (facts) => reactTo(ctx, input.agent, facts, session.history),
+      serializedContext: serializeCoreContext(ctx),
+      session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
+    });
+
+    const step = createKernel({
+      abortSignal: input.abortSignal,
+      capabilities: input.capabilities,
+      checkpoint:
+        input.checkpoint === undefined
+          ? undefined
+          : (session) => input.checkpoint!(snapshot(session)),
+      continuations: input.continuations,
+      handleEvent: publish,
+      hostPorts: input.hostPorts ?? {},
+      now: input.now,
+      resolveModel: input.resolveModel,
+      sessionUsageLimit: input.agent.settings.limits?.sessionUsage,
+      steeringSignal: input.steeringSignal,
+      tools: input.tools,
+    });
+
+    let session = input.session;
+    let slice!: Awaited<ReturnType<typeof runSlice>>;
+    let cancelled = false as boolean;
+
+    await contextStorage.run(ctx, async () => {
+      enterSessionProjection(ctx, session.state);
+      const recovery =
+        input.stop === undefined
+          ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
+          : { exhausted: false, session };
+      session = recovery.session;
+      if (input.input?.deliveries !== undefined && input.input.deliveries.length > 0) {
+        const projection = currentProjection(ctx);
+        const fresh = input.input.deliveries.filter(
+          (d) => projection.view.deliveries[d.deliveryId] === undefined,
+        );
+        if (fresh.length > 0) {
+          session = await applyTransition(
+            session,
+            unchangedBy(
+              admitDeliveries(
+                fresh.map((d) => ({ deliveryId: d.deliveryId })),
+                turnPosition(projection).sessionStarted ? {} : { start: {} },
+              ),
+              sessionView(projection, session.state).turn,
+            ),
+            publish,
+          );
+        }
+      }
+      const stopWith = async (stop: CoreStop, from: HarnessSession) => {
+        const view = sessionView(currentProjection(ctx), from.state);
+        const stopped = await applyTransition(
+          from,
+          stop === "cancel" ? cancel(view) : fail(view, stop),
+          publish,
+        );
+        const settled = saveSessionProjection(stopped, ctx);
+        slice = {
+          outcome: {
+            kind: "settled",
+            ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
+          },
+          session: settled,
+          stepsRun: 0,
+        };
+      };
+      if (input.stop === "cancel") cancelled = true;
+      if (input.stop !== undefined) return await stopWith(input.stop, session);
+      if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
+      recordAppliedSession(ctx, session);
+      const sliceOf = () =>
+        runSlice({
+          initialInput: input.input,
+          initialSession: session,
+          maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
+          runStep: ({ session: current, stepInput }) => step(current, stepInput),
+          steeringSignal: input.steeringSignal,
+        });
+      const { checkpoint } = input;
+      try {
+        slice = await (checkpoint === undefined
+          ? sliceOf()
+          : withToolStartCheckpoint(
+              () => checkpoint(snapshot(appliedSession<HarnessSession>(ctx) ?? session)),
+              sliceOf,
+            ));
+      } catch (error) {
+        if (!isTurnCancellation(error) && input.abortSignal?.aborted !== true) throw error;
+        cancelled = true;
+        const applied = appliedSession<HarnessSession>(ctx) ?? session;
+        const message = normalizeMessage(input.input?.message);
+        await stopWith(
+          "cancel",
+          message === undefined || applied.history.length > session.history.length
+            ? applied
+            : changeHistory(applied, {
+                append: [createUserMessage("user", userContentOf(message))],
+              }),
+        );
+      }
+    });
+
+    return {
+      ...snapshot(slice.session),
+      ...(cancelled && { cancelled: true }),
+      outcome: slice.outcome,
+      stepsRun: slice.stepsRun,
+    };
+  };
+  return withCoreHost(input.hostPorts ?? {}, execute);
+}
+
+async function reactTo(
+  ctx: ContextContainer,
+  agent: SessionAgent,
+  facts: readonly SessionEvent[],
+  history: HarnessSession["history"],
+): Promise<Record<string, unknown> | undefined> {
+  if (facts.length === 0) return undefined;
+  try {
+    const layers = (await agent.harness()).layers.filter((layer) => layer.definition?.on);
+    if (layers.length === 0) return undefined;
+    await contextStorage.run(ctx, async () => {
+      const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
+        history,
+        system: async () => [],
+        tools: async () => EMPTY_TOOLS,
+      });
+      for (const layer of layers.toReversed()) {
+        const handlers = layer.definition!.on as Readonly<
+          Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
+        >;
+        for (const fact of facts) {
+          try {
+            await handlers[fact.type]?.(fact, eventCtx);
+          } catch (error) {
+            log.warn("a harness event handler failed", { error, event: fact.type });
+          }
+        }
+      }
+    });
+    return serializeCoreContext(ctx);
+  } catch (error) {
+    log.warn("the harness event handlers could not run", { error });
+    return undefined;
+  }
+}
+
+function serializeCoreContext(ctx: ContextContainer): Record<string, unknown> {
+  const serialized = serializeContext(ctx);
+  delete serialized[SESSION_AGENT_CONTEXT_KEY_NAME];
+  delete serialized[BUNDLE_CONTEXT_KEY_NAME];
+  return serialized;
+}
+
+async function hydrateCoreContext(
+  serializedContext: Record<string, unknown> | undefined,
+): Promise<ContextContainer> {
+  if (serializedContext === undefined) return new ContextContainer();
+  const rest = { ...serializedContext };
+  delete rest[SESSION_AGENT_CONTEXT_KEY_NAME];
+  delete rest[BUNDLE_CONTEXT_KEY_NAME];
+  return await deserializeContext(rest);
+}

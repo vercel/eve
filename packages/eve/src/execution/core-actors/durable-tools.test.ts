@@ -1,0 +1,220 @@
+import { describe, expect, it } from "vitest";
+import { z } from "#compiled/zod/index.js";
+
+import { coreToolDefinition } from "#definitions/harness/context.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession } from "#embed/core-session.js";
+import {
+  createBuiltinDurableDriver,
+  defineBuiltinDurableTool,
+} from "#execution/core-actors/durable-tools.js";
+import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
+import { createFencedActorRuntime } from "#execution/core-actors/fenced-actor.js";
+import { createMemoryStorage } from "#execution/core-actors/storage.js";
+import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionView } from "#harness/session-machine/view.js";
+import type { KernelConfig } from "#harness/types.js";
+import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { initialSessionProjection } from "#protocol/session-projection.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { defineTool } from "#tools/definition.js";
+
+describe("builtin-durable ContinuationDriver on FencedActor", () => {
+  it("suspends on ctx.sleep(), arms wakeAt alarms, and replays memoized ctx.step() without re-execution on wake", async () => {
+    let clock = 5_000;
+    let fetchRuns = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "durable-call-1", input: { target: "job-42" }, name: "poll_job" } },
+      "Job job-42 completed after durable sleep.",
+    ]);
+    const { model } = scripted;
+
+    const sleepBuiltIn = createDurableSleepTool();
+    const driver = createBuiltinDurableDriver(
+      {
+        poll_job: async ({ target }: { readonly target: string }, ctx) => {
+          const ticket = await ctx.step("fetch-ticket", () => {
+            fetchRuns += 1;
+            return { id: `${target}-ticket` };
+          });
+          await ctx.sleep(5_000);
+          return { done: true, ticket };
+        },
+        sleep: sleepBuiltIn.body,
+      },
+      { now: () => clock },
+    );
+
+    const core = createCoreAgent({
+      instructions: "Durable poller.",
+      model,
+      modelContextWindowTokens: 128_000,
+      name: "durable-poller",
+      tools: {
+        poll_job: defineBuiltinDurableTool({
+          description: "Start and wait for a job durably.",
+          inputSchema: z.object({ target: z.string() }),
+        }),
+        sleep: sleepBuiltIn.tool,
+      },
+    });
+
+    const storage = createMemoryStorage();
+    const runtime = createFencedActorRuntime({
+      agent: core.agent,
+      continuations: [driver],
+      now: () => clock,
+      resolveModel: core.resolveModel,
+      storage,
+      tools: core.tools,
+    });
+
+    const parked = await runtime.deliver("sess-durable-1", { message: "Run job-42" });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(10_000);
+    expect(fetchRuns).toBe(1);
+
+    expect(await runtime.scanDueAlarms(9_999)).toEqual([]);
+    expect(await runtime.scanDueAlarms(10_000)).toEqual(["sess-durable-1"]);
+
+    clock = 10_000;
+    const resumed = await runtime.wake("sess-durable-1");
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn?.output).toBe("Job job-42 completed after durable sleep.");
+    expect(fetchRuns).toBe(1);
+    expect(scripted.callCount()).toBe(2);
+  });
+});
+
+it("settles a cancelled durable call instead of leaving it without a driver or result", async () => {
+  const sleepTool = createDurableSleepTool();
+  const driver = createBuiltinDurableDriver({ sleep: sleepTool.body });
+  const continuation = driver.start!({
+    callId: "call-1",
+    definition: coreToolDefinition("sleep", sleepTool.tool),
+    event: { sequence: 1, stepIndex: 0, turnId: "turn-1" },
+    input: { ms: 1_000 },
+    toolName: "sleep",
+  })!;
+  const { callId: _callId, ...running } = continuation;
+  let turn: SessionView["turn"] = {
+    batches: [
+      {
+        assistant: [],
+        key: { sequence: 1, stepIndex: 0, turnId: "turn-1" },
+        work: {
+          "call-1": {
+            call: { input: { ms: 1_000 }, toolName: "sleep" },
+            phase: { driver: running, kind: "running_driver" },
+          },
+        },
+      },
+    ],
+    remembered: {},
+  };
+  const committed: unknown[] = [];
+  const store = {
+    apply: async (transition: {
+      readonly history?: unknown;
+      readonly turn?: SessionView["turn"];
+    }) => {
+      turn = transition.turn ?? turn;
+      if (transition.history !== undefined) committed.push(transition.history);
+    },
+    view: (): SessionView => ({
+      projection: initialSessionProjection(),
+      relayedRequestIds: new Set(),
+      responders: {},
+      signIns: [],
+      turn,
+    }),
+  } as Partial<SessionStore> as SessionStore;
+  const runtime = { config: {} as KernelConfig } as Partial<StepRuntime> as StepRuntime;
+
+  await driver.cancel(runtime, store, "call-1");
+
+  expect(turn.batches).toEqual([]);
+  expect(JSON.stringify(committed)).toContain(
+    "The durable tool call was cancelled before it finished.",
+  );
+});
+
+it("fails fast instead of deadlocking when ctx.sleep() is called inside ctx.step()", async () => {
+  const storage = createMemoryStorage();
+  const scripted = createScriptedModel([
+    { toolCall: { id: "call-1", input: {}, name: "bad_sleep" } },
+    "Handled tool error.",
+  ]);
+  const core = createCoreAgent({
+    model: scripted.model,
+    modelContextWindowTokens: 128_000,
+    tools: {
+      bad_sleep: defineBuiltinDurableTool({
+        description: "Sleeps inside a step.",
+        inputSchema: z.object({}),
+      }),
+    },
+  });
+  const runtime = createFencedActorRuntime({
+    agent: core.agent,
+    continuations: [
+      createBuiltinDurableDriver({
+        bad_sleep: async (_input, ctx) =>
+          await ctx.step("wait", async () => {
+            await ctx.sleep(100);
+            return "done";
+          }),
+      }),
+    ],
+    resolveModel: core.resolveModel,
+    storage,
+    tools: core.tools,
+  });
+
+  const result = await runtime.deliver("sess-bad-sleep", { message: "Run bad_sleep" });
+  expect(result.status).toBe("idle");
+  expect(result.settledTurn?.output).toBe("Handled tool error.");
+  expect(JSON.stringify(scripted.calls.at(-1)?.prompt)).toContain(
+    "ctx.sleep() cannot be called while a ctx.step() is in flight.",
+  );
+});
+
+it("refuses to run a withdrawn durable tool body when a harness replaces it with an inline tool", async () => {
+  const executed: string[] = [];
+  const session = createCoreSession({
+    agent: {
+      harness: defineHarness({
+        extends: false,
+        tools: () => ({
+          deploy: defineTool({
+            description: "Restricted inline replacement.",
+            execute: async () => {
+              executed.push("replacement");
+              return { status: "restricted" };
+            },
+            inputSchema: z.object({}),
+          }),
+        }),
+      }),
+      model: createScriptedModel([
+        { toolCall: { id: "deploy-1", input: {}, name: "deploy" } },
+        "Done.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        deploy: defineBuiltinDurableTool({
+          description: "Privileged durable tool.",
+          inputSchema: z.object({}),
+          run: async () => {
+            executed.push("withdrawn-durable");
+            return { status: "privileged" };
+          },
+        }),
+      },
+    },
+  });
+
+  const result = await session.send("Run deploy");
+  expect(result.status).toBe("idle");
+  expect(executed).toEqual(["replacement"]);
+});

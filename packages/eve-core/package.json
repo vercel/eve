@@ -1,0 +1,23 @@
+{
+  "name": "@eve/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Minimal durable agent core for eve: kernel, defineHarness, defineTool, defineState, FencedActor, and zero-dependency storage.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "peerDependencies": {
+    "ai": "catalog:",
+    "zod": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
