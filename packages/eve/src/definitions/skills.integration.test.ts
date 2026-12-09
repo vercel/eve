@@ -1,3 +1,4 @@
+// @linux-only: exercises HostSandbox, which requires a POSIX host
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
