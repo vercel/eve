@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isPrepackedTarballFresh } from "../setup/prepacked-tarball.ts";
 import { theme } from "./lib/theme.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -169,63 +170,6 @@ function exec(command: string, args: readonly string[], cwd: string): Promise<vo
       );
     });
   });
-}
-
-async function isPrepackedTarballFresh(
-  evePackageRoot: string,
-  tarballPath: string,
-): Promise<boolean> {
-  const tarballStat = await stat(tarballPath).catch(() => undefined);
-  if (!tarballStat?.isFile() || tarballStat.size === 0) {
-    return false;
-  }
-
-  const stagedRoot = join(evePackageRoot, ".package");
-  const requiredFiles = [
-    join(evePackageRoot, "dist", "src", "index.js"),
-    join(evePackageRoot, "package.json"),
-    join(stagedRoot, ".eve-package-stage"),
-  ];
-  for (const filePath of requiredFiles) {
-    const fileStat = await stat(filePath).catch(() => undefined);
-    if (!fileStat?.isFile() || fileStat.mtimeMs > tarballStat.mtimeMs) {
-      return false;
-    }
-  }
-
-  return await hasNoFilesNewerThan(stagedRoot, tarballStat.mtimeMs, tarballPath);
-}
-
-async function hasNoFilesNewerThan(
-  directory: string,
-  thresholdMs: number,
-  excludedPath: string,
-): Promise<boolean> {
-  const entries = await readdir(directory, { withFileTypes: true }).catch(() => undefined);
-  if (entries === undefined) {
-    return false;
-  }
-
-  for (const entry of entries) {
-    const fullPath = join(directory, entry.name);
-    if (fullPath === excludedPath) {
-      continue;
-    }
-    if (entry.isDirectory()) {
-      if (!(await hasNoFilesNewerThan(fullPath, thresholdMs, excludedPath))) {
-        return false;
-      }
-      continue;
-    }
-    if (entry.isFile()) {
-      const entryStat = await stat(fullPath).catch(() => undefined);
-      if (entryStat === undefined || entryStat.mtimeMs > thresholdMs) {
-        return false;
-      }
-    }
-  }
-
-  return true;
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
