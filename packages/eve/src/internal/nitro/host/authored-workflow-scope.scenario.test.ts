@@ -78,7 +78,7 @@ export async function deliver() {
         },
       });
       const appRoot = await realpath(app.appRoot);
-      const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: false });
+      const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
       const serverSource = await readServerSources(outputDir);
       expect(serverSource).toContain(ALIAS_MARKER);
       expect(serverSource).not.toContain('require("@/lib/describe")');
