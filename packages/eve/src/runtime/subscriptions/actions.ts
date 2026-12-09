@@ -167,7 +167,11 @@ export class ConnectionEventActions {
           createMcpTracing().list({
             connectionName: this.connection.connectionName,
             method: "events/list",
-            execute: () => events.list({ params: { cursor }, options: { timeout: 15_000 } }),
+            execute: () =>
+              events.list({
+                params: { cursor },
+                options: { timeout: this.connection.listingTimeoutMs ?? 15_000 },
+              }),
           }),
       );
       discovered += page.events.length;
