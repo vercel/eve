@@ -5,5 +5,5 @@
   "find": "await withoutActiveContextScope(() => stopChild(child, cid));",
   "replace": "void cid;",
   "test": "src/embed/core-subagents.test.ts",
-  "testName": "cancelling the parent stops the child and charges its usage"
+  "filter": "propagates parent cancel to both a parked sleeping child and an in-flight child"
 }
