@@ -1,8 +1,7 @@
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { resolvedCoreHost } from "#execution/core-host.js";
 
 export function buildPackageUserAgent(): string {
-  const { name, version } = resolveInstalledPackageInfo();
-  return `${name}/${version}`;
+  return resolvedCoreHost().telemetry.packageUserAgent();
 }
 
 function joinUserAgentProducts(...products: (string | null | undefined)[]): string {

@@ -12,12 +12,16 @@ import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.
 import type { ExtensionSourceRef } from "#discover/manifest.js";
 import { type ProjectSource, readPackageJsonName } from "#discover/project-source.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { tryResolveExtensionExternalDependency } from "#internal/nitro/host/extension-external-dependencies.js";
 import {
   parseBuiltInExtensionPackageRoots,
   parseExtensionPackageRoots,
 } from "#shared/extension-package-contract.js";
+import { isObject } from "#shared/guards.js";
 
 const DISCOVER_EXTENSION_MOUNT_UNRESOLVED = "discover/extension-mount-unresolved";
+
+const DISCOVER_EXTENSION_MOUNT_SUBPATH_UNSUPPORTED = "discover/extension-mount-subpath-unsupported";
 
 export const DISCOVER_EXTENSION_MOUNT_AMBIGUOUS = "discover/extension-mount-ambiguous";
 
@@ -59,6 +63,7 @@ interface ExtensionMountPackageLocation {
   readonly authoredSourceRoot?: string;
   readonly distRoot: string;
   readonly builtIn: boolean;
+  readonly optionalDependencies: ReadonlySet<string>;
 }
 
 export function mountNamespace(logicalPath: string): string {
@@ -78,6 +83,79 @@ export function mountRefNamespace(logicalPath: string): string {
     return remainder.slice(0, slashIndex);
   }
   return mountNamespace(logicalPath);
+}
+
+export async function validateExtensionCompatibilityAtRoot(input: {
+  readonly appRoot: string;
+  readonly optionalDependencies?: ReadonlySet<string>;
+  readonly packageName: string;
+  readonly source: ProjectSource;
+  readonly sourceRoot: string;
+}): Promise<{
+  readonly diagnostics: DiscoverDiagnostic[];
+  readonly externalDependencies: readonly string[];
+}> {
+  const compatibilityPath = join(input.sourceRoot, EXTENSION_COMPATIBILITY_MANIFEST_FILENAME);
+  let compatibility;
+  try {
+    compatibility = parseExtensionCompatibilityManifest(
+      await input.source.readTextFile(compatibilityPath),
+      compatibilityPath,
+    );
+  } catch (error) {
+    if (error instanceof UnsupportedExtensionManifestVersionError) {
+      return {
+        diagnostics: [
+          createDiscoverErrorDiagnostic({
+            code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
+            message: `Extension "${input.packageName}" uses an old epoch-based distribution manifest at "${compatibilityPath}". Rebuild the extension with this eve release or install a compatible extension release.`,
+            sourcePath: compatibilityPath,
+          }),
+        ],
+        externalDependencies: [],
+      };
+    }
+    return {
+      diagnostics: [
+        createDiscoverErrorDiagnostic({
+          code: DISCOVER_EXTENSION_COMPATIBILITY_INVALID,
+          message: `Extension "${input.packageName}" has no valid compatibility manifest at "${compatibilityPath}". Rebuild or reinstall the extension. ${error instanceof Error ? error.message : String(error)}`,
+          sourcePath: compatibilityPath,
+        }),
+      ],
+      externalDependencies: [],
+    };
+  }
+
+  const incompatible = checkExtensionVersionCompatibility(
+    compatibility,
+    resolveInstalledPackageInfo().version,
+  );
+  if (incompatible !== undefined) {
+    return {
+      diagnostics: [
+        createDiscoverErrorDiagnostic({
+          code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
+          message:
+            incompatible.kind === "newer-eve"
+              ? `Extension "${input.packageName}" was built with eve ${incompatible.minimumVersion}. Upgrade eve to ${incompatible.minimumVersion} or later, or install an extension built with your eve version.`
+              : `Extension "${input.packageName}" requires distribution contract ${incompatible.contractMajor}, which this eve does not support. Rebuild the extension with this eve or install a compatible extension release.`,
+          sourcePath: compatibilityPath,
+        }),
+      ],
+      externalDependencies: [],
+    };
+  }
+
+  const externalDependencies = await resolveActiveExtensionExternalDependencies(
+    input.source,
+    input.sourceRoot,
+    input.appRoot,
+    compatibility.build?.externalDependencies ?? [],
+    input.optionalDependencies ?? new Set(),
+  );
+
+  return { diagnostics: [], externalDependencies };
 }
 
 export async function locateExtensionMount(input: {
@@ -107,53 +185,15 @@ export async function locateExtensionMount(input: {
     };
   }
 
-  const compatibilityPath = join(location.distRoot, EXTENSION_COMPATIBILITY_MANIFEST_FILENAME);
-  let compatibility;
-  try {
-    compatibility = parseExtensionCompatibilityManifest(
-      await input.source.readTextFile(compatibilityPath),
-      compatibilityPath,
-    );
-  } catch (error) {
-    if (error instanceof UnsupportedExtensionManifestVersionError) {
-      return {
-        diagnostics: [
-          createDiscoverErrorDiagnostic({
-            code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
-            message: `Extension "${location.packageName}" uses an old epoch-based distribution manifest at "${compatibilityPath}". Rebuild the extension with this eve release or install a compatible extension release.`,
-            sourcePath: compatibilityPath,
-          }),
-        ],
-      };
-    }
-    return {
-      diagnostics: [
-        createDiscoverErrorDiagnostic({
-          code: DISCOVER_EXTENSION_COMPATIBILITY_INVALID,
-          message: `Extension "${location.packageName}" has no valid compatibility manifest at "${compatibilityPath}". Rebuild or reinstall the extension. ${error instanceof Error ? error.message : String(error)}`,
-          sourcePath: compatibilityPath,
-        }),
-      ],
-    };
-  }
-
-  const incompatible = checkExtensionVersionCompatibility(
-    compatibility,
-    resolveInstalledPackageInfo().version,
-  );
-  if (incompatible !== undefined) {
-    return {
-      diagnostics: [
-        createDiscoverErrorDiagnostic({
-          code: DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
-          message:
-            incompatible.kind === "newer-eve"
-              ? `Extension "${location.packageName}" was built with eve ${incompatible.minimumVersion}. Upgrade eve to ${incompatible.minimumVersion} or later, or install an extension built with your eve version.`
-              : `Extension "${location.packageName}" requires distribution contract ${incompatible.contractMajor}, which this eve does not support. Rebuild the extension with this eve or install a compatible extension release.`,
-          sourcePath: compatibilityPath,
-        }),
-      ],
-    };
+  const validated = await validateExtensionCompatibilityAtRoot({
+    appRoot: input.appRoot,
+    optionalDependencies: location.optionalDependencies,
+    packageName: location.packageName,
+    source: input.source,
+    sourceRoot: location.distRoot,
+  });
+  if (validated.diagnostics.length > 0) {
+    return { diagnostics: validated.diagnostics };
   }
 
   return {
@@ -163,7 +203,7 @@ export async function locateExtensionMount(input: {
       packageName: location.packageName,
       packageRoot: location.packageRoot,
       sourceRoot: location.distRoot,
-      externalDependencies: compatibility.build?.externalDependencies ?? [],
+      externalDependencies: validated.externalDependencies,
     },
     diagnostics: [],
   };
@@ -212,13 +252,13 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
-  const packageRoot = await resolvePackageRoot({
+  const resolvedPackage = await resolvePackageRoot({
     source: input.source,
     appRoot: input.appRoot,
     mountDirectory: dirname(mountPath),
     specifier,
   });
-  if (packageRoot === null) {
+  if (resolvedPackage === null) {
     return {
       diagnostics: [
         createDiscoverErrorDiagnostic({
@@ -230,8 +270,16 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
+  const { packageRoot, subpath } = resolvedPackage;
   const manifestPath = join(packageRoot, "package.json");
-  let pkg: { name?: unknown; eve?: { extension?: unknown; builtInExtensions?: unknown } };
+  let pkg: {
+    name?: unknown;
+    dependencies?: unknown;
+    optionalDependencies?: unknown;
+    peerDependencies?: unknown;
+    peerDependenciesMeta?: unknown;
+    eve?: { extension?: unknown; builtInExtensions?: unknown };
+  };
   try {
     pkg = JSON.parse(await input.source.readTextFile(manifestPath)) as typeof pkg;
   } catch {
@@ -246,10 +294,7 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
-  const builtInExtension = parseBuiltInExtensionPackageRoots(
-    pkg.eve?.builtInExtensions,
-    packageSpecifierSubpath(specifier),
-  );
+  const builtInExtension = parseBuiltInExtensionPackageRoots(pkg.eve?.builtInExtensions, subpath);
   const extension = builtInExtension ?? parseExtensionPackageRoots(pkg.eve?.extension);
   if (extension === null) {
     return {
@@ -263,20 +308,42 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
-  const packageName = typeof pkg.name === "string" && pkg.name.length > 0 ? pkg.name : specifier;
+  const packageName =
+    typeof pkg.name === "string" && pkg.name.length > 0
+      ? pkg.name
+      : (resolvedPackage.packageName ?? specifier);
+
+  if (builtInExtension === null && subpath !== ".") {
+    return {
+      diagnostics: [
+        createDiscoverErrorDiagnostic({
+          code: DISCOVER_EXTENSION_MOUNT_SUBPATH_UNSUPPORTED,
+          message:
+            `Extension mount "${input.mount.logicalPath}" cannot mount subpath "${specifier}" from package "${packageName}". ` +
+            `Import the extension from its package root and pass any configuration in this mount file, ` +
+            `e.g. \`import ext from "<extension-package>"; export default ext({ ... })\`.`,
+          sourcePath: mountPath,
+        }),
+      ],
+    };
+  }
+
+  const baseLocation = {
+    namespace,
+    specifier,
+    packageName,
+    packageRoot,
+    builtIn: builtInExtension !== null,
+    distRoot: resolve(packageRoot, extension.dist),
+    optionalDependencies: collectOptionalPackageDependencies(pkg),
+  };
+  const location =
+    extension.source === undefined
+      ? baseLocation
+      : { ...baseLocation, authoredSourceRoot: resolve(packageRoot, extension.source) };
 
   return {
-    location: {
-      namespace,
-      specifier,
-      packageName,
-      packageRoot,
-      ...(extension.source === undefined
-        ? {}
-        : { authoredSourceRoot: resolve(packageRoot, extension.source) }),
-      builtIn: builtInExtension !== null,
-      distRoot: resolve(packageRoot, extension.dist),
-    },
+    location,
     diagnostics: [],
   };
 }
@@ -286,24 +353,65 @@ async function resolvePackageRoot(input: {
   readonly appRoot: string;
   readonly mountDirectory: string;
   readonly specifier: string;
-}): Promise<string | null> {
-  if (input.specifier.startsWith(".")) {
+}): Promise<{
+  readonly packageRoot: string;
+  readonly subpath: string;
+  readonly packageName?: string;
+} | null> {
+  if (input.specifier.startsWith(".") || isAbsolute(input.specifier)) {
     const target = resolve(input.mountDirectory, input.specifier);
-    return (await hasPackageJson(input.source, target)) ? target : null;
+    return (await hasPackageJson(input.source, target))
+      ? { packageRoot: target, subpath: "." }
+      : null;
   }
 
-  if (isAbsolute(input.specifier)) {
-    return (await hasPackageJson(input.source, input.specifier)) ? input.specifier : null;
+  const packageName = bareSpecifierPackagePath(input.specifier);
+  const subpath = packageSpecifierSubpath(input.specifier, packageName);
+  if ((await readPackageJsonName(input.source, input.appRoot)) === packageName) {
+    return { packageRoot: resolve(input.appRoot), subpath, packageName };
   }
+  const packageRoot = await findInstalledPackageInAncestors(
+    input.source,
+    input.appRoot,
+    packageName,
+  );
+  return packageRoot === null ? null : { packageRoot, subpath, packageName };
+}
 
-  const packageSubpath = bareSpecifierPackagePath(input.specifier);
-  if ((await readPackageJsonName(input.source, input.appRoot)) === packageSubpath) {
-    return resolve(input.appRoot);
+async function resolveActiveExtensionExternalDependencies(
+  source: ProjectSource,
+  distRoot: string,
+  appRoot: string,
+  externalDependencies: readonly string[],
+  optionalDependencies: ReadonlySet<string>,
+): Promise<readonly string[]> {
+  const active: string[] = [];
+  for (const dependency of externalDependencies) {
+    if (!optionalDependencies.has(dependency)) {
+      active.push(dependency);
+      continue;
+    }
+    const installed =
+      source.kind === "disk"
+        ? tryResolveExtensionExternalDependency(dependency, [distRoot, appRoot]) !== undefined
+        : (await findInstalledPackageInAncestors(source, distRoot, dependency)) !== null ||
+          (await findInstalledPackageInAncestors(source, appRoot, dependency)) !== null;
+    if (installed) {
+      active.push(dependency);
+    }
   }
-  let current = resolve(input.appRoot);
+  return active;
+}
+
+async function findInstalledPackageInAncestors(
+  source: ProjectSource,
+  startDir: string,
+  packageName: string,
+): Promise<string | null> {
+  let current = resolve(startDir);
   while (true) {
-    const candidate = join(current, "node_modules", packageSubpath);
-    if (await hasPackageJson(input.source, candidate)) {
+    const candidate = join(current, "node_modules", packageName);
+    if (await hasPackageJson(source, candidate)) {
       return candidate;
     }
     const parent = dirname(current);
@@ -314,8 +422,35 @@ async function resolvePackageRoot(input: {
   }
 }
 
-function packageSpecifierSubpath(specifier: string): string {
-  const subpath = specifier.slice(bareSpecifierPackagePath(specifier).length);
+function collectOptionalPackageDependencies(pkg: {
+  readonly dependencies?: unknown;
+  readonly optionalDependencies?: unknown;
+  readonly peerDependencies?: unknown;
+  readonly peerDependenciesMeta?: unknown;
+}): ReadonlySet<string> {
+  const optional = new Set(
+    isObject(pkg.optionalDependencies) ? Object.keys(pkg.optionalDependencies) : [],
+  );
+  const dependencies = isObject(pkg.dependencies) ? pkg.dependencies : undefined;
+  const peerMeta = isObject(pkg.peerDependenciesMeta) ? pkg.peerDependenciesMeta : undefined;
+  if (isObject(pkg.peerDependencies)) {
+    for (const name of Object.keys(pkg.peerDependencies)) {
+      const entry =
+        peerMeta !== undefined && Object.hasOwn(peerMeta, name) ? peerMeta[name] : undefined;
+      if (isObject(entry) && entry.optional === true) {
+        if (dependencies === undefined || !Object.hasOwn(dependencies, name)) {
+          optional.add(name);
+        }
+      } else {
+        optional.delete(name);
+      }
+    }
+  }
+  return optional;
+}
+
+function packageSpecifierSubpath(specifier: string, packageName: string): string {
+  const subpath = specifier.slice(packageName.length);
   return subpath.length === 0 ? "." : `.${subpath}`;
 }
 

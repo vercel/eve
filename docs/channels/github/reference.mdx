@@ -2,6 +2,9 @@
 title: "GitHub Reference"
 description: "GitHub channel options, credentials, inbound hooks, CI events, delivery, PR context, sandbox checkout, and proactive sessions."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `githubChannel` from `eve/channels/github`. For setup and common tasks, start with [GitHub](/docs/channels/github).
@@ -163,8 +166,3 @@ The installation token never enters the sandbox, because the sandbox firewall ad
 ## Arbitrary API calls
 
 For any other GitHub API call, use `ctx.github.request({ method, path, body })`. It sends the installation token.
-
-## What to read next
-
-- [Channels overview](/docs/channels): the channel contract and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic

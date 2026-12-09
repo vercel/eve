@@ -242,14 +242,21 @@ export function createAgentToolInstrumentation(input: {
         if (state.attemptId === attemptIdempotencyKey(scope))
           await input.stateStore.delete("action", key);
     },
-    async drain(attemptId: string, failure?: { readonly error: unknown }) {
+    async drain(
+      attemptId: string,
+      failure?: {
+        readonly outcome: "failed";
+        readonly error: unknown;
+        readonly errorType?: string;
+      },
+    ) {
       for (const [key, execution] of executions) {
         if (execution.attemptId !== attemptId) continue;
         executions.delete(key);
         if ((await input.stateStore.get("action", key)) !== undefined) continue;
         const terminal = execution.terminal;
         if (failure !== undefined) {
-          await execution.tool.fail(failure.error);
+          await execution.tool.complete(failure);
           continue;
         }
         if (terminal?.durationMs !== undefined && !terminal.failed)

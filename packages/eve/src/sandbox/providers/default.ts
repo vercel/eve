@@ -1,7 +1,7 @@
-import { isLinuxDockerDaemonAvailableSync } from "#execution/sandbox/bindings/local.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#public/sandbox/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
+import type { JustBashSandboxCreateOptions } from "#public/sandbox/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
   SandboxSessionGoneError,
@@ -13,9 +13,6 @@ import {
 } from "#public/sandbox/provider.js";
 import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
-import { DockerSandbox } from "#sandbox/providers/docker.js";
-import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { isObject } from "#shared/guards.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type {
@@ -98,31 +95,39 @@ export const DefaultSandbox: SandboxProvider<
         "DefaultSandbox justBash settings support autoInstall and prepare only. Use JustBashSandbox.environment({ experimental }) for customCommands or filesystem.",
       );
     }
-    const providers = new Map<SelectedProvider, ReturnType<typeof getSandboxEnvironmentRuntime>>();
+    const providers = new Map<
+      SelectedProvider,
+      Promise<ReturnType<typeof getSandboxEnvironmentRuntime>>
+    >();
     const provider = (name: SelectedProvider) => {
       let runtime = providers.get(name);
       if (runtime === undefined) {
-        runtime = getSandboxEnvironmentRuntime(createEnvironment(name, options));
+        runtime = createEnvironment(name, options)
+          .then((env) => getSandboxEnvironmentRuntime(env))
+          .catch((error) => {
+            providers.delete(name);
+            throw error;
+          });
         providers.set(name, runtime);
       }
       return runtime;
     };
 
-    function requireProvider(name: SelectedProvider, kind: "session" | "tool-session") {
-      const inner = provider(name);
+    async function requireProvider(name: SelectedProvider, kind: "session" | "tool-session") {
+      const inner = await provider(name);
       if (kind === "tool-session" && inner.implementation.toolSessions !== true) {
         throw new ToolSessionSandboxUnsupportedError(name);
       }
       return inner;
     }
 
-    function recordedProvider(state: SandboxJson | null, artifact: SandboxJson | undefined) {
+    async function recordedProvider(state: SandboxJson | null, artifact: SandboxJson | undefined) {
       const recorded = isDefaultSandboxSessionState(state) ? state : null;
       const name =
         recorded?.provider ??
         (isDefaultSandboxPreparedArtifact(artifact) ? artifact.provider : null);
       if (name === null) return undefined;
-      const inner = provider(name);
+      const inner = await provider(name);
       const innerState =
         recorded?.stateProtocolVersion === inner.stateProtocolVersion ? recorded.state : null;
       return { implementation: inner.implementation, state: innerState };
@@ -135,24 +140,27 @@ export const DefaultSandbox: SandboxProvider<
       NetworkPolicyExtensions
     > = {
       async onSessionEnd(context, state, endOptions) {
-        const inner = recordedProvider(state, undefined);
+        const inner = await recordedProvider(state, undefined);
         await inner?.implementation.onSessionEnd(context, inner.state, endOptions);
       },
       async onSessionIdle(context, state, idleOptions) {
-        const inner = recordedProvider(state, undefined);
+        const inner = await recordedProvider(state, undefined);
         await inner?.implementation.onSessionIdle?.(context, inner.state, idleOptions);
       },
       async prepare(context) {
-        const name = selectProvider();
+        const name = await selectProvider();
         if (name === null) {
           context.log(NO_PROVIDER_MESSAGE);
           return { provider: null };
         }
-        return { artifact: await provider(name).implementation.prepare(context), provider: name };
+        return {
+          artifact: await (await provider(name)).implementation.prepare(context),
+          provider: name,
+        };
       },
       async start(context, openOptions, artifact) {
         if (artifact.provider === null) throw new Error(NO_PROVIDER_MESSAGE);
-        const inner = requireProvider(artifact.provider, context.kind);
+        const inner = await requireProvider(artifact.provider, context.kind);
         const result = await inner.implementation.start(
           context,
           innerOpenOptions(artifact.provider, openOptions),
@@ -173,7 +181,7 @@ export const DefaultSandbox: SandboxProvider<
             `The session's ${state.provider} sandbox cannot resume because this build selected ${artifact.provider ?? "no provider"}.`,
           );
         }
-        const inner = requireProvider(state.provider, context.kind);
+        const inner = await requireProvider(state.provider, context.kind);
         if (state.stateProtocolVersion !== inner.stateProtocolVersion) {
           throw new SandboxSessionGoneError(
             `The session's ${state.provider} sandbox state uses protocol ${state.stateProtocolVersion}, not ${inner.stateProtocolVersion}.`,
@@ -186,7 +194,10 @@ export const DefaultSandbox: SandboxProvider<
       toolSessions: true,
     };
 
-    withRecordedSandboxProvider(implementation, recordedProvider);
+    withRecordedSandboxProvider(implementation, recordedProvider, (state) => {
+      const recorded = isDefaultSandboxSessionState(state) ? state : null;
+      return recorded === null || recorded.provider !== "just-bash";
+    });
     return withAdoptedSandboxSessionStates(implementation, (record) => {
       const name = record.providerName;
       if (!isSelectedProvider(name)) return undefined;
@@ -199,23 +210,40 @@ export const DefaultSandbox: SandboxProvider<
   },
 });
 
-function selectProvider(): SelectedProvider | null {
+async function selectProvider(): Promise<SelectedProvider | null> {
   if (process.env.VERCEL?.trim()) return "vercel";
+  const { isLinuxDockerDaemonAvailableSync } = await import("#execution/sandbox/bindings/local.js");
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
   return isEveDevEnvironment() ? "just-bash" : null;
 }
 
-function createEnvironment(
+async function createEnvironment(
   name: SelectedProvider,
   options: Omit<DefaultSandboxEnvironmentOptions, "prepare">,
 ) {
   switch (name) {
-    case "docker":
-      return DockerSandbox.environment(options.docker ?? {});
-    case "just-bash":
-      return JustBashSandbox.environment(options.justBash ?? {});
+    case "docker": {
+      const { createDockerSandboxProvider, DOCKER_PROVIDER_NAME } =
+        await import("#execution/sandbox/bindings/local.js");
+      return defineSandboxProvider({
+        name: DOCKER_PROVIDER_NAME,
+        environment: (dockerOptions: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">) =>
+          createDockerSandboxProvider(dockerOptions),
+      }).environment(options.docker ?? {});
+    }
+    case "just-bash": {
+      const { createJustBashSandboxProvider, JUST_BASH_PROVIDER_NAME } =
+        await import("#execution/sandbox/bindings/local.js");
+      return defineSandboxProvider({
+        name: JUST_BASH_PROVIDER_NAME,
+        environment: (justBashOptions: JustBashSandboxCreateOptions) =>
+          createJustBashSandboxProvider(justBashOptions),
+      }).environment(options.justBash ?? {});
+    }
     case "vercel":
-      return VercelSandbox.environment(options.vercel ?? {});
+      return (await import("#sandbox/providers/vercel.js")).VercelSandbox.environment(
+        options.vercel ?? {},
+      );
   }
 }
 

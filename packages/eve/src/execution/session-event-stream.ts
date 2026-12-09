@@ -3,8 +3,8 @@ import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { createV26HistoryReader, type V26HistoryReader } from "#execution/v26-history.js";
-import { isV26Line } from "#protocol/v26-lines.js";
+import { createV26HistoryReader, type V26HistoryReader } from "#backcompat/v26/history.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
 
 export interface SessionEventStreamOptions {
@@ -33,32 +33,7 @@ export function readSessionEventStream(
   startIndex?: number,
   signal?: AbortSignal,
 ): ReadableStream<SessionStreamEvent> {
-  const cancellation = new AbortController();
-  const readSignal =
-    signal === undefined ? cancellation.signal : AbortSignal.any([signal, cancellation.signal]);
-  const lines = streamSessionLines(sessionId, { startIndex, signal: readSignal });
-  const reader = createEventReader();
-  return new ReadableStream<SessionStreamEvent>({
-    async pull(controller) {
-      while (true) {
-        const next = await lines.next();
-        if (next.done === true) {
-          controller.close();
-          return;
-        }
-        const { line, position } = next.value;
-        if (line === undefined) continue;
-        const events = reader.read(line, position);
-        if (events.length === 0) continue;
-        for (const event of events) controller.enqueue(event);
-        return;
-      }
-    },
-    async cancel() {
-      cancellation.abort();
-      await lines.return(undefined);
-    },
-  });
+  return sessionEventReadable(sessionId, { startIndex, signal });
 }
 
 export function readSessionEventHistory(
@@ -66,14 +41,26 @@ export function readSessionEventHistory(
   startIndex?: number,
   signal?: AbortSignal,
 ): ReadableStream<SessionStreamEvent> {
-  const events = streamSessionEvents(sessionId, { follow: false, startIndex, signal });
+  return sessionEventReadable(sessionId, { follow: false, startIndex, signal });
+}
+
+function sessionEventReadable(
+  sessionId: string,
+  { signal, ...options }: SessionEventStreamOptions,
+): ReadableStream<SessionStreamEvent> {
+  const cancellation = new AbortController();
+  const readSignal =
+    signal === undefined ? cancellation.signal : AbortSignal.any([signal, cancellation.signal]);
+  const events = streamSessionEvents(sessionId, { ...options, signal: readSignal });
   return new ReadableStream<SessionStreamEvent>({
     async pull(controller) {
       const next = await events.next();
+      if (cancellation.signal.aborted) return;
       if (next.done) controller.close();
       else controller.enqueue(next.value);
     },
     async cancel() {
+      cancellation.abort();
       await events.return(undefined);
     },
   });
@@ -171,6 +158,7 @@ export async function* streamSessionLines(
   let startIndex = requestedStartIndex;
   if (!follow || requestedStartIndex < 0) {
     tailIndex = await readSessionStreamTailIndex(sessionId);
+    if (signal?.aborted) return;
     if (requestedStartIndex < 0) startIndex = Math.max(0, tailIndex + 1 + requestedStartIndex);
   }
   if (!follow && tailIndex !== undefined && startIndex > tailIndex) return;

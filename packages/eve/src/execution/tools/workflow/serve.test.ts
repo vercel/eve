@@ -487,3 +487,56 @@ it.each([
     expect.anything(),
   );
 });
+
+it("uses real AbortSignals for user-authored serve workflows even after reply clears the stretch", async () => {
+  const seen: { during?: AbortSignal; afterReply?: AbortSignal } = {};
+  mocks.serve.mockImplementation(
+    async (
+      receive: WorkflowServeReceive<JsonValue>,
+      ctx: WorkflowServeContext<JsonValue> & { readonly abortSignal: AbortSignal },
+    ) => {
+      const first = await receive();
+      seen.during = first.abortSignal;
+      ctx.reply({ ok: true });
+      seen.afterReply = ctx.abortSignal;
+      return { done: true };
+    },
+  );
+  const started = startServeBody(input);
+  await started.outcome;
+
+  expect(started.control.runSignal).toBeInstanceOf(AbortSignal);
+  expect(seen.during).toBeInstanceOf(AbortSignal);
+  expect(seen.afterReply).toBeInstanceOf(AbortSignal);
+  expect(seen.afterReply).toBe(started.control.runSignal);
+});
+
+it.each(["workflow//eve//agentToolServeWorkflow", "workflow//eve//agentModelsServeWorkflow"])(
+  "uses an in-workflow abort signal without AbortController hooks for %s",
+  async (workflowId) => {
+    const abortControllerSpy = vi.spyOn(globalThis, "AbortController");
+    const seen: { during?: AbortSignal; afterReply?: AbortSignal } = {};
+    mocks.serve.mockImplementation(
+      async (
+        receive: WorkflowServeReceive<JsonValue>,
+        ctx: WorkflowServeContext<JsonValue> & { readonly abortSignal: AbortSignal },
+      ) => {
+        const first = await receive();
+        seen.during = first.abortSignal;
+        ctx.reply({ ok: true });
+        seen.afterReply = ctx.abortSignal;
+        return { done: true };
+      },
+    );
+    try {
+      const started = startServeBody({ ...input, workflowId });
+      await started.outcome;
+
+      expect(abortControllerSpy).not.toHaveBeenCalled();
+      expect(seen.during).not.toBeInstanceOf(AbortSignal);
+      expect(seen.afterReply).toBe(started.control.runSignal);
+    } finally {
+      abortControllerSpy.mockRestore();
+    }
+  },
+);

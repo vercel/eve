@@ -1,4 +1,5 @@
-import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/state.js";
+import type { ApprovalAsk, Batch } from "#harness/session-machine/state.js";
+import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 
 const NOTICE_LEAD =
@@ -27,9 +28,9 @@ function approvalIdentities(requests: readonly ApprovalAsk[]): string[] {
   );
 }
 
-export function pendingApprovals(view: SessionView, step: SuspendedStep): readonly ApprovalAsk[] {
+export function pendingApprovals(view: SessionView, batch: Batch): readonly ApprovalAsk[] {
   const tables = view.projection.view;
-  return step.requests.filter((request) => {
+  return batchApprovalAsks(batch).filter((request) => {
     const row = tables.interactions[request.interactionId];
     return row === undefined || row.status === "open";
   });
@@ -37,6 +38,6 @@ export function pendingApprovals(view: SessionView, step: SuspendedStep): readon
 
 export function pendingApprovalsNote(view: SessionView): string | undefined {
   return renderPendingApprovalsInstruction(
-    view.turn.suspended.flatMap((parked) => pendingApprovals(view, parked)),
+    view.turn.batches.flatMap((batch) => pendingApprovals(view, batch)),
   );
 }

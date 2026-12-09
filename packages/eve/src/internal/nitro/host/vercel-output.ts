@@ -12,10 +12,17 @@ import {
 import type { Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
+import { resolveLocalProviderTemplateRootPath } from "#execution/sandbox/bindings/local-provider-utils.js";
+import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { loadSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
+import { isErrnoCode, isObject } from "#shared/guards.js";
 
+const JUST_BASH_PROVIDER_NAME = "just-bash";
+const SAFE_TEMPLATE_KEY_RE = /^[a-zA-Z0-9_-]+$/u;
 const SHARED_SERVER_FUNCTION = "eve/__server";
 
 const SERVICE_NAMESPACES = [`${EVE_ROUTE_PREFIX.slice(1)}/`, ".well-known/workflow/"];
@@ -60,6 +67,53 @@ export async function normalizeVercelServiceOutput(
   await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
+export async function stageVercelSandboxTemplates(input: {
+  readonly appRoot: string;
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly outputDir: string;
+}): Promise<void> {
+  const manifest = await loadSandboxPreparedArtifactsManifest(input.compiledArtifactsSource);
+  const templateKeys = new Set<string>();
+  for (const entry of manifest?.entries ?? []) {
+    if (entry.providerName !== JUST_BASH_PROVIDER_NAME) continue;
+    const templateKey =
+      isObject(entry.artifact) && typeof entry.artifact.templateKey === "string"
+        ? entry.artifact.templateKey
+        : undefined;
+    if (templateKey === undefined || !SAFE_TEMPLATE_KEY_RE.test(templateKey)) {
+      throw new Error(
+        `Invalid prepared just-bash sandbox template key for agent node "${entry.nodeId}".`,
+      );
+    }
+    templateKeys.add(templateKey);
+  }
+  if (templateKeys.size === 0) return;
+
+  const functions = (await listFunctions(join(input.outputDir, "functions"))).filter(
+    (entry) => entry.isDirectory,
+  );
+  if (functions.length === 0) return;
+
+  const sourceCacheDir = resolveSandboxCacheDirectory(input.appRoot);
+  for (const { path: functionDir } of functions) {
+    const targetCacheDir = resolveSandboxCacheDirectory(functionDir);
+    for (const templateKey of templateKeys) {
+      const source = resolveLocalProviderTemplateRootPath(
+        sourceCacheDir,
+        JUST_BASH_PROVIDER_NAME,
+        templateKey,
+      );
+      const destination = resolveLocalProviderTemplateRootPath(
+        targetCacheDir,
+        JUST_BASH_PROVIDER_NAME,
+        templateKey,
+      );
+      await mkdir(dirname(destination), { recursive: true });
+      await cp(source, destination, { recursive: true, verbatimSymlinks: true });
+    }
+  }
+}
+
 interface VercelRoute {
   readonly dest?: string;
   readonly [key: string]: unknown;
@@ -67,15 +121,27 @@ interface VercelRoute {
 
 async function listFunctions(
   functionsDir: string,
-): Promise<{ readonly path: string; readonly functionPath: string }[]> {
-  const found: { path: string; functionPath: string }[] = [];
+): Promise<
+  { readonly isDirectory: boolean; readonly path: string; readonly functionPath: string }[]
+> {
+  const found: { isDirectory: boolean; path: string; functionPath: string }[] = [];
   const walk = async (directory: string) => {
-    const entries: Dirent<string>[] = await readdir(directory, { withFileTypes: true });
+    let entries: Dirent<string>[];
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (isErrnoCode(error, "ENOENT")) return;
+      throw error;
+    }
     for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.name.endsWith(".func")) {
-        found.push({ path, functionPath: toPosix(relative(functionsDir, path)).slice(0, -5) });
-      } else if (entry.isDirectory()) {
+        found.push({
+          isDirectory: entry.isDirectory() && !entry.isSymbolicLink(),
+          path,
+          functionPath: toPosix(relative(functionsDir, path)).slice(0, -5),
+        });
+      } else if (entry.isDirectory() && !entry.isSymbolicLink()) {
         await walk(path);
       }
     }

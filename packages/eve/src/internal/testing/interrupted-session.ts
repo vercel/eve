@@ -2,6 +2,7 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { expect } from "vitest";
 import { z } from "zod";
+import type { PrincipalPolicy, SessionAuthContext } from "#channel/types.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
@@ -13,7 +14,8 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#internal/testing/events.js";
-import type { StepAttempt, StepFaults } from "#execution/in-process/step-attempts.js";
+import type { StepAttempt } from "#internal/testing/workflow-emulator/step-attempts.js";
+import type { StepFaults } from "#internal/testing/workflow-emulator/step-faults.js";
 import { startTestSession } from "#internal/testing/test-session-hosts.js";
 import {
   deployServiceBody,
@@ -24,7 +26,7 @@ import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { workflow } from "#public/tools/workflow.js";
 import { always } from "#tools/approval/policies.js";
-import { defineTool } from "#tools/definition.js";
+import { defineTool, type ToolContext } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
@@ -39,8 +41,18 @@ const ALICE = {
 
 export interface InterruptedSession {
   readonly next: (label: string) => Promise<SessionStreamEvent[]>;
+  readonly until: (
+    label: string,
+    matches: (event: SessionStreamEvent) => boolean,
+  ) => Promise<SessionStreamEvent[]>;
   readonly answer: (interactionId: string, optionId: string) => Promise<void>;
-  readonly send: (message: string) => Promise<void>;
+  readonly send: (
+    message: string,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly principalPolicy?: PrincipalPolicy;
+    },
+  ) => Promise<void>;
   readonly cancel: () => Promise<void>;
   readonly events: () => readonly SessionStreamEvent[];
   readonly interrupted: () => number;
@@ -48,9 +60,11 @@ export interface InterruptedSession {
 }
 
 export interface InterruptedSessionOptions {
+  readonly initialAuth?: SessionAuthContext;
   readonly tools: readonly {
     readonly name: string;
     readonly approval?: boolean;
+    readonly execute?: (ctx: ToolContext) => unknown | Promise<unknown>;
     readonly program?: true;
     readonly workflow?: true;
   }[];
@@ -100,47 +114,41 @@ export async function withInterruptedSession(
       }),
       name,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              [options.interruptAfter?.type ?? "session.started"]() {
-                seen += 1;
-                if (
-                  options.interruptAfter !== undefined &&
-                  seen === (options.interruptAfter.nth ?? 1)
-                )
-                  armed = true;
-              },
-            },
-          }),
-        }),
-        logicalPath: "hooks/interrupt.ts",
-      },
-      ...options.tools.map((tool) => ({
-        loadNamespace: async () => ({
-          default: tool.program
-            ? workflow({ mode: "execute", tools: true })
-            : tool.workflow
-              ? defineWorkflowTool({
-                  description: `Run ${tool.name} for Alice.`,
-                  execute: deployServiceWorkflow,
-                  inputSchema: { properties: { service: { type: "string" } }, type: "object" },
-                })
-              : defineTool({
-                  approval: tool.approval === true ? { request: always() } : undefined,
-                  description: `Run ${tool.name} for Alice.`,
-                  execute: () => {
-                    ran.push(tool.name);
-                    return { done: tool.name };
-                  },
-                  inputSchema: z.object({}).passthrough(),
-                }),
-        }),
-        logicalPath: `tools/${tool.name}.ts`,
-      })),
-    ],
+    hooks: {
+      interrupt: defineHook({
+        events: {
+          [options.interruptAfter?.type ?? "session.started"]() {
+            seen += 1;
+            if (options.interruptAfter !== undefined && seen === (options.interruptAfter.nth ?? 1))
+              armed = true;
+          },
+        },
+      }),
+    },
+    tools: Object.fromEntries(
+      options.tools.map((tool) => [
+        tool.name,
+        tool.program
+          ? workflow({ mode: "execute", tools: true })
+          : tool.workflow
+            ? defineWorkflowTool({
+                approval: tool.approval === true ? { request: always() } : undefined,
+                description: `Run ${tool.name} for Alice.`,
+                execute: deployServiceWorkflow,
+                inputSchema: { properties: { service: { type: "string" } }, type: "object" },
+              })
+            : defineTool({
+                approval: tool.approval === true ? { request: always() } : undefined,
+                description: `Run ${tool.name} for Alice.`,
+                execute: async (_input, ctx) => {
+                  ran.push(tool.name);
+                  if (tool.execute !== undefined) return await tool.execute(ctx);
+                  return { done: tool.name };
+                },
+                inputSchema: z.object({}).passthrough(),
+              }),
+      ]),
+    ),
   });
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];
@@ -152,7 +160,11 @@ export async function withInterruptedSession(
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+          ...buildSerializedContext({
+            auth: { ...(options.initialAuth ?? ALICE) },
+            channelKind: "http",
+            continuationToken,
+          }),
           "eve.capabilities": { requestInput: true },
         },
       },
@@ -161,6 +173,25 @@ export async function withInterruptedSession(
     const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     try {
+      const read = async (label: string, pending: Promise<SessionStreamEvent[]>) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const batch = await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
+                  ),
+                ),
+              60_000,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        events.push(...batch);
+        return batch;
+      };
       await body({
         async answer(interactionId, optionId) {
           await resumeRoutedHook(commandInbox, {
@@ -180,31 +211,18 @@ export async function withInterruptedSession(
         events: () => events,
         failedWrites: () => failed.writes,
         interrupted: () => interrupted,
-        async next(label) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const read = await Promise.race([
-            stream.nextTurn(),
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(
-                    new Error(
-                      `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
-                    ),
-                  ),
-                60_000,
-              );
-            }),
-          ]).finally(() => clearTimeout(timer));
-          events.push(...read);
-          return read;
-        },
-        async send(message) {
+        next: (label) => read(label, stream.nextTurn()),
+        until: (label, matches) => read(label, stream.nextUntil(matches)),
+        async send(message, sendOptions) {
+          const auth = sendOptions && "auth" in sendOptions ? sendOptions.auth : ALICE;
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth: ALICE,
+            ...(auth !== undefined && { auth }),
             delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
             kind: "send",
             payload: { message },
+            ...(sendOptions?.principalPolicy !== undefined && {
+              principalPolicy: sendOptions.principalPolicy,
+            }),
           });
         },
       });

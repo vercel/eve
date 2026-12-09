@@ -179,7 +179,7 @@ describe("runCli", () => {
     expect(output).toContain(resolvedFixtureRoot);
     expect(output).toContain(join(resolvedFixtureRoot, "agent"));
     expect(output).toContain("nested");
-    expect(output).toContain(join(resolvedFixtureRoot, ".eve", "compile", "module-map.mjs"));
+    expect(output).toContain(join(resolvedFixtureRoot, ".eve", "compile", "agent-entry.mjs"));
     expect(output).toContain("instructions.md");
     expect(output).toContain("ready");
     expect(output).toContain("0 errors, 0 warnings");

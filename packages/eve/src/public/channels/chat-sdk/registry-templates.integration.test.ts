@@ -59,6 +59,9 @@ const PLATFORMS: Record<string, Platform> = {
   "channel/chat-sdk-gmail": {
     thread: `gmail:${b64("agent@example.com")}:dm:${b64("alice@example.com")}`,
   },
+  "channel/chat-sdk-inkbox": {
+    thread: `inkbox:${b64(JSON.stringify({ identityId: "identity-1", channel: "sms", conversationId: "conv-1" }))}`,
+  },
   "channel/chat-sdk-kapso": { thread: "kapso:1234567890:15550001111" },
   "channel/chat-sdk-lark": { thread: "lark:oc_dm:om_root" },
   "channel/chat-sdk-liveblocks": { thread: "liveblocks:room-1:th_1" },

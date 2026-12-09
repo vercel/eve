@@ -12,7 +12,6 @@ import {
   startWorkflowOnDeployment,
 } from "#execution/workflow-runtime.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { resolveDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { resumeKey, resumeOwner } from "#runtime/subscriptions/hooks.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
@@ -156,7 +155,24 @@ export async function retireSessionSubscriptionsStep(input: {
   readonly sessionId: string;
 }): Promise<void> {
   "use step";
-  await resumeKey(SESSION_KEY_SOURCE, input.sessionId, { kind: "retire" });
+  const inProcess = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-subscriptions")
+  ] as { readonly retireSession?: (sessionId: string) => Promise<void> } | undefined;
+  if (inProcess?.retireSession !== undefined) {
+    await inProcess.retireSession(input.sessionId);
+    return;
+  }
+  try {
+    await resumeKey(SESSION_KEY_SOURCE, input.sessionId, { kind: "retire" });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes("Unsupported in eve: @workflow/core createWorld()")
+    ) {
+      return;
+    }
+    throw error;
+  }
 }
 
 export async function reportSessionSubscriptionRetireFailureStep(input: {
@@ -184,9 +200,7 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
   "use step";
   const { binding, event } = input;
   const bundle = await getCompiledRuntimeAgentBundle({
-    compiledArtifactsSource: resolveDurableCompiledArtifactsSource(
-      event.origin.compiledArtifactsSource,
-    ),
+    compiledArtifactsSource: event.origin.compiledArtifactsSource,
   });
   const ctx = await deserializeContext(await bindingContext(binding, bundle));
   await contextStorage.run(ctx, async () => {

@@ -1,4 +1,4 @@
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { formatError } from "#internal/logging.js";
 import type { JsonObject } from "#shared/json.js";
 

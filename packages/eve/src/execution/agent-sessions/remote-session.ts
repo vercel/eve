@@ -92,7 +92,7 @@ function holdForwardedCaller(
 }
 
 export async function sendRemoteSessionMessage(
-  input: AgentSessionMessage & RemoteAgentSession,
+  input: AgentSessionMessage & RemoteAgentSession & { readonly callId?: string },
   idempotencyKey: string,
 ): Promise<AgentSessionReceipt> {
   const { address, context } = input;
@@ -102,7 +102,7 @@ export async function sendRemoteSessionMessage(
   return await continueRemoteAgentSession({
     auth: input.auth.current,
     callback: {
-      callId: context.parent.callId,
+      callId: input.callId ?? context.parent.callId,
       subagentName: address.name,
       token: replyTo,
       url: createWorkflowCallbackUrl(address.callbackBaseUrl, createEveCallbackRoutePath(replyTo)),

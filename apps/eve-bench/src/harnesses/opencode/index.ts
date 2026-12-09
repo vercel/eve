@@ -128,11 +128,11 @@ export function renderOpenCodeConfig(mcpServers: readonly McpServer[]): string {
     }
     mcp[server.name] = { type: "remote", url: server.url };
   }
-  const config = {
+  const config: Record<string, unknown> = {
     websearch: false,
     provider: { anthropic: { options: { baseURL: "https://ai-gateway.vercel.sh/v1" } } },
-    ...(Object.keys(mcp).length ? { mcp } : {}),
   };
+  if (Object.keys(mcp).length > 0) config.mcp = mcp;
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 

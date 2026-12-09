@@ -9,6 +9,8 @@ const log = createLogger("slack.interactions");
 
 export const SIGN_IN_CANCEL_ACTION_ID = "eve_sign_in:cancel";
 
+export const SIGN_IN_CONNECT_ACTION_ID = "eve_sign_in:connect";
+
 export type SignInCancelTarget = SlackSessionTarget & { readonly turnId: string };
 
 export function parseSignInCancelTarget(value: unknown): SignInCancelTarget | undefined {
@@ -33,9 +35,14 @@ export function dispatchSignInCancel(
     readonly waitUntil: (task: Promise<unknown>) => void;
   },
 ): boolean {
-  const cancel = readSignInCancel(raw);
-  if (cancel === undefined) return false;
-  ctx.waitUntil(cancelHeldSignIn(cancel, ctx));
+  const responseUrl = typeof raw.response_url === "string" ? raw.response_url : undefined;
+  if (findAction(raw, SIGN_IN_CONNECT_ACTION_ID) !== undefined) {
+    if (responseUrl !== undefined) ctx.waitUntil(removePrompt(responseUrl));
+    return true;
+  }
+  const target = parseSignInCancelTarget(findAction(raw, SIGN_IN_CANCEL_ACTION_ID)?.value);
+  if (target === undefined) return false;
+  ctx.waitUntil(cancelHeldSignIn({ responseUrl, target }, ctx));
   return true;
 }
 
@@ -44,18 +51,15 @@ interface SignInCancel {
   readonly target: SignInCancelTarget;
 }
 
-function readSignInCancel(raw: Record<string, unknown>): SignInCancel | undefined {
+function findAction(
+  raw: Record<string, unknown>,
+  actionId: string,
+): Record<string, unknown> | undefined {
   const actions = Array.isArray(raw.actions) ? (raw.actions as unknown[]) : [];
-  const action = actions.find(
+  return actions.find(
     (entry): entry is Record<string, unknown> =>
-      isObjectRecord(entry) && entry.action_id === SIGN_IN_CANCEL_ACTION_ID,
+      isObjectRecord(entry) && entry.action_id === actionId,
   );
-  const target = parseSignInCancelTarget(action?.value);
-  if (target === undefined) return undefined;
-  return {
-    responseUrl: typeof raw.response_url === "string" ? raw.response_url : undefined,
-    target,
-  };
 }
 
 async function cancelHeldSignIn(
@@ -72,10 +76,14 @@ async function cancelHeldSignIn(
     }
   }
   if (cancel.responseUrl === undefined) return;
+  await removePrompt(cancel.responseUrl);
+}
+
+async function removePrompt(responseUrl: string): Promise<void> {
   try {
-    await sendSlackResponseUrl(cancel.responseUrl, { deleteOriginal: true });
+    await sendSlackResponseUrl(responseUrl, { deleteOriginal: true });
   } catch (error) {
-    log.warn("failed to remove the cancelled sign-in prompt", { error });
+    log.warn("failed to remove the sign-in prompt", { error });
   }
 }
 

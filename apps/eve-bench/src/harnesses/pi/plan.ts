@@ -193,32 +193,27 @@ export function executionPlan(
     // pi's own catalog entries for AI Gateway Claude models take this shape; the Anthropic SDK
     // appends /v1/messages to the base URL itself. Like those entries (pi 1.7.0), every Claude
     // model replays empty thinking signatures instead of converting its thinking to text.
-    const provider =
-      protocol === "anthropic-messages"
-        ? {
-            baseUrl: baseUrl.replace(/\/v1\/?$/u, ""),
-            apiKey: "$AI_GATEWAY_API_KEY",
-            api: "anthropic-messages",
-            models: [
-              {
-                id: ctx.model,
-                ...thinking,
-                ...(anthropicThinkingLevelMap(ctx.model)
-                  ? { thinkingLevelMap: anthropicThinkingLevelMap(ctx.model) }
-                  : {}),
-                compat: {
-                  allowEmptySignature: true,
-                  ...(adaptiveThinkingModel(ctx.model) ? { forceAdaptiveThinking: true } : {}),
-                },
-              },
-            ],
-          }
-        : {
-            baseUrl,
-            apiKey: "$AI_GATEWAY_API_KEY",
-            api: "openai-completions",
-            models: [{ id: ctx.model, ...thinking }],
-          };
+    let provider: Record<string, unknown>;
+    if (protocol === "anthropic-messages") {
+      const compat: Record<string, unknown> = { allowEmptySignature: true };
+      if (adaptiveThinkingModel(ctx.model)) compat.forceAdaptiveThinking = true;
+      const modelEntry: Record<string, unknown> = { id: ctx.model, ...thinking, compat };
+      const thinkingLevelMap = anthropicThinkingLevelMap(ctx.model);
+      if (thinkingLevelMap) modelEntry.thinkingLevelMap = thinkingLevelMap;
+      provider = {
+        baseUrl: baseUrl.replace(/\/v1\/?$/u, ""),
+        apiKey: "$AI_GATEWAY_API_KEY",
+        api: "anthropic-messages",
+        models: [modelEntry],
+      };
+    } else {
+      provider = {
+        baseUrl,
+        apiKey: "$AI_GATEWAY_API_KEY",
+        api: "openai-completions",
+        models: [{ id: ctx.model, ...thinking }],
+      };
+    }
     return {
       protocol,
       args: [

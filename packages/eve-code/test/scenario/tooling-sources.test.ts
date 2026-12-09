@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 
@@ -29,6 +29,7 @@ test("tooling installer shell parses without executing an installation", async (
         resolvePath: (path) => `/workspace/quoted ' path/${path}`,
         async writeTextFile() {},
         async run({ command }) {
+          await execFileAsync("sh", ["-n", "-c", command]);
           await execFileAsync("bash", ["-n", "-c", command]);
           return { exitCode: 0, stdout: "", stderr: "" };
         },
@@ -36,6 +37,65 @@ test("tooling installer shell parses without executing an installation", async (
       { vercel },
     );
   }
+});
+
+test("tooling installer downloads pinned gh tarball when missing or below 2.82.1 and skips when current", async () => {
+  const [upgraded, fresh, exactMin, threeDigitMinor, boundaryOutdated, prerelease, badChecksum] =
+    await Promise.all([
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
+        shell: "sh",
+        uid: 1000,
+      }),
+      runInstallerScenario({
+        initialGhVersion: null,
+        shell: "bash",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.1 (2025-10-22)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.100.0 (2026-10-01)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.0 (2025-10-20)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.1-rc.1 (2025-10-21)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: null,
+        verifyRealSha256: true,
+      }),
+    ]);
+
+  assert.equal(upgraded.error, null);
+  assert.equal(upgraded.downloaded, true);
+  assert.equal(upgraded.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
+
+  assert.equal(fresh.error, null);
+  assert.equal(fresh.downloaded, true);
+  assert.equal(fresh.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
+
+  assert.equal(exactMin.error, null);
+  assert.equal(exactMin.downloaded, false);
+  assert.equal(exactMin.installedGhVersion, "gh version 2.82.1 (2025-10-22)");
+
+  assert.equal(threeDigitMinor.error, null);
+  assert.equal(threeDigitMinor.downloaded, false);
+  assert.equal(threeDigitMinor.installedGhVersion, "gh version 2.100.0 (2026-10-01)");
+
+  assert.equal(boundaryOutdated.error, null);
+  assert.equal(boundaryOutdated.downloaded, true);
+  assert.equal(boundaryOutdated.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
+
+  assert.equal(prerelease.error, null);
+  assert.equal(prerelease.downloaded, true);
+  assert.equal(prerelease.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
+
+  assert.equal(badChecksum.downloaded, true);
+  assert.match(badChecksum.error?.message ?? "", /computed checksum did NOT match/u);
+  assert.equal(badChecksum.installedGhVersion, "");
 });
 
 test("signed commit missing-token error names the authenticated gh invocation", async () => {
@@ -159,7 +219,7 @@ test("signed commit advances HEAD without rewriting the worktree", async () => {
     await writeFile(script, GH_SIGNED_COMMIT_SOURCE);
     await writeFile(
       preload,
-      `globalThis.fetch = async (url, init) => {\n  if (String(url).endsWith("/graphql")) {\n    require("node:fs").writeFileSync(process.env.COMMIT_REQUEST, init.body);\n    return Response.json({ data: { createCommitOnBranch: { commit: { oid: process.env.NEW_HEAD } } } });\n  }\n  return Response.json({ object: { sha: process.env.OLD_HEAD } });\n};\n`,
+      `globalThis.fetch = async (url, init) => {\n  if (String(url).endsWith("/graphql")) {\n    const payload = JSON.parse(init.body);\n    if (String(payload.query).includes("ResolveBranch")) {\n      return Response.json({ data: { repository: { branch: { target: { oid: process.env.OLD_HEAD } } } } });\n    }\n    require("node:fs").writeFileSync(process.env.COMMIT_REQUEST, init.body);\n    return Response.json({ data: { createCommitOnBranch: { commit: { oid: process.env.NEW_HEAD } } } });\n  }\n  return Response.json({ object: { sha: process.env.OLD_HEAD } });\n};\n`,
     );
     const { stdout } = await execFileAsync(
       process.execPath,
@@ -198,10 +258,152 @@ test("signed commit advances HEAD without rewriting the worktree", async () => {
 
 function assertSignedCommitSourceOrder() {
   const guard = GH_SIGNED_COMMIT_SOURCE.indexOf("ensureNoUnstagedTrackedChanges();");
-  const firstRemoteRead = GH_SIGNED_COMMIT_SOURCE.indexOf("await branchHead(options.branch)");
+  const firstRemoteRead = GH_SIGNED_COMMIT_SOURCE.indexOf(
+    "await resolveBranchAndBase(options.branch, options.base)",
+  );
   const graphql = GH_SIGNED_COMMIT_SOURCE.indexOf('fetch(api + "/graphql"');
-  const fetch = GH_SIGNED_COMMIT_SOURCE.indexOf('git("fetch", "origin", options.branch)');
+  const fetch = GH_SIGNED_COMMIT_SOURCE.indexOf(
+    'git("fetch", "--no-tags", "origin", options.branch)',
+  );
   assert.ok(guard >= 0 && guard < firstRemoteRead && firstRemoteRead < graphql && graphql < fetch);
   assert.match(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--soft", "FETCH_HEAD"\)/u);
   assert.doesNotMatch(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--hard"/u);
+}
+
+async function runInstallerScenario(options: {
+  readonly initialGhVersion: string | null;
+  readonly shell?: "bash" | "sh";
+  readonly uid?: number;
+  readonly verifyRealSha256?: boolean;
+}): Promise<{
+  readonly downloaded: boolean;
+  readonly error: Error | null;
+  readonly installedGhVersion: string;
+}> {
+  const root = await mkdtemp(join(tmpdir(), "eve-code-installer-"));
+  const workspace = join(root, "workspace");
+  const fakeBin = join(root, "bin");
+  const usrBin = join(root, "usr", "bin");
+  const usrLocalBin = join(root, "usr", "local", "bin");
+  const tarballPath = join(root, "fixture-gh.tar.gz");
+  const curlMarker = join(root, "curled");
+  const uid = options.uid ?? 0;
+  try {
+    const pkgDir = join(root, "pkg", "gh_2.106.0_linux_amd64", "bin");
+    await Promise.all([
+      mkdir(workspace, { recursive: true }),
+      mkdir(fakeBin, { recursive: true }),
+      mkdir(usrBin, { recursive: true }),
+      mkdir(usrLocalBin, { recursive: true }),
+      mkdir(pkgDir, { recursive: true }),
+    ]);
+
+    await writeExecutable(
+      join(pkgDir, "gh"),
+      '#!/bin/sh\necho "gh version 2.106.0 (2026-04-01)"\n',
+    );
+    await execFileAsync("tar", [
+      "-czf",
+      tarballPath,
+      "-C",
+      join(root, "pkg"),
+      "gh_2.106.0_linux_amd64",
+    ]);
+
+    await writeExecutable(join(fakeBin, "id"), `#!/bin/sh\necho ${uid}\n`);
+    if (uid !== 0) {
+      await writeExecutable(
+        join(fakeBin, "sudo"),
+        '#!/bin/sh\nif [ "$1" = "-n" ]; then shift; fi\nexec "$@"\n',
+      );
+    }
+    await writeExecutable(join(fakeBin, "uname"), "#!/bin/sh\necho x86_64\n");
+    await writeExecutable(
+      join(fakeBin, "install"),
+      `#!/bin/sh
+set -e
+dir=0; mode=
+while [ $# -gt 0 ]; do
+  case "$1" in -d) dir=1; shift ;; -m) mode="$2"; shift 2 ;; -o|-g) shift 2 ;; *) break ;; esac
+done
+if [ "$dir" = 1 ]; then mkdir -p "$@"; [ -z "$mode" ] || chmod "$mode" "$@"; else cp "$1" "$2"; [ -z "$mode" ] || chmod "$mode" "$2"; fi
+`,
+    );
+    await writeExecutable(
+      join(fakeBin, "curl"),
+      `#!/bin/sh
+set -e
+out=; url=
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
+done
+[ "$url" = "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz" ] && [ -n "$out" ] || { echo "unexpected curl: $*" >&2; exit 1; }
+cp ${JSON.stringify(tarballPath)} "$out"
+printf ok > ${JSON.stringify(curlMarker)}
+`,
+    );
+    if (!options.verifyRealSha256) {
+      await writeExecutable(join(fakeBin, "sha256sum"), "#!/bin/sh\nexit 0\n");
+    }
+    if (options.initialGhVersion !== null) {
+      await writeExecutable(
+        join(usrBin, "gh"),
+        `#!/bin/sh\necho ${JSON.stringify(options.initialGhVersion)}\n`,
+      );
+    }
+
+    let caught: Error | null = null;
+    try {
+      await installCodeTooling({
+        resolvePath: (path) => join(workspace, path),
+        async writeTextFile({ path, content }) {
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, content);
+        },
+        async run({ command }) {
+          const sandboxedCommand = command
+            .replaceAll("/usr/bin/gh", join(root, "usr/bin/gh"))
+            .replaceAll("/usr/local/lib/eve-code", join(root, "usr/local/lib/eve-code"))
+            .replaceAll("/usr/local/bin/", `${join(root, "usr/local/bin")}/`);
+          try {
+            const { stdout, stderr } = await execFileAsync(
+              options.shell ?? "sh",
+              ["-c", sandboxedCommand],
+              { env: { PATH: `${fakeBin}:${process.env.PATH ?? ""}`, TMPDIR: root } },
+            );
+            return { exitCode: 0, stdout, stderr };
+          } catch (error: unknown) {
+            const failed = error as { code?: number; stdout?: string; stderr?: string };
+            return {
+              exitCode: typeof failed.code === "number" ? failed.code : 1,
+              stdout: String(failed.stdout ?? ""),
+              stderr: String(failed.stderr ?? ""),
+            };
+          }
+        },
+      });
+    } catch (error: unknown) {
+      caught = error instanceof Error ? error : new Error(String(error));
+    }
+
+    const downloaded = await readFile(curlMarker, "utf8").then(
+      () => true,
+      () => false,
+    );
+    let installedGhVersion = "";
+    try {
+      installedGhVersion = (
+        await execFileAsync(join(root, "usr/local/lib/eve-code/gh"), ["--version"])
+      ).stdout.trim();
+    } catch {}
+
+    return { downloaded, error: caught, installedGhVersion };
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+}
+
+async function writeExecutable(path: string, content: string): Promise<void> {
+  await writeFile(path, content);
+  await chmod(path, 0o755);
 }

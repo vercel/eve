@@ -70,6 +70,14 @@ export class ProviderError extends Error {
     super(`${provider} request failed (HTTP ${status}); response withheld`);
   }
 }
+export function errorSummary(error: unknown): string {
+  if (error instanceof ProviderError) return `${error.provider} HTTP ${error.status}`;
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return typeof code === "string" && code ? `${error.name} (${code})` : error.name;
+  }
+  return "UnknownError";
+}
 export class GitHub {
   readonly repo: string;
   constructor(

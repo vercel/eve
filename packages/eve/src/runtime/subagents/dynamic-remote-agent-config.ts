@@ -11,15 +11,9 @@ import type { HeadersValue } from "#client/types.js";
 import type { OutboundAuthFn } from "#public/agents/auth.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
+import type { DynamicRemoteAgentConfig } from "#shared/dynamic-agent-config.js";
 
-export interface DynamicRemoteAgentConfig {
-  readonly description: string;
-  readonly forwardPrincipal?: boolean;
-  readonly path: string;
-  readonly tool?: AgentToolExposure;
-  readonly url: string;
-  readonly credentials?: true;
-}
+export type { DynamicRemoteAgentConfig } from "#shared/dynamic-agent-config.js";
 
 export interface RemoteAgentCredentials {
   readonly auth?: OutboundAuthFn;

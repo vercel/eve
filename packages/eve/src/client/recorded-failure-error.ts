@@ -1,5 +1,5 @@
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
-import { failure } from "#protocol/session-projection/selectors.js";
+import { failure } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { EveError } from "#shared/eve-error.js";
 

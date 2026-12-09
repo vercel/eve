@@ -1,0 +1,311 @@
+## Delegate work: `ctx.agent`
+
+`ctx.agent(name, options?)` returns a session with an agent, shaped like the TypeScript client's
+session. The session opens on its first `send`, and each `response.result()` resolves when that
+message's turn ends:
+
+```ts
+import { z } from "zod";
+
+const reviewer = ctx.agent("reviewer");
+const response = await reviewer.send("Review the deployment plan for security risks.", {
+  outputSchema: z.object({ findings: z.array(z.string()) }),
+  signal: ctx.abortSignal,
+});
+const { data, reply, status } = await response.result();
+```
+
+Set `model` to run a local child on a different AI Gateway model. Every message sent through the
+returned session uses it:
+
+```ts
+const reviewer = ctx.agent("agent", {
+  model: "anthropic/claude-opus-5.5",
+});
+
+const response = await reviewer.send("Review the migration plan.", {
+  signal: ctx.abortSignal,
+});
+```
+
+The override changes only the model. The child keeps the target agent's instructions, tools, skills,
+connections, sandbox behavior, limits, reasoning, and explicit compaction model. Pass a selection
+object to override model-specific settings too:
+
+```ts
+const reviewer = ctx.agent("agent", {
+  model: {
+    model: "anthropic/claude-opus-5.5",
+    modelContextWindowTokens: 200_000,
+    reasoning: "high",
+  },
+});
+```
+
+Omit `modelContextWindowTokens` to read the context window from the AI Gateway model catalog
+recorded at build time. Set it for a model the catalog doesn't list; otherwise the first `send`
+rejects.
+
+The selection must contain an AI Gateway model id, because a live AI SDK `LanguageModel` can't be
+saved across waits. Set `reasoning` alone (without `model`) to keep the target agent's model while
+overriding its reasoning effort for the child session. A remote agent rejects both `model` and
+`reasoning`, because its deployment owns its model configuration.
+
+The name is an available agent target:
+
+- On the root agent, `"agent"` starts a copy of the root agent. Delegated root copies and declared
+  subagents can't open that copy.
+- A declared subagent uses its path-derived name, and stays callable when hidden with `tool: false`
+  or `disableTool()`.
+- The name `agent` is reserved, so a declared subagent can't use it.
+- An unavailable name rejects the first `send`.
+
+`send(message, options?)` accepts text or `MessageContent<string | URL>`: up to 64 text and file
+parts. File `data` must be an HTTP(S) URL, as a string or `URL` object. eve rejects inline bytes,
+base64, and `data:` URLs before sending, so upload a local file first and send its URL:
+
+```ts
+await reviewer.send([
+  { type: "text", text: "Review Alice's report." },
+  { type: "file", data: "https://files.example/report.pdf", mediaType: "application/pdf" },
+]);
+```
+
+| Option         | Description                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| `outputSchema` | Structured output for the turn, as a Standard JSON Schema such as a Zod schema, or a JSON Schema object. |
+| `signal`       | Aborting it cancels the turn the message started or joined. The turn still reports, as cancelled.        |
+
+A message sent while the child's turn is running joins that turn, and its response resolves with
+that turn's result. If the turn ends before the agent reads the message, the message starts the
+next turn. Its response, and those of earlier messages still waiting, resolve with that turn's
+result. A message sent while the session is idle starts the next turn. The session keeps its
+conversation between turns.
+
+`result()` returns:
+
+| Field          | Description                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| `data`         | The structured value, when the turn requested `outputSchema`.                                             |
+| `reply`        | The agent's final reply text, when available.                                                             |
+| `status`       | `"completed"`, `"failed"`, or `"cancelled"`. Completion does not by itself mean the session ended.        |
+| `sessionEnded` | Whether the session ended with this turn.                                                                 |
+| `error`        | `{ message }` with the reason the turn failed. Required when `status` is `"failed"` and absent otherwise. |
+
+Each `ctx.agent(name, options?)` call returns a new session that only this workflow run can send to.
+The model sees only what the tool returns. The session ends when the run finishes, which cancels any
+turn still running.
+
+- **Local child:** runs with the caller's auth.
+- **Remote child:** its identity comes from the outbound request, not the caller's session. To
+  forward the caller's identity, set `forwardPrincipal: true` on the remote agent and configure the
+  receiver's `trustedForwarders`. See
+  [Forwarding the caller identity](/docs/guides/remote-agents#forwarding-the-caller-identity).
+- **Questions and sign-ins:** a person answers the child's questions and sign-ins at the root
+  session, as for any subagent.
+
+The parent stream announces each session with `child.opened`. The event carries the agent `name`,
+the child's `sessionId`, its `stream` path, and its `owner`. `owner` is the task whose run opened
+the session, or the tool call when the call doesn't run as a task. Pass the event to
+[`session.agent(opened).stream()`](/docs/guides/client/streaming#follow-a-subagent) to follow the
+child.
+
+### Route to a hidden subagent with Jev
+
+Use an authored workflow tool when the parent model should decide to delegate, but [Jev](https://vercel.com/i/what-is-jev) should choose the specialist. Set `tool: false` on each specialist so the parent model sees only the routing tool. `ctx.agents` and `ctx.agent()` still reach the specialists.
+
+If the router may select the root-copy `agent`, give the root a `description` that says which work should stay with a copy of the root. Without one, `ctx.agents.agent.description` is an empty string, which `agentRouter()` skips.
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  description: "Coordinate cross-specialist tasks that need the root agent's complete toolset.",
+  model: "anthropic/claude-opus-5.5",
+});
+```
+
+```ts title="agent/subagents/researcher/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  description: "Investigation, analysis, and explanation",
+  model: "anthropic/claude-opus-5.5",
+  tool: false,
+});
+```
+
+```ts title="agent/subagents/operator/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  description: "Execution and operational changes",
+  model: "openai/gpt-6-sol",
+  tool: false,
+});
+```
+
+Define the model-visible router under `agent/tools/`. Build the Jev criteria from the subagents' descriptions, then pass its typed choice to `ctx.agent()`:
+
+```ts title="agent/tools/agent-router.ts"
+import { decide } from "eve/ai";
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+
+async function chooseTarget(
+  task: string,
+  criteria: Record<"researcher" | "operator", string>,
+  abortSignal: AbortSignal,
+) {
+  "use step";
+
+  const result = await decide({
+    signal: abortSignal,
+    state: { task },
+    questions: {
+      route: {
+        type: "choice",
+        instructions: "Which specialist should handle this task?",
+        criteria,
+      },
+    },
+  });
+
+  return result.answers.route.choice;
+}
+
+export default defineWorkflowTool({
+  description: "Route a task to the appropriate specialist.",
+  inputSchema: z.object({ task: z.string().min(1).max(8000) }),
+  async execute({ task }, ctx) {
+    "use workflow";
+
+    const target = await chooseTarget(
+      task,
+      {
+        researcher: ctx.agents.researcher.description,
+        operator: ctx.agents.operator.description,
+      },
+      ctx.abortSignal,
+    );
+
+    const response = await ctx.agent(target).send(task, { signal: ctx.abortSignal });
+    const { error, reply, status } = await response.result();
+    if (status === "failed") throw new Error(`${target} failed: ${error.message}`);
+    return reply ?? null;
+  },
+});
+```
+
+The decision runs in a step, so replay reuses it instead of repeating the routing request. The parent model sees only `agent-router`, and the selected subagent's reply becomes its tool result.
+
+`ctx.agents` holds agent metadata as it was when the session accepted the call, and replay doesn't change it. In a `serve` task, it follows the call being served. It includes agents hidden with `tool: false` or `disableTool()`, but no model definitions, credentials, or callbacks. In a top-level root workflow, `ctx.agents.agent` always exists as the root-copy target. A delegated root copy omits `agent`, so `agentRouter()` can't select another root copy. `ctx.agent()` still checks each target's availability.
+
+#### Route across every agent target
+
+To replace the model-facing `agent` tool with a router across every target in `ctx.agents`, export `agentRouter()` from the `agent` slot:
+
+```ts title="agent/tools/agent.ts"
+import { agentRouter } from "eve/tools/agent_router";
+
+export default agentRouter();
+```
+
+Its input is `{ message: string }`. `agentRouter()` considers only targets with a non-empty description. With two or more, Jev picks one from the message and descriptions; a sole target gets the message directly. The router sends the message to a new session with that agent. Each call runs as a [task](#run-calls-as-tasks-task), so the reply reaches the model as the task's result. In a top-level root session, the candidates include the root-copy `agent`; delegated root copies and declared subagent contexts include only their declared targets.
+
+When an authored tool accepts a JSON Schema supplied by the model, represent that input with a permissive object such as `z.looseObject({})`. Avoid `z.record(z.string(), z.json())`: its generated JSON Schema uses `propertyNames`, which OpenAI does not support. Validate the supplied value at the point where your tool consumes it.
+
+This pattern controls specialist selection, not whether the parent model delegates at all. Route before the parent model runs if every incoming request must go through Jev.
+
+## Add a runtime-generated workflow tool
+
+Export the provided `workflow` factory from `agent/tools/workflow.ts` when the model should write the
+JavaScript program at runtime:
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  maxSubagents: 20, // 1–128; omit for 100
+  mode: "task", // "task" (default) or "execute"
+});
+```
+
+The model supplies an async function body through the tool's `js` input. Omit `mode` to run each
+call as a [task](#run-calls-as-tasks-task) that delivers its output in a `task.result` message. Set
+`mode: "execute"` to run the program in the foreground so the turn waits for the result directly.
+
+Set `tools: true` alongside `mode: "execute"` for [code mode](/docs/tools/code-mode): programs call the agent's tools,
+connections, and agents directly in the turn:
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  maxSubagents: 20,
+  mode: "execute",
+  tools: true,
+});
+```
+
+Inside a `tools: true` program, the model calls tools as `await tools.<name>(input)`, finds deferred
+or connection tools with `await search({ query })`, and invokes subagents with `ctx.agent(...)`. See
+[Code Mode](/docs/tools/code-mode) for the full contract, batched `Promise.all` approvals, crash
+replay, limits, and troubleshooting.
+
+Without `tools: true`, inside the function body, `ctx` exposes the workflow runtime's capabilities:
+
+| Member                                                                              | Behavior                                                                                                                    |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.agents`                                                                        | Frozen map of callable `{ [name]: { description } }` agents, including agents hidden with `tool: false` or `disableTool()`. |
+| `ctx.agent(name, { message, outputSchema?, files? })`                               | Starts a new child session and resolves to the reply or structured value. Supports `https://` `files`.                      |
+| `ctx.ask({ prompt, title?, display?, options?, allowFreeform?, initialOptionId? })` | Asks the user on the session's channel and resolves to their answer.                                                        |
+| `ctx.sleep(seconds)`                                                                | Pauses up to 1 year without holding compute and resolves to `{ waitedSeconds }`.                                            |
+| `ctx.progress(update)`                                                              | Emits a JSON-serializable progress report while the workflow runs.                                                          |
+
+```js
+await ctx.progress({ stage: "triage", agents: Object.keys(ctx.agents) });
+const [triage, review] = await Promise.all([
+  ctx.agent("ticket-triage", { message: JSON.stringify(tickets) }),
+  ctx.agent("ticket-review", { message: JSON.stringify(tickets) }),
+]);
+return { triage, review };
+```
+
+The program can't read session state, credentials, imports, or ordinary tools. Each `ctx.agent` call
+starts a new child session, so a program can't continue a child from an earlier call. Agent
+authorization, questions, approvals, and cancellation match sessions opened by authored workflow
+tools.
+
+`console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` capture output
+up to 64 KiB. When the program logs nothing, the tool returns the program's value directly. When it
+logs output, the tool returns `{ result, logs }`.
+
+The program resumes after every pending call in the current batch finishes, so `Promise.all`
+supports fan-out followed by fan-in. Await every `ctx.agent`, `ctx.ask`, `ctx.sleep`, and
+`ctx.progress` call before returning; leaving a call pending, such as the loser of `Promise.race` or
+`Promise.any`, fails the workflow.
+
+A failed or cancelled child turn, an invalid `ctx.agent` call, or a call over `maxSubagents` throws
+a catchable `WorkflowProgramAgentError`. Invalid `ctx.ask`, `ctx.sleep`, or `ctx.progress` calls
+throw a catchable `WorkflowProgramError`. Uncaught errors report the line number, note when earlier
+calls already completed, and attach up to 4,000 characters of console output.
+
+Return values and call inputs pass through `JSON.stringify`, so a `Date` becomes a string and
+functions or `undefined` properties drop. Returning `undefined` yields `null`. Results over
+10,000 estimated tokens are truncated to their head and tail when shown to the model.
+
+| Limit                                   | Value                    |
+| --------------------------------------- | ------------------------ |
+| Return value or call input as JSON      | 1 MiB                    |
+| Child reply as JSON                     | 4 MiB                    |
+| Continuation state while waiting        | 8 MiB                    |
+| Program source                          | 256 KiB                  |
+| Captured console output                 | 64 KiB                   |
+| `ctx.progress` per update / per step    | 16 KiB / 64 KiB (64 max) |
+| Model-facing result before truncation   | 10,000 estimated tokens  |
+| JavaScript CPU time per start or resume | 30 seconds               |
+| Wall-clock time per start or resume     | 5 minutes                |
+
+Time spent waiting for child agents, human answers, or `ctx.sleep` does not count toward either time
+limit.

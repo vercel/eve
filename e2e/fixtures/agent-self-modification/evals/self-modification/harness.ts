@@ -292,7 +292,7 @@ export class SelfModificationHarness {
             body: JSON.stringify({ reason: "Self-modification eval cleanup" }),
           },
         );
-        if (!response.ok)
+        if (!response.ok && response.status !== 409)
           throw new Error(`Failed to retire self-modification session: ${response.status}`);
       }),
     );

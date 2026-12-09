@@ -5,7 +5,7 @@ import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { routeSelectedDelivery } from "#execution/session/route-selected-delivery.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import type {
   ControlOrigin,
   SessionControl,
@@ -50,12 +50,14 @@ export async function nextTurnDelivery(input: {
         ? { kind: selected.control }
         : { kind: selected.control, origin: selected.origin };
     if (selected?.kind === "turn") {
-      const routed = await routeSelectedDelivery(selected, cursor);
+      const routed = await cursor.advance((state) =>
+        ingestDelivery({ ...state, delivery: selected.delivery }),
+      );
       const endAfterRoute = pendingSessionEnd(cursor.serializedContext);
       if (endAfterRoute !== undefined) return { kind: "end", ...endAfterRoute };
-      if (routed.kind === "cancel-turn") return routed;
+      if (routed.kind === "cancel-turn") return { kind: "cancel-turn" };
       if (routed.kind === "consumed") continue;
-      return routed;
+      return { ...selected, delivery: routed.delivery };
     }
 
     if (queue.pendingCount === 0 && !inbox.hasPending()) {

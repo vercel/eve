@@ -1,17 +1,34 @@
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import { contextStorage } from "#context/container.js";
-import { ToolChannelKey } from "#context/keys.js";
+import { SandboxKey, ToolChannelKey } from "#context/keys.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import type {
   ApprovedCall,
   ToolAuthOptions,
+  ToolAuthProvider,
   ToolContext,
   ToolExecuteOptions,
 } from "#tools/definition.js";
-import { createAuthorizationContext } from "#runtime/authorization-context.js";
-import { handleAuthorizationError } from "#runtime/connections/scoped-authorization.js";
+import {
+  createAuthorizationContext,
+  createPrewarmTokenResolver,
+} from "#runtime/authorization-context.js";
+
+const TOOL_PREWARM = Symbol.for("eve.tool-prewarm");
+
+export type ToolPrewarmFn = (ctx: {
+  readonly abortSignal: AbortSignal;
+  getSandbox(): Promise<void>;
+  getToken(provider: ToolAuthProvider, options?: ToolAuthOptions): Promise<void>;
+}) => void | Promise<void>;
+
+export function readToolPrewarm(value: unknown): ToolPrewarmFn | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const prewarm = Reflect.get(value, TOOL_PREWARM);
+  return typeof prewarm === "function" ? (prewarm as ToolPrewarmFn) : undefined;
+}
 
 type ToolExecuteWithAuthInput<TInput> = {
   readonly scope: string;
@@ -36,6 +53,22 @@ export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInpu
     };
     return auth.run(() => {
       return input.execute(toolInput, ctx);
+    });
+  };
+}
+
+export function createToolPrewarmWithAuth(input: {
+  readonly prewarm: ToolPrewarmFn;
+  readonly scope: string;
+}): (options: { readonly abortSignal: AbortSignal }) => Promise<void> {
+  return async ({ abortSignal }) => {
+    await input.prewarm({
+      abortSignal,
+      getSandbox: async () => {
+        if (abortSignal.aborted) return;
+        await contextStorage.getStore()?.get(SandboxKey)?.open();
+      },
+      getToken: createPrewarmTokenResolver({ scope: input.scope }),
     });
   };
 }
@@ -76,8 +109,4 @@ function namespaceApprovalAuthOptions(
   return options?.authKey === undefined
     ? options
     : { ...options, authKey: `${scope}:${options.authKey}` };
-}
-
-export async function handleApprovalResponsePolicyError(error: unknown): Promise<unknown> {
-  return await handleAuthorizationError(error);
 }

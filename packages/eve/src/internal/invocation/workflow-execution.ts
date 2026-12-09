@@ -7,7 +7,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 import { streamSessionLines } from "#execution/session-event-stream.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { isV26Line } from "#protocol/v26-lines.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 import type {
   AgentInvocation,
   AgentInvocationInteraction,
@@ -26,14 +26,15 @@ import {
   emptySessionView,
   foldReceivedEvent,
 } from "#protocol/session-projection/fold.js";
-import { openRequests, openSignIns, interaction } from "#protocol/session-projection/reader.js";
+import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
+import { interaction } from "#protocol/session-projection/ui-selectors.js";
 import {
   activity,
   failure,
   interactionBatches,
   reply,
   replyText,
-} from "#protocol/session-projection/selectors.js";
+} from "#protocol/session-projection/ui-selectors.js";
 import type {
   InteractionRow,
   SessionPreviews,
@@ -42,7 +43,7 @@ import type {
 import { reasoningStatus } from "#channel/reasoning-status.js";
 import { truncate } from "#public/channels/text.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { JsonValue } from "#shared/json.js";
 
 export class WorkflowAgentInvocationExecution {
@@ -366,6 +367,7 @@ function statusMessage(view: SessionView, previews: SessionPreviews): string | u
     (part) =>
       part.kind === "reasoning" &&
       typeof part.value === "string" &&
+      (part.runId === undefined || view.runs[part.runId]?.outcome !== "abandoned") &&
       partTurn(view, part) === turnId,
   );
   const maxLength = STATUS_MESSAGE_MAX_LENGTH;

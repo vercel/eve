@@ -77,6 +77,7 @@ const shared = {
   pool: "threads" as const,
   setupFiles: [
     "./src/internal/testing/reset-test-realm.ts",
+    "./src/internal/testing/register-stream-checker.ts",
     "./src/internal/testing/unit-guard.ts",
     "./test/setup/mock-ai-gateway.ts",
   ],

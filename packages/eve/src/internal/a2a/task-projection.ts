@@ -2,14 +2,10 @@ import { renderTextInteraction } from "#channel/resolve-text.js";
 import { signInChallengeText, signInOf } from "#channel/sign-in.js";
 import { readSessionStreamTailIndex, streamSessionLines } from "#execution/session-event-stream.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
-import { interaction, openRequests, openSignIns } from "#protocol/session-projection/reader.js";
-import {
-  activity,
-  answeredInteractionIds,
-  failure,
-  reply,
-  replyText,
-} from "#protocol/session-projection/selectors.js";
+import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
+import { interaction } from "#protocol/session-projection/ui-selectors.js";
+import { answeredInteractionIds } from "#protocol/session-projection/selectors.js";
+import { activity, failure, reply, replyText } from "#protocol/session-projection/ui-selectors.js";
 import type {
   DeliveryRow,
   InteractionRow,
@@ -17,7 +13,7 @@ import type {
   SessionView,
   TurnRow,
 } from "#protocol/session-projection/tables.js";
-import { isV26Line } from "#protocol/v26-lines.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 
 import { encodeTaskId, messageIdOfDelivery, type TaskRef } from "./ids.js";
 import {

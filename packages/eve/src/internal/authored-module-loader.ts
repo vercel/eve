@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { Plugin } from "rolldown";
 
-import { extensionOverridePaths } from "#compiler/extension-mount-bindings.js";
-import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
-import { createCompiledModuleMapSource } from "#compiler/module-map.js";
+import { createAgentEntrySource } from "#compiler/agent-entry.js";
+import { extensionOverridePaths, type HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createAuthoredModuleBuildOptions,
   evaluatedBundleSourcemap,
@@ -23,6 +23,7 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createAuthoredModuleBundleError } from "#internal/authored-module-bundle.js";
 import { createAuthoredModuleEvaluationError } from "#internal/authored-module-evaluation-error.js";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
   createAuthoredPlugins,
   resolveAuthoredTsConfigPath,
@@ -37,6 +38,7 @@ import {
   createGenerationPackageBoundaryPlugin,
   type GenerationHostBundle,
   createRuntimeLoaderPackageBoundaryPlugin,
+  findAuthoredPackageRoot,
   isNodeModulesPath,
   normalizeExternalDependencies,
   resolveAuthoredPackageRoot,
@@ -63,6 +65,8 @@ export const AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH = join(
 );
 
 export interface ExtensionMountEntry {
+  readonly config?: Record<string, unknown>;
+  readonly declarationPath?: string;
   readonly mountSourcePath: string;
   readonly packageName: string;
   readonly sourceRoot: string;
@@ -154,6 +158,9 @@ export async function bundleAuthoredModuleCode(
     packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: normalizeExternalDependencies(options.externalDependencies),
       packageRoot,
+      ownedPackageRoots: mountChain
+        .map((entry) => findAuthoredPackageRoot(entry.sourceRoot))
+        .filter((root): root is string => root !== undefined),
       extensionSpecifiers: new Set(mountChain.map((entry) => entry.specifier)),
     }),
     plugins: [
@@ -163,13 +170,35 @@ export async function bundleAuthoredModuleCode(
             {
               name: "eve-compile-mount-entry",
               resolveId(id: string) {
-                return id === "\0eve-compile-mount-entry" ? id : undefined;
+                if (
+                  id === "\0eve-compile-mount-entry" ||
+                  id.startsWith("\0eve-compile-mount-init-")
+                ) {
+                  return id;
+                }
+                return undefined;
               },
               load(id: string) {
+                if (id.startsWith("\0eve-compile-mount-init-")) {
+                  const idx = Number(id.slice("\0eve-compile-mount-init-".length));
+                  const entry = mountChain[idx];
+                  if (entry === undefined || entry.declarationPath === undefined) return undefined;
+                  const declId = JSON.stringify(
+                    tagExtensionMountId(entry.declarationPath, entry.mountId),
+                  );
+                  if (entry.config === undefined) return `import ${declId};`;
+                  return (
+                    `import _ext from ${declId}; ` +
+                    `const _bind = _ext?.[Symbol.for("eve.extension-bind-validated")]; ` +
+                    `if (typeof _bind === "function") _bind(${JSON.stringify(entry.config)}); ` +
+                    `else if (typeof _ext === "function") _ext(${JSON.stringify(entry.config)});`
+                  );
+                }
                 if (id !== "\0eve-compile-mount-entry") return undefined;
-                const mountImports = mountChain.map(
-                  (entry) =>
-                    `import ${JSON.stringify(tagExtensionMountId(entry.mountSourcePath, entry.mountId))};`,
+                const mountImports = mountChain.map((entry, idx) =>
+                  entry.declarationPath !== undefined
+                    ? `import ${JSON.stringify(`\0eve-compile-mount-init-${idx}`)};`
+                    : `import ${JSON.stringify(tagExtensionMountId(entry.mountSourcePath, entry.mountId))};`,
                 );
                 const contribution = tagExtensionMountId(modulePath, mountId!);
                 return `${mountImports.join(" ")} export * from ${JSON.stringify(contribution)}; import entry from ${JSON.stringify(contribution)}; export default entry;`;
@@ -226,19 +255,34 @@ export async function bundleExtensionDistributionGraph(input: {
   ];
 
   try {
+    const entryPaths = new Set(input.entries.map((entry) => canonicalizePath(entry.path)));
     const result = await buildWithRolldown({
       cwd: input.packageRoot,
       input: Object.fromEntries(input.entries.map((entry) => [entry.name, entry.path])),
       platform: "node",
       plugins,
+      preserveEntrySignatures: "allow-extension",
       resolve: {
         extensions: [...RESOLVE_EXTENSIONS],
       },
       tsconfig: resolveAuthoredTsConfigPath(input.packageRoot),
       write: false,
       output: {
-        chunkFileNames: `${EXTENSION_CHUNK_DIRECTORY}/[name]-[hash].mjs`,
-        codeSplitting: true,
+        chunkFileNames: (chunk) => {
+          const base = chunk.name.split("~", 1)[0]!.replace(/[^A-Za-z0-9_-]/g, "_");
+          return `${EXTENSION_CHUNK_DIRECTORY}/${base.length > 0 ? base : "chunk"}-[hash].mjs`;
+        },
+        codeSplitting: {
+          groups: [
+            {
+              name: "shared",
+              entriesAware: true,
+              includeDependenciesRecursively: false,
+              minShareCount: 2,
+              test: (id) => !id.startsWith("\0") && !entryPaths.has(canonicalizePath(id)),
+            },
+          ],
+        },
         comments: false,
         entryFileNames: "[name].mjs",
         format: "esm",
@@ -260,56 +304,45 @@ export async function bundleExtensionDistributionGraph(input: {
   }
 }
 
-export interface AuthoredModuleMapBundle {
+export interface AuthoredAgentEntryBundle {
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
   readonly code: string;
-  readonly sourceModules: readonly string[];
-  readonly workflowSourceFingerprint: string | undefined;
 }
 
-export async function bundleAuthoredModuleMapForGeneration(input: {
+export async function bundleAuthoredAgentEntryForGeneration(input: {
+  readonly agentEntryPath: string;
   readonly appRoot: string;
-  readonly manifest: CompiledAgentManifest;
-  readonly moduleMapPath: string;
-  readonly resolveExternalPaths?: boolean;
+  readonly data?: "factory" | "inline";
+  readonly graph: ResolvedAgentGraphBundle;
   readonly hostBundle?: GenerationHostBundle;
-}): Promise<AuthoredModuleMapBundle> {
-  const packageRoot = resolveAuthoredPackageRoot(input.manifest.agentRoot);
+  readonly hostMetadata: HostBuildMetadata;
+  readonly resolveExternalPaths?: boolean;
+}): Promise<AuthoredAgentEntryBundle> {
+  const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
   const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
-    usesDevelopmentExtensionModules(input.manifest)
-      ? "src/internal/development-programmatic-source-loader.ts"
-      : "src/internal/programmatic-source-loader.ts",
+    "src/internal/programmatic-source-loader.ts",
   );
-  const externalDependencies = normalizeExternalDependencies([
-    ...(input.manifest.config.build?.externalDependencies ?? []),
-    ...input.manifest.subagents.flatMap((subagent) =>
-      subagent.configResolver === undefined
-        ? (subagent.agent.config.build?.externalDependencies ?? [])
-        : [],
-    ),
-  ]);
-  const moduleMapSource = createCompiledModuleMapSource({
-    manifest: input.manifest,
-    moduleMapPath: input.moduleMapPath,
+  const externalDependencies = normalizeExternalDependencies(
+    input.hostMetadata.externalDependencies,
+  );
+  const agentEntrySource = createAgentEntrySource({
+    agentEntryPath: input.agentEntryPath,
+    data: input.data ?? "inline",
+    graph: input.graph,
+    hostMetadata: input.hostMetadata,
     programmaticLoaderImportSpecifier,
   });
-  const extensionMounts = [
-    input.manifest,
-    ...input.manifest.subagents.map((subagent) => subagent.agent),
-  ].flatMap((node) => node.extensionMounts);
+  const extensionMounts = input.hostMetadata.extensionMounts;
   const extensionScopePlugin = createExtensionScopePlugin(
-    [input.manifest, ...input.manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-      (node) =>
-        node.extensionMounts.map((mount) => ({
-          mountId: mount.mountId,
-          sourceRoot: mount.sourceRoot,
-        })),
-    ),
+    extensionMounts.map((mount) => ({
+      mountId: mount.mountId,
+      sourceRoot: mount.sourceRoot,
+    })),
   );
-  const workflowSources = new AuthoredWorkflowSourceRecorder(input.appRoot, extensionMounts);
+  const workflowSources = new AuthoredWorkflowSourceRecorder();
 
   try {
-    const chunk = await buildSingleRolldownChunk("authored module map", {
+    const chunk = await buildSingleRolldownChunk("authored agent entry", {
       ...createAuthoredModuleBuildOptions({
         packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
           externalDependencies,
@@ -320,9 +353,9 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
         }),
         packageRoot,
         plugins: [
-          createVirtualGenerationModuleMapPlugin({
-            id: input.moduleMapPath,
-            source: moduleMapSource,
+          createVirtualGenerationEntryPlugin({
+            id: input.agentEntryPath,
+            source: agentEntrySource,
           }),
           createExternalRuntimeImportPlugin(programmaticLoaderImportSpecifier),
           createAuthoredWorkflowDirectivePlugin({
@@ -330,12 +363,11 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
             extensionMounts,
             recorder: workflowSources,
           }),
-          workflowSources.graphPlugin(),
-          createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.manifest)),
+          createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata)),
           extensionScopePlugin,
         ],
       }),
-      input: input.moduleMapPath,
+      input: input.agentEntryPath,
       output: {
         comments: false,
         format: "esm",
@@ -345,22 +377,10 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
     return {
       authoredWorkflowModules: workflowSources.modules(),
       code: chunk.code,
-      sourceModules: workflowSources.sourceModules().filter((id) => id !== input.moduleMapPath),
-      workflowSourceFingerprint: workflowSources.fingerprint(),
     };
   } catch (error) {
-    throw createAuthoredModuleBundleError(input.moduleMapPath, error);
+    throw createAuthoredModuleBundleError(input.agentEntryPath, error);
   }
-}
-
-function usesDevelopmentExtensionModules(manifest: CompiledAgentManifest): boolean {
-  return [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].some((node) =>
-    Object.values(node.bindings).some(
-      (binding) =>
-        binding.backing.kind === "programmatic" &&
-        binding.backing.registryId.startsWith("eve:development-extension:"),
-    ),
-  );
 }
 
 function createExternalRuntimeImportPlugin(importSpecifier: string): Plugin {
@@ -376,44 +396,14 @@ function createExternalRuntimeImportPlugin(importSpecifier: string): Plugin {
 }
 
 class AuthoredWorkflowSourceRecorder {
-  readonly #appRoot: string;
   readonly #directiveModules = new Set<string>();
-  readonly #extensionMounts: readonly CompiledExtensionMount[];
-  readonly #imports = new Map<string, readonly string[]>();
-  readonly #sources = new Map<string, string>();
   readonly #workflowModules = new Set<string>();
 
-  constructor(appRoot: string, extensionMounts: readonly CompiledExtensionMount[] = []) {
-    this.#appRoot = appRoot;
-    this.#extensionMounts = extensionMounts;
-  }
-
-  record(id: string, source: string, manifest: WorkflowManifest): void {
-    this.#sources.set(id, source);
+  record(id: string, manifest: WorkflowManifest): void {
     if (manifest.steps !== undefined || manifest.workflows !== undefined) {
       this.#directiveModules.add(id);
     }
     if (Object.values(manifest.workflows ?? {})[0] !== undefined) this.#workflowModules.add(id);
-  }
-
-  sourceModules(): readonly string[] {
-    return [
-      ...new Set([...this.#sources.keys()].map((id) => parseExtensionMountId(id).filePath)),
-    ].sort();
-  }
-
-  graphPlugin(): Plugin {
-    const imports = this.#imports;
-    return {
-      name: "eve-authored-module-graph",
-      buildEnd() {
-        for (const id of this.getModuleIds()) {
-          const info = this.getModuleInfo(id);
-          if (info === null) continue;
-          imports.set(id, [...info.importedIds, ...info.dynamicallyImportedIds]);
-        }
-      },
-    };
   }
 
   modules(): AuthoredWorkflowModules {
@@ -422,64 +412,14 @@ class AuthoredWorkflowSourceRecorder {
       workflowModules: [...this.#workflowModules].sort(),
     };
   }
-
-  fingerprint(): string | undefined {
-    if (this.#directiveModules.size === 0) return undefined;
-
-    const visited = new Set<string>();
-    const reachable = new Set<string>();
-    const queue = [...this.#directiveModules];
-    if (this.#extensionMounts.length > 0) {
-      const mountDeclarationPaths = new Set(
-        this.#extensionMounts
-          .filter((mount) => mount.programmaticImport === undefined)
-          .map((mount) => canonicalizePath(mount.mountSourcePath)),
-      );
-      for (const id of this.#sources.keys()) {
-        if (mountDeclarationPaths.has(canonicalizePath(parseExtensionMountId(id).filePath))) {
-          queue.push(id);
-        }
-      }
-    }
-    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-      if (visited.has(id)) continue;
-      visited.add(id);
-      if (this.#sources.has(id)) reachable.add(id);
-      queue.push(...(this.#imports.get(id) ?? []));
-    }
-
-    const hash = createHash("sha256");
-    for (const id of [...reachable].sort()) {
-      const { filePath, mountId } = parseExtensionMountId(id);
-      hash
-        .update(relative(this.#appRoot, filePath).split(sep).join("/"))
-        .update("\0")
-        .update(mountId ?? "")
-        .update("\0")
-        .update(this.#sources.get(id) ?? "")
-        .update("\0");
-    }
-    for (const mount of [...this.#extensionMounts].sort((left, right) =>
-      left.mountId.localeCompare(right.mountId),
-    )) {
-      if (mount.programmaticImport === undefined) continue;
-      hash
-        .update("programmatic:")
-        .update(mount.mountId)
-        .update("\0")
-        .update(JSON.stringify(mount.programmaticImport.config))
-        .update("\0");
-    }
-    return hash.digest("hex");
-  }
 }
 
-function createVirtualGenerationModuleMapPlugin(input: {
+function createVirtualGenerationEntryPlugin(input: {
   readonly id: string;
   readonly source: string;
 }): Plugin {
   return {
-    name: "eve-generation-module-map",
+    name: "eve-generation-agent-entry",
     resolveId(id: string) {
       return id === input.id ? id : undefined;
     },
@@ -563,9 +503,13 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
   readonly fixedExtensionMount?: WorkflowExtensionMount;
   readonly recorder?: AuthoredWorkflowSourceRecorder;
 }): Plugin {
+  const inProcess = isInProcessCompile();
   return {
     name: "eve-authored-workflow-directives",
     async transform(source: string, id: string) {
+      if (inProcess || isInProcessCompile()) {
+        return undefined;
+      }
       const { filePath } = parseExtensionMountId(id);
       if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(filePath)) {
         return undefined;
@@ -591,7 +535,7 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
         undefined,
         extensionMount,
       );
-      input.recorder?.record(id, source, transformed.workflowManifest);
+      input.recorder?.record(id, transformed.workflowManifest);
       return transformed.code === source ? undefined : { code: transformed.code, map: null };
     },
   };

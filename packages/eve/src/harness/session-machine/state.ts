@@ -1,14 +1,17 @@
 import type { ModelMessage } from "ai";
 import type { RememberedApproval, RememberRequest } from "#approval/evaluation.js";
-
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
-import type { SessionAuthContext } from "#channel/types.js";
-import type { SessionStateMap, HarnessStepInput } from "#harness/types.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
+import type { HarnessStepInput, SessionStateMap } from "#harness/types.js";
+import type { GenericWorkPhase, WorkPhaseKind } from "#kernel/work-phase.js";
+import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
+import type { JsonObject } from "#shared/json.js";
 
-const TURN_STATE_KEY = "eve.harness.turnState";
+type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
+export type WorkToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
 
 export interface StepCoordinates {
   readonly sequence: number;
@@ -36,86 +39,87 @@ export interface ApprovedCall {
   readonly responder?: SessionAuthContext;
 }
 
-export interface SuspendedStep {
-  readonly event: StepCoordinates;
-  readonly messages: readonly ModelMessage[];
-  readonly requests: readonly ApprovalAsk[];
-  readonly approved?: readonly ApprovedCall[];
-  readonly tasks: readonly RuntimeWorkflowTaskRequest[];
+export interface ApprovalHold {
+  readonly interactionId: string;
+  readonly remember?: RememberRequest;
+  readonly callerOnly?: true;
+  readonly responseAuth?: true;
+  readonly request: InteractionRequest;
+}
+
+export type WorkPhase = GenericWorkPhase<
+  ApprovalHold,
+  AuthorizationChallenge,
+  SessionAuthContext,
+  RuntimeWorkflowTaskRequest,
+  WorkToolResultPart["output"],
+  SkillLoadProvenance
+>;
+
+export type PhaseOf<K extends WorkPhaseKind> = Extract<WorkPhase, { readonly kind: K }>;
+
+export interface Work {
+  readonly call: {
+    readonly toolName: string;
+    readonly input: JsonObject;
+    readonly version?: string;
+  };
+  readonly phase: WorkPhase;
+}
+
+export interface Batch {
+  readonly key: StepCoordinates;
+  readonly owner?: string;
+  readonly assistant: readonly ModelMessage[];
+  readonly excludedTools?: readonly string[];
   readonly endsTurn?: true;
-  readonly responseAuthRequiredRequestIds?: readonly string[];
   readonly requester?: SessionAuthContext | null;
-  readonly program?: { readonly callId: string };
+  readonly work: Readonly<Record<string, Work>>;
 }
 
-export type ProgramCallResult =
-  | { readonly status: "completed"; readonly output: JsonValue }
-  | {
-      readonly status: "failed";
-      readonly error: string;
-      readonly outcome?: "rejected" | "interrupted" | "abandoned";
-    };
-
-export interface ProgramUnfinishedCall {
-  readonly tool: string;
-  readonly outcome: string;
-  readonly input: string;
-}
-
-export interface RecoveredProgramCall {
-  readonly name: string;
-  readonly started: boolean;
-  readonly outcome?: string;
-  readonly output?: JsonValue;
-  readonly error?: string;
-}
-
-export interface ProgramRun {
-  readonly callId: string;
-  readonly toolName: string;
-  readonly code: string;
-  readonly maxSubagents: number;
-  readonly event: StepCoordinates;
-  readonly security: { readonly maxAgeMs?: number; readonly signingKey: string };
-  readonly continuation?: string;
-  readonly pending: readonly { readonly interruptionId: string; readonly callId: string }[];
-  readonly resolutions: readonly {
-    readonly interruptionId: string;
-    readonly result: ProgramCallResult;
-  }[];
-  readonly counts: Readonly<Record<string, number>>;
-  readonly agentCalls: number;
-  readonly unfinished: readonly ProgramUnfinishedCall[];
-  readonly recovered?: Readonly<Record<string, RecoveredProgramCall>>;
+export interface HarnessNextState {
+  readonly continuations: Readonly<Record<string, number>>;
+  readonly tags: Readonly<Record<string, string>>;
+  readonly steps: number;
+  readonly lastReason?: "call";
 }
 
 export interface TurnState {
   readonly queued?: HarnessStepInput;
-  readonly suspended: readonly SuspendedStep[];
+  readonly batches: readonly Batch[];
   readonly remembered: Readonly<Record<string, RememberedApproval>>;
-  readonly programs?: readonly ProgramRun[];
+  readonly next?: HarnessNextState;
 }
 
-export const EMPTY_TURN_STATE: TurnState = { remembered: {}, suspended: [] };
+export const EMPTY_TURN_STATE: TurnState = { batches: [], remembered: {} };
+
+const TURN_STATE = sessionStateSlot<TurnState>(SESSION_STATE_KEYS.turnState);
 
 export function readTurnState(state: SessionStateMap | undefined): TurnState {
-  return (state?.[TURN_STATE_KEY] as TurnState | undefined) ?? EMPTY_TURN_STATE;
+  const raw = TURN_STATE.read(state);
+  if (raw === undefined) return EMPTY_TURN_STATE;
+  if (!Array.isArray(raw.batches) || "suspended" in raw) {
+    throw new Error(
+      `Session state "${TURN_STATE.key}" holds a pre-v20 turn shape without batches; migrate the checkpoint before reading it.`,
+    );
+  }
+  return raw;
 }
 
 export function writeTurnState<T extends { readonly state?: SessionStateMap }>(
   session: T,
   turn: TurnState,
 ): T {
-  const state = { ...session.state };
-  if (
-    turn.suspended.length === 0 &&
-    turn.queued === undefined &&
-    (turn.programs?.length ?? 0) === 0 &&
-    Object.keys(turn.remembered).length === 0
-  ) {
-    delete state[TURN_STATE_KEY];
-  } else {
-    state[TURN_STATE_KEY] = turn;
-  }
-  return { ...session, state: Object.keys(state).length === 0 ? undefined : state };
+  const persisted: TurnState = {
+    batches: turn.batches,
+    remembered: turn.remembered,
+    ...(turn.queued !== undefined && { queued: turn.queued }),
+    ...(turn.next !== undefined && { next: turn.next }),
+  };
+  const empty =
+    persisted.batches.length === 0 &&
+    persisted.queued === undefined &&
+    persisted.next === undefined &&
+    Object.keys(persisted.remembered).length === 0;
+  return { ...session, state: TURN_STATE.write(session.state, empty ? undefined : persisted) };
 }

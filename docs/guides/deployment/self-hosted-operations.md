@@ -7,7 +7,9 @@ Use this guide after your agent runs with [`eve start`](./self-hosting). It cove
 
 ## Upgrade a self-hosted agent
 
-A self-hosted Workflow world serves one eve version at a time. Deploying a new build of your agent on the same eve release keeps existing sessions running. Upgrading eve strands sessions started by the previous version: their recorded history remains readable, but they cannot resume. See [Recover a stranded session](#recover-a-stranded-session) for how a new channel message starts a replacement.
+Without deployment routing, a self-hosted Workflow world serves one eve version at a time. To keep old and new builds running side by side, see [Run multiple deployments on Postgres](./postgres-multi-deployment).
+
+Deploying a new build of your agent on the same eve release keeps existing sessions running. Upgrading eve strands sessions started by the previous version: their recorded history remains readable (until they end under [zero retention](../../agent-config#run-data-retention)), but they cannot resume. See [Recover a stranded session](#recover-a-stranded-session) for how a new channel message starts a replacement.
 
 To deploy a new build:
 
@@ -19,11 +21,11 @@ When the eve version is unchanged, the new build resumes runs that were active w
 
 ### Recover a stranded session
 
-A session is **stranded** when another eve version built its workflow run, so the current deployment cannot replay it. Its history stays readable, but it cannot process new work. A new message to its channel address starts a replacement session, and `ctx.session.predecessor` names the stranded one. See [Stranded sessions](../../concepts/execution-model-and-durability#stranded-sessions) for behavior in each world and how the replacement reads the earlier conversation.
+A session is **stranded** when another eve version built its workflow run, so the current deployment cannot replay it. Its history stays readable (until the session ends under [zero retention](../../agent-config#run-data-retention)), but it cannot process new work. A new message to its channel address starts a replacement session, and `ctx.session.predecessor` names the stranded one. See [Stranded sessions](../../concepts/execution-model-and-durability#stranded-sessions) for behavior in each world and how the replacement reads the earlier conversation.
 
 ## Run replicas
 
-Use the [Postgres world](./workflow-worlds#use-the-postgres-world) to serve an agent from several `eve start` processes. Every process connected to the database runs queued work, so any replica can continue any session. The local world serves one process.
+Use the [Postgres world](./workflow-worlds#use-the-postgres-world) to serve an agent from several `eve start` processes. Replicas of the same deployment share queued work, so any of those replicas can continue its sessions. The local world serves one process.
 
 Configure each replica the same way, with two differences:
 
@@ -76,7 +78,7 @@ A frontend under `apps/web/` is a separate service that runs with its framework 
 
 For path-based mounts, strip the public prefix before forwarding to the agent. Set `EVE_PUBLIC_ROUTE_PREFIX` in that agent's build and runtime environments. Forward its workflow callback routes as well as its eve routes. Keep the browser client, callback URLs, and peer transports consistent with the public mounts.
 
-To have Next.js start the built agent processes and provide the browser-facing proxy routes, use [`eve/next`](../frontend/nextjs#self-host). A self-hosted process manager ignores `eve/vercel` configuration.
+To have Next.js start the built agent processes and provide the browser-facing proxy routes, embed them with [`eve/next`](../frontend/nextjs#run-a-production-build). A self-hosted process manager ignores `eve/vercel` configuration.
 
 ## Manage run data
 

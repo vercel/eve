@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { describe, expect, it } from "vitest";
 
 import type { SandboxSession } from "#public/sandbox/index.js";
@@ -5,7 +6,7 @@ import type { ToolContext } from "#tools/definition.js";
 import type { ToolSchema } from "#tools/schema.js";
 
 import { editFile, type EditFileToolEdit, type EditFileToolOutput } from "./edit-file.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });

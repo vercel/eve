@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 
 import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "#setup/scaffold/create/instructions-template.js";
@@ -20,11 +20,11 @@ it("recognizes scaffold instructions and bundled capabilities through compiled a
     sourceKind: "markdown",
     definition: { content: AGENT_INSTRUCTIONS_TEMPLATE },
   });
-  const manifest = await compileAgentManifest(source, {
+  const { graph, hostMetadata } = await buildAgentGraphFromSource(source, {
     developmentExtensions: defaultDevelopmentExtensions(),
   });
   const info = buildAgentInfoResponse(
-    { manifest, schedules: [] },
+    { graph, hostMetadata, schedules: [] },
     { mode: "development", gatewayCredentials: { apiKey: false, oidc: false } },
   );
 

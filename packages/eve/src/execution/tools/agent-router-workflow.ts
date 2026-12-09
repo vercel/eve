@@ -15,6 +15,9 @@ export async function runAgentRouterTask(
   if (status === "failed") {
     throw new Error(`Agent "${target}" failed to handle the task.`);
   }
+  if (status === "cancelled") {
+    throw new Error(`Agent "${target}" was cancelled before completing.`);
+  }
   return reply ?? null;
 }
 

@@ -90,7 +90,6 @@ export default selfImprovement({
   repository: { owner: "fixture", name: "agent" },
   owner: { authenticator: "fixture", principalId: "fixture" },
   models: { analyst: "openai/gpt-6.1-sol-fast", maintainer: "openai/gpt-6.1-sol" },
-  cron: "0 0 31 2 *",
 });\n`,
   );
   await writeFile(
@@ -153,9 +152,9 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
     "self-improvement__doctor",
     "self-improvement__status",
     "self-improvement__coordinator",
-    "self-improvement__daily",
   ])
     assert.ok(text.includes(contribution), `Packed consumer omitted ${contribution}`);
+  assert.ok(!text.includes("self-improvement__daily"), "Packed consumer must not ship a schedule");
   assert.ok(
     text.includes("maintainer") && text.includes("analyst"),
     "Packed consumer omitted nested hosted agents",
@@ -189,7 +188,7 @@ await closeStores();`,
         ? "hosted"
         : "unavailable: offline compilation only; output is not deployable",
       contributions:
-        "tools, schedule, coordinator, analyst, maintainer, instrumentation and callback types",
+        "tools, coordinator, analyst, maintainer, instrumentation and callback types; no schedule",
     }),
   );
   passed = true;

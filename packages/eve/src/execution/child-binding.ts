@@ -1,3 +1,4 @@
+import { readInProcessRemoteBinding } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
@@ -35,6 +36,8 @@ export async function readRemoteChildBinding(
   parentSessionId: string,
   childSessionId: string,
 ): Promise<RemoteChildBinding | undefined> {
+  const inProcess = readInProcessRemoteBinding<RemoteChildBinding>(parentSessionId, childSessionId);
+  if (inProcess !== undefined) return inProcess;
   const stream = getRun(parentSessionId).getReadable<unknown>({
     namespace: namespaceOf(childSessionId),
   });

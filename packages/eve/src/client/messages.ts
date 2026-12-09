@@ -1,10 +1,11 @@
-import { callState } from "#protocol/session-projection/selectors.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
-import { callLabel } from "#protocol/session-projection/selectors.js";
+import { callRun } from "#protocol/session-projection/selectors.js";
+import { callState } from "#protocol/session-projection/ui-selectors.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
+import { callLabel } from "#protocol/session-projection/ui-selectors.js";
 import type { EveMessage, EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
-import { callOutputSource } from "#protocol/session-projection/selectors.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type {
   CallPreview,
   CallRow,
@@ -12,7 +13,7 @@ import type {
   SessionPreviews,
   SessionView,
 } from "#protocol/session-projection/tables.js";
-import { callPlace, partPlace, runPlace } from "#protocol/session-projection/reader.js";
+import { callPlace, partPlace, runPlace } from "#protocol/session-projection/ui-selectors.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -69,7 +70,11 @@ export function assistantMessages(
     }
   }
 
+  const abandonedRun = (runId: string | undefined) =>
+    runId !== undefined && view.runs[runId]?.outcome === "abandoned";
+
   for (const row of Object.values(view.parts)) {
+    if (abandonedRun(row.runId)) continue;
     const at = partPlace(view, row);
     if (!shows(at?.turnId)) continue;
     if (row.kind === "result") results.set(at.turnId, row.value);
@@ -83,7 +88,7 @@ export function assistantMessages(
   }
 
   for (const row of Object.values(view.calls)) {
-    if (row.outcome === "abandoned") continue;
+    if (row.outcome === "abandoned" || abandonedRun(callRun(view, row))) continue;
     const at = callPlace(view, row.callId);
     if (!shows(at?.turnId)) continue;
     const part = toolPart(
@@ -291,19 +296,20 @@ function importedMessageParts(
     }
     if (part.type !== "tool") return [];
     sawToolInStep = true;
+    const base = {
+      callId: `${deliveryId}:imported:${String(messageIndex)}:tool:${String(partIndex)}`,
+      input: part.input ?? {},
+      kind: "tool" as const,
+      label: displayTitle(part.name),
+      name: part.name,
+      stepIndex,
+      type: "tool" as const,
+    };
+    if (part.error === undefined) {
+      return [{ ...base, output: part.output, state: "completed" as const }];
+    }
     return [
-      {
-        callId: `${deliveryId}:imported:${String(messageIndex)}:tool:${String(partIndex)}`,
-        ...(part.error === undefined
-          ? { output: part.output, state: "completed" as const }
-          : { error: { code: "tool_error", message: part.error }, state: "failed" as const }),
-        input: part.input ?? {},
-        kind: "tool",
-        label: displayTitle(part.name),
-        name: part.name,
-        stepIndex,
-        type: "tool",
-      },
+      { ...base, error: { code: "tool_error", message: part.error }, state: "failed" as const },
     ];
   });
 }

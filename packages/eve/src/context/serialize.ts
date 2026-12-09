@@ -1,28 +1,41 @@
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { resolveKey } from "#context/key.js";
+import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { coreHost } from "#execution/core-host.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { mountedStateKeyName } from "#public/definitions/state.js";
-import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import {
+  readAgentReference,
+  SessionAgentKey,
+  writeAgentReference,
+} from "#runtime/sessions/session-agent-key.js";
+import { resolveHeldSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 const log = createLogger("context.serialize");
 const STATE_LAYOUT_KEY = "eve.stateLayout";
 const STATE_LAYOUT_VERSION = 1;
+const AGENT_FIELDS: ReadonlySet<string> = new Set([
+  BUNDLE_CONTEXT_KEY_NAME,
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+]);
 
 export function serializeContext(ctx: AlsContext): Record<string, unknown> {
   const data: Record<string, unknown> = {};
+  let holdsAgent = false;
   for (const [key, value] of ctx.entries()) {
     try {
+      if (key.name === SessionAgentKey.name) {
+        const [name, reference] = writeAgentReference((value as SessionAgent).reference);
+        data[name] = reference;
+        holdsAgent = true;
+        continue;
+      }
       data[key.name] = key.codec ? key.codec.serialize(value) : value;
     } catch (error) {
       logError(log, "failed to serialize context key", error, { key: key.name });
       throw error;
     }
   }
-  if (
-    data[SessionAgentKey.name] !== undefined ||
-    Object.keys(data).some((name) => name.startsWith("eve:mount."))
-  ) {
+  if (holdsAgent || Object.keys(data).some((name) => name.startsWith("eve:mount."))) {
     data[STATE_LAYOUT_KEY] = STATE_LAYOUT_VERSION;
   }
   return data;
@@ -34,7 +47,6 @@ export async function deserializeContext(
   let data = serialized;
   const ctx = new ContextContainer();
 
-  const serializedAgent = data[SessionAgentKey.name];
   if (data[STATE_LAYOUT_KEY] !== undefined && data[STATE_LAYOUT_KEY] !== STATE_LAYOUT_VERSION) {
     throw new IncompatibleStateLayoutError();
   }
@@ -44,21 +56,32 @@ export async function deserializeContext(
   ) {
     throw new IncompatibleStateLayoutError();
   }
-  if (serializedAgent !== undefined) {
-    const codec = SessionAgentKey.codec;
-    if (codec === undefined) {
-      throw new Error(`Context key "${SessionAgentKey.name}" is missing a codec.`);
-    }
-    const agent = await codec.deserialize(serializedAgent, ctx);
-    if (agent.compiled !== undefined && data[STATE_LAYOUT_KEY] === undefined) {
-      data = await adoptLegacyStateLayout(data, agent.compiled);
+  const reference = readAgentReference(data);
+  if (reference !== undefined) {
+    const resolver = coreHost().sessionAgentResolver;
+    const agent =
+      resolver !== undefined
+        ? await resolver.resolveSessionAgent(reference)
+        : reference.kind === "runtime"
+          ? resolveHeldSessionAgent(reference.id)
+          : (() => {
+              throw new Error(
+                "Deserializing a compiled bundle agent requires CoreHost.sessionAgentResolver (import #runtime/register-eve-host.js).",
+              );
+            })();
+    if (
+      agent.compiled !== undefined &&
+      data[STATE_LAYOUT_KEY] === undefined &&
+      resolver !== undefined
+    ) {
+      data = await resolver.adoptLegacyStateLayout(data, agent.compiled);
     }
     ctx.set(SessionAgentKey, agent);
   }
 
   for (const [name, raw] of Object.entries(data)) {
     if (raw === undefined) continue;
-    if (name === SessionAgentKey.name || name === STATE_LAYOUT_KEY) continue;
+    if (AGENT_FIELDS.has(name) || name === STATE_LAYOUT_KEY) continue;
     const key = resolveKey(name);
     if (key === undefined) {
       log.warn("dropping unknown context key during deserialization", { key: name });
@@ -72,46 +95,6 @@ export async function deserializeContext(
     }
   }
   return ctx;
-}
-
-async function adoptLegacyStateLayout(
-  data: Record<string, unknown>,
-  bundle: CompiledBundle,
-): Promise<Record<string, unknown>> {
-  const manifest = await loadCompiledManifest({
-    compiledArtifactsSource: bundle.compiledArtifactsSource,
-  });
-  const mounts = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-    (node) => node.extensionMounts,
-  );
-  const adopted: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(data)) {
-    if (value === undefined) continue;
-    if (name === SessionAgentKey.name || resolveKey(name) !== undefined) {
-      adopted[name] = value;
-      continue;
-    }
-    const owners = mounts.flatMap((mount) => {
-      const prefix = `${legacyPackageStateNamespace(mount.packageName)}.`;
-      if (!name.startsWith(prefix)) return [];
-      const mounted = mountedStateKeyName(mount.mountId, name.slice(prefix.length));
-      return resolveKey(mounted) === undefined ? [] : [mounted];
-    });
-    if (owners.length > 1 || (owners.length === 0 && name.startsWith("eve."))) {
-      throw new IncompatibleStateLayoutError(name);
-    }
-    adopted[owners[0] ?? name] = value;
-  }
-  return adopted;
-}
-
-function legacyPackageStateNamespace(packageName: string): string {
-  return (
-    packageName
-      .replace(/^@/, "")
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "extension"
-  );
 }
 
 export class IncompatibleStateLayoutError extends Error {

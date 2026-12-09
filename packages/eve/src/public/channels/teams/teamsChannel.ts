@@ -4,7 +4,14 @@ export type { TeamsChannelCredentials } from "#public/channels/teams/credentials
 import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TeamsInstrumentationMetadata } from "#public/channels/teams/index.js";
-import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
+import {
+  bindChannelSessionOperations,
+  type BoundChannelRespondOptions,
+  type BoundChannelSendOptions,
+  type BoundChannelSessionOperations,
+  type ChannelFrom,
+  type ChannelResolveSession,
+} from "#channel/channel-operations.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
@@ -86,8 +93,25 @@ export interface TeamsContext {
   readonly thread: TeamsThread;
 }
 
-/** Message-scoped context handed to `teamsChannel({ onMessage })`. */
-export interface TeamsInboundMessageContext extends TeamsContext {
+/** Options for a message send already bound to one Teams conversation or thread. */
+export type TeamsSendOptions = BoundChannelSendOptions<TeamsChannelState>;
+
+/** Options for an input response already bound to one Teams conversation or thread. */
+export type TeamsRespondOptions = BoundChannelRespondOptions<TeamsChannelState>;
+
+/**
+ * Operations on the session that owns one Teams conversation or channel thread,
+ * keyed by the same continuation token eve dispatches the message to. `auth`
+ * defaults to the message's sender.
+ */
+export interface TeamsSessionOperations extends BoundChannelSessionOperations<TeamsChannelState> {}
+
+/**
+ * Message-scoped context handed to `teamsChannel({ onMessage })`. Session
+ * operations act on this message's conversation or thread, so a reset command
+ * can call `ctx.clear()` or `ctx.end()` and return `null`.
+ */
+export interface TeamsInboundMessageContext extends TeamsContext, TeamsSessionOperations {
   /** Returns whether this message belongs to a thread with an active eve session. */
   isSubscribed(): Promise<boolean>;
 }
@@ -298,7 +322,7 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
   const filesPolicy = normalizeTeamsFilesPolicy(config.files);
   const onMessage = config.onMessage ?? defaultOnMessage;
   const onAnswers =
-    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : rejectInput);
+    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : dropUnmappedAnswer);
   const mergedEvents: TeamsChannelEvents = { ...defaultEvents, ...config.events };
 
   return defineChannel<
@@ -646,9 +670,27 @@ async function dispatchMessage(input: {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
   const continuationToken = stateToken(state);
+  const sessionOperations = bindChannelSessionOperations({
+    address: continuationToken,
+    defaultAuth: defaultTeamsAuth(input.activity),
+    from: input.from,
+    resolveSession: input.resolveSession,
+    respondState: (patch, auth) =>
+      auth === null
+        ? patch
+        : {
+            ...patch,
+            approvalResponderAccounts: {
+              ...patch?.approvalResponderAccounts,
+              [auth.principalId]: input.activity.from,
+            },
+          },
+    state,
+  });
   const ctx: TeamsInboundMessageContext = {
     ...binding,
-    isSubscribed: async () => (await input.resolveSession(continuationToken)) !== undefined,
+    ...sessionOperations,
+    isSubscribed: async () => (await sessionOperations.resolveSession()) !== undefined,
   };
 
   let result: TeamsInboundResult;
@@ -856,7 +898,10 @@ function defaultOnAnswers(
   return { auth: defaultTeamsAuth(activity) };
 }
 
-function rejectInput(): null {
+function dropUnmappedAnswer(): null {
+  log.warn(
+    "dropped a Teams input response: onMessage is customized but onAnswers is not; set onAnswers to accept card submissions",
+  );
   return null;
 }
 

@@ -1,6 +1,26 @@
+import type { CompileMetadata } from "#compiler/artifact-contract.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+
 export type RuntimeCompiledArtifactsSource =
   | RuntimeBundledCompiledArtifactsSource
-  | RuntimeDiskCompiledArtifactsSource;
+  | RuntimeDiskCompiledArtifactsSource
+  | RuntimeMemoryCompiledArtifactsSource;
+
+export interface RuntimeMemoryCompiledArtifactsSource {
+  readonly appRoot: string;
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+  readonly id: string;
+  readonly kind: "memory";
+  readonly metadata: CompileMetadata | null;
+  readonly modelMetadata: ModelMetadata;
+  readonly sandboxAppRoot?: string;
+  sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
+  readonly sandboxScope?: string;
+}
 
 export interface RuntimeBundledCompiledArtifactsSource {
   readonly kind: "bundled";
@@ -10,10 +30,8 @@ export interface RuntimeBundledCompiledArtifactsSource {
 export interface RuntimeDiskCompiledArtifactsSource {
   readonly appRoot: string;
   readonly kind: "disk";
-  readonly moduleMapLoaderPath?: string;
-  readonly sandboxScope?: string;
   readonly sandboxAppRoot?: string;
-  readonly durableReference?: "development-generation";
+  readonly sandboxScope?: string;
 }
 
 export function createBundledRuntimeCompiledArtifactsSource(
@@ -25,50 +43,49 @@ export function createBundledRuntimeCompiledArtifactsSource(
 export function createDiskRuntimeCompiledArtifactsSource(
   appRoot: string,
   options: {
-    readonly durableReference?: "development-generation";
-    readonly moduleMapLoaderPath?: string;
     readonly sandboxAppRoot?: string;
     readonly sandboxScope?: string;
   } = {},
 ): RuntimeDiskCompiledArtifactsSource {
-  if (
-    options.moduleMapLoaderPath !== undefined ||
-    options.sandboxAppRoot !== undefined ||
-    options.sandboxScope !== undefined ||
-    options.durableReference !== undefined
-  ) {
+  if (options.sandboxAppRoot !== undefined || options.sandboxScope !== undefined) {
     return {
       appRoot,
-      durableReference: options.durableReference,
       kind: "disk",
-      moduleMapLoaderPath: options.moduleMapLoaderPath,
       sandboxAppRoot: options.sandboxAppRoot,
       sandboxScope: options.sandboxScope,
     };
   }
+  return { appRoot, kind: "disk" };
+}
 
+export function createMemoryRuntimeCompiledArtifactsSource(input: {
+  readonly appRoot: string;
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+  readonly id: string;
+  readonly metadata: CompileMetadata | null;
+  readonly modelMetadata: ModelMetadata;
+  readonly sandboxAppRoot?: string;
+  readonly sandboxScope?: string;
+}): RuntimeMemoryCompiledArtifactsSource {
   return {
-    appRoot,
-    kind: "disk",
+    ...input,
+    kind: "memory",
   };
 }
 
 export function getRuntimeCompiledArtifactsSandboxAppRoot(
   source: RuntimeCompiledArtifactsSource,
 ): string | undefined {
-  return source.kind === "disk" ? (source.sandboxAppRoot ?? source.appRoot) : undefined;
+  return source.kind === "disk" || source.kind === "memory"
+    ? (source.sandboxAppRoot ?? source.appRoot)
+    : undefined;
 }
 
 export function getRuntimeCompiledArtifactsCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): string {
-  if (source.kind !== "disk") {
-    return "bundled";
-  }
-
-  if (source.moduleMapLoaderPath !== undefined) {
-    return `disk:${source.appRoot}:authored-source:${source.moduleMapLoaderPath}`;
-  }
-
+  if (source.kind === "memory") return `memory:${source.id}`;
+  if (source.kind !== "disk") return "bundled";
   return `disk:${source.appRoot}`;
 }
