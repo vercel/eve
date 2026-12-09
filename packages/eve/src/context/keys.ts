@@ -57,8 +57,8 @@ export interface SessionAuth {
   readonly initiator: SessionAuthContext | null;
   /**
    * The people other than `current` whose messages or question answers joined the running turn
-   * since `current` last sent a message, answered a question, or approved a call. Set only while there is at least one; absent otherwise,
-   * including in a session with one person.
+   * since `current` last sent a message, answered a question, or approved a call. Set only while
+   * there is at least one; absent otherwise, including in a session with one person.
    */
   readonly steeredBy?: readonly SessionAuthContext[];
 }

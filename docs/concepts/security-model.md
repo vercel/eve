@@ -100,7 +100,7 @@ Set `principal` on a channel definition, such as `defineChannel({ turnPolicy: { 
 
 `ctx.session.auth.steeredBy` lists the people, other than the caller, whose messages or question answers joined the running turn. The list covers messages and answers since the caller last sent a message, answered a question, or approved a call. eve sets it only while at least one such person exists. Otherwise it is absent, including in every session with one person. `if (ctx.session.auth.steeredBy)` therefore means someone else is steering this turn.
 
-It is cleared when the caller sends a message or the caller's approval is accepted. A session's own turn starts without it. A local subagent's turn starts with the list its parent turn had when it made the call or sent the message. A message sent without a signed-in sender never releases the hold. A denial, a rejected approval, or an approval from anyone else does not clear it.
+It is cleared when the caller sends a message, answers a question, or has an approval accepted. A session's own turn starts without it. A local subagent's turn starts with the list its parent turn had when it made the call or sent the message. A message sent without a signed-in sender never releases the hold. A denial, a rejected approval, or an approval from anyone else does not clear it.
 
 Read it anywhere `ctx.session` is available: tools, approval policies, dynamic functions, and hooks. A workflow tool call or local subagent started while it is set sees the same list.
 
@@ -154,7 +154,7 @@ Use `steered()` on a tool or connection that authorizes from `ctx.session.auth.c
 
 When `steered()` triggers an approval—whether as the agent's `approval`, a tool's `approval.request`, or inside a wrapper—only the turn's caller can approve while `steeredBy` is set, even if the tool defines a custom `approval.response` policy. An accepted caller approval clears `steeredBy`, as does the caller's own message or question answer; one approval covers later calls until someone else's message or answer joins again. When the turn has no signed-in caller (`principalType` is not `"user"`), `steered()` denies the call instead of asking. An approval pauses the turn on the caller, so other people's messages wait until the caller answers. The identity hold alone never pauses a turn.
 
-The git extension's `gh` tool (in app-installation mode) and the custom skills extension's writes and personal-scope reads use `steered()` automatically while `steeredBy` is set; the deployed self-modification subagent is unavailable until the caller speaks or approves another call.
+The git extension's `gh` tool (in app-installation mode) and the custom skills extension's writes and personal-scope reads use `steered()` automatically while `steeredBy` is set; the deployed self-modification subagent is unavailable until the caller speaks, answers a question, or approves another call.
 
 ### Before you set a joining policy
 

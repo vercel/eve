@@ -108,6 +108,7 @@ export async function routeProxiedDeliver(
   const resolvedRequests = new Set<string>();
   const answerDeliveryIds: string[] = [];
   let typedAnswer = false;
+  let answeredTurnQuestion = false;
   const currentTurn = activeTurn(tables);
   const blocked = currentTurn === undefined ? undefined : waiting(tables, currentTurn.turnId);
   const askedTurn = (row: (typeof tables.interactions)[string]): string | undefined => {
@@ -169,6 +170,15 @@ export async function routeProxiedDeliver(
         });
       const turnId = askedIn === undefined ? undefined : askedTurn(askedIn);
       if (message !== undefined && turnId !== undefined) typedAnswer = true;
+      const answersTurnQuestion = routed.forChildren.some(
+        (child) =>
+          child.workflowAsk !== undefined &&
+          child.payload.answers.some((response) => {
+            const row = tables.interactions[response.interactionId];
+            return row !== undefined && askedTurn(row) !== undefined;
+          }),
+      );
+      if (answersTurnQuestion) answeredTurnQuestion = true;
       if (routed.forSelf === undefined && turnId !== undefined) {
         answerDeliveryIds.push(...payloadMetadata.map((metadata) => metadata.deliveryId));
       }
@@ -265,6 +275,7 @@ export async function routeProxiedDeliver(
     serializedContext: joinAnswerToTurn(serializedContext, {
       auth: typedAnswer ? sourceDelivery.auth : undefined,
       deliveryIds: answerDeliveryIds,
+      responder: answeredTurnQuestion ? sourceDelivery.auth : undefined,
     }),
     sessionState: input.sessionState,
   };
@@ -397,18 +408,8 @@ export async function routeProxiedDeliver(
   const activeParentActions = parentActions.filter(
     (action) => !withdrawn.has(action.answer.interactionId),
   );
-  const answeredQuestion = decided.some(
-    ({ answer }) => tables.interactions[answer.interactionId]?.request.kind === "question",
-  );
-  const answeredContext = { ...admitted.serializedContext };
-  if (answeredQuestion) steerSerializedTurnByAnswer(answeredContext, sourceDelivery.auth);
   const context = await commitSessionStep(
-    {
-      ...admitted,
-      rerun: input.rerun,
-      serializedContext: answeredContext,
-      sessionWritable: input.sessionWritable,
-    },
+    { ...admitted, rerun: input.rerun, sessionWritable: input.sessionWritable },
     (view) => [
       routeAnswer(view, {
         decided: [
@@ -479,7 +480,11 @@ export async function answersIdempotencyKey(
 
 function joinAnswerToTurn(
   serializedContext: Record<string, unknown>,
-  answer: { readonly auth: DeliverHookPayload["auth"]; readonly deliveryIds: readonly string[] },
+  answer: {
+    readonly auth: DeliverHookPayload["auth"];
+    readonly deliveryIds: readonly string[];
+    readonly responder: DeliverHookPayload["auth"];
+  },
 ): Record<string, unknown> {
   const joined = { ...serializedContext };
   if (answer.auth !== undefined) {
@@ -491,6 +496,7 @@ function joinAnswerToTurn(
   if (answer.deliveryIds.length > 0) {
     appendSerializedTurnDeliveryIds(joined, answer.deliveryIds);
   }
+  if (answer.responder !== undefined) steerSerializedTurnByAnswer(joined, answer.responder);
   return joined;
 }
 

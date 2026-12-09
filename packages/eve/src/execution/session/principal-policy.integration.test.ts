@@ -25,8 +25,8 @@ import { defineChannel, POST } from "#public/definitions/channel.js";
 import { defineDynamic } from "#public/definitions/model.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { byPrincipal } from "#public/memory/scope.js";
-import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { askQuestion } from "#public/tools/ask-question.js";
+import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { always, steered } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -128,12 +128,13 @@ async function answerAs(
   commandInbox: string,
   approver: User | null,
   interactionId: string,
+  optionId = "approve",
 ): Promise<void> {
   await resumeHook(commandInbox, {
     auth: approver,
     kind: "send",
     delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-    payload: { answers: [{ interactionId, optionId: "approve" }] },
+    payload: { answers: [{ interactionId, optionId }] },
   });
 }
 
@@ -610,19 +611,6 @@ function questionThenReportModel(options: { readonly holdFirst: boolean }) {
       provider: "eve-test",
     }),
   );
-}
-
-async function answerQuestionAs(
-  commandInbox: string,
-  responder: User,
-  interactionId: string,
-): Promise<void> {
-  await resumeHook(commandInbox, {
-    auth: responder,
-    kind: "send",
-    delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-    payload: { answers: [{ interactionId, optionId: "Team" }] },
-  });
 }
 
 describe("principal policy", () => {
@@ -1158,13 +1146,19 @@ describe("principal policy", () => {
           (event) => event.data.request.kind === "question",
         )!;
 
-        await answerQuestionAs(run.commandInbox, BOB, question.data.interactionId);
+        await answerAs(run.commandInbox, BOB, question.data.interactionId, "Team");
         const paused = await run.next("turn after another person answered");
         expect(run.reports).toEqual([]);
         const approval = filterEventsByType(paused, "interaction.opened").find(
           (event) => event.data.request.kind === "approval",
         );
-        expect(approval?.data.request.kind).toBe("approval");
+        expect(approval).toBeDefined();
+
+        const refused = await run.answer(BOB, approval!.data.interactionId, "response.settled");
+        expect(
+          filterEventsByType(refused, "response.settled").map((event) => event.data.outcome),
+        ).toEqual(["refused"]);
+        expect(run.reports).toEqual([]);
 
         await run.answer(ALICE, approval!.data.interactionId);
         expect(run.reports).toEqual([
@@ -1192,7 +1186,7 @@ describe("principal policy", () => {
           (event) => event.data.request.kind === "question",
         )!;
 
-        await answerQuestionAs(run.commandInbox, ALICE, question.data.interactionId);
+        await answerAs(run.commandInbox, ALICE, question.data.interactionId, "Team");
         const turn = await run.next("turn after the caller answered");
 
         expect(filterEventsByType(turn, "interaction.opened")).toEqual([]);
