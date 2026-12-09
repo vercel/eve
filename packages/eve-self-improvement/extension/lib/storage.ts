@@ -6,6 +6,7 @@ export interface Storage {
   get<T>(key: string): Promise<T | null>;
   put(key: string, value: unknown, days?: number): Promise<void>;
   observe(observation: Observation): Promise<void>;
+  observeMany(observations: readonly Observation[]): Promise<void>;
   list<T>(prefix: string, limit?: number): Promise<T[]>;
   observations(
     from: number,

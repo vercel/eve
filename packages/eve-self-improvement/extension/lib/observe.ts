@@ -131,32 +131,21 @@ function awaitChunkWithSignal<T>(
 export async function observeBatch(
   c: Config,
   samples: readonly Observation[],
-  options: { readonly concurrency?: number; readonly signal?: AbortSignal } = {},
+  options: { readonly signal?: AbortSignal } = {},
 ): Promise<ObserveBatchResult> {
   if (samples.length === 0) return { status: "ok", unwritten: 0 };
-  const concurrency = options.concurrency ?? 8;
+  if (options.signal?.aborted) return { status: "aborted", unwritten: samples.length };
   const backend = store(c);
-  let failed = false;
-  let written = 0;
-  for (let i = 0; i < samples.length; i += concurrency) {
-    if (options.signal?.aborted) {
-      return { status: failed ? "failed" : "aborted", unwritten: samples.length - written };
-    }
-    const chunk = samples.slice(i, i + concurrency);
-    const settled = await awaitChunkWithSignal(
-      Promise.allSettled(chunk.map((sample) => backend.observe(sample))),
-      options.signal,
-    );
-    if (settled.aborted) {
-      return { status: failed ? "failed" : "aborted", unwritten: samples.length - written };
-    }
-    const rejected = settled.value.filter((result) => result.status === "rejected").length;
-    written += chunk.length - rejected;
-    if (rejected > 0) failed = true;
-    if (rejected === chunk.length) break;
-  }
-  if (written > 0 && !options.signal?.aborted) {
+  const settled = await awaitChunkWithSignal(
+    backend.observeMany(samples).then(
+      () => true,
+      () => false,
+    ),
+    options.signal,
+  );
+  if (settled.aborted) return { status: "aborted", unwritten: samples.length };
+  if (!settled.value) return { status: "failed", unwritten: samples.length };
+  if (!options.signal?.aborted)
     await awaitChunkWithSignal(purgeExpired(c, backend), options.signal);
-  }
-  return { status: failed ? "failed" : "ok", unwritten: samples.length - written };
+  return { status: "ok", unwritten: 0 };
 }
