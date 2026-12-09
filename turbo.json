@@ -243,6 +243,16 @@
     "//#guard:invariants": {
       "tags": ["ci"]
     },
+    "//#guard:safety-mutations": {
+      "dependsOn": ["eve#build:compiled"],
+      "inputs": [
+        "packages/eve/src/**",
+        "scripts/guard-safety-mutations.mjs",
+        "scripts/safety-mutations.vitest.config.mjs",
+        "scripts/safety-mutations.d/**"
+      ],
+      "tags": ["ci"]
+    },
     "//#lint": {
       "inputs": [
         "$TURBO_DEFAULT$",

@@ -29,7 +29,7 @@ export function dueContinuations(
   return continuations.map((continuation) => {
     const wakeAt = continuationWakeAt(continuation);
     const { waiting: _waiting, ...runnable } = continuation;
-    return wakeAt !== undefined && wakeAt <= now ? runnable : continuation;
+    return wakeAt !== undefined && !(wakeAt > now) ? runnable : continuation;
   });
 }
 

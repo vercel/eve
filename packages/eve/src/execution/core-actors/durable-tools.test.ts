@@ -86,6 +86,47 @@ describe("builtin-durable ContinuationDriver on FencedActor", () => {
   });
 });
 
+it.each([Number.POSITIVE_INFINITY, Number.NaN])(
+  "fails a ctx.sleep(%s) call instead of arming an alarm that is always due",
+  async (ms) => {
+    let bodyRuns = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "nap-1", input: {}, name: "nap" } },
+      "The nap could not start.",
+    ]);
+    const napBody = async (_input: unknown, ctx: { sleep(ms: number): Promise<void> }) => {
+      bodyRuns += 1;
+      await ctx.sleep(ms);
+      return { rested: true };
+    };
+    const core = createCoreAgent({
+      instructions: "Durable napper.",
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      name: "durable-napper",
+      tools: {
+        nap: defineBuiltinDurableTool({ description: "Nap.", inputSchema: z.object({}) }),
+      },
+    });
+    const runtime = createFencedActorRuntime({
+      agent: core.agent,
+      continuations: [createBuiltinDurableDriver({ nap: napBody })],
+      resolveModel: core.resolveModel,
+      storage: createMemoryStorage(),
+      tools: core.tools,
+    });
+
+    const settled = await runtime.deliver("sess-nap", { message: "Take a nap" });
+
+    expect(settled.status).toBe("idle");
+    expect(settled.wakeAt).toBeUndefined();
+    expect(settled.settledTurn?.output).toBe("The nap could not start.");
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("finite number of milliseconds");
+    expect(await runtime.scanDueAlarms()).toEqual([]);
+    expect(bodyRuns).toBe(1);
+  },
+);
+
 it("settles a cancelled durable call instead of leaving it without a driver or result", async () => {
   const sleepTool = createDurableSleepTool();
   const driver = createBuiltinDurableDriver({ sleep: sleepTool.body });

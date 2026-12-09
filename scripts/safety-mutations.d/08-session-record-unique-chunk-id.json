@@ -1,0 +1,9 @@
+{
+  "id": "08-session-record-unique-chunk-id",
+  "invariant": "Each write stages history chunks under ids no other write shares, so a paused writer that cleans up its failed commit cannot delete a successor's history.",
+  "file": "packages/eve/src/execution/core-actors/session-record.ts",
+  "find": "chunkId = `${digest}.${writeId}`;\n      staged.push(chunkId);\n      const written = await storage.cas(chunkStorageKey(chunkId), null, payload);\n      if (!written.ok) throw new Error(`History chunk \"${chunkId}\" already exists.`);",
+  "replace": "chunkId = digest;\n      staged.push(chunkId);\n      await storage.cas(chunkStorageKey(chunkId), null, payload);",
+  "test": "src/execution/core-actors/fenced-actor.test.ts",
+  "filter": "keeps a successor's history when a paused writer deletes the chunks its failed commit staged"
+}

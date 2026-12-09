@@ -216,6 +216,38 @@ describe("createCoreSession", () => {
     expect(second.openInteractionIds).toHaveLength(1);
     expect(scripted.callCount()).toBe(1);
   });
+
+  it.each([Number.NaN, Number.NEGATIVE_INFINITY, -1_000_000])(
+    "keeps enforcing the session usage limit after the provider reports %s input tokens",
+    async (unreadable) => {
+      const scripted = createScriptedModel((_opts, n) => ({
+        toolCall: { input: { order: `order-${n}` }, name: "lookup" },
+        usage: { inputTokens: n === 1 ? unreadable : 1_000 },
+      }));
+      const session = createCoreSession({
+        agent: {
+          instructions: "Budgeted helper.",
+          limits: { sessionUsage: ({ total }) => total.inputTokens >= 10 },
+          model: scripted.model,
+          modelContextWindowTokens: 128_000,
+          name: "budgeted",
+          tools: {
+            lookup: defineTool({
+              description: "Look up the order.",
+              execute: async ({ order }) => ({ order }),
+              inputSchema: z.object({ order: z.string() }),
+            }),
+          },
+        },
+        storage: memory(),
+      });
+
+      const stopped = await session.send("Look up Alice's orders");
+      expect(stopped.status).toBe("parked");
+      expect(stopped.openInteractionIds).toHaveLength(1);
+      expect(scripted.callCount()).toBe(2);
+    },
+  );
 });
 
 type Fact = { readonly type: string; readonly data?: Record<string, unknown> };
