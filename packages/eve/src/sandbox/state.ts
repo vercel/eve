@@ -123,6 +123,8 @@ export function recordedSandboxStopsIdle(
 
 export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;
 
+export type SandboxOpenCheck = (sandbox: SandboxSession) => Promise<void>;
+
 export interface SandboxAccess {
   readonly environment?: SandboxEnvironmentIdentity;
   readonly sessionId?: string;
@@ -130,6 +132,7 @@ export interface SandboxAccess {
   currentGeneration?(): string | null;
   delete?(options?: SandboxDeleteOptions): Promise<void>;
   get(): Promise<SandboxSession | null>;
+  onOpen?(key: string, check: SandboxOpenCheck | undefined): void;
   open(): Promise<SandboxSession | null>;
   prepare(work?: SandboxPreparation): void;
   stop(): Promise<void>;
