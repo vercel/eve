@@ -133,7 +133,10 @@ async function routeProxiedDeliver(
       allowRoute: (interactionId) => !resolvedRequests.has(interactionId),
       payload,
       resolveMessage,
-      responder: sourceDelivery.auth ?? null,
+      responder:
+        sourceDelivery.auth !== undefined
+          ? sourceDelivery.auth
+          : ((serializedContext[AuthKey.name] as DeliverHookPayload["auth"]) ?? null),
       state: durableSession.state,
     });
     parentActions.push(...routed.parentActions);
