@@ -120,19 +120,23 @@ function createFaultedStorage(rng: Rng, trace: string[]) {
   };
 }
 
-function lastUserText(
+function matchLatestUser(
   prompt: readonly { readonly role: string; readonly content: unknown }[],
-): string {
+  pattern: RegExp,
+): RegExpExecArray | null {
   for (let i = prompt.length - 1; i >= 0; i -= 1) {
     const message = prompt[i]!;
-    if (message.role === "user") return JSON.stringify(message.content);
+    if (message.role !== "user") continue;
+    const match = pattern.exec(JSON.stringify(message.content));
+    if (match !== null) return match;
   }
-  return "";
+  return null;
 }
 
 function hasToolResult(
   prompt: readonly { readonly role: string; readonly content: unknown }[],
   callId: string,
+  toolName?: string,
 ): boolean {
   return prompt.some(
     (message) =>
@@ -142,8 +146,10 @@ function hasToolResult(
         (part) =>
           typeof part === "object" &&
           part !== null &&
-          "toolCallId" in part &&
-          part.toolCallId === callId,
+          (("toolCallId" in part &&
+            typeof part.toolCallId === "string" &&
+            part.toolCallId.startsWith(callId)) ||
+            (toolName !== undefined && "toolName" in part && part.toolName === toolName)),
       ),
   );
 }
@@ -196,8 +202,7 @@ async function runSeed(seed: number) {
 
   const makeWorker = (): CoreSessionHandle => {
     const workerModel = createScriptedModel((opts) => {
-      const text = lastUserText(opts.prompt);
-      const match = /work:(\d+)/.exec(text);
+      const match = matchLatestUser(opts.prompt, /work:(\d+)/);
       const id = match?.[1] ?? "0";
       const callId = `work-call-${id}`;
       if (!hasToolResult(opts.prompt, callId)) {
@@ -210,8 +215,7 @@ async function runSeed(seed: number) {
     }).model;
 
     const approverModel = createScriptedModel((opts) => {
-      const text = lastUserText(opts.prompt);
-      const match = /ship:(\d+)/.exec(text);
+      const match = matchLatestUser(opts.prompt, /ship:(\d+)/);
       const id = match?.[1] ?? "0";
       const callId = `ship-call-${id}`;
       if (!hasToolResult(opts.prompt, callId)) {
@@ -224,8 +228,7 @@ async function runSeed(seed: number) {
     }).model;
 
     const leadModel = createScriptedModel((opts) => {
-      const text = lastUserText(opts.prompt);
-      const match = /nested:(\d+)/.exec(text);
+      const match = matchLatestUser(opts.prompt, /nested:(\d+)/);
       const id = match?.[1] ?? "0";
       const callId = `lead-sub-${id}`;
       if (!hasToolResult(opts.prompt, callId)) {
@@ -242,8 +245,7 @@ async function runSeed(seed: number) {
     }).model;
 
     const parentModel = createScriptedModel((opts) => {
-      const text = lastUserText(opts.prompt);
-      const match = /cmd:(sync|hitl|bg|nested):(\d+)/.exec(text);
+      const match = matchLatestUser(opts.prompt, /cmd:(sync|hitl|bg|nested):(\d+)/);
       if (!match) return { text: "ok", usage: { inputTokens: 10, outputTokens: 5 } };
       const [, kind, id] = match;
       const subCallId = `sub-${kind}-${id}`;
@@ -294,8 +296,8 @@ async function runSeed(seed: number) {
               ship_release: defineTool({
                 approval: () => "user-approval",
                 description: "Ship release.",
-                execute: async ({ id }) => {
-                  const key = `ship:${id}`;
+                execute: async ({ id }, ctx) => {
+                  const key = `ship:${ctx.callId}`;
                   toolCounts.set(key, (toolCounts.get(key) ?? 0) + 1);
                   return { shipped: id };
                 },
@@ -315,8 +317,8 @@ async function runSeed(seed: number) {
                 tools: {
                   do_work: defineTool({
                     description: "Do work.",
-                    execute: async ({ id }) => {
-                      const key = `work:${id}`;
+                    execute: async ({ id }, ctx) => {
+                      const key = `grandchild:${ctx.callId}`;
                       toolCounts.set(key, (toolCounts.get(key) ?? 0) + 1);
                       return { worked: id };
                     },
@@ -333,8 +335,8 @@ async function runSeed(seed: number) {
             tools: {
               do_work: defineTool({
                 description: "Do work.",
-                execute: async ({ id }) => {
-                  const key = `work:${id}`;
+                execute: async ({ id }, ctx) => {
+                  const key = `worker:${ctx.callId}`;
                   toolCounts.set(key, (toolCounts.get(key) ?? 0) + 1);
                   return { worked: id };
                 },
@@ -419,19 +421,33 @@ const seeds =
     ? Array.from({ length: seedCount }, (_, index) => seedBase + index)
     : [Number(replaySeed)];
 
+const BATCH_SIZE = 50;
+const seedBatches: { readonly label: string; readonly batch: readonly number[] }[] = [];
+for (let offset = 0; offset < seeds.length; offset += BATCH_SIZE) {
+  const batch = seeds.slice(offset, offset + BATCH_SIZE);
+  seedBatches.push({
+    batch,
+    label: `${batch[0]}..${batch.at(-1)} (${batch.length} seeds)`,
+  });
+}
+
 describe("multi-actor core subagents DST under storage faults and relayed HITL", () => {
-  it("preserves stream contracts, single-execution tools, and HITL relay cleanup across randomized seeds", async () => {
-    let totalStreams = 0;
-    for (const seed of seeds) {
-      const result = await runSeed(seed);
-      expect(
-        result.violations,
-        `seed=${seed} failed (replay DST_SEED=${seed}):\n${result.violations.join("\n")}\nops=${JSON.stringify(result.ops)}`,
-      ).toEqual([]);
-      totalStreams += result.streamCount;
-    }
-    expect(totalStreams).toBeGreaterThan(seeds.length);
-  }, 60_000);
+  it.each(seedBatches)(
+    "preserves stream contracts, single-execution tools, and HITL relay cleanup across $label",
+    async ({ batch }) => {
+      let totalStreams = 0;
+      for (const seed of batch) {
+        const result = await runSeed(seed);
+        expect(
+          result.violations,
+          `seed=${seed} failed (replay DST_SEED=${seed}):\n${result.violations.join("\n")}\nops=${JSON.stringify(result.ops)}`,
+        ).toEqual([]);
+        totalStreams += result.streamCount;
+      }
+      expect(totalStreams).toBeGreaterThan(batch.length);
+    },
+    60_000,
+  );
 
   it("replays seeds deterministically", async () => {
     for (const seed of seeds.slice(0, 3)) {

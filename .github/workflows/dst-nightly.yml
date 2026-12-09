@@ -36,7 +36,7 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/pnpm-install
         with:
-          cache-key: integration
+          cache-key: dst-nightly
           filters: |
             eve...
 

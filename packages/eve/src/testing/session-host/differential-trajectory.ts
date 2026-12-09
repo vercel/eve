@@ -141,8 +141,22 @@ function decideScriptedAction(
     return { id: callId, input: { id: id! }, kind: "tool", name: toolName };
   }
   const resultText = JSON.stringify(settled.content);
-  const outcome = resultText.includes("ok") || resultText.includes(id!) ? "done" : "blocked";
+  const outcome = resultText.includes('"ok":true') ? "done" : "blocked";
   return { kind: "text", text: `${toolName}-${outcome}:${id}` };
+}
+
+function checkStreamEvents(events: readonly SessionStreamEvent[]): string[] {
+  const checker = createStreamChecker();
+  const violations: string[] = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i]!;
+    if (isStoredLine(event)) {
+      for (const v of checker.check(event, i)) {
+        violations.push(`${v.rule}@${i}: ${v.message}`);
+      }
+    }
+  }
+  return violations;
 }
 
 function summarizeEvents(
@@ -243,7 +257,7 @@ export async function runOnFencedHost(
     for await (const event of session.stream({ follow: false })) {
       events.push(event);
     }
-    return summarizeEvents(events, toolRuns, []);
+    return summarizeEvents(events, toolRuns, checkStreamEvents(events));
   } finally {
     session.close();
   }
@@ -330,7 +344,7 @@ export async function runOnLocalHost(
     for await (const event of session.stream({ follow: false })) {
       events.push(event);
     }
-    return summarizeEvents(events, toolRuns, []);
+    return summarizeEvents(events, toolRuns, checkStreamEvents(events));
   } finally {
     await (await session.end()).result().catch(() => {});
   }
