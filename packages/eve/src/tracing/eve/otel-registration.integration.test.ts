@@ -19,6 +19,7 @@ import { withConversationId, withOperationTraceContext } from "./conversation-co
 
 const require = createRequire(import.meta.url);
 const authoredApi = require("@opentelemetry/api") as typeof import("@opentelemetry/api");
+const OTEL_GLOBAL_API_KEY = Symbol.for("opentelemetry.js.api.1");
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -33,6 +34,7 @@ afterEach(() => {
   (runtimeContext as typeof runtimeContext & { disable(): void }).disable();
   (runtimeMetrics as typeof runtimeMetrics & { disable(): void }).disable();
   (runtimeTrace as typeof runtimeTrace & { disable(): void }).disable();
+  delete (globalThis as Record<symbol, unknown>)[OTEL_GLOBAL_API_KEY];
 });
 
 describe("OTel registration", () => {
@@ -273,6 +275,32 @@ describe("OTel registration", () => {
 
     await runtime.shutdown();
     expect(instrumentation.disable).toHaveBeenCalledOnce();
+  });
+
+  it("reports a version mismatch when another @opentelemetry/api copy initialized the global without a tracer", () => {
+    const existingDiag = {
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      verbose: vi.fn(),
+      warn: vi.fn(),
+    };
+    (globalThis as Record<symbol, unknown>)[OTEL_GLOBAL_API_KEY] = {
+      diag: existingDiag,
+      version: "1.10.0",
+    };
+
+    expect(() =>
+      registerOtelPipeline({
+        otel: { spanProcessors: [] },
+        serviceName: "weather",
+      }),
+    ).toThrow(/@opentelemetry\/api.*v1\.10\.0/u);
+
+    expect((globalThis as Record<symbol, unknown>)[OTEL_GLOBAL_API_KEY]).toEqual({
+      diag: existingDiag,
+      version: "1.10.0",
+    });
   });
 });
 
