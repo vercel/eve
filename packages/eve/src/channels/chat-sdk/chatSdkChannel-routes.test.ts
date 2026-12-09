@@ -14,6 +14,8 @@ import type {
   FormattedContent,
   RawMessage,
   StateAdapter,
+  StreamChunk,
+  StreamOptions,
   ThreadInfo,
   WebhookOptions,
 } from "#compiled/chat/index.js";
@@ -334,6 +336,170 @@ describe("chatSdkChannel completing a streamed reply", () => {
     expect(reply.state.undeliveredReplyErrorId).toBeUndefined();
     expect(reply.state.editSupported).toBe(false);
   });
+
+  function nativeStreamingReply(
+    streamImpl: (
+      threadId: string,
+      textStream: AsyncIterable<string | StreamChunk>,
+      options?: StreamOptions,
+    ) => Promise<RawMessage | null>,
+    options?: { readonly streamingEditIntervalMs?: number },
+  ) {
+    const adapter = testAdapter();
+    adapter.stream = streamImpl;
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      logger: "warn",
+      state: memoryState(),
+      streamingEditIntervalMs: options?.streamingEditIntervalMs ?? 750,
+      userName: "bot",
+    });
+    const compiled = compiledChannel<ChatSdkChannelState>(bridge.channel);
+    const currentMessage = new Message({
+      attachments: [],
+      author: author(),
+      formatted: parseMarkdown("hi"),
+      id: "message-1",
+      isMention: true,
+      metadata: { dateSent: new Date("2026-01-01T00:00:00.000Z"), edited: false },
+      raw: { team_id: "T01", text: "hi" },
+      text: "hi",
+      threadId: THREAD_ID,
+    }).toJSON();
+    const state: ChatSdkChannelState = {
+      thread: {
+        _type: "chat:Thread",
+        adapterName: "test",
+        channelId: CHANNEL_ID,
+        currentMessage,
+        id: THREAD_ID,
+        isDM: false,
+      },
+    };
+    const channel = { ...compiled.adapter, state };
+    const ctx = buildAdapterContext(channel, stubSessionAccessor());
+    return {
+      adapter,
+      channel,
+      state,
+      async delta(delta: string, first = false) {
+        await callChannelEvent(
+          channel,
+          channelEvent("content.delta", {
+            delta,
+            partId: "part-1",
+            ...(first && { kind: "text" }),
+          }),
+          ctx,
+        );
+      },
+      async complete(value: string, phase: "narration" | "reply" = "reply") {
+        await callChannelEvent(
+          channel,
+          channelEvent("content.completed", {
+            kind: "text",
+            partId: "part-1",
+            phase,
+            runId: "run-1",
+            value,
+          }),
+          ctx,
+        );
+      },
+      async settleModel(outcome: "abandoned" | "completed" | "failed" | "interrupted") {
+        await callChannelEvent(
+          channel,
+          channelEvent("model.settled", { outcome, runId: "run-1" }),
+          ctx,
+        );
+      },
+    };
+  }
+
+  it("streams through adapter.stream with recipient and interval options when supported", async () => {
+    const receivedChunks: string[] = [];
+    let receivedOptions: StreamOptions | undefined;
+    const reply = nativeStreamingReply(async (threadId, textStream, options) => {
+      receivedOptions = options;
+      for await (const chunk of textStream) {
+        receivedChunks.push(typeof chunk === "string" ? chunk : chunk.type);
+      }
+      return { id: "streamed-1", raw: {}, threadId };
+    });
+
+    await reply.delta("not ", true);
+    await reply.delta("a broken notification");
+    await reply.complete("not a broken notification!");
+
+    expect(receivedChunks).toEqual(["not ", "a broken notification", "!"]);
+    expect(receivedOptions).toMatchObject({
+      recipientTeamId: "T01",
+      recipientUserId: "user-1",
+      updateIntervalMs: 750,
+    });
+    expect(reply.adapter.posted).toEqual([]);
+    expect(reply.adapter.edited).toEqual([]);
+    expect(reply.state.streamPartId).toBeNull();
+  });
+
+  it("falls back without posting a placeholder when adapter.stream returns null", async () => {
+    const reply = nativeStreamingReply(async () => null, { streamingEditIntervalMs: 60_000 });
+
+    await reply.delta("Hello", true);
+    await reply.delta(" world");
+    await reply.complete("Hello world");
+
+    expect(reply.adapter.posted).toEqual([{ message: { markdown: "Hello" }, threadId: THREAD_ID }]);
+    expect(reply.adapter.edited).toEqual([
+      { message: { markdown: "Hello world" }, messageId: "posted-1", threadId: THREAD_ID },
+    ]);
+  });
+
+  it("reports an undelivered reply when adapter.stream fails", async () => {
+    const logs = captureLogRecords();
+    const reply = nativeStreamingReply(async () => {
+      throw new Error("Slack chatStream failed");
+    });
+
+    await reply.delta("Hel", true);
+    await reply.delta("lo");
+    await reply.complete("Hello");
+
+    const errorId = reply.state.undeliveredReplyErrorId;
+    expect(errorId).toEqual(expect.any(String));
+    expect(reply.adapter.posted).toEqual([
+      {
+        message: `I finished, but couldn't deliver my answer in this chat (error id \`${errorId}\`). Please ask me to resend it.`,
+        threadId: THREAD_ID,
+      },
+    ]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        fields: expect.objectContaining({ turnId: "test-turn" }),
+        level: "error",
+        message: "final reply was not delivered to this chat",
+      }),
+    );
+  });
+
+  it("closes an active native stream when model.settled arrives without content.completed", async () => {
+    const receivedChunks: string[] = [];
+    let closed = false;
+    const reply = nativeStreamingReply(async (threadId, textStream) => {
+      for await (const chunk of textStream) {
+        receivedChunks.push(typeof chunk === "string" ? chunk : chunk.type);
+      }
+      closed = true;
+      return { id: "streamed-1", raw: {}, threadId };
+    });
+
+    await reply.delta("Partial", true);
+    await reply.settleModel("interrupted");
+
+    expect(closed).toBe(true);
+    expect(receivedChunks).toEqual(["Partial"]);
+    expect(reply.state.streamPartId).toBeNull();
+  });
 });
 
 describe("chatSdkChannel call status", () => {
@@ -395,6 +561,11 @@ class TestAdapter {
     userId: string,
     message: AdapterPostableMessage,
   ) => Promise<EphemeralMessage | null>;
+  stream?: (
+    threadId: string,
+    textStream: AsyncIterable<string | StreamChunk>,
+    options?: StreamOptions,
+  ) => Promise<RawMessage | null>;
 
   async initialize(chat: ChatInstance): Promise<void> {
     this.chat = chat;
