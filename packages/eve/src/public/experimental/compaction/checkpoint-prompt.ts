@@ -5,7 +5,7 @@ import { utf8ByteLength } from "#shared/bytes.js";
 
 export const COMPACTION_RESUMPTION_MESSAGE = "Continue.";
 
-export const COMPACTION_PROMPT_OVERHEAD_TOKENS = 406;
+export const COMPACTION_PROMPT_OVERHEAD_TOKENS = 566;
 
 const COMPACTION_SYSTEM_PROMPT = `You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
@@ -18,11 +18,13 @@ Include:
 
 Be concise, structured, and focused on helping the next LLM seamlessly continue the work. Write in the same language as the conversation. Do not continue the conversation, answer its questions, or invent facts. Only output the handoff summary.`;
 
-const COMPACTION_CHECKPOINT_PROMPT = `Update the previous checkpoint with the newer information in the conversation. If there is no previous checkpoint, create one from the conversation.
+const COMPACTION_CHECKPOINT_PROMPT = `Write a standalone checkpoint that completely replaces the previous checkpoint, incorporating newer information from the conversation (or create one from the conversation if there is no previous checkpoint). The previous checkpoint is discarded and the next model will not see it, so carry forward everything still needed and never refer back to an earlier checkpoint (such as "as before" or "unchanged from earlier checkpoint").
+
+Carry forward active user instructions, rules, and constraints verbatim until the user changes or cancels them. Do not omit earlier rules, replace them with references, or rewrite them to justify a violation — record any violation separately.
 
 Make completed work explicit so the next model does not repeat it. Keep completed work separate from current and remaining work, and do not describe completed work as pending unless later messages show it must be redone. Preserve exact file paths, function names, commands, error messages, identifiers, and measured values when they are needed to continue.
 
-Large tool outputs are the main thing to compress: reduce each to the findings the next model needs — what was searched or read, what it established, and the exact identifiers involved — rather than reproducing the output. The next model cannot see the originals, so nothing it would need to act on may be lost.`;
+Large tool outputs are the main thing to compress: reduce each to the findings the next model needs — what was searched or read, what it established, and the exact identifiers involved — rather than reproducing the output. The next model cannot see the originals, so nothing it would need to act on may be lost. Aim for about 1,000 words, expanding when needed for user instructions and critical continuation details.`;
 
 const DEGRADED_TEXT_LIMIT = 2_000;
 const DEGRADE_SLACK_CHARS = 64;
