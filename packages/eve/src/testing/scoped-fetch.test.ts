@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { uninstallTestFetch, withTestFetch } from "#testing/scoped-fetch.js";
 
-afterAll(() => {
+afterEach(() => {
   uninstallTestFetch();
 });
 
@@ -47,5 +47,39 @@ describe("withTestFetch", () => {
     );
 
     expect(seen).toEqual({ after: "outer", before: "outer", inner: "201:inner" });
+  });
+
+  it("converts synchronous handler throws into rejected promises like native fetch", async () => {
+    const caught = await withTestFetch(
+      () => {
+        throw new Error("sync-boom");
+      },
+      async () => {
+        const promise = fetch("https://example.test/boom");
+        return await promise.catch((error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+        );
+      },
+    );
+
+    expect(caught).toBe("sync-boom");
+  });
+
+  it("re-installs cleanly if external code replaces or restores globalThis.fetch", async () => {
+    const original = globalThis.fetch;
+    try {
+      const first = await withTestFetch(
+        () => new Response("first", { status: 200 }),
+        async () => (await fetch("https://example.test/first")).text(),
+      );
+      globalThis.fetch = original;
+      const second = await withTestFetch(
+        () => new Response("second", { status: 200 }),
+        async () => (await fetch("https://example.test/second")).text(),
+      );
+      expect([first, second]).toEqual(["first", "second"]);
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });
