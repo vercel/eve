@@ -1073,7 +1073,7 @@ export function resolveAgentConfig(
   authoredValue?: unknown,
 ): ResolvedAgentDefinition {
   let approval: ResolvedAgentDefinition["approval"];
-  let harness: NonNullable<ResolvedAgentDefinition["experimental"]>["harness"];
+  let compactionStrategy: NonNullable<ResolvedAgentDefinition["experimental"]>["compaction"];
   let liveModelId: string | undefined;
   let compactionLiveModelId: string | undefined;
   let dynamicModelDef: PublicAgentDynamicModelDefinition | undefined;
@@ -1087,7 +1087,7 @@ export function resolveAgentConfig(
       `Expected the authored agent config export "${facts.source.exportName ?? "default"}" from "${path}" to match the public eve shape.`,
     );
     approval = authored.approval;
-    harness = authored.experimental?.harness;
+    compactionStrategy = authored.experimental?.compaction;
     const toLive = (v: unknown) =>
       isDefinedModel(v) || isRuntimeLanguageModel(v) ? registerLiveRuntimeModel(v) : undefined;
     if (facts.model?.source !== undefined) liveModelId = toLive(authored.model);
@@ -1104,9 +1104,9 @@ export function resolveAgentConfig(
     ...(m.source !== undefined && { source: sourceRefOf(m.source) }),
   });
   const experimental =
-    facts.experimental !== undefined || harness !== undefined
+    facts.experimental !== undefined || compactionStrategy !== undefined
       ? {
-          ...(harness !== undefined && { harness }),
+          ...(compactionStrategy !== undefined && { compaction: compactionStrategy }),
           ...(facts.experimental?.workflow !== undefined && {
             workflow: { ...facts.experimental.workflow },
           }),

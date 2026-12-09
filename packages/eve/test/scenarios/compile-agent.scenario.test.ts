@@ -24,16 +24,16 @@ import {
   createModuleSourceRef,
 } from "../../src/discover/manifest.js";
 import { resolveInstalledPackageInfo } from "../../src/internal/application/package.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { useScenarioApp } from "../../src/testing/scenario-app.js";
 import {
   EXTENSION_AGENT_DESCRIPTOR,
   TOOL_OVERRIDES_DESCRIPTOR,
   VERBOSE_BUNDLING_DESCRIPTOR,
-} from "../../src/internal/testing/scenario-apps/index.js";
+} from "../../src/testing/scenario-apps/index.js";
 import { defineInstructions } from "../../src/public/instructions/index.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/runtime/graph.js";
 import { declared } from "../../src/runtime/types.js";
-import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "../../src/testing/use-temporary-app-roots.js";
 
 const scenarioApp = useScenarioApp();
 const createAppRoot = useTemporaryAppRoots();

@@ -7,7 +7,7 @@ import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.
 import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
+import { createTestKernel } from "#testing/kernel.js";
 import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";

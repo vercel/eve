@@ -148,15 +148,32 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow('Rename "compaction.thresholdPercent" to "compaction.threshold"');
   });
 
-  it("points the retired experimental.compaction key at defineHarness({ compact })", () => {
+  it("keeps an experimental compaction strategy, and rejects what isn't one", () => {
+    const fn = () => undefined;
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { compaction: fn } },
+        FAILURE_MESSAGE,
+      ).experimental,
+    ).toEqual({ compaction: fn });
+    for (const compaction of [
+      "defaultCompaction",
+      { compact: () => undefined },
+      { fallback: () => undefined, strategy: () => undefined },
+    ]) {
+      expect(() =>
+        normalizeAgentDefinition(
+          { model: "openai/gpt-5.4", experimental: { compaction } },
+          FAILURE_MESSAGE,
+        ),
+      ).toThrow('"experimental.compaction" must be a compaction strategy');
+    }
     expect(() =>
       normalizeAgentDefinition(
-        { model: "openai/gpt-5.4", experimental: { compaction: () => undefined } },
+        { model: "openai/gpt-5.4", experimental: { harness: {} } },
         FAILURE_MESSAGE,
       ),
-    ).toThrow(
-      'Move "experimental.compaction" to "experimental.harness: defineHarness({ compact })"',
-    );
+    ).toThrow(/Unknown key "harness"/);
   });
 
   it("rejects a strategy set under the stable compaction key", () => {

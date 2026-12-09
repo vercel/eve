@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import { StreamDelivery } from "#client/delivery.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import type { DeliveryOutcome } from "#protocol/session-events/families/delivery.js";

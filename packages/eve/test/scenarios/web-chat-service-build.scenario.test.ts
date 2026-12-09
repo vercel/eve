@@ -6,11 +6,8 @@ import { promisify } from "node:util";
 
 import { expect, it } from "vitest";
 
-import { createFakePrompter } from "../../src/internal/testing/fake-prompter.js";
-import {
-  resolveScenarioPackageVersion,
-  useScenarioApp,
-} from "../../src/internal/testing/scenario-app.js";
+import { createFakePrompter } from "../../src/testing/fake-prompter.js";
+import { resolveScenarioPackageVersion, useScenarioApp } from "../../src/testing/scenario-app.js";
 import { headlessAsker } from "../../src/setup/ask.js";
 import { applyWebSetup } from "../../src/setup/integrations/web/setup.js";
 import { integrationSetupEnvironment } from "../../src/setup/integrations/shared/environment.js";

@@ -14,7 +14,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";

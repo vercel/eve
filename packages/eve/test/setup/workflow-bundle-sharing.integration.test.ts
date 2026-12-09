@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
-import { catchWorkflowError } from "#internal/testing/workflow-api-workflows.js";
-import { getWorld, start } from "#internal/workflow/runtime.js";
+import { catchWorkflowError } from "#testing/workflow-api-workflows.js";
+import { getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 
 it("serves a delivery from the runtime and steps this module graph loaded", async () => {
   await expect(getWorld()).resolves.toBeDefined();
@@ -17,6 +17,6 @@ it("serves a delivery from the runtime and steps this module graph loaded", asyn
     Symbol.for("@workflow/core//registeredSteps")
   ] as Map<string, unknown>;
   expect([...registeredSteps.keys()]).toContain(
-    "step//./src/internal/testing/workflow-api-workflows//failStep",
+    "step//./src/testing/workflow-api-workflows//failStep",
   );
 });

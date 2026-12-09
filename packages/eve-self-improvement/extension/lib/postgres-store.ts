@@ -97,13 +97,22 @@ export class PostgresStore implements Storage {
   async observations(
     from: number,
     to: number,
-  ): Promise<{ values: Observation[]; complete: boolean }> {
+  ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }> {
     await this.init();
     const { rows } = await this.sql.query(
-      `SELECT value FROM eve_evolution_records WHERE namespace=$1 AND key LIKE 'observation:%' AND expires_at>clock_timestamp() AND (value->>'at')::double precision >= $2 AND (value->>'at')::double precision < $3 ORDER BY (value->>'at')::double precision LIMIT 10001`,
+      `SELECT value FROM eve_evolution_records WHERE namespace=$1 AND key LIKE 'observation:%' AND expires_at>clock_timestamp() AND (value->>'at')::double precision >= $2 AND (value->>'at')::double precision < $3 ORDER BY (value->>'at')::double precision DESC LIMIT 10001`,
       [this.scope, from, to],
     );
-    return { values: rows.slice(0, 10000).map((r) => r.value), complete: rows.length <= 10000 };
+    const values: Observation[] = rows.slice(0, 10000).map((r) => r.value);
+    values.reverse();
+    if (rows.length <= 10000) return { values, complete: true };
+    return {
+      values,
+      complete: false,
+      reasons: [
+        `Turn telemetry read the newest 10000 observations; those before ${new Date(values[0]!.at).toISOString()} were not read`,
+      ],
+    };
   }
   async acquire(owner: string, leaseMs = 3_600_000): Promise<Active | null> {
     await this.init();

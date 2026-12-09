@@ -4,7 +4,7 @@ import { z } from "#compiled/zod/index.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { runCoreStep } from "#execution/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { defineHarness } from "#shared/harness-definition.js";

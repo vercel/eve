@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { defineMountedState, defineState } from "#public/definitions/state.js";

@@ -5,17 +5,17 @@ import { describe, expect, it, vi } from "vitest";
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
 import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
   usage,
-} from "#internal/testing/approval-resume.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { createProjectionRecorder } from "#internal/testing/session-projection-recorder.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+} from "#testing/approval-resume.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
+import { eachEvent } from "#testing/session-machine.js";
 
 function local(name: string, extra: Partial<HarnessToolDefinition> = {}): HarnessToolDefinition {
   return {

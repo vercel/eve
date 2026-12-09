@@ -24,7 +24,7 @@ const PRUNED_ROLLDOWN_SOURCE =
 
 const PRUNED_DEVELOPMENT_LAZY_PREWARM_ID = "\0eve-pruned-development-lazy-prewarm";
 const DEVELOPMENT_LAZY_PREWARM_SOURCE_RE = new RegExp(
-  String.raw`(?:^|[/\\#])execution[/\\]sandbox[/\\]development-lazy-prewarm\.(?:js|ts)` +
+  String.raw`(?:^|[/\\#])sandbox[/\\]runtime[/\\]development-lazy-prewarm\.(?:js|ts)` +
     QUERY_SUFFIX,
 );
 const PRUNED_OPTIONAL_ENGINE_INSTALL_ID = "\0eve-pruned-optional-engine-install";

@@ -4,8 +4,8 @@ import type { InternalSession } from "#channel/session.js";
 import { followStreamLines, type FollowedLine } from "#client/open-stream.js";
 import { createSessionStreamResponse, rememberCurrentSession } from "#eve-channel/request.js";
 import { registerSessionLineStore } from "#execution/hosts.js";
-import { createStoredLineStore } from "#execution/core-actors/session-lines.js";
-import { createMemoryStorage } from "#execution/core-actors/storage.js";
+import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { readSessionRecords, readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 
 it.each([0, 1])(

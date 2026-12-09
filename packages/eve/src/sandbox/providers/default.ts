@@ -212,7 +212,7 @@ export const DefaultSandbox: SandboxProvider<
 
 async function selectProvider(): Promise<SelectedProvider | null> {
   if (process.env.VERCEL?.trim()) return "vercel";
-  const { isLinuxDockerDaemonAvailableSync } = await import("#execution/sandbox/bindings/local.js");
+  const { isLinuxDockerDaemonAvailableSync } = await import("#sandbox/runtime/bindings/local.js");
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
   return isEveDevEnvironment() ? "just-bash" : null;
 }
@@ -224,7 +224,7 @@ async function createEnvironment(
   switch (name) {
     case "docker": {
       const { createDockerSandboxProvider, DOCKER_PROVIDER_NAME } =
-        await import("#execution/sandbox/bindings/local.js");
+        await import("#sandbox/runtime/bindings/local.js");
       return defineSandboxProvider({
         name: DOCKER_PROVIDER_NAME,
         environment: (dockerOptions: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">) =>
@@ -233,7 +233,7 @@ async function createEnvironment(
     }
     case "just-bash": {
       const { createJustBashSandboxProvider, JUST_BASH_PROVIDER_NAME } =
-        await import("#execution/sandbox/bindings/local.js");
+        await import("#sandbox/runtime/bindings/local.js");
       return defineSandboxProvider({
         name: JUST_BASH_PROVIDER_NAME,
         environment: (justBashOptions: JustBashSandboxCreateOptions) =>

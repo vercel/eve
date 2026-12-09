@@ -11,7 +11,7 @@ import {
 import type { RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { InstrumentationModelStartedInput } from "#public/instrumentation/index.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const session: HarnessSession = {
   compaction: {},

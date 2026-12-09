@@ -2,19 +2,19 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import type { HostPorts } from "#execution/core-host.js";
-import { createCoreActorRuntime } from "#execution/core-actors/core-subagents.js";
+import { createCoreActorRuntime } from "#hosts/fenced/core-subagents.js";
 import type {
   ActorDeliverResult,
   FencedActorConfig,
   FencedActorRuntime,
-} from "#execution/core-actors/fenced-actor.js";
+} from "#hosts/fenced/fenced-actor.js";
 import {
   createStoredLineStore,
   streamStoredEvents,
   type StoredEventStreamOptions,
-} from "#execution/core-actors/session-lines.js";
-import { loadHistoryChunks } from "#execution/core-actors/session-record.js";
-import { createMemoryStorage, type SessionStorage } from "#execution/core-actors/storage.js";
+} from "#hosts/fenced/session-lines.js";
+import { loadHistoryChunks } from "#hosts/fenced/session-record.js";
+import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionPublication } from "#harness/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";

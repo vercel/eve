@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { beforeAll, describe, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
+import type { ScenarioAppDescriptor } from "../../src/testing/scenario-app.js";
 import {
   EVE_ROUTE_PORTABILITY_DESCRIPTOR,
   DISCORD_ROUTE_PORTABILITY_DESCRIPTOR,
@@ -15,8 +15,8 @@ import {
   TEAMS_ROUTE_PORTABILITY_DESCRIPTOR,
   TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR,
   TWILIO_ROUTE_PORTABILITY_DESCRIPTOR,
-} from "../../src/internal/testing/scenario-apps/index.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+} from "../../src/testing/scenario-apps/index.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
 const runFile = promisify(execFile);
 const createScratchDirectory = useTemporaryDirectories();

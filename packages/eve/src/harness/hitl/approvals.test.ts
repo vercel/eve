@@ -8,7 +8,7 @@ import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import { settle } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withParkedStep, withPublished } from "#internal/testing/session-machine.js";
+import { withParkedStep, withPublished } from "#testing/session-machine.js";
 import { askRecheckedApprovals, openDeferredApprovals, requireSignIn } from "./approvals.js";
 
 const BASE: HarnessSession = {

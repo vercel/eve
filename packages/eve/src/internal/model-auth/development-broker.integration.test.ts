@@ -18,7 +18,9 @@ const mocks = vi.hoisted(() => ({
   key: vi.fn(),
   chatgpt: vi.fn(),
 }));
-vi.mock("#cli/dev/environment.js", () => ({ loadDevelopmentEnvironmentFiles: mocks.environment }));
+vi.mock("#internal/development-environment.js", () => ({
+  loadDevelopmentEnvironmentFiles: mocks.environment,
+}));
 vi.mock("./gateway-credential.js", () => ({ resolveGatewayModelCredential: mocks.gateway }));
 vi.mock("./api-key.js", () => ({ resolveModelApiKey: mocks.key }));
 vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({

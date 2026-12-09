@@ -9,13 +9,13 @@ import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 let cachedPackageInfo: InstalledPackageInfo | undefined;
 let cachedPackageLocation: PackageLocation | undefined;
 const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
-  "eve/workflow": "src/internal/workflow/index.ts",
+  "eve/workflow": "src/hosts/workflow/runtime/index.ts",
   "eve/experimental/workflow": "src/public/experimental/workflow/index.ts",
-  workflow: "src/internal/workflow/index.ts",
+  workflow: "src/hosts/workflow/runtime/index.ts",
   "eve/workflow/api": "src/public/workflow/api.ts",
-  "workflow/api": "src/internal/workflow/runtime.ts",
-  "workflow/runtime": "src/internal/workflow/runtime.ts",
-  "workflow/internal/builtins": "src/internal/workflow/builtins.ts",
+  "workflow/api": "src/hosts/workflow/runtime/runtime.ts",
+  "workflow/runtime": "src/hosts/workflow/runtime/runtime.ts",
+  "workflow/internal/builtins": "src/hosts/workflow/runtime/builtins.ts",
 };
 const WORKFLOW_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "workflow/errors": "src/compiled/@workflow/errors/index.js",

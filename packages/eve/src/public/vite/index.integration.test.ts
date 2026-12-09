@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ConfigEnv, ProxyOptions, UserConfig } from "vite";
 
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { resolveSharedEveDevServer } from "#shared/framework-eve-server.js";
 
 import { eveVite } from "./index.js";

@@ -25,7 +25,7 @@ export default defineAgent({
 
 When history passes the threshold, eve summarizes the older turns. eve measures the space against the provider's last reported input token count, plus an estimate for new messages.
 
-This is eve's default compaction. To compact your own way, give the experimental [`experimental.harness`](../experimental/harness) a [`compact` stage](../experimental/compaction).
+This is eve's default compaction. To compact your own way, set the experimental [`experimental.compaction`](../experimental/compaction).
 
 The summary prompt asks the compaction model to separate completed progress and decisions from remaining work. It also asks the model to keep the constraints, preferences, data, and references needed to continue. A later compaction passes the previous summary in full and replaces it with an updated one. Omit `compaction.model` to summarize with the active turn model.
 

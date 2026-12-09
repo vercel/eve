@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { registerCodeWorkflow } from "#execution/local/code-workflows.js";
+import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
 import {
   createToolExecuteWithAuth,
   createToolPrewarmWithAuth,

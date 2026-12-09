@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import agentDefault, { agent, type AgentToolModels } from "#public/tools/agent.js";
-import { agentModelsServeWorkflow } from "#runtime/subagents/workflow.js";
+import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { serializeInputSchema } from "#tools/schema.js";
 

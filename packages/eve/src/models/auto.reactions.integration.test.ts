@@ -7,11 +7,11 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineTool } from "#tools/definition.js";
 
