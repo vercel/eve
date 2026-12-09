@@ -6,60 +6,60 @@ import { CONNECTION_SLUG_PATTERN } from "#discover/grammar.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
-import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
-import { entryVersions, slotsOf } from "#definitions/state.js";
+import {
+  authoredEvaluate,
+  dynamicConnectionVersions,
+  dynamicSlotLayer,
+  sessionConnectionNames,
+  slotsOf,
+} from "./cached-slot.js";
+import type { HarnessLayer } from "./harness/stack.js";
 import { namedEntries, type EntryKind } from "./named.js";
-import { authoredEvaluate, type Definition } from "./definition.js";
 import { dynamicToolNames } from "./tools.js";
 
-export const connections: Definition = {
-  contribute: ({ container }) => ({
-    arrange: (draft) => ({
-      tools: async () => {
-        const tools = await draft.tools();
-        await installDynamicConnections(container);
-        return {
-          ...tools,
-          connections: container.get(ConnectionRegistryKey)?.getConnections() ?? [],
-        };
-      },
-    }),
-  }),
+export { dynamicConnectionVersions, sessionConnectionNames };
+
+export const connectionsLayer: HarnessLayer = {
   id: "eve.connections",
   install: installDynamicConnections,
   label: "the agent's connections",
+  resolveTools: async (run, below) => {
+    const tools = await below();
+    await installDynamicConnections(run.container);
+    return {
+      ...tools,
+      connections: run.container.get(ConnectionRegistryKey)?.getConnections() ?? [],
+    };
+  },
 };
 
-export function connectionDefinition(
-  resolver: ResolvedDynamicDefinition<"connection">,
-): Definition {
+export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection">): HarnessLayer {
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return {
-    contribute: (ctx) => ({
-      tools: async () => {
-        await ctx.keep(async (evaluation) => {
-          const resolved = namedEntries(resolver, await evaluate(evaluation), CONNECTIONS).map(
-            ({ entry: value, name }) =>
-              resolveDynamicConnectionValue(value, {
-                connectionName: name,
-                exportName: resolver.exportName,
-                logicalPath: resolver.logicalPath,
-                sourceId: resolver.sourceId,
-                sourceKind: "module",
-              }),
-          );
-          assertOwnsNoEntries(evaluation.ctx, resolved, resolver);
-          if (resolved.length === 0) return null;
-          return { live: resolved, value: resolved.map(target) };
-        });
-        return {};
-      },
-    }),
-    id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
-    label: resolver.logicalPath,
-  };
+  return dynamicSlotLayer(
+    {
+      id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
+      label: resolver.logicalPath,
+    },
+    async (evaluation) => {
+      const resolved = namedEntries(resolver, await evaluate(evaluation), CONNECTIONS).map(
+        ({ entry: value, name }) =>
+          resolveDynamicConnectionValue(value, {
+            connectionName: name,
+            exportName: resolver.exportName,
+            logicalPath: resolver.logicalPath,
+            sourceId: resolver.sourceId,
+            sourceKind: "module",
+          }),
+      );
+      assertOwnsNoEntries(evaluation.ctx, resolved, resolver);
+      if (resolved.length === 0) return null;
+      return { live: resolved, value: resolved.map(target) };
+    },
+    { tools: (lower) => lower },
+  );
 }
 
 function target(connection: ResolvedConnectionDefinition): JsonObject {
@@ -88,29 +88,6 @@ export async function installDynamicConnections(ctx: Pick<ContextReader, "get">)
       ]),
     ),
   );
-}
-
-export function sessionConnectionNames(ctx: Pick<ContextReader, "get">): readonly string[] {
-  const registry = ctx.get(ConnectionRegistryKey);
-  const own =
-    registry instanceof ConnectionRegistryImpl
-      ? registry.getStaticConnectionNames()
-      : (registry?.getConnectionNames() ?? []);
-  return [...new Set([...own, ...dynamicConnectionVersions(ctx).keys()])];
-}
-
-export function dynamicConnectionVersions(
-  ctx: Pick<ContextReader, "get">,
-): ReadonlyMap<string, string> {
-  const versions = new Map<string, string>();
-  for (const { id, slot } of slotsOf(ctx, "connection")) {
-    const versionOf = entryVersions(ctx, id);
-    for (const target of Array.isArray(slot.value) ? slot.value : []) {
-      const name = (target as { readonly name?: unknown } | null)?.name;
-      if (typeof name === "string" && !versions.has(name)) versions.set(name, versionOf(target));
-    }
-  }
-  return versions;
 }
 
 const CONNECTIONS: EntryKind = {

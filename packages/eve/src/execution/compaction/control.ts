@@ -1,0 +1,69 @@
+import { compactionConfig } from "#execution/compaction/config.js";
+import { getInputTokenCount } from "#execution/compaction/engine.js";
+import { decideHistory, lazyChange } from "#execution/compaction/step.js";
+import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
+import { credentialedModelOf } from "#execution/model-port/call/run.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
+import { validateHarnessModelMessages } from "#harness/messages.js";
+import { admitControl, settleDelivery } from "#harness/session-machine/deliveries.js";
+import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
+import type { StepResult } from "#harness/types.js";
+import { createLogger, logError } from "#internal/logging.js";
+import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
+
+const log = createLogger("harness.tool-loop");
+export async function compactHistory(
+  runtime: StepRuntime,
+  store: SessionStore,
+): Promise<StepResult> {
+  const { config } = runtime;
+  const delivery = controlDeliveryFor(store.view(), config.controlDelivery);
+  const { deliveryId } = delivery;
+  if (store.session().history.length === 0) {
+    await store.apply(admitControl(delivery, "compact", { applied: true }));
+    return { outcome: { kind: "idle" }, session: store.session() };
+  }
+  const messages = validateHarnessModelMessages(store.session().history);
+  await store.apply(admitControl(delivery, "compact"), messages);
+  const { projection } = store.view();
+  const change = lazyChange(runtime, store, {
+    changeId: nextChangeId(projection),
+    prompt: messages,
+    runId: nextRunId(projection),
+    started: { cause: { deliveryId }, kind: "compaction" },
+  });
+  let outcome: "applied" | "failed" = "applied";
+  try {
+    const resolvedModel = await resolveEffectiveRuntimeModel(stepSourceOf(runtime, store), {
+      abortSignal: config.abortSignal,
+      conversation: messages,
+    });
+    const turnReference = resolvedModel.choice.reference;
+    const compaction = compactionConfig(store.session().compaction, turnReference);
+    await decideHistory(runtime, store, {
+      compaction,
+      betweenTurns: true,
+      change,
+      messages,
+      turnModel: () => credentialedModelOf(resolvedModel.model),
+      turnReference,
+      promptMessages: messages,
+      requested: true,
+      requestEnvelopeTokens: compaction.requestEnvelopeTokens,
+      size: getInputTokenCount(
+        messages,
+        compaction,
+        compaction.requestEnvelopeTokens,
+        compaction.requestEnvelopeTokens,
+      ),
+    });
+  } catch (error) {
+    outcome = "failed";
+    logError(log, "manual session compaction failed", error, {
+      sessionId: store.session().sessionId,
+    });
+  }
+  const reason = outcome === "failed" ? "compaction-failed" : undefined;
+  await store.apply(settleDelivery(deliveryId, outcome, reason));
+  return { outcome: { kind: "idle" }, session: store.session() };
+}

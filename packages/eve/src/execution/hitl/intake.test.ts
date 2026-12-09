@@ -23,8 +23,8 @@ import type { SessionEvent } from "#protocol/session-event.js";
 
 const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
 
-vi.mock("#definitions/step.js", async (original) => ({
-  ...(await original<typeof import("#definitions/step.js")>()),
+vi.mock("#definitions/harness/stack.js", async (original) => ({
+  ...(await original<typeof import("#definitions/harness/stack.js")>()),
   stepCatalog: async () => catalog.tools,
 }));
 

@@ -1,9 +1,14 @@
 import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
 
 import type { KernelConfig } from "#harness/types.js";
-import type { ModelChoice } from "#definitions/model.js";
+import {
+  evaluateStepModel,
+  stepModel,
+  type ModelChoice,
+  type StepSource,
+  type ValueRun,
+} from "#definitions/harness/stack.js";
 import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
-import { evaluateStepModel, stepModel, type StepSource, type ValueRun } from "#definitions/step.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 

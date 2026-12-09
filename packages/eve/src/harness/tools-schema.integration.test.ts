@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createOpenAI } from "#compiled/@ai-sdk/openai/index.js";
+import { withCoreHost } from "#execution/core-host.js";
 import { buildToolSet } from "#harness/tools.js";
+import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import { toInputSchema } from "#tools/schema.js";
 
 const inputSchema = {
@@ -50,6 +52,7 @@ describe("tool schemas at the model provider boundary", () => {
         }),
     },
   ])("preserves optional fields in $name through OpenAI Responses", async ({ schema }) => {
+    const host = { rawJsonSchemaValidator: createCfworkerJsonSchemaValidator };
     const requests: RecordedRequest[] = [];
     const model = createOpenAI({
       apiKey: "test-key",
@@ -88,12 +91,14 @@ describe("tool schemas at the model provider boundary", () => {
       ]),
     });
 
-    const result = await generateText({
-      model,
-      tools,
-      prompt: "Find issues about sandbox errors.",
-      maxRetries: 0,
-    });
+    const result = await withCoreHost(host, () =>
+      generateText({
+        model,
+        tools,
+        prompt: "Find issues about sandbox errors.",
+        maxRetries: 0,
+      }),
+    );
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.tools).toEqual([
@@ -111,7 +116,7 @@ describe("tool schemas at the model provider boundary", () => {
       { query: "sandbox error", customView: "" },
       { query: "error", filters: {} },
     ]) {
-      expect(await validation(input)).toMatchObject({ success: false });
+      expect(await withCoreHost(host, () => validation(input))).toMatchObject({ success: false });
     }
   });
 });

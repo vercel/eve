@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey, DynamicSubagentAgentConfigKey } from "#context/keys.js";
-import { chooseModel, currentModel, parentModel } from "./model.js";
+import { parentModelLayer } from "./compiled-stack.js";
+import { chooseModel, currentModel } from "./harness/stack.js";
 
 it("records the chosen model through a writable context without requiring class identity", async () => {
   const storage = new ContextContainer();
@@ -16,7 +17,14 @@ it("records the chosen model through a writable context without requiring class 
   };
   const reference = { id: "openai/gpt-5.4" };
 
-  await chooseModel([{ model: { reference } }], ctx);
+  await chooseModel(
+    {
+      layers: [{ id: "model", label: "model", resolveModel: () => ({ reference }) }],
+      naked: false,
+    },
+    ctx,
+    { container: storage, mode: "read", where: {} },
+  );
 
   expect(currentModel(ctx)).toEqual(reference);
 });
@@ -37,13 +45,19 @@ describe("the model a session runs", () => {
     if (given.callerOverride === true) {
       ctx.set(AgentSessionRuntimeOverridesKey, { model: callerOverride });
     }
-    const parent = parentModel.contribute({
-      container: ctx,
-      history: undefined,
-      keep: async () => undefined,
-      signal: new AbortController().signal,
-    });
-    return (await chooseModel([{ model: () => agentDynamic }, parent], ctx))?.reference.id;
+    return (
+      await chooseModel(
+        {
+          layers: [
+            parentModelLayer,
+            { id: "model:agent", label: "agent#model", resolveModel: () => agentDynamic },
+          ],
+          naked: false,
+        },
+        ctx,
+        { container: ctx, mode: "read", where: {} },
+      )
+    )?.reference.id;
   }
 
   it.each([

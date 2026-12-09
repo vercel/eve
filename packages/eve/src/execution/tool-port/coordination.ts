@@ -1,7 +1,5 @@
 import type { JSONValue, ModelMessage } from "ai";
 
-import { observeToolOutput } from "#tool-stubs/execute.js";
-
 import type {
   RuntimeActionRequest,
   RuntimeActionResult,
@@ -198,16 +196,14 @@ async function projectToolResultOutput(
   ) {
     return toToolResultOutput(result);
   }
-  return await observeToolOutput(result.toolName, [{ callId: result.callId }], async () =>
-    normalizeToolModelOutput({
-      output: await definition.toModelOutput!(
-        result.output,
-        toolModelOutputContext(result.toolName, result.callId),
-      ),
-      toolCallId: result.callId,
-      toolName: result.toolName,
-    }),
-  );
+  return normalizeToolModelOutput({
+    output: await definition.toModelOutput(
+      result.output,
+      toolModelOutputContext(result.toolName, result.callId),
+    ),
+    toolCallId: result.callId,
+    toolName: result.toolName,
+  });
 }
 
 function toToolResultOutput(result: RuntimeActionResult): ToolResultPart["output"] {

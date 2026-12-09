@@ -11,7 +11,7 @@ import {
   formatAvailableSkillsSection,
 } from "#execution/skills/instructions.js";
 import { announce } from "#definitions/messages.js";
-import type { CallRecord } from "#definitions/definition.js";
+import type { CallRecord } from "#definitions/harness/stack.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 
 function createTestSkill(

@@ -1,14 +1,16 @@
 import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
+import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
-import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { UNREADABLE_TASK_ERROR } from "#execution/tasks/render.js";
+
+export type { TaskCancelReason };
 
 export const MAX_WORKING_TASKS = 32;
 
@@ -227,10 +229,24 @@ export function taskCancelResult(table: TaskTable, taskId: string): TaskCancelRe
 }
 
 export function liveRuns(state: SessionStateMap | undefined): readonly TaskRunAddress[] {
-  return [
-    ...getBlockingWorkflowToolRuns(state).map((run) => run.address),
-    ...liveTaskRuns(readTaskTable(state)),
-  ];
+  const work = readRunningWork(state);
+  const callRuns: TaskRunAddress[] = [];
+  if (Array.isArray(work?.calls)) {
+    for (const entry of work.calls) {
+      if (
+        isObject(entry) &&
+        isObject(entry.address) &&
+        isNonEmptyString(entry.address.runId) &&
+        isNonEmptyString(entry.address.hookToken)
+      ) {
+        callRuns.push({
+          hookToken: entry.address.hookToken,
+          runId: entry.address.runId,
+        });
+      }
+    }
+  }
+  return [...callRuns, ...liveTaskRuns(readTaskTable(state))];
 }
 
 export function liveTaskRuns(table: TaskTable): readonly TaskRunAddress[] {
@@ -509,9 +525,3 @@ function isTaskRun(value: unknown): value is TaskRun {
 function isTaskCall(value: unknown): value is TaskCall {
   return isObject(value) && isNonEmptyString(value.callId) && typeof value.turnId === "string";
 }
-
-export type TaskCancelReason =
-  | "superseded-by-message"
-  | "task-cancel"
-  | "turn-cancelled"
-  | "turn-ended";

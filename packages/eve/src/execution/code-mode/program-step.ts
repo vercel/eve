@@ -22,8 +22,8 @@ import {
   programSearch,
 } from "#execution/catalog/catalog-tools.js";
 import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import { stepCatalog } from "#definitions/step.js";
+import { narrowStepCatalog, type StepCatalog } from "#execution/catalog/step-catalog.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   projectToolLabel,
@@ -104,7 +104,13 @@ export async function runProgramStep(
   store: SessionStore,
   program: ProgramRun,
 ): Promise<StepResult> {
-  const catalog = await stepCatalog(stepSourceOf(runtime, store));
+  const baseCatalog = await stepCatalog(stepSourceOf(runtime, store));
+  const excludedTools =
+    program.excludedTools !== undefined && program.excludedTools.length > 0
+      ? new Set(program.excludedTools)
+      : undefined;
+  const catalog =
+    excludedTools !== undefined ? narrowStepCatalog(baseCatalog, excludedTools) : baseCatalog;
   runtime.setFrameworkTools(frameworkToolNames(catalog));
   await startProgram(runtime, store, program, catalog);
 
@@ -258,6 +264,9 @@ export async function runProgramStep(
     }
     if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
     if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage("search"));
+    if (excludedTools?.has(SEARCH_TOOL_NAME)) {
+      throw new ProgramCallError(`"${SEARCH_TOOL_NAME}" is not available in this call.`);
+    }
 
     const searchEntry = catalog.get(SEARCH_TOOL_NAME);
     if (

@@ -2,12 +2,13 @@ import "#runtime/register-eve-host.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
-import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
 } from "#execution/local/code-workflows.js";
-import { memoryDefinition, memoryToolsDefinition } from "#memory/definition.js";
+import { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
@@ -15,16 +16,23 @@ import { type SessionAgent, type SessionAgentSettings } from "#runtime/sessions/
 import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
-import { type AgentContents, settingsOf } from "./agent-definitions.js";
+import {
+  buildAgentStack,
+  loadDynamicModelLayer,
+  settingsOf,
+  staticModelLayer,
+  type AgentLayers,
+} from "./compiled-stack.js";
+import { connectionLayer } from "./connections.js";
+import { defaultEveHarness } from "#execution/default-harness.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import { stackOf, type HarnessLayer } from "./harness/stack.js";
+import { hookLayer } from "./hooks.js";
+import { dynamicInstructionsLayer } from "./instructions.js";
 import { createSessionAgent } from "./session-agent.js";
-import { connectionDefinition } from "./connections.js";
-import type { Definition } from "./definition.js";
-import { hookDefinition } from "./hooks.js";
-import { instructionsDefinition } from "./instructions.js";
-import { agentModel, loadModelDefinition } from "./model.js";
-import { skillDefinition } from "./skills.js";
-import { subagentDefinition } from "./subagents.js";
-import { toolDefinition, toolsDefinition } from "./tools.js";
+import { skillLayer } from "./skills.js";
+import { subagentLayer } from "./subagents.js";
+import { toolLayer, toolsLayer } from "./tools.js";
 
 const agents = new WeakMap<CompiledBundle, SessionAgent>();
 const graphAgents = new WeakMap<AgentGraph, Map<string, SessionAgent>>();
@@ -95,7 +103,7 @@ function createSessionAgentFromBundle(
   runtimeReferenceId: string | undefined,
 ): SessionAgent {
   const isMemory = bundle.compiledArtifactsSource?.kind === "memory";
-  const agent = createSessionAgent({
+  return createSessionAgent({
     adapters: bundle.adapterRegistry,
     compiled: bundle,
     connections: () => {
@@ -104,8 +112,8 @@ function createSessionAgentFromBundle(
       const hasDynamic = node.definitions.some(({ kind }) => kind === "connection");
       return node.connections.length === 0 && !hasDynamic ? undefined : node.connections;
     },
-    contents: () => agentContentsOf(bundle),
     delegates: (ctx) => compiledDelegates(bundle, ctx),
+    harness: async () => buildAgentStack(await agentContentsOf(bundle)),
     id: () => bundle.turnAgent.id,
     name: () => bundle.resolvedAgent.config?.name,
     nodeId: () => bundle.nodeId,
@@ -144,14 +152,21 @@ function createSessionAgentFromBundle(
     },
     settings: () => compiledSettings(bundle),
   });
-  return agent;
+}
+
+function resolveSessionUsageLimit(
+  bundle: Pick<CompiledBundle, "graph" | "resolvedAgent">,
+): SessionUsageLimit | undefined {
+  const limit =
+    bundle.resolvedAgent.config?.limits?.sessionUsage ??
+    bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.limits?.sessionUsage;
+  return limit === false ? () => false : limit;
 }
 
 function compiledSettings(bundle: CompiledBundle): SessionAgentSettings {
   const config = bundle.resolvedAgent.config;
   return settingsOf({
     compactionModel: bundle.turnAgent.compactionModel,
-    compactionStrategy: config?.experimental?.compaction,
     compactionThresholdPercent: config?.compaction?.thresholdPercent,
     modelCallsPerStep: config?.experimental?.workflow?.modelCallsPerStep,
     reasoning: bundle.turnAgent.reasoning,
@@ -161,43 +176,63 @@ function compiledSettings(bundle: CompiledBundle): SessionAgentSettings {
   });
 }
 
-export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentContents> {
+export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLayers> {
   const agent = bundle.resolvedAgent;
-  const model = await loadModelDefinition(bundle);
-  const staticModel = agentModel(bundle);
+  const model = await loadDynamicModelLayer(bundle);
+  const staticModel = staticModelLayer(bundle);
+  const agentHarness = agent.config?.experimental?.harness as Harness | undefined;
+  const compaction = agent.config?.experimental?.compaction;
+  const authored =
+    compaction === undefined
+      ? agentHarness
+      : agentHarness === undefined
+        ? defineHarness({ compact: compaction })
+        : defineHarness([agentHarness, { compact: compaction }]);
+  const harness = stackOf([
+    ...(authored === undefined
+      ? []
+      : [
+          {
+            harness: authored,
+            label: agent.config?.source?.logicalPath ?? "agent.ts",
+          },
+        ]),
+    { harness: defaultEveHarness, label: "eve" },
+  ]);
   return {
-    connections: declared(agent, "connection").map(connectionDefinition),
+    connections: declared(agent, "connection").map(connectionLayer),
+    harness,
     files: {
-      dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentDefinition),
-      hooks: declared(agent, "hook").map(hookDefinition),
+      dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentLayer),
+      hooks: declared(agent, "hook").map(hookLayer),
       memory: [
-        ...declared(agent, "memory").map(memoryDefinition),
+        ...declared(agent, "memory").map(memoryLayer),
         ...declared(agent, "memory")
           .filter((memory) => memory.offersTools === true)
-          .map(memoryToolsDefinition),
+          .map(memoryToolsLayer),
       ],
-      scheduleTools: scheduleToolsDefinitions(
+      scheduleTools: scheduleToolsLayers(
         declared(agent, "schedules").filter((collection) => collection.offersTools === true),
       ),
     },
-    instructions: declared(agent, "instructions").map(instructionsDefinition),
-    model: [staticModel, model].filter((definition) => definition !== undefined),
-    skills: declared(agent, "skill").map(skillDefinition),
-    tools: declared(agent, "tool").map(toolDefinition),
+    instructions: declared(agent, "instructions").map(dynamicInstructionsLayer),
+    model: [staticModel, model].filter((layer) => layer !== undefined),
+    skills: declared(agent, "skill").map(skillLayer),
+    tools: declared(agent, "tool").map(toolLayer),
   };
 }
 
-function scheduleToolsDefinitions(
+function scheduleToolsLayers(
   collections: readonly ResolvedScheduleCollection[],
-): readonly Definition[] {
+): readonly HarnessLayer[] {
   const scoped = new Map<string, ResolvedScheduleCollection[]>();
-  const definitions: Definition[] = [];
+  const layers: HarnessLayer[] = [];
   for (const collection of collections) {
     const slug = scheduleCollectionToolSlot(collection);
     const source = { logicalPath: `tools/${slug}.ts`, slug };
     if (collection.namedScope === undefined) {
-      definitions.push(
-        toolsDefinition(source, async () => {
+      layers.push(
+        toolsLayer(source, async () => {
           const { scheduleCollectionTools } = await import("#context/schedule-collection-tools.js");
           return scheduleCollectionTools(collection.definition, collection.name);
         }),
@@ -211,8 +246,8 @@ function scheduleToolsDefinitions(
     }
     const opened = [collection];
     scoped.set(slug, opened);
-    definitions.push(
-      toolsDefinition(source, async () => {
+    layers.push(
+      toolsLayer(source, async () => {
         const { scheduleScopesTools } = await import("#context/schedule-collection-tools.js");
         return scheduleScopesTools(
           opened.map((scope) => ({
@@ -226,5 +261,5 @@ function scheduleToolsDefinitions(
       }),
     );
   }
-  return definitions;
+  return layers;
 }

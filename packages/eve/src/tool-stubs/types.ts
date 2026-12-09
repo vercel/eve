@@ -51,7 +51,7 @@ export interface StubScope {
   readonly agentPath?: string;
 }
 
-export const STUB_CONTEXT_KEY = "eve.toolStubs";
+export { STUB_CONTEXT_KEY } from "#context/key-names.js";
 export const STUB_MATCHES_NAMESPACE = "eve.tool-stubs.matches";
 export const STUB_FAILURE_NAMESPACE = "eve.tool-stubs.failure";
 export const stubResponseNamespace = (callId: string): string => `eve.tool-stubs.${callId}`;

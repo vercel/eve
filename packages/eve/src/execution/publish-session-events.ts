@@ -5,8 +5,8 @@ import { buildAdapterContext } from "#channel/adapter-context.js";
 import { callAdapterEventHandler, type ChannelAdapterContext } from "#channel/adapter.js";
 import { createBackgroundWork } from "#channel/background-work.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
-import { runEffects, type RunEffectsInput } from "#definitions/kernel.js";
-import { forgetSessionLive } from "#definitions/state.js";
+import { forgetSessionLive, runEffects, type RunEffectsInput } from "#definitions/cached-slot.js";
+import { runHarnessObservers } from "#definitions/harness/stack.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -61,6 +61,7 @@ import type {
   HarnessSessionBase,
   SessionPublication,
 } from "#harness/types.js";
+import { withUsageInEffect } from "#harness/usage-sink.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { createLogger } from "#internal/logging.js";
 import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
@@ -578,7 +579,16 @@ function createSessionEventDispatcher(input: {
     close: background.close,
     react(written, options) {
       if (written.length === 0) return Promise.resolve();
-      const reacted = reacting.then(() => runEffects(ctx, { ...options, written }));
+      const reacted = reacting.then(async () => {
+        await runEffects(ctx, { ...options, written });
+        await withUsageInEffect(() =>
+          runHarnessObservers(
+            ctx,
+            written.map(({ event }) => event),
+            options?.conversation,
+          ),
+        );
+      });
       reacting = reacted.catch(() => undefined);
       return reacted;
     },

@@ -123,8 +123,11 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
-import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
-import { forgetSessionLive } from "#definitions/state.js";
+import {
+  forgetSessionLive,
+  installStack as installDefinitions,
+  restoreStack as restoreDefinitions,
+} from "#definitions/cached-slot.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
@@ -135,7 +138,7 @@ import {
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { clearSession, createKernel } from "#execution/kernel-host.js";
-import { compactHistory } from "#execution/compaction/step.js";
+import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   buildRuntimeIdentity,

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionKey, type Session } from "#context/keys.js";
-import { entryVersions, readDefinitionsState, slotsOf } from "#definitions/state.js";
+import { dynamicConnectionVersions, readDefinitionsState } from "#definitions/cached-slot.js";
 import { getRuntimeCompiledArtifactsCacheKey } from "#runtime/compiled-artifacts-source.js";
 import { hasConnectionApproval } from "#runtime/connections/approval-scope.js";
 import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
@@ -187,7 +187,7 @@ async function resolveCatalogKey(
       ? undefined
       : resolveConnectionPrincipal(connection.connectionName, authorization, ctx);
 
-  const dynamicVersion = dynamicConnectionVersion(ctx, connection.connectionName);
+  const dynamicVersion = dynamicConnectionVersions(ctx).get(connection.connectionName);
   const staticHeadersDigest = staticHeadersFingerprint(connection.headers);
   const dynamicHeaders =
     connection.headers !== undefined &&
@@ -299,17 +299,6 @@ function staticHeadersFingerprint(
     .update("eve.mcpToolCatalog.staticHeaders\0")
     .update(JSON.stringify(entries))
     .digest("base64url");
-}
-
-function dynamicConnectionVersion(ctx: AlsContext, connectionName: string): string | undefined {
-  for (const { id, slot } of slotsOf(ctx, "connection")) {
-    const versionOf = entryVersions(ctx, id);
-    for (const target of Array.isArray(slot.value) ? slot.value : []) {
-      const name = (target as { readonly name?: unknown } | null)?.name;
-      if (name === connectionName) return versionOf(target);
-    }
-  }
-  return undefined;
 }
 
 function readSessionEntry(

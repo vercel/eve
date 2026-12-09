@@ -10,7 +10,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { DynamicDefinitionKind } from "#runtime/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
-import { evaluateValues, stepDraft, stepMessages } from "#definitions/step.js";
+import { evaluateValues, stepDraft, stepMessages } from "#definitions/harness/stack.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
@@ -93,37 +93,41 @@ export function definitionSession(
       return [name, { prepared: { behavior, name } }];
     }),
   );
-  const dynamicModelRef =
-    input.dynamicModel === undefined
-      ? undefined
-      : {
-          exportName: "default",
-          logicalPath: "agent.ts",
-          sourceId: "agent.ts",
-          sourceKind: "module" as const,
-          definition: defineDynamic(input.dynamicModel),
-        };
+  const modelSource = {
+    exportName: "default",
+    logicalPath: "agent.ts",
+    sourceId: "agent.ts",
+    sourceKind: "module" as const,
+  };
+  const resolvedAgent = {
+    channels: [],
+    config:
+      input.dynamicModel === undefined
+        ? undefined
+        : { dynamicModel: { ...modelSource, definition: defineDynamic(input.dynamicModel) } },
+    connections: input.staticConnections ?? [],
+    definitions: [
+      ...(input.instructions ?? []).map((source) => resolver("instructions", source)),
+      ...(input.tools ?? []).map((source) => resolver("tool", source)),
+      ...(input.skills ?? []).map((source) => resolver("skill", source)),
+      ...(input.connections ?? []).map((source) => resolver("connection", source)),
+    ],
+    instructions: (input.userInstructions ?? []).map((content, index) => ({
+      content,
+      name: `instructions/user-${index}`,
+      role: "user",
+    })),
+    skills: input.authoredSkills ?? [],
+  };
+  const nodeId = "root";
+  const root = { agent: resolvedAgent };
   ctx.set(
     SessionAgentKey,
     fromCompiledBundle({
-      graph: { nodesByNodeId: new Map() },
+      graph: { nodesByNodeId: new Map([[nodeId, root]]), root },
       modelMetadata: async () => MODEL_METADATA,
-      nodeId: "root",
-      resolvedAgent: {
-        channels: [],
-        definitions: [
-          ...(input.instructions ?? []).map((source) => resolver("instructions", source)),
-          ...(input.tools ?? []).map((source) => resolver("tool", source)),
-          ...(input.skills ?? []).map((source) => resolver("skill", source)),
-          ...(input.connections ?? []).map((source) => resolver("connection", source)),
-        ],
-        instructions: (input.userInstructions ?? []).map((content, index) => ({
-          content,
-          name: `instructions/user-${index}`,
-          role: "user",
-        })),
-        skills: input.authoredSkills ?? [],
-      },
+      nodeId,
+      resolvedAgent,
       subagentRegistry: {
         dynamicResolvers: (input.subagents ?? []).map((source) => ({
           ...source,
@@ -137,7 +141,11 @@ export function definitionSession(
         subagentsByName: new Map(),
       },
       toolRegistry: { toolsByName },
-      turnAgent: { dynamicModel: dynamicModelRef, id: "agent", model: input.model },
+      turnAgent: {
+        dynamicModel: input.dynamicModel === undefined ? undefined : modelSource,
+        id: "agent",
+        model: input.model,
+      },
     } as never),
   );
   const registry = new ConnectionRegistryImpl(input.staticConnections ?? []);

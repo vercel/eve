@@ -6,6 +6,7 @@ import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js"
 import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definition.js";
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
+import type { ModelChoice } from "#definitions/harness/stack.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
@@ -165,6 +166,10 @@ export interface CoreHost {
   readonly providerTools?: ReadonlyMap<string, ProviderToolAdapter>;
   readonly webSearchProvider?: WebSearchProviderPort;
   readonly modelCredentials?: ModelCredentialsPort;
+  readonly resolveDynamicModel?: (
+    result: unknown,
+    ctx: ContextReader,
+  ) => Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }>;
   readonly sessionAgentResolver?: SessionAgentResolver;
   readonly backgroundTasks?: BackgroundTasksPort;
   readonly hitlExtras?: HitlExtrasPort;

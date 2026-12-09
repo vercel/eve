@@ -1,4 +1,5 @@
 import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
+import { resolveEveDynamicModel } from "#definitions/compiled-stack.js";
 import {
   hydrateSandboxAttachments,
   moveToolResultFilesToUserMessages,
@@ -78,6 +79,7 @@ export function ensureEveCoreHostRegistered(): void {
     },
     providerTools: builtinProviderTools,
     rawJsonSchemaValidator: createCfworkerJsonSchemaValidator,
+    resolveDynamicModel: resolveEveDynamicModel,
     sessionAgentResolver: {
       adoptLegacyStateLayout,
       resolveSessionAgent: (reference) => runtimeContextKeys.resolveSessionAgent(reference),

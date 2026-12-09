@@ -7,7 +7,7 @@ import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import { forgetSessionLive } from "#definitions/state.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { defineDynamic, type DynamicModelContext } from "#dynamic/definition.js";
 import {
   sessionCommandHookToken,

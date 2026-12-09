@@ -5,7 +5,7 @@ import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
 } from "#execution/session/checkpoint.js";
-import { digestOf } from "#definitions/state.js";
+import { digestOf } from "#definitions/memo-version.js";
 
 function checkpoint(version: number) {
   return {
