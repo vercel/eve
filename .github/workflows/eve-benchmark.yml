@@ -1,42 +1,17 @@
 name: eve
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/eve-benchmark.yml"
-      - ".github/scripts/resolve-benchmark-request*"
-      - "apps/bench-agent/**"
-  # Every apps/bench-agent change or eve version bump on main publishes a fresh
-  # swe-lean result per harness on the default model, so PRs compare their HEAD
-  # against the latest main as the baseline. Pushes do not run deepswe-lean or
-  # the other model: the weekly schedule refreshes those baselines, so a PR's
-  # delta there can also include eve changes merged since.
-  push:
-    branches: [main]
-    paths:
-      - "apps/bench-agent/**"
-      - "packages/eve/package.json"
-  # Each cron selects its run in SCHEDULES in
-  # .github/scripts/resolve-benchmark-request.mjs: weekly deepswe-lean baselines
-  # on every model family, and daily authoring with Claude Code on Haiku. The
-  # daily run starts hours after the weekly one so they rarely share Vercel
-  # Sandbox's vCPU allocation limit.
-  schedule:
-    - cron: "0 6 * * 1"
-    - cron: "41 12 * * *"
-  issue_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       harness:
         description: Comma-separated harnesses to benchmark
         type: string
-        default: eve,opencode,pi,fx
+        default: eve
       dataset:
         description: eve-bench dataset to run
         type: choice
         options: [swe-lean, deepswe-lean, authoring]
-        default: swe-lean
+        default: deepswe-lean
       model:
         description: Model family to benchmark
         type: choice
@@ -47,256 +22,143 @@ permissions:
   contents: read
 
 jobs:
-  request:
-    name: Resolve benchmark request
-    if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/benchmark')))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: read
-    outputs:
-      run: ${{ steps.request.outputs.run }}
-      harness: ${{ steps.request.outputs.harness }}
-      slug: ${{ steps.request.outputs.slug }}
-      dataset: ${{ steps.request.outputs.dataset }}
-      reasoning: ${{ steps.request.outputs.reasoning }}
-      attempts: ${{ steps.request.outputs.attempts }}
-      models: ${{ steps.request.outputs.models }}
-      agent-source: ${{ steps.request.outputs.agentSource }}
-      eve: ${{ steps.canary.outputs.eve || steps.request.outputs.eve }}
-      sha: ${{ steps.request.outputs.sha }}
-      pr: ${{ steps.request.outputs.pr }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: request
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          # Sonnet keeps Anthropic's prompt-cache behavior (tools first, cache writes)
-          # visible at half Opus's price. GPT and Gemini check that results hold across
-          # additional model families.
-          ANTHROPIC_MODEL: ${{ vars.EVE_BENCH_MODEL || vars.EVE_CODE_BENCH_MODEL || 'anthropic/claude-sonnet-5.5' }}
-          OPENAI_MODEL: ${{ vars.EVE_BENCH_OPENAI_MODEL || vars.EVE_CODE_BENCH_OPENAI_MODEL || 'openai/gpt-6.2-sol' }}
-          GOOGLE_MODEL: ${{ vars.EVE_BENCH_GOOGLE_MODEL || 'google/gemini-4-neon' }}
-          # The daily authoring run's model, as in the retired nightly authoring benchmark.
-          ANTHROPIC_LOW_MODEL: ${{ vars.EVE_BENCH_ANTHROPIC_LOW_MODEL || 'anthropic/claude-haiku-5.5' }}
-        with:
-          script: |
-            const { pathToFileURL } = await import('node:url');
-            const { resolveBenchmarkRequest } = await import(pathToFileURL(
-              `${process.env.GITHUB_WORKSPACE}/.github/scripts/resolve-benchmark-request.mjs`).href);
-            const models = {
-              anthropic: process.env.ANTHROPIC_MODEL,
-              openai: process.env.OPENAI_MODEL,
-              google: process.env.GOOGLE_MODEL,
-              'anthropic-low': process.env.ANTHROPIC_LOW_MODEL,
-            };
-            const request = await resolveBenchmarkRequest({ github, context, models });
-            core.setOutput('run', Boolean(request));
-            if (request) for (const [key, value] of Object.entries(request)) core.setOutput(key, value);
-      - id: canary
-        name: Resolve immutable authoring eve tarball
-        if: steps.request.outputs.run == 'true' && steps.request.outputs.dataset == 'authoring' && steps.request.outputs.agentSource != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ steps.request.outputs.sha }}
-        run: |
-          set -euo pipefail
-          url="https://pkg.eve.dev/${HEAD_SHA}/eve.tgz"
-          for _ in $(seq 1 60); do
-            if curl -fsIL -o /dev/null "$url"; then
-              echo "eve=$url" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            status=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses" \
-              --jq '[.[] | select(.context == "Vercel – eve-pkg")][0] | "\(.state) \(.description)"')
-            case "$status" in
-              "success Skipped"*)
-                main_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://pkg.eve.dev/main/eve.tgz")
-                if [[ ! "$main_url" =~ ^https://pkg\.eve\.dev/[0-9a-f]{40}/eve\.tgz$ ]]; then
-                  echo "::error::main's eve package did not resolve to an immutable revision: $main_url"
-                  exit 1
-                fi
-                echo "This change does not affect packages/eve; pinning main's package at ${main_url}."
-                echo "eve=$main_url" >> "$GITHUB_OUTPUT"
-                exit 0
-                ;;
-              failure* | error*)
-                echo "::error::The Vercel – eve-pkg deployment failed: ${status}"
-                exit 1
-                ;;
-            esac
-            sleep 30
-          done
-          echo "::error::$url was not published within 30 minutes."
-          exit 1
-
   benchmark:
-    name: Benchmark harness (${{ matrix.family }})
-    needs: request
-    if: needs.request.outputs.run == 'true'
-    concurrency:
-      group: eve-bench-${{ needs.request.outputs.pr || github.ref }}-${{ needs.request.outputs.dataset }}-${{ needs.request.outputs.slug }}-${{ matrix.family }}
-      # A newer PR head or comment supersedes a PR run. Runs on main publish
-      # baselines, so they queue instead of cancelling each other.
-      cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'issue_comment' }}
-    # One job per model family, one at a time: Vercel Sandbox rate-limits vCPU
-    # allocation, and two families at once fail trials with HTTP 429. Results and
-    # baselines are stored per model, so the families are never compared.
+    name: A/B ${{ matrix.label }} (${{ matrix.arm }})
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include: ${{ fromJSON(needs.request.outputs.models) }}
+        include:
+          - label: claude-opus-5.5
+            model: anthropic/claude-opus-5.5
+            arm: stock
+            agent_path: '["apps/bench-agent"]'
+            eve_version: ""
+          - label: claude-opus-5.5
+            model: anthropic/claude-opus-5.5
+            arm: freehand
+            agent_path: '["apps/templates/eve-freehand-template"]'
+            eve_version: "1.10.0"
+          - label: claude-sonnet-5.5
+            model: anthropic/claude-sonnet-5.5
+            arm: stock
+            agent_path: '["apps/bench-agent"]'
+            eve_version: ""
+          - label: claude-sonnet-5.5
+            model: anthropic/claude-sonnet-5.5
+            arm: freehand
+            agent_path: '["apps/templates/eve-freehand-template"]'
+            eve_version: "1.10.0"
+          - label: gpt-6.2-sol
+            model: openai/gpt-6.2-sol
+            arm: stock
+            agent_path: '["apps/bench-agent"]'
+            eve_version: ""
+          - label: gpt-6.2-sol
+            model: openai/gpt-6.2-sol
+            arm: freehand
+            agent_path: '["apps/templates/eve-freehand-template"]'
+            eve_version: "1.10.0"
+          - label: gemini-4-carbon
+            model: google/gemini-4-carbon
+            arm: stock
+            agent_path: '["apps/bench-agent"]'
+            eve_version: ""
+          - label: gemini-4-carbon
+            model: google/gemini-4-carbon
+            arm: freehand
+            agent_path: '["apps/templates/eve-freehand-template"]'
+            eve_version: "1.10.0"
     runs-on: ubuntu-latest
     environment:
       name: eve-bench
       deployment: false
-    # OIDC alternative: add `id-token: write` here and omit `vercel-token` below
-    # after configuring a matching Vercel team OIDC policy.
     permissions:
       contents: read
       actions: read
-      pull-requests: write
-    # Trials run in interleaved waves behind a shared sandbox pool; each trial can take up to
-    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 35 x 3 = 105 trials/harness)
-    # plus preparation and verification.
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
-      # Same-repo PRs test the branch's apps/eve-bench; issue_comment/main runs execute the
-      # trusted base commit's runner.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && needs.request.outputs.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Run selected harnesses
+      - name: Run deepswe-12 A/B arm
         uses: ./apps/eve-bench
         with:
-          harness: ${{ needs.request.outputs.harness }}
-          # Every run passes the repository and commit so eve-bench can publish
-          # and compare against stored baselines; only eve builds agent-paths.
+          harness: eve
           agent-repository: vercel/eve
-          agent-paths: ${{ needs.request.outputs.agent-source == 'true' && '["apps/bench-agent"]' || '' }}
-          agent-ref: ${{ needs.request.outputs.sha }}
-          dataset: ${{ needs.request.outputs.dataset }}
-          eve: ${{ needs.request.outputs.eve }}
-          # The PR comment's ranking tables show these plus each dimension's winner.
-          contenders: ${{ needs.request.outputs.agent-source == 'true' && 'eve@baseline,eve@head' || '' }}
+          agent-paths: ${{ matrix.agent_path }}
+          agent-ref: ${{ github.sha }}
+          cohort: deepswe-12
+          eve: ${{ matrix.eve_version }}
           model: ${{ matrix.model }}
-          # Reasoning and attempts are calibrated per dataset; see
-          # .github/scripts/resolve-benchmark-request.mjs.
-          reasoning: ${{ needs.request.outputs.reasoning }}
-          attempts: ${{ needs.request.outputs.attempts }}
-          # The action's maximum; each contender's tasks x attempts run in waves.
+          reasoning: high
+          attempts: "2"
           concurrency: "16"
           native-build: "false"
-          # Baselines and cross-harness references resolve automatically from the
-          # durable result store. Only dispatch, push, and schedule runs on main
-          # publish to it (`auto`); a dispatch on another branch does not.
-          blob-token: ${{ secrets.EVE_BENCH_BLOB_READ_WRITE_TOKEN }}
-          publish: ${{ github.ref == 'refs/heads/main' && 'auto' || 'false' }}
-          artifact-name: ${{ needs.request.outputs.dataset }}-${{ needs.request.outputs.slug }}-${{ matrix.family }}
+          publish: "false"
+          artifact-name: freehand-ab-${{ matrix.label }}-${{ matrix.arm }}
           gateway-key: ${{ secrets.AI_GATEWAY_API_KEY }}
           github-token: ${{ github.token }}
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
           vercel-team-id: ${{ secrets.VERCEL_ORG_ID }}
           vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
 
-  docs-snapshot:
-    name: Refresh docs benchmark results
-    needs: [request, benchmark]
-    # Refresh the docs snapshot after any weekly or manually dispatched deepswe-lean
-    # run on main, merging every model family that produced a report artifact.
-    if: >-
-      !cancelled() &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.request.outputs.dataset == 'deepswe-lean'
-    concurrency:
-      group: eve-docs-snapshot
-      cancel-in-progress: false
+  summary:
+    name: Summarize Freehand A/B results
+    needs: [benchmark]
+    if: always()
     runs-on: ubuntu-latest
-    # Main only accepts changes through a pull request with passing checks, so
-    # the job commits to a bot branch and opens a PR the same way changesets
-    # opens the Version Packages PR: with GITHUB_TOKEN.
     permissions:
-      contents: write
-      pull-requests: write
       actions: read
+      contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: .nvmrc
-      # The branch restarts from the newest main on every refresh, so the PR
-      # holds one commit and never conflicts. createCommitOnBranch commits are
-      # signed by GitHub, which satisfies the signed-commit rule without a bot
-      # signing key. The snapshot script keeps generatedAt when the results are
-      # unchanged, so an identical report opens no PR.
-      - name: Open snapshot pull request
+      - name: Download all A/B artifacts and print comparison table
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_PREFIX: ${{ needs.request.outputs.dataset }}-${{ needs.request.outputs.slug }}
-          MODELS_JSON: ${{ needs.request.outputs.models }}
-          FILE: apps/docs/lib/evals/eve-benchmark.json
-          BRANCH: bot/eve-benchmark-snapshot
-          TITLE: "chore: refresh eve benchmark results"
         run: |
           set -euo pipefail
-          mapfile -t families < <(node -e 'for (const m of JSON.parse(process.env.MODELS_JSON)) console.log(m.family)')
-          reports=()
-          for family in "${families[@]}"; do
-            artifact="${ARTIFACT_PREFIX}-${family}"
-            dir="$RUNNER_TEMP/bench-${family}"
-            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "$dir" &&
-              [ -f "$dir/report.json" ]; then
-              reports+=("$dir/report.json")
-            else
-              echo "::notice::eve docs snapshot skipped $artifact: report.json not uploaded."
-            fi
-          done
-          if [ "${#reports[@]}" -eq 0 ]; then
-            echo "::notice::eve docs snapshot not updated: no reports were uploaded."
-            exit 0
-          fi
-
-          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" -q .object.sha)
-          gh api "repos/$GITHUB_REPOSITORY/contents/$FILE?ref=$head" -H "Accept: application/vnd.github.raw" > "$FILE"
-          cp "$FILE" "$RUNNER_TEMP/before.json"
-          node .github/scripts/eve-docs-snapshot.mjs --updated-file "$RUNNER_TEMP/updated.txt" "${reports[@]}" "$FILE"
-          if cmp -s "$FILE" "$RUNNER_TEMP/before.json"; then exit 0; fi
-
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" -f sha="$head" -F force=true > /dev/null
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$head" > /dev/null
-          fi
-          HEAD_OID="$head" node .github/scripts/eve-docs-snapshot.mjs --commit-payload "$FILE" > "$RUNNER_TEMP/commit.json"
-          gh api graphql --input "$RUNNER_TEMP/commit.json" -q .data.createCommitOnBranch.commit.url
-
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          families_list=$(node -e 'const fs = require("node:fs"); console.log(fs.readFileSync(process.argv[1], "utf8").trim().split("\n").filter(Boolean).join(", "));' "$RUNNER_TEMP/updated.txt")
-          cat > "$RUNNER_TEMP/body.md" <<EOF
-          Refreshes \`$FILE\` from the deepswe-lean ($families_list) reports of $run_url.
-
-          GitHub holds workflow runs on pull requests that \`GITHUB_TOKEN\` opens until a maintainer approves them. To run the required checks, select **Approve workflows to run** on this PR, as on the Version Packages PR. Then review and approve the PR; auto-merge squashes it once checks pass.
-
-          Every refresh resets \`$BRANCH\` to \`main\`, so do not push other changes to it.
-          EOF
-          pr=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --state open --json url -q '.[0].url // empty')
-          if [ -n "$pr" ]; then
-            gh pr edit "$pr" -R "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
-          else
-            pr=$(gh pr create -R "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md")
-          fi
-          echo "Snapshot pull request: $pr"
-          gh pr merge "$pr" -R "$GITHUB_REPOSITORY" --auto --squash \
-            --body "Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" ||
-            echo "::notice::Auto-merge was not enabled on $pr; merge it after approval."
+          mkdir -p "$RUNNER_TEMP/ab"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/ab" || true
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const root = process.env.RUNNER_TEMP + "/ab";
+            const models = ["claude-opus-5.5", "claude-sonnet-5.5", "gpt-6.2-sol", "gemini-4-carbon"];
+            const lines = [
+              "## Freehand vs Stock eve A/B — `deepswe-12` (12 tasks × 2 attempts, reasoning: high)",
+              "",
+              "| Model | Arm | Resolved | Rate | Cost ($) | $/Resolved | p50 Latency | 1st-Step In | Steps (med) | Tools (med) |",
+              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ];
+            for (const model of models) {
+              for (const arm of ["stock", "freehand"]) {
+                const file = path.join(root, `freehand-ab-${model}-${arm}`, "report.json");
+                if (!fs.existsSync(file)) {
+                  lines.push(`| ${model} | ${arm} | missing | — | — | — | — | — | — | — |`);
+                  continue;
+                }
+                const report = JSON.parse(fs.readFileSync(file, "utf8"));
+                const h = report.harnesses?.[0] ?? report.results?.[0];
+                const resolved = h?.resolved ?? h?.summary?.resolved ?? "?";
+                const attempts = h?.attempts ?? h?.summary?.attempts ?? 24;
+                const rate = typeof resolved === "number" ? `${((resolved / attempts) * 100).toFixed(1)}%` : "—";
+                const cost = h?.costUsd ?? h?.usage?.costUsd;
+                const costStr = typeof cost === "number" ? `$${cost.toFixed(2)}` : "—";
+                const perRes = typeof cost === "number" && typeof resolved === "number" && resolved > 0 ? `$${(cost / resolved).toFixed(2)}` : "—";
+                const p50 = h?.latencyP50Ms ?? h?.latency?.p50Ms;
+                const p50Str = typeof p50 === "number" ? `${(p50 / 60000).toFixed(1)}m` : "—";
+                const oh = h?.overhead ?? {};
+                const firstIn = oh.firstStepInputTokens != null ? Math.round(oh.firstStepInputTokens) : "—";
+                const steps = oh.modelStepsMedian ?? "—";
+                const tools = oh.toolCallsMedian ?? "—";
+                lines.push(`| ${model} | ${arm} | ${resolved}/${attempts} | ${rate} | ${costStr} | ${perRes} | ${p50Str} | ${firstIn} | ${steps} | ${tools} |`);
+              }
+            }
+            const md = lines.join("\n") + "\n";
+            console.log(md);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+            }
+          '

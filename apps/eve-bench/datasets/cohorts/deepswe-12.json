@@ -1,0 +1,18 @@
+{
+  "dataset": "deepswe-lean",
+  "description": "Twelve stratified DeepSWE v1.1 tasks (4 Go, 4 Python, 4 TypeScript; 25-64% v1.1 pass rate, mean 44%) for fast multi-model harness A/B comparisons.",
+  "tasks": [
+    "helm-array-merge-strategies",
+    "go-git-worktree-merge-conflicts",
+    "prometheus-typed-label-sorting",
+    "goreleaser-retry-publish-auditing",
+    "langchain-request-coalescing",
+    "dateutil-rfc5545-timezone-interop",
+    "textual-kitty-key-phases",
+    "sqlite-utils-safe-import-checkpoints",
+    "obsidian-linter-link-format-conversion",
+    "cliffy-config-file-parsing",
+    "arktype-json-schema-refs-dependencies",
+    "kea-atomic-signal-selectors"
+  ]
+}
