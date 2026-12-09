@@ -542,3 +542,10 @@ export function isContextOverflowError(error: unknown): boolean {
 export function isImageRejectionError(error: unknown): boolean {
   return summarizeKnownError(error)?.id === "model-image-rejected";
 }
+
+export class RunBoundaryError extends Error {
+  constructor(cause: unknown) {
+    super("Failed to commit model run boundary event.", { cause });
+    this.name = "RunBoundaryError";
+  }
+}

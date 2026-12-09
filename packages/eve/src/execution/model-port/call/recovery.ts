@@ -6,7 +6,10 @@ import {
   type HarnessCallRequest,
   type HarnessDefinition,
 } from "#shared/harness-definition.js";
-import { extractMaxOutputTokensRejection } from "#execution/model-port/call/errors.js";
+import {
+  extractMaxOutputTokensRejection,
+  RunBoundaryError,
+} from "#execution/model-port/call/errors.js";
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 const MIN_MAX_OUTPUT_TOKENS = 4_096;
@@ -104,6 +107,7 @@ export async function recoverCall<TResult>(
       return await bottom(request);
     } catch (error) {
       throwIfSessionStreamDead(error);
+      if (error instanceof RunBoundaryError) throw error;
       base.abortSignal?.throwIfAborted();
       const ctx = { ...base, request };
       let handled = false;
