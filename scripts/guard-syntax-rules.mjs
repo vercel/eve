@@ -1321,13 +1321,16 @@ export function checkDomainImports(file, violations) {
     let rule;
     if (from.startsWith("protocol/") && /^#(?:channel|internal|execution)\//.test(target)) {
       rule = 74;
-    } else if (from.startsWith("client/") && /^#(?:internal|execution|cli)\//.test(target)) {
+    } else if (
+      from.startsWith("client/") &&
+      /^#(?:channel|internal|execution|cli)\//.test(target)
+    ) {
       rule = 75;
     } else if (from.startsWith("shared/") && target.startsWith("#public/")) {
       rule = 76;
     } else if (
       target.startsWith("#cli/") &&
-      !["cli/", "setup/", "evals/", testSupport].some((prefix) => from.startsWith(prefix))
+      !["cli/", testSupport].some((prefix) => from.startsWith(prefix))
     ) {
       rule = 77;
     } else if (
@@ -1522,14 +1525,15 @@ export function checkWorkflowBoundary(file, violations) {
 
 // ---------- Rules 81–82: channel implementations and package entry barrels ----------
 
-const CORE_RUNTIME_IMPORTERS = /^(?:core|embed|execution|harness|hosts|kernel)\//;
+const CHANNEL_ADAPTER_IMPORTERS =
+  /^(?:channels|public\/channels|public\/experimental\/channels|testing)\//;
 const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
 const CLIENT_FRAMEWORK_ENTRY = /^(react|vue|solid|svelte)\/index\.ts$/;
 
 export function checkAdapterBoundary(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
   const from = file.posix.slice(EVE_SRC.length);
-  if (CORE_RUNTIME_IMPORTERS.test(from)) {
+  if (!CHANNEL_ADAPTER_IMPORTERS.test(from)) {
     checkImports(file, violations, 81, (_imp, resolved) =>
       BUILTIN_CHANNEL_IMPORT.test(resolved)
         ? `imports built-in channel adapter ${resolved}. Use a host port or the shared channel contract.`

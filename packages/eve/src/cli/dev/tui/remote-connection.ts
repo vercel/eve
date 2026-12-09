@@ -4,7 +4,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import {
   appendRemoteAuthMutationSummary,
   type RemoteAuthPreparation,
-} from "./remote-auth-result.js";
+} from "#setup/remote-auth/remote-auth-result.js";
 import { classifyRemoteError, probeRemoteInfo } from "./remote-connection-probe.js";
 import type {
   RemoteAuthChallenge,

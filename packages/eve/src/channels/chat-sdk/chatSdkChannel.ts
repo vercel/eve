@@ -1,6 +1,6 @@
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { failureNotice } from "#channels/reply.js";
+import { failureNotice } from "#channel/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { type PromptQueueState, promptQueue } from "#channel/prompt-queue.js";
@@ -39,7 +39,7 @@ import { Chat, Message, ThreadImpl } from "#compiled/chat/index.js";
 import { chatSdkSignIns } from "#channels/chat-sdk/authorization.js";
 import { requestSettlementOf } from "#channel/interaction-prompts.js";
 import { settleSignIn, showSignIn } from "#channel/sign-in.js";
-import { parseChatSdkFileRef } from "#channels/chat-sdk/attachment-refs.js";
+import { parseChatSdkFileRef } from "#internal/attachments/chat-sdk-file-ref.js";
 import {
   decodeInputAction,
   renderInteractions,

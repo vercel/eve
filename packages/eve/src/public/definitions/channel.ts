@@ -40,7 +40,7 @@ import type { ChannelContext, ChannelContinuationOps } from "#shared/channel-con
 export type { ChannelContext, ChannelContinuationOps } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 export type { Delivery, DeliveryResult } from "#shared/delivery.js";
-export { SessionNotActiveError } from "#channel/session-not-active-error.js";
+export { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { DeliverPayload, TurnPolicy } from "#channel/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { SessionContext } from "#public/definitions/callback-context.js";
@@ -62,7 +62,7 @@ export type {
   TurnMode,
   TurnPolicy,
 } from "#channel/types.js";
-export { SessionStrandedError } from "#channel/session-stranded-error.js";
+export { SessionStrandedError } from "#shared/session-stranded-error.js";
 export type { Session } from "#channel/session.js";
 export type { ChannelAudience } from "#shared/channel-audience.js";
 export type {

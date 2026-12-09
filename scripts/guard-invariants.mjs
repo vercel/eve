@@ -256,9 +256,9 @@
  *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
  *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
  *   rule 74 — `protocol/` cannot import `channel/`, `internal/`, or `execution/`.
- *   rule 75 — `client/` cannot import `internal/`, `execution/`, or `cli/`.
+ *   rule 75 — `client/` cannot import `channel/`, `internal/`, `execution/`, or `cli/`.
  *   rule 76 — `shared/` cannot import `public/`.
- *   rule 77 — Only `cli/`, `setup/`, `evals/`, and test support may import `cli/`.
+ *   rule 77 — Only `cli/` and test support may import `cli/`.
  *   rule 78 — Keep `computer-use/`, `extensions/`, `evals/`, and `self-modification/`
  *             as leaves. Only their own domains, the exact internal git mount,
  *             `cli/` (evals), and `setup/` (self-modification) may import them.
@@ -266,7 +266,9 @@
  *   rule 80 — Workflow directives and SDK imports stay in the Workflow host
  *             (or test support and v26 migrations). Other callers may use only
  *             exact, named Workflow entry points.
- *   rule 81 — Core/runtime and host modules cannot import built-in adapters from `channels/`.
+ *   rule 81 — Keep `channels/` as a leaf: only `channels/`, `public/channels/`,
+ *             `public/experimental/channels/`, and test support may import built-in
+ *             channel adapters.
  *   rule 82 — Channel and UI framework public entries only re-export their owning domain.
  *
  * Baselines for rules with pre-existing violations live in

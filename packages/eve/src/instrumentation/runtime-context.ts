@@ -1,4 +1,4 @@
-import type { InstrumentationChannel } from "#channels/index.js";
+import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { ModelMessage, SystemModelMessage } from "ai";
 
 import type {

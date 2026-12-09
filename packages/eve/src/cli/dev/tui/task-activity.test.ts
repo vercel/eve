@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripAnsi, visibleLength } from "#cli/ui/terminal-text.js";
+import { stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
 import { renderTaskPanelRows, type TaskEntry } from "./task-activity.js";
 import { createTheme } from "./theme.js";
 

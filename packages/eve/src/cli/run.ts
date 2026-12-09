@@ -21,7 +21,7 @@ import {
 import { waitForShutdownSignal } from "#cli/shutdown.js";
 import type { ProductionCliOptions } from "#cli/dev/command-options.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
-import type { EvalCliOptions } from "#evals/cli/eval.js";
+import type { EvalCliOptions } from "#cli/commands/eval.js";
 import {
   parseAgentNamesOption,
   parsePortOption,
@@ -87,7 +87,7 @@ async function loadPrintApplicationInfo(): Promise<CliRuntimeDependencies["print
 }
 
 async function loadRunEvalCommand(): Promise<CliRuntimeDependencies["runEvalCommand"]> {
-  return (await import("#evals/cli/eval.js")).runEvalCommand;
+  return (await import("#cli/commands/eval.js")).runEvalCommand;
 }
 
 async function loadStartProductionHost(): Promise<CliRuntimeDependencies["startProductionHost"]> {

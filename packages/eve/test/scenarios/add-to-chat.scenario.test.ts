@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { useTemporaryAppRoots } from "../../src/testing/use-temporary-app-roots.js";
 import { createFakePrompter } from "../../src/testing/fake-prompter.js";
+import { browseRegistryCatalog, installRegistryItem } from "../../src/cli/commands/registry.js";
 import { runRegistryFlow } from "../../src/setup/flows/registry.js";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
@@ -38,6 +39,7 @@ it("installs an addressed addition without a review and makes it available to th
       appRoot,
       prompter: fake.prompter,
       initialAddress: `http://127.0.0.1:${address.port}/greeting.json`,
+      deps: { browseRegistryCatalog, installRegistryItem },
     });
     expect(result.kind).toBe("done");
     expect(fake.selectMessages).toEqual([]);

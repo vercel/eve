@@ -1,7 +1,7 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
 import { createAgent } from "#embed/create-agent.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";

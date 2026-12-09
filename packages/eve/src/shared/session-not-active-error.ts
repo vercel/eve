@@ -1,5 +1,5 @@
 import { EveError } from "#shared/eve-error.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 
 /**
  * A session could not accept a command. No delivery was accepted.

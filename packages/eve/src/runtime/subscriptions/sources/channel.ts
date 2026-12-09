@@ -1,7 +1,7 @@
 import { deliveryIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import { SUBSCRIPTION_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   activeSessionRuntime,
   installedInProcessRuntime,

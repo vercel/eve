@@ -3,7 +3,7 @@ import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#hosts/workflow/world.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { handleExpiredLegacyAuthorization } from "#backcompat/v26/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
@@ -50,8 +50,7 @@ import {
   formatTraceContentCeiling,
 } from "#shared/trace-policy.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
-import { localDev, routeAuth } from "#channels/auth.js";
-import { isLocalDevAuth } from "#channel/auth/definitions.js";
+import { isLocalDevAuth, localDev, routeAuth } from "#channel/auth/definitions.js";
 import { defaultEveAudience } from "#eve-channel/audience.js";
 import { turnPolicyForRequest } from "#eve-channel/turn-policy-request.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";

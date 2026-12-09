@@ -1,4 +1,4 @@
-import { stripTerminalControls, visibleLength, wrapVisibleLine } from "#cli/ui/terminal-text.js";
+import { stripTerminalControls, visibleLength, wrapVisibleLine } from "#setup/cli/terminal-text.js";
 
 const CONTINUATION = "  ";
 

@@ -5,7 +5,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { createSession } from "#channel/session.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { createSessionStreamResponse } from "#eve-channel/request.js";
 import type { Runtime } from "#channel/types.js";
 import {

@@ -5,7 +5,7 @@ import {
   nextGraphemeBoundary,
   previousGraphemeBoundary,
 } from "#shared/text-boundaries.js";
-import { inputTextWidth, offsetAtVisibleColumn } from "#cli/ui/terminal-text.js";
+import { inputTextWidth, offsetAtVisibleColumn } from "#setup/cli/terminal-text.js";
 
 export interface LineState {
   readonly text: string;

@@ -1,5 +1,5 @@
 import { sessionTables, type SessionView } from "#protocol/session-projection/session-view.js";
-import { errorHintOf } from "#channels/reply.js";
+import { errorHintOf } from "#channel/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";

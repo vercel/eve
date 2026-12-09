@@ -17,7 +17,7 @@ import {
   renderInputWithBlockCursor,
   visibleLength,
   wrapVisibleLine,
-} from "#cli/ui/terminal-text.js";
+} from "#setup/cli/terminal-text.js";
 
 function clip(line: string, width: number): string {
   return clipVisible(line, width);

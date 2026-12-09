@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { startsNewAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";

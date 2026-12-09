@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { createSession } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";

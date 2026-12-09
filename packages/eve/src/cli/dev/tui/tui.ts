@@ -21,7 +21,7 @@ import type { SessionHandle } from "#shared/session.js";
 
 import { createPromptCommandHandler } from "./prompt-command-handler.js";
 import { promptCommandsFor } from "./prompt-commands.js";
-import { formatRemoteAuthChallengeMessage } from "./remote-auth-result.js";
+import { formatRemoteAuthChallengeMessage } from "#setup/remote-auth/remote-auth-result.js";
 import { probeMcpConnection } from "./mcp-connection-status.js";
 import { EveTUIRunner, type EveTUIRunnerOptions } from "./runner.js";
 import { createDevDiagnostics } from "../diagnostics.js";

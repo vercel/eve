@@ -1,7 +1,7 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { signInEndedText, signInOf } from "#channel/sign-in.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
-import { failureNotice } from "#channels/reply.js";
+import { failureNotice } from "#channel/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";
 import type { SessionAuthContext } from "#channel/types.js";
