@@ -99,9 +99,12 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
           messages.map(({ content, id: itemId }) => ({
             message: createFrameworkUserMessage(
               "memory.load",
-              append && itemId !== undefined
-                ? `Memory record ${memory.slot}/${itemId}. Use only the latest version of this record.\n\n${content}`
-                : content,
+              formatRecalledMemoryMessage({
+                append,
+                content,
+                ...(itemId !== undefined && { itemId }),
+                slot: memory.slot,
+              }),
             ),
             turnId,
           })),
@@ -384,6 +387,33 @@ function latestBatches(batches: readonly RecallBatch[]): RecallBatch[] {
     if (messages.length > 0) latest.push({ ...batch, messages });
   }
   return latest.reverse();
+}
+
+const RECALLED_MEMORY_CLOSE_PATTERN = /<\/recalled_memory/gi;
+
+export function formatRecalledMemoryMessage(input: {
+  readonly append: boolean;
+  readonly content: string;
+  readonly itemId?: string;
+  readonly slot: string;
+}): string {
+  const header =
+    input.append && input.itemId !== undefined
+      ? `Memory record ${input.slot}/${input.itemId}. Use only the latest version of this record.\n\n`
+      : "";
+  const body = `${header}${input.content}`.replaceAll(
+    RECALLED_MEMORY_CLOSE_PATTERN,
+    "<\\/recalled_memory",
+  );
+  return `<recalled_memory slot="${escapeAttribute(input.slot)}">\n${body}\n</recalled_memory>`;
+}
+
+function escapeAttribute(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
 }
 
 function pruneRecalls(ctx: ContextContainer, id: string): void {

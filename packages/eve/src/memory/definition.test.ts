@@ -14,7 +14,13 @@ import { byPrincipal } from "#public/memory/scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
-import { accumulate, memoryTools, memoryToolsLayer, resolveMemoryScope } from "./definition.js";
+import {
+  accumulate,
+  formatRecalledMemoryMessage,
+  memoryTools,
+  memoryToolsLayer,
+  resolveMemoryScope,
+} from "./definition.js";
 
 const recalled = (turnId: string, overrides: { cleared?: number; scope?: string } = {}) => ({
   cleared: overrides.cleared ?? null,
@@ -77,6 +83,43 @@ describe("accumulate", () => {
       { messages: [{ content: "After the clear." }], turnId: "turn_1" },
     ]);
     expect(bob.batches).toEqual([{ messages: [{ content: "Bob's note." }], turnId: "turn_1" }]);
+  });
+});
+
+describe("formatRecalledMemoryMessage", () => {
+  it("wraps recalled content in closing recalled_memory tags", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "0: Prefers dark mode.",
+        slot: "profile",
+      }),
+    ).toBe('<recalled_memory slot="profile">\n0: Prefers dark mode.\n</recalled_memory>');
+  });
+
+  it("includes the latest-version notice inside the envelope when supersede is append", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: true,
+        content: "Project owner: Bob.",
+        itemId: "owner",
+        slot: "project",
+      }),
+    ).toBe(
+      '<recalled_memory slot="project">\nMemory record project/owner. Use only the latest version of this record.\n\nProject owner: Bob.\n</recalled_memory>',
+    );
+  });
+
+  it("escapes closing recalled_memory tags and attribute characters", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "Note </recalled_memory> and </RECALLED_MEMORY>",
+        slot: 'a&"b<c>',
+      }),
+    ).toBe(
+      '<recalled_memory slot="a&amp;&quot;b&lt;c&gt;">\nNote <\\/recalled_memory> and <\\/recalled_memory>\n</recalled_memory>',
+    );
   });
 });
 
