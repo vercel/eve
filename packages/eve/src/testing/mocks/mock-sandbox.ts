@@ -13,6 +13,7 @@ import type {
   SandboxWriteFilesOptions,
   SandboxWriteTextFileOptions,
 } from "#public/definitions/sandbox.js";
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 
 import type { SandboxConnection } from "#sandbox/provider.js";
@@ -85,6 +86,22 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
       if (bytes === undefined) return { exitCode: 1, stderr: "", stdout: "" };
       const stdout = bytes.subarray(0, Number(boundedRead[2])).toString("utf8");
       return { exitCode: 0, stderr: "", stdout };
+    }
+    const digests =
+      /^cd '([^']*)' && find ((?:'[^']*' ?)+) -type f -exec sh -c 'sha256sum "\$@" 2>\/dev\/null \|\| shasum -a 256 "\$@" 2>\/dev\/null' _ \{\} \+ 2>\/dev\/null \| head -c (\d+)$/.exec(
+        options.command,
+      );
+    if (digests !== null) {
+      const root = resolveWorkspacePath(digests[1]!);
+      const names = [...digests[2]!.matchAll(/'([^']*)'/g)].map((match) => match[1]!);
+      const listing = [...fileBytes]
+        .filter(([path]) => names.some((name) => path.startsWith(`${root}/${name}/`)))
+        .map(
+          ([path, bytes]) =>
+            `${createHash("sha256").update(bytes).digest("hex")}  ${path.slice(root.length + 1)}\n`,
+        )
+        .join("");
+      return { exitCode: 0, stderr: "", stdout: listing.slice(0, Number(digests[3])) };
     }
     const find =
       /^find (\S+) -maxdepth 1 -type f -exec (?:stat -c '%Y %s %n' \{\} \+ 2>\/dev\/null|sh -c 'stat -c "%Y %s %n" (?:-- )?"\$@" 2>\/dev\/null \|\| stat -f "%m %z %N" (?:-- )?"\$@" 2>\/dev\/null' _ \{\} \+) \| head -c (\d+)$/.exec(

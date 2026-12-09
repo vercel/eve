@@ -10,10 +10,8 @@ import {
 } from "#testing/definition-session.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { defineSkill } from "#public/definitions/skill.js";
-import { defineParentSandbox, defineSandbox } from "#public/definitions/sandbox.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { evaluateValues } from "#definitions/harness/stack.js";
@@ -28,9 +26,12 @@ import { modelSkillRootOf } from "./skills.js";
 import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import {
+  dynamicSkillSession as session,
+  sharedSandboxRegistries,
+} from "#testing/dynamic-skill-session.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
@@ -133,44 +134,6 @@ const policySkill = (slug: string, reference: string) => ({
   slug,
   sourceId: `skills/${slug}.ts`,
 });
-
-function session(skills?: readonly object[]) {
-  const ctx = new ContextContainer();
-  ctx.set(SessionIdKey, `session-${Math.random()}`);
-  ctx.set(SessionKey, {
-    auth: { current: null, initiator: null },
-    sessionId: ctx.get(SessionIdKey),
-  } as never);
-  ctx.set(
-    SessionAgentKey,
-    fromCompiledBundle({
-      graph: { nodesByNodeId: new Map() },
-      resolvedAgent: {
-        channels: [],
-        definitions: (
-          skills ?? [
-            {
-              logicalPath: "skills/policy.ts",
-              evaluate: () =>
-                defineSkill({
-                  description: "The tenant policy.",
-                  files: { "references/policy.md": "Policy reference.\n" },
-                  content: "# Policy",
-                }),
-              slug: "policy",
-              sourceId: "skills/policy.ts",
-            },
-          ]
-        ).map((skill) => ({ ...skill, kind: "skill" })),
-      },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: {},
-    } as never),
-  );
-  enterSessionProjection(ctx, undefined);
-  return ctx;
-}
 
 const PACKAGE = [
   "/home/user/.agents/skills/policy/SKILL.md",
@@ -703,39 +666,7 @@ function recreatableNamedSandbox() {
       },
     }),
   }).environment();
-  const ownerDefinition = {
-    environment,
-    kind: "independent" as const,
-    logicalPath: "sandbox.ts",
-    revisionHash: "hash",
-    selector: defineSandbox(() => environment.open()),
-    sourceId: "sandbox",
-    sourceKind: "module" as const,
-  };
-  const ownerRegistry: RuntimeSandboxRegistry = {
-    sandbox: {
-      definition: ownerDefinition,
-      workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
-    },
-  };
-  const childRegistry: RuntimeSandboxRegistry = {
-    sandbox: {
-      definition: {
-        kind: "parent",
-        logicalPath: "subagents/worker/sandbox.ts",
-        revisionHash: "child-hash",
-        selector: defineParentSandbox(),
-        sourceId: "subagent-sandbox",
-        sourceKind: "module",
-      },
-      inheritance: {
-        definition: ownerDefinition,
-        nodeId: "__root__",
-        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
-      },
-      workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
-    },
-  };
+  const { childRegistry, ownerRegistry } = sharedSandboxRegistries(environment);
   const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
   const artifacts = {
     manifest: {} as never,

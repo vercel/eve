@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 
 import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import type { ContextContainer } from "#context/container.js";
@@ -33,6 +34,7 @@ import {
   MODEL_HOST_SKILL_ROOT,
   MODEL_SKILL_ROOT,
   resolveSandboxSkillManifestPath,
+  resolveSandboxSkillRoot,
 } from "#shared/skill-paths.js";
 import {
   authoredEvaluate,
@@ -202,7 +204,6 @@ function ownedSkills(ctx: Pick<ContextReader, "get">): {
 
 const DYNAMIC_SKILLS_OPEN_CHECK_KEY = "eve.dynamic-skills";
 const MAX_SKILL_MANIFEST_BYTES = 1024 * 1024;
-const syncedSkillRevisions = new WeakMap<SandboxSession, Map<string, Map<string, string>>>();
 
 export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void> {
   const access = ctx.get(SandboxKey);
@@ -237,13 +238,12 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
     if (Object.keys(ctx.get(DynamicSkillSandboxKey) ?? {}).length === 0) return;
   } else {
     access.onOpen?.(DYNAMIC_SKILLS_OPEN_CHECK_KEY, async (sandbox) => {
-      if (isSynced(syncedRevisions(sandbox, sessionId), desired)) return;
       await applyDynamicSkillFiles({
         access,
         ctx,
         desired,
         packages,
-        pending: [],
+        pending: await driftedSkillPackages(sandbox, [...packages.values()]),
         sandbox,
         sessionId,
         stale: [],
@@ -300,7 +300,6 @@ async function applyDynamicSkillFiles(input: {
   const manifestPath = await resolveSandboxSkillManifestPath({ sandbox, sessionId });
   const existingManifest = await readSkillManifest(sandbox, manifestPath);
   const manifest: Record<string, string> = { ...existingManifest };
-  const synced = syncedRevisions(sandbox, sessionId);
   const next: Record<string, string> = { ...written };
   const removable = stale.filter((name) => existingManifest === null || name in manifest);
   let manifestChanged = false;
@@ -310,7 +309,6 @@ async function applyDynamicSkillFiles(input: {
       delete manifest[name];
       manifestChanged = true;
     }
-    synced.delete(name);
     delete next[name];
   }
 
@@ -337,40 +335,62 @@ async function applyDynamicSkillFiles(input: {
   const current = sandboxIdentity(await access.captureState());
   for (const [name, revision] of desired) {
     if (manifest[name] !== revision) continue;
-    if (current !== null) {
-      const expected = `${current}#${revision}`;
-      if (next[name] !== expected) {
-        next[name] = expected;
-        nextChanged = true;
-      }
+    if (current === null) continue;
+    const expected = `${current}#${revision}`;
+    if (next[name] !== expected) {
+      next[name] = expected;
+      nextChanged = true;
     }
-    synced.set(name, revision);
   }
   if (nextChanged || toInstall.length > 0) ctx.set(DynamicSkillSandboxKey, next);
 }
 
-function syncedRevisions(sandbox: SandboxSession, sessionId: string): Map<string, string> {
-  let bySession = syncedSkillRevisions.get(sandbox);
-  if (bySession === undefined) {
-    bySession = new Map();
-    syncedSkillRevisions.set(sandbox, bySession);
+async function driftedSkillPackages(
+  sandbox: SandboxSession,
+  skills: readonly MaterializableSkillPackage[],
+): Promise<string[]> {
+  if (skills.length === 0) return [];
+  const expected = new Map(
+    skills.map((skill) => [
+      skill.name,
+      new Map(
+        skill.files.map((file) => [
+          `${skill.name}/${file.relativePath}`,
+          createHash("sha256").update(file.content).digest("hex"),
+        ]),
+      ),
+    ]),
+  );
+  let limit = 1;
+  for (const files of expected.values()) {
+    for (const path of files.keys()) limit += 64 + 2 + Buffer.byteLength(path) + 1;
   }
-  let synced = bySession.get(sessionId);
-  if (synced === undefined) {
-    synced = new Map();
-    bySession.set(sessionId, synced);
+  const root = await resolveSandboxSkillRoot({ sandbox });
+  const result = await runInternalCommand(sandbox, {
+    command: `cd ${shellQuote(root)} && find ${skills.map((skill) => shellQuote(skill.name)).join(" ")} -type f -exec sh -c 'sha256sum "$@" 2>/dev/null || shasum -a 256 "$@" 2>/dev/null' _ {} + 2>/dev/null | head -c ${limit}`,
+    maxOutputBytes: limit,
+    readOnly: true,
+  });
+  const installed = new Map<string, Map<string, string>>();
+  for (const line of result.stdout.split("\n")) {
+    const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+    if (match === null) continue;
+    const [, digest = "", path = ""] = match;
+    const name = path.slice(0, path.indexOf("/"));
+    let files = installed.get(name);
+    if (files === undefined) {
+      files = new Map();
+      installed.set(name, files);
+    }
+    files.set(path, digest);
   }
-  return synced;
-}
-
-function isSynced(
-  synced: ReadonlyMap<string, string>,
-  desired: ReadonlyMap<string, string>,
-): boolean {
-  for (const [name, revision] of desired) {
-    if (synced.get(name) !== revision) return false;
-  }
-  return true;
+  return [...expected].flatMap(([name, files]) => {
+    const found = installed.get(name);
+    const same =
+      found?.size === files.size &&
+      [...files].every(([path, digest]) => found.get(path) === digest);
+    return same ? [] : [name];
+  });
 }
 
 async function readSkillManifest(
