@@ -3,7 +3,7 @@ import { type TestRuntime, createTestRuntime } from "#testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
-import { getRun } from "#internal/workflow/runtime.js";
+import { getRun } from "#hosts/workflow/runtime/runtime.js";
 import {
   type WorkflowExecuteToolDefinition,
   defineWorkflowTool,

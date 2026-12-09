@@ -1,5 +1,5 @@
-import { deliverWorkflowRelay } from "#execution/tools/workflow/owner.js";
-import type { AppliedRunMessage } from "#execution/tools/workflow/apply-run-messages.js";
+import { deliverWorkflowRelay } from "#hosts/workflow/tools/owner.js";
+import type { AppliedRunMessage } from "#hosts/workflow/tools/apply-run-messages.js";
 import {
   isAgentSessionMessage,
   runMessageBatchBudget,
@@ -12,7 +12,7 @@ import {
 import {
   withdrawFinishedRunQuestionsStep,
   withdrawWorkflowToolRunQuestionStep,
-} from "#execution/tools/workflow/withdraw-step.js";
+} from "#hosts/workflow/tools/withdraw-step.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { isWorkflowMessage, type SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import { isTaskRunMessage } from "#execution/tasks/session.js";
@@ -21,12 +21,12 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import {
   workflowToolRunOutcomeToToolResult,
   workflowAskPayload,
-} from "#execution/tools/workflow/owner-inbox.js";
+} from "#hosts/workflow/tools/owner-inbox.js";
 import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
 } from "#execution/tools/workflow/runs.js";
-import { runProxySubagentEventStep } from "#subagents/event-proxy-step.js";
+import { runProxySubagentEventStep } from "#hosts/workflow/subagents/event-proxy-step.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 

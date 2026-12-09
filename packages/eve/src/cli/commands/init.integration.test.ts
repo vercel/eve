@@ -13,7 +13,7 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import * as liveRow from "#cli/ui/live-row.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#execution/local/dev-session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
 import { textStreamResult } from "#testing/approval-resume.js";

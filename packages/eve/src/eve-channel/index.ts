@@ -1,6 +1,6 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 import { readInProcessRun } from "#execution/hosts.js";
-import { getRun } from "#internal/workflow/runtime.js";
+import { getRun } from "#hosts/workflow/world.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
@@ -171,7 +171,7 @@ const lazyRoute =
     )(req, ctx);
 
 const lazyWorkflowWebhookHandler = lazyRoute(
-  async () => (await import("#execution/workflow-webhook-route.js")).handleWorkflowWebhookRequest,
+  async () => (await import("#hosts/workflow/webhook-route.js")).handleWorkflowWebhookRequest,
 );
 
 const lazyConnectionCallbackHandler = lazyRoute(
@@ -262,7 +262,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       POST(
         EVE_CALLBACK_ROUTE_PATTERN,
         lazyRoute(
-          async () => (await import("#subagents/callback-route.js")).handleSessionCallbackRequest,
+          async () =>
+            (await import("#hosts/workflow/subagent-callback.js")).handleSessionCallbackRequest,
         ),
       ),
       GET(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
@@ -742,7 +743,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             return sessionNotFoundResponse();
           }
           const { readMatchedStubRules, readStubFailure } =
-            await import("#execution/tool-stubs/steps.js");
+            await import("#hosts/workflow/tool-stub-submission.js");
           return Response.json(
             {
               error: (await readStubFailure(sessionId)) ?? null,

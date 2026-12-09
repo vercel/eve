@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ runJsProgram: vi.fn() }));
-vi.mock("#execution/dynamic-workflow/workflow.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) => ({
   ...(await importOriginal()),
   runJsProgram: mocks.runJsProgram,
 }));
@@ -9,7 +9,7 @@ vi.mock("#execution/dynamic-workflow/workflow.js", async (importOriginal) => ({
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
-} from "#execution/dynamic-workflow/tool.js";
+} from "#hosts/workflow/dynamic-workflow/tool.js";
 import { normalizeToolDefinition } from "#internal/authored-definition/schema-backed.js";
 import { workflow } from "#tools/provided/workflow.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";

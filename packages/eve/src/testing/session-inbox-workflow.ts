@@ -1,4 +1,4 @@
-import { workflowInboxTransport } from "#execution/session-inbox/workflow-transport.js";
+import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-transport.js";
 import { createHook, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
 
 import { createSessionInbox, type SessionInboxPayload } from "#execution/session-inbox/inbox.js";

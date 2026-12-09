@@ -16,12 +16,12 @@ const storage = vi.hoisted(() => ({
   matched: vi.fn<() => Promise<readonly string[]>>(),
 }));
 
-vi.mock("#execution/tool-stubs/steps.js", () => ({
+vi.mock("#hosts/workflow/tool-stubs/steps.js", () => ({
   readStubFailure: storage.failure,
   readMatchedStubRules: storage.matched,
 }));
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   getWorld: async () => ({
     runs: {
       get: async (sessionId: string) => {

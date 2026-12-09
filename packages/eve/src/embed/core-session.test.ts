@@ -6,10 +6,10 @@ import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-s
 import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
-} from "#execution/core-actors/durable-tools.js";
+} from "#hosts/fenced/durable-tools.js";
 import { resolveCoreHost } from "#execution/core-host.js";
 import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
-import type { SessionStorage } from "#execution/core-actors/storage.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#public/definitions/state.js";

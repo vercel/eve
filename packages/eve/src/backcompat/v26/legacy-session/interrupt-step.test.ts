@@ -5,14 +5,14 @@ import { importConversation } from "./snapshot.js";
 import type { PreparedLegacySession } from "./prepare-step.js";
 import { isInboxToolResultFromRecordedWorkflowToolRun } from "#execution/tools/workflow/runs.js";
 const mocks = vi.hoisted(() => ({ cancel: vi.fn(), children: vi.fn(), settle: vi.fn() }));
-vi.mock("#internal/workflow/runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   cancelRun: mocks.cancel,
   getWorld: async () => ({}),
 }));
-vi.mock("#execution/terminate-child-sessions-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/terminate-child-sessions-step.js", () => ({
   terminateChildSessionsStep: mocks.children,
 }));
-vi.mock("#execution/settle-cancelled-turn-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/settle-cancelled-turn-step.js", () => ({
   settleCancelledTurn: mocks.settle,
 }));
 beforeEach(() => vi.resetAllMocks());

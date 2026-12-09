@@ -14,8 +14,8 @@ import {
   rewriteLocalWorldRunAttributes,
   type StoredWait,
 } from "#testing/local-world-database.js";
-import { workflowDriverCodePath } from "#internal/workflow-bundle/builder-support.js";
-import { setWorld, workflowEntrypoint } from "#internal/workflow/runtime.js";
+import { workflowDriverCodePath } from "#hosts/workflow/bundle/builder-support.js";
+import { setWorld, workflowEntrypoint } from "#hosts/workflow/runtime/runtime.js";
 
 type LocalWorld = ReturnType<typeof createWorld>;
 type Handler = (request: Request) => Promise<Response>;
@@ -61,7 +61,7 @@ export async function openTestWorld(options: TestWorldOptions): Promise<TestWorl
     redeliverNextFailure: () => deliveries.redeliverNextFailure(),
     async restart({ beforeStart } = {}) {
       const { guardStrandedSessionReplay } =
-        await import("#execution/session-inbox/stranded-replay-guard.js");
+        await import("#hosts/workflow/session-inbox/stranded-replay-guard.js");
       const recovering = await activeRunIds(world);
       deliveries.abandon();
       await world.close?.();
@@ -380,7 +380,7 @@ function lazyHandler(options: TestWorldOptions): Handler {
 
 async function loadFlowRoute({ namespace, outDir }: TestWorldOptions): Promise<Handler> {
   await import(/* @vite-ignore */ join(outDir, "steps.mjs"));
-  const { installWorkflowHost } = await import("#execution/workflow-host/host.js");
+  const { installWorkflowHost } = await import("#hosts/workflow/host/host.js");
   installWorkflowHost();
   const code = await readFile(workflowDriverCodePath(join(outDir, "workflows.mjs")), "utf8");
   return workflowEntrypoint(code, { namespace });

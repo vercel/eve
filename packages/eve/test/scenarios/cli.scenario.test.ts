@@ -11,7 +11,7 @@ import { resolveInstalledPackageInfo } from "../../src/internal/application/pack
 import { useScenarioApp } from "../../src/testing/scenario-app.js";
 import { WEATHER_AGENT_DESCRIPTOR } from "../../src/testing/scenario-apps/weather-agent.js";
 import { COMPOSED_TOOL_SCHEMAS_DESCRIPTOR } from "../../src/testing/scenario-apps/composed-tool-schemas.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "../../src/internal/workflow/local-world-data-directory.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import {
   EVE_HEALTH_ROUTE_PATH,
   EVE_SESSION_ROUTE_PATH,

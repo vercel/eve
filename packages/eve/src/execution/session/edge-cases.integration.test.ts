@@ -14,7 +14,7 @@ import { conversationOf } from "#client/conversation.js";
 import type { EveToolPart } from "#client/message-types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
-import { workflowToolRunWorkflowReference } from "#execution/workflow-references.js";
+import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -30,7 +30,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult, usage } from "#testing/approval-resume.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import { getWorld, start } from "#internal/workflow/runtime.js";
+import { getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import { readSessionEventHistory } from "#execution/session-event-stream.js";

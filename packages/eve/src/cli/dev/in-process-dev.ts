@@ -15,10 +15,10 @@ import type { InProcessHttpServerHandle } from "#cli/dev/in-process-http.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { SessionAuthContext } from "#context/keys.js";
-import type { EmbeddedSession } from "#execution/local/dev-session.js";
+import type { EmbeddedSession } from "#hosts/local/dev-session.js";
 import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js";
-import type { LocalRuntime } from "#execution/local/runtime.js";
-import type { createInProcessSubscriptionOwners } from "#execution/local/subscriptions.js";
+import type { LocalRuntime } from "#hosts/local/runtime.js";
+import type { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -224,7 +224,7 @@ export async function startInProcessDev(
     watched,
     async createSession(): Promise<SessionHandle> {
       const [{ createSession }] = await Promise.all([
-        import("#execution/local/dev-session.js"),
+        import("#hosts/local/dev-session.js"),
         ensureInstrumentation(),
       ]);
       const session = await createSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
@@ -479,7 +479,7 @@ export function createInProcessDevelopmentServer(
             }
             bootRuntimePromise ??= (async () => {
               const [{ createLocalRuntime }] = await Promise.all([
-                import("#execution/local/runtime.js"),
+                import("#hosts/local/runtime.js"),
                 dev.ensureInstrumentation(),
               ]);
               assertOpen();
@@ -501,7 +501,7 @@ export function createInProcessDevelopmentServer(
             if (closed) {
               return Promise.reject(new Error("In-process development server is closed."));
             }
-            bootSubscriptionsPromise ??= import("#execution/local/subscriptions.js")
+            bootSubscriptionsPromise ??= import("#hosts/local/subscriptions.js")
               .then(({ createInProcessSubscriptionOwners }) => {
                 assertOpen();
                 const created = createInProcessSubscriptionOwners();
@@ -779,7 +779,7 @@ export function createInProcessDevelopmentServer(
         throw new Error("In-process development server is not running.");
       }
       const [{ createSession }, runtime] = await Promise.all([
-        import("#execution/local/dev-session.js"),
+        import("#hosts/local/dev-session.js"),
         ensureRuntimeFn(),
       ]);
       return await createSession(devHandle.watched.agent, {

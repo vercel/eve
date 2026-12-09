@@ -7,7 +7,7 @@ import {
   EVE_DEV_SESSION_ROUTE_PATH,
   EVE_ROUTE_PREFIX,
 } from "#protocol/routes.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 
 type HostHttpMethod = "ALL" | "GET" | "POST";
 

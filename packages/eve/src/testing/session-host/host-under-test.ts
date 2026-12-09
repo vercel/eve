@@ -3,17 +3,17 @@ import { vi } from "vitest";
 
 import type { Runtime } from "#channel/types.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { forgetRunnableOwnerRun } from "#execution/session-inbox/runnable-owner.js";
+import { forgetRunnableOwnerRun } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import {
   createFaultedStepAttempts,
   type StepFaults,
 } from "#testing/workflow-emulator/step-faults.js";
-import { workflowToolRunWorkflowReference } from "#execution/workflow-references.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import type { StoredWait } from "#testing/local-world-database.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
-import { cancelRun } from "#internal/workflow/runtime.js";
+import { cancelRun } from "#hosts/workflow/runtime/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 

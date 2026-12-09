@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#execution/local/dev-session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { defineRemoteAgent } from "#public/definitions/remote-agent.js";

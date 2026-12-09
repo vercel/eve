@@ -6,7 +6,7 @@ import type {
 import { withoutPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 
-import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
+import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 
 type DecodedSessionInbox =
   | SessionPrewarmPayload

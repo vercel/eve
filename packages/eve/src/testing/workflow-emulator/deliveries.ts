@@ -1,4 +1,4 @@
-import type { DeliveryScheduler } from "#execution/local/actor.js";
+import type { DeliveryScheduler } from "#hosts/local/actor.js";
 
 const nextMacrotask = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 

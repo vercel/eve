@@ -1,4 +1,4 @@
-import type { Crossing, StepBoundary } from "#execution/workflow-host/step-boundary.js";
+import type { Crossing, StepBoundary } from "#hosts/workflow/host/step-boundary.js";
 
 export const structuredCloneBoundary: StepBoundary = {
   send: async (value) => ({ carried: structuredClone(value) }),

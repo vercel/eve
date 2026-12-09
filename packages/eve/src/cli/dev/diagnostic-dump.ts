@@ -6,7 +6,7 @@ import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   displayLocalWorkflowWorldDataDirectory,
   resolveLocalWorkflowWorldDataDirectory,
-} from "#internal/workflow/local-world-data-directory.js";
+} from "#hosts/workflow/world-dir.js";
 import { captureVercel, resolveVercelInvocation } from "#setup/primitives/run-vercel.js";
 
 const VERCEL_VERSION_TIMEOUT_MS = 5_000;

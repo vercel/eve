@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isSessionStateIdleForHandoff } from "#execution/session/handoff-state.js";
+import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import {
   positionState,

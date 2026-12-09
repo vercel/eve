@@ -2,7 +2,7 @@ import type { ModelOption } from "#models/options.js";
 import {
   agentModelsServeWorkflow,
   type AgentModelsToolInput,
-} from "#runtime/subagents/workflow.js";
+} from "#hosts/workflow/subagents/workflow.js";
 import { EXPLICIT_REASONING_LEVELS } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import {

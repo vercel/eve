@@ -25,7 +25,7 @@ import { coreToolDefinition } from "#definitions/harness/context.js";
 import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
   createBuiltinDurableDriver,
-} from "#execution/core-actors/durable-tools.js";
+} from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
 
 const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));

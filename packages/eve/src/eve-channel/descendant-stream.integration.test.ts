@@ -30,8 +30,8 @@ const ALICE_MEMBER = sessionMembersAttribute({
   auth: { authenticator: "test", principalId: "alice", principalType: "user", attributes: {} },
 });
 
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   getWorld: async () => ({
     runs: { get: async () => ({ attributes: { [SESSION_MEMBERS_ATTRIBUTE]: ALICE_MEMBER } }) },
   }),

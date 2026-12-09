@@ -2,20 +2,20 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { exactRegex } from "#internal/bundler/filters.js";
-import { applyWorkflowTransform } from "#internal/workflow-bundle/workflow-builders.js";
+import { applyWorkflowTransform } from "#hosts/workflow/bundle/workflow-builders.js";
 
 const WORKFLOW_TEST_OUTPUT_DIR = ".workflow-vitest";
 const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url))
   .replaceAll("\\", "/")
   .replace(/\/$/u, "");
 const WORKFLOW_VITEST_ALIASES: ReadonlyArray<readonly [string, string]> = [
-  ["eve/workflow", "../internal/workflow/index.ts"],
+  ["eve/workflow", "../hosts/workflow/runtime/index.ts"],
   ["eve/experimental/workflow", "../public/experimental/workflow/index.ts"],
-  ["workflow", "../internal/workflow/index.ts"],
+  ["workflow", "../hosts/workflow/runtime/index.ts"],
   ["eve/workflow/api", "../public/workflow/api.ts"],
-  ["workflow/api", "../internal/workflow/runtime.ts"],
-  ["workflow/runtime", "../internal/workflow/runtime.ts"],
-  ["workflow/internal/builtins", "../internal/workflow/builtins.ts"],
+  ["workflow/api", "../hosts/workflow/runtime/runtime.ts"],
+  ["workflow/runtime", "../hosts/workflow/runtime/runtime.ts"],
+  ["workflow/internal/builtins", "../hosts/workflow/runtime/builtins.ts"],
   ["workflow/errors", "../../.generated/compiled/@workflow/errors/index.js"],
   ["workflow/internal/private", "../../.generated/compiled/@workflow/core/private.js"],
 ];

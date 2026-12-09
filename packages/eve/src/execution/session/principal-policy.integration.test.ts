@@ -7,7 +7,7 @@ import {
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationFailedError,
 } from "#connections/errors.js";
-import { workflowEntry } from "#execution/session/entry.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -18,7 +18,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
-import { resumeHook } from "#internal/workflow/runtime.js";
+import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineChannel, POST } from "#public/definitions/channel.js";

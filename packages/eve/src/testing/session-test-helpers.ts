@@ -8,7 +8,7 @@ import {
 } from "#compiled/@workflow/core/serialization.js";
 import { applySessionStateDelta, type SessionStateValues } from "#execution/session/state-delta.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
 type TestWorld = Awaited<ReturnType<typeof getWorld>>;
 type StateResolver = ReturnType<typeof createStateResolver>;

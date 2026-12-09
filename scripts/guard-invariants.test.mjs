@@ -24,6 +24,7 @@ import {
   checkRule70,
   checkRule71,
   checkRule73,
+  checkWorkflowBoundary,
 } from "./guard-syntax-rules.mjs";
 
 const makeFile = (posix, content) =>
@@ -442,6 +443,38 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     assert.deepEqual(
       violations.map(({ rule }) => rule),
       expected === undefined ? [] : [expected],
+      `${file}: ${code}`,
+    );
+  }
+});
+
+test("rule 80 contains Workflow SDK imports and directives, leaving only exact entry points", () => {
+  const cases = [
+    ["execution/tool.ts", 'import("#compiled/@workflow/core/index.js");', true],
+    ["execution/tool.ts", 'type World = import("@workflow/world").World;', true],
+    ["execution/tool.ts", 'export * from "workflow/runtime";', true],
+    ["execution/tool.ts", 'import "#compiled/workflow-runtime.js";', true],
+    ["execution/tool.ts", 'export async function work() { "use workflow"; }', true],
+    ["execution/tool.ts", 'export async function step() { "use step"; }', true],
+    ["execution/tool.ts", 'const snippet = `"use step";`;', false],
+    ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
+    ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
+    ["hosts/local/runs.ts", 'import("../workflow/tools/run.js");', false],
+    ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
+    ["internal/nitro/host/host-plugins.ts", 'import("#hosts/workflow/transform.js");', false],
+    [
+      "internal/nitro/host/host-plugins.ts",
+      'import("#hosts/workflow/bundle/workflow-builders.js");',
+      true,
+    ],
+    ["internal/nitro/host/other.ts", 'import("#hosts/workflow/transform.js");', true],
+  ];
+  for (const [file, code, blocked] of cases) {
+    const violations = [];
+    checkWorkflowBoundary(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      blocked ? [80] : [],
       `${file}: ${code}`,
     );
   }

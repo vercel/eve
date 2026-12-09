@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { resolveTextInput, typedResponseId } from "#harness/hitl/delivery.js";
-import { withoutSettledInput } from "#execution/session/interrupted-step.js";
+import { withoutSettledInput } from "#hosts/workflow/session/interrupted-step.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
 
 it.each([

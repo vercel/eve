@@ -15,20 +15,20 @@ export {
 export {
   createCoreSubagentDriver,
   type CoreSubagentDriverOptions,
-} from "#execution/core-actors/core-subagents.js";
+} from "#hosts/fenced/core-subagents.js";
 export {
   defineBuiltinDurableTool,
   type BuiltinDurableBody,
   type BuiltinDurableContext,
-} from "#execution/core-actors/durable-tools.js";
+} from "#hosts/fenced/durable-tools.js";
 export {
   createFencedActorRuntime,
   type ActorDeliverResult,
   type FencedActorConfig,
   type FencedActorRuntime,
-} from "#execution/core-actors/fenced-actor.js";
-export type { SessionRecord } from "#execution/core-actors/session-record.js";
-export type { SessionStorage, StoredEntry } from "#execution/core-actors/storage.js";
+} from "#hosts/fenced/fenced-actor.js";
+export type { SessionRecord } from "#hosts/fenced/session-record.js";
+export type { SessionStorage, StoredEntry } from "#hosts/fenced/storage.js";
 export {
   CoreHostNotRegisteredError,
   coreHost,

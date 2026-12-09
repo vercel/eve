@@ -75,7 +75,7 @@
  *             plans attached to tracked GitHub work, not an unowned parallel
  *             backlog.
  *   rule 33 — Workflow runtime imports and queue-namespace environment writes
- *             must go through the `src/internal/workflow/runtime.ts` facade and
+ *             must go through the `src/hosts/workflow/runtime/runtime.ts` facade and
  *             `queue-namespace.ts`. The generated agent bootstrap installs the
  *             agent-scoped namespace before queue-producing APIs can run.
  *   rule 34 — `phase` stays a runtime-only dependency. No file under the Eve\n *             logo renderer's GPU/runtime boundary (render/, shaders/, or the\n *             offline render harness) may import the `phase` package. This keeps\n *             the mechanical separation between the lifecycle layer and the GPU\n *             renderer enforceable.
@@ -183,10 +183,9 @@
  *             session spread with other properties between, skips the checks and the
  *             resets a rewrite needs. A spread under another name isn't caught.
  *   rule 61 — No file in the kernel (`harness/`) imports the Workflow runtime
- *             directly: no `#compiled/@workflow/*`, `#internal/workflow/*`,
- *             `#internal/workflow-bundle/*`, `workflow`, `@workflow/*`, or
- *             `#runtime/attributes/emit.js` import. The workflow wrapper in
- *             `execution/` reads Workflow metadata and passes what the kernel
+ *             directly: no `#compiled/@workflow/*`, `#hosts/workflow/*`, `workflow`,
+ *             or `@workflow/*` imports. The wrapper in `hosts/workflow/` reads
+ *             Workflow metadata and passes what the kernel
  *             needs (its callback URL, attribute sink) in. The rule checks
  *             direct imports only: `harness/` still reaches Workflow code
  *             through `execution/` and `runtime/`.
@@ -218,11 +217,11 @@
  *             owner-boot,checkpoint,step-state-delta}.ts`), the inbox
  *             (`execution/session-inbox/inbox.ts`), the host registry and tool
  *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
- *             test host (`execution/local/`) import none of
- *             rule 61's specifiers, nor `#execution/workflow-runtime.js`, nor
+ *             test host (`hosts/local/`) import none of
+ *             rule 61's specifiers, nor `#hosts/workflow/runtime/workflow-runtime.js`, nor
  *             Workflow's side of a port (`#execution/workflow-host/*`,
- *             `#execution/session/workflow-host.js`,
- *             `#execution/session-inbox/workflow-transport.js`). Relative
+ *             `#hosts/workflow/session/workflow-host.js`,
+ *             `#hosts/workflow/session-inbox/workflow-transport.js`). Relative
  *             specifiers are resolved to their `#` alias first, and lazy
  *             `import()`s count, including ones split across lines. Workflow
  *             reaches these modules through their host ports and the host
@@ -264,6 +263,9 @@
  *             as leaves. Only their own domains, the exact internal git mount,
  *             `cli/` (evals), and `setup/` (self-modification) may import them.
  *   rule 79 — Production files outside `testing/` cannot import test support.
+ *   rule 80 — Workflow directives and SDK imports stay in the Workflow host
+ *             (or test support and v26 migrations). Other callers may use only
+ *             exact, named Workflow entry points.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -408,7 +410,7 @@ async function collectRepoFiles(root) {
         subdirs.push(absPath);
       } else if (entry.isFile()) {
         const posix = toPosix(relative(REPO_ROOT, absPath));
-        if (isTsLike(posix)) {
+        if (isTsLike(posix) || /^packages\/eve\/src\/.*\.[cm]?jsx?$/.test(posix)) {
           tsFiles.push({ absPath, posix });
         } else if (isActiveCliReferenceFile(posix)) {
           extraCliRefFiles.push({ absPath, posix });

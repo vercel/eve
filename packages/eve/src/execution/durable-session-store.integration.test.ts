@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { start } from "#internal/workflow/runtime.js";
+import { start } from "#hosts/workflow/runtime/runtime.js";
 
 import { createTestRuntime } from "#testing/app-harness.js";
 import {

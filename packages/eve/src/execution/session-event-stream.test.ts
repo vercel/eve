@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";

@@ -34,9 +34,9 @@ import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
 } from "#internal/schedules/consumer-route.js";
-import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
-import { deriveEveWorkflowQueuePrefix } from "#internal/workflow/queue-namespace.js";
+import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
+import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
 

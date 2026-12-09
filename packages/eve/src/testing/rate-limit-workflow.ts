@@ -1,4 +1,4 @@
-import { rateLimit, RateLimitMaxWaitError } from "#public/experimental/workflow/index.js";
+import { rateLimit, RateLimitMaxWaitError } from "#hosts/workflow/runtime/rate-limit.js";
 
 export interface RateLimitProbeResult {
   readonly acquiredFirst: boolean;

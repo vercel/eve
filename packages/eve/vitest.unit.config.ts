@@ -13,10 +13,10 @@ function isolatedFiles(): string[] {
   const alwaysIsolated = new Set([
     "src/cli/commands/set.test.ts",
     "src/execution/hosts.test.ts",
-    "src/execution/workflow-runtime-host.test.ts",
-    "src/internal/workflow/builtins-host.test.ts",
+    "src/hosts/workflow/runtime/workflow-runtime-host.test.ts",
+    "src/hosts/workflow/runtime/builtins-host.test.ts",
     "src/public/memory/index.test.ts",
-    "src/runtime/attributes/emit.drift.test.ts",
+    "src/hosts/workflow/runtime/emit-attributes.drift.test.ts",
     "src/setup/package-manager.test.ts",
   ]);
 
