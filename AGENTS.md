@@ -88,11 +88,12 @@ integration or scenario runs.
 1. **Public APIs are sensitive.** Public API changes usually require a
    `research/` plan, e2e coverage for golden paths and failure modes, and clear
    docs.
-2. **Lean, pure core.** `packages/eve/src/kernel/` is a pure, synchronous state
-   machine (`advance(state, event) -> { state, effect }`) driven by
-   `runKernel` in `execution/kernel-host.ts`. Never add I/O, vendor/provider
-   logic, `#context` reads, or `async` code to `src/kernel/`—add a
-   `KernelEffect` variant and handle it in `src/execution/`. Enforced at zero
+2. **Lean, pure core.** `packages/eve/src/kernel/` holds pure, synchronous
+   decision functions (`decideNext`, `decideAfterModel`, `sessionWait`,
+   `parksBeforeTurn`, `work-phase`, `session-state`) called by the
+   straight-line `driveKernel` in `execution/kernel-host.ts`. Never add I/O,
+   vendor/provider logic, `#context` reads, or `async` code to `src/kernel/`—
+   return a decision and perform its I/O in `src/execution/`. Enforced at zero
    baseline by `pnpm guard:invariants` (Rules 50–51, 60–63, 70–71).
 3. **KISS.** Choose the simplest, most legible design.
 4. **Code is liability.** Reuse shared abstractions and contain accidental

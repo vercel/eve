@@ -3,13 +3,14 @@ title: "Experimental Compaction Strategies"
 description: "Replace how eve compacts the history, and decide when it runs."
 ---
 
-`experimental: { compaction }` on `defineAgent` replaces how eve compacts the agent's history. The API is experimental and can change in any release. A strategy decides when the history is due and what to keep. eve's own compaction, `defaultCompaction()`, stays available inside it as `below()`, and it keeps using the agent's [`compaction`](../agent-config#compaction) block (`model`, `threshold`).
+A `compact` stage on [`experimental.harness`](./harness) replaces how eve compacts the agent's history. The API is experimental and can change in any release. A strategy decides when the history is due and what to keep. eve's own compaction, `defaultCompaction()`, stays available inside it as `below()`, and it keeps using the agent's [`compaction`](../agent-config#compaction) block (`model`, `threshold`).
 
 A strategy is one function that decides whether the history is due and, if it is, rewrites it. eve asks it before every model call, including a retry, and when a client calls `session.compact()`. When the provider rejects a request as longer than the model's context window, eve asks again with `ctx.overflow` set and retries the call once. The strategy receives the stored history and returns the history to keep, or `undefined` to keep it as it is.
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
 import { type CompactionStrategy } from "eve/experimental/compaction";
+import { defineHarness } from "eve/experimental/harness";
 
 /** Summarizes every turn before the latest user message, which it keeps word for word, at 80% of the window. */
 const keepLatestTurn: CompactionStrategy = async (ctx) => {
@@ -35,7 +36,7 @@ const keepLatestTurn: CompactionStrategy = async (ctx) => {
 
 export default defineAgent({
   model: "anthropic/claude-opus-5.5",
-  experimental: { compaction: keepLatestTurn },
+  experimental: { harness: defineHarness({ compact: keepLatestTurn }) },
 });
 ```
 
@@ -86,7 +87,7 @@ What the model answers next is up to the strategy. Keep the turn's latest user m
 
 ## Compaction on OpenAI models
 
-On OpenAI Responses models (`openai("gpt-...")`, or `"openai/gpt-..."` through AI Gateway), OpenAI does the compacting with the default compaction, which is what `below()` runs. eve sends the turn's request with `compaction_trigger`, and OpenAI returns an encrypted compaction record. That record becomes the history and goes out with every later request, so the model keeps its working state instead of a summary of it. There's nothing to configure. To use text summaries anyway, set `compaction.model`, or set `experimental.compaction` to `textCompaction()`.
+On OpenAI Responses models (`openai("gpt-...")`, or `"openai/gpt-..."` through AI Gateway), OpenAI does the compacting with the default compaction, which is what `below()` runs. eve sends the turn's request with `compaction_trigger`, and OpenAI returns an encrypted compaction record. That record becomes the history and goes out with every later request, so the model keeps its working state instead of a summary of it. There's nothing to configure. To use text summaries anyway, set `compaction.model`, or set the harness `compact` stage to `textCompaction()`.
 
 The compaction request reuses the turn's prompt cache key, so it reads the cache the turn already built. It holds the stored history, memory and injected messages in it included, but not the client context and announcements eve adds to each request, which come back after. If the call fails or returns no record, eve logs a warning and summarizes only what came after the last record.
 

@@ -52,6 +52,8 @@ describe("a compiled agent's definitions", () => {
         "eve/unsupported-provider-tools",
         "eve/empty-response",
         "eve/retry",
+        "eve/length-continuation",
+        "eve/missing-final-output",
         "eve/compaction",
         "eve/text-answers",
         "eve/stale-answers",

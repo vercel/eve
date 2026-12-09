@@ -60,9 +60,11 @@ export interface TextCompactionOptions {
  *
  * ```ts
  * experimental: {
- *   compaction: textCompaction({
- *     model: "openai/gpt-5-mini",
- *     instructions: "Keep every ticket ID exactly as written.",
+ *   harness: defineHarness({
+ *     compact: textCompaction({
+ *       model: "openai/gpt-5-mini",
+ *       instructions: "Keep every ticket ID exactly as written.",
+ *     }),
  *   }),
  * },
  * ```

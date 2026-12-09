@@ -1,12 +1,13 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { inspectContinuations } from "#execution/continuation-driver.js";
+import { runNextStage } from "#execution/harness-next.js";
 import { withCoreHost } from "#execution/core-host.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
 import { isReplyInput, replyDirectly } from "#execution/step/direct-reply.js";
-import { prepareTurnInput, settleRuntimeWork } from "#execution/step/intake.js";
+import { consumeTaskWake, prepareTurnInput, settleRuntimeWork } from "#execution/step/intake.js";
 import {
   createStepRuntimeAndStore,
   failTurnForEffect,
@@ -241,6 +242,42 @@ async function driveKernel(
     await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
     next = decideNext(snapshot(), step);
   }
+  const explicitTaskWake = consumeTaskWake(runtime, store);
+  const callWake = store.view().turn.next?.lastReason === "call";
+  const freshInput = turn.messages.length > 0 || intake.opensTurn;
+  const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake
+    ? "tasks"
+    : callWake
+      ? "call"
+      : runtimeWork.waited
+        ? "tasks"
+        : freshInput
+          ? "input"
+          : undefined;
+  const invokeModel = (
+    appended?: Parameters<NonNullable<Parameters<typeof runNextStage>[2]["runModel"]>>[0],
+  ) =>
+    runModelStep(runtime, store, {
+      generation,
+      onResponse: (response) => handleStepResult(runtime, store, response),
+      turn:
+        appended === undefined
+          ? modelTurn
+          : { ...modelTurn, messages: [...modelTurn.messages, appended] },
+    });
+  const runNext = (
+    defaultAction: Parameters<typeof runNextStage>[2]["defaultAction"],
+    reason: "tasks" | "call" | "input" | "model",
+  ) =>
+    runNextStage(runtime, store, {
+      abortSignal: generation.signal,
+      defaultAction,
+      reason,
+      runModel: invokeModel,
+      settle: (settledTurn) => settleTurn(runtime, store, settledTurn),
+      clientContext: modelTurn.clientContext,
+      turnInput: modelTurn.messages,
+    });
   let modelTurn = turn;
   const requeue = () =>
     store.apply(
@@ -260,11 +297,9 @@ async function driveKernel(
         await store.apply(clearQueuedClientContext(store.view()));
         modelTurn = { ...turn, clientContext: [...queued, ...(turn.clientContext ?? [])] };
       }
-      return await runModelStep(runtime, store, {
-        generation,
-        onResponse: (response) => handleStepResult(runtime, store, response),
-        turn: modelTurn,
-      });
+      return nextReason === undefined
+        ? await invokeModel()
+        : await runNext(() => ({ model: true }), nextReason);
     }
     case "park":
       return parkSession(runtime, store, next.wakeAt);
@@ -272,12 +307,9 @@ async function driveKernel(
       await requeue();
       return { outcome: { kind: "continue" }, session: store.session() };
     case "hold":
-      return {
-        outcome: { kind: "waiting", hold: { kind: "tasks", taskIds: [...next.taskIds] } },
-        session: store.session(),
-      };
+      return await runNext(() => ({ wait: "tasks" }), nextReason ?? "model");
     case "settle_turn":
-      return await settleTurn(runtime, store, { stepOutput: null });
+      return await runNext(() => ({ settle: {} }), nextReason ?? "model");
   }
 }
 

@@ -27,6 +27,7 @@
   "DynamicSubagentResult",
   "DynamicTurn",
   "EveLanguageModel",
+  "Harness",
   "Memo",
   "Occurrence",
   "RemoteAgentDefinition",
