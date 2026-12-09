@@ -1,0 +1,40 @@
+name: Setup Vercel CLI
+description: Install and cache the Vercel CLI to avoid reinstalling it on every E2E and bundle-analysis runner.
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Vercel CLI version
+      id: vercel_version
+      shell: bash
+      run: |
+        version="$(npm view vercel version)"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "prefix=${{ runner.temp }}/vercel-cli" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached Vercel CLI
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.vercel_version.outputs.prefix }}
+        key: vercel-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.vercel_version.outputs.version }}
+
+    - name: Install Vercel CLI
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p "${{ steps.vercel_version.outputs.prefix }}"
+        npm install --prefix "${{ steps.vercel_version.outputs.prefix }}" --no-save "vercel@${{ steps.vercel_version.outputs.version }}"
+
+    - name: Save Vercel CLI cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.vercel_version.outputs.prefix }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Add Vercel CLI to PATH
+      shell: bash
+      run: |
+        echo "${{ steps.vercel_version.outputs.prefix }}/node_modules/.bin" >> "$GITHUB_PATH"
+        "${{ steps.vercel_version.outputs.prefix }}/node_modules/.bin/vercel" --version
