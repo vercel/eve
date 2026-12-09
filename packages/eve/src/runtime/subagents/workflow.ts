@@ -30,7 +30,7 @@ interface AgentTurn {
 export async function agentToolServeWorkflow(
   receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string | undefined> {
   "use workflow";
 
   return await serveAgentTool(receive, ctx);
@@ -39,7 +39,7 @@ export async function agentToolServeWorkflow(
 export async function serveAgentTool(
   receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string | undefined> {
   const agent = ctx.agent(ctx.toolName);
   return await serveAgentLoop(await receive(), receive, ctx, (call) => sendToAgent(agent, call));
 }
@@ -47,7 +47,7 @@ export async function serveAgentTool(
 export async function agentModelsServeWorkflow(
   receive: WorkflowServeReceive<AgentModelsToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string | undefined> {
   "use workflow";
 
   const first = await receive();
@@ -81,7 +81,7 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
   receive: () => Promise<TCall>,
   ctx: WorkflowServeContext<string>,
   send: (call: TCall) => AgentTurn,
-): Promise<never> {
+): Promise<string | undefined> {
   let turn = send(first);
   let next = receive();
   for (;;) {
@@ -103,7 +103,10 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
         next = following;
         continue;
       }
+      if (event.result.sessionEnded) return reply;
       ctx.reply(reply);
+    } else if (event.result.sessionEnded) {
+      return undefined;
     }
     turn = send(await next);
     next = receive();

@@ -403,9 +403,11 @@ export async function continueRemoteAgentSession(input: {
       response.status === 400 && forwardedPrincipal !== undefined
         ? " The receiver may support forwarded principals only on session creation; upgrade it before retrying."
         : "";
-    throw new Error(
-      `Remote agent "${input.remote.name}" continue-session request failed with HTTP ${response.status}.${compatibilityHint}`,
-    );
+    const message = `Remote agent "${input.remote.name}" continue-session request failed with HTTP ${response.status}.${compatibilityHint}`;
+    if (response.status === 409 && (await isPermanentRemoteSessionConflict(response))) {
+      throw new NonRetryableError(message);
+    }
+    throw new Error(message);
   }
   if (input.earlierProtocol !== undefined) return { sessionId: input.sessionId };
   const receipt = DeliveryReceiptResponseSchema.safeParse(await response.json().catch(() => null));
@@ -415,6 +417,13 @@ export async function continueRemoteAgentSession(input: {
     );
   }
   return { deliveryId: receipt.data.deliveryId, sessionId: receipt.data.sessionId };
+}
+
+async function isPermanentRemoteSessionConflict(response: Response): Promise<boolean> {
+  const body: unknown = await response.json().catch(() => undefined);
+  if (body === null || typeof body !== "object") return false;
+  const code = Reflect.get(body, "code");
+  return code === "session_not_active" || code === "session_stranded";
 }
 
 function buildForwardedPrincipalField(input: {
