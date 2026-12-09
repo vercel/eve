@@ -22,11 +22,13 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "experimental",
   "headers",
   "instanceKey",
+  "listingTimeoutMs",
   "protocolVersionDiscovery",
   "toolCall",
   "tools",
   "url",
 ] as const;
+const MAX_LISTING_TIMEOUT_MS = 120_000;
 const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "approval",
   "auth",
@@ -135,6 +137,10 @@ export function normalizeMcpClientConnectionDefinition(
     result.forwardPrincipal = record.forwardPrincipal;
   }
 
+  if (record.listingTimeoutMs !== undefined) {
+    result.listingTimeoutMs = normalizeListingTimeoutMs(record.listingTimeoutMs, message);
+  }
+
   if (record.instanceKey !== undefined) {
     result.instanceKey = record.instanceKey as string;
   }
@@ -157,6 +163,20 @@ export function normalizeMcpClientConnectionDefinition(
   }
 
   return result;
+}
+
+function normalizeListingTimeoutMs(value: unknown, message: string): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    value > MAX_LISTING_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `${message} "listingTimeoutMs" must be a positive integer of at most ${MAX_LISTING_TIMEOUT_MS}.`,
+    );
+  }
+  return value;
 }
 
 function normalizeConnectionToolCall(
