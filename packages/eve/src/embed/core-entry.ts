@@ -10,6 +10,8 @@ export {
   sqlite,
   type CoreSessionHandle,
   type CoreSessionOptions,
+  type CoreSessionReader,
+  type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
 export {
   createCoreSubagentDriver,
@@ -40,7 +42,12 @@ export {
   type ResolvedCoreHost,
   type ResolvedHostPorts,
 } from "#execution/core-host.js";
-export { runCoreStep, type CoreStepInput, type CoreStepResult } from "#execution/core-step.js";
+export {
+  runCoreStep,
+  type CoreControl,
+  type CoreStepInput,
+  type CoreStepResult,
+} from "#execution/core-step.js";
 export {
   type ContinuationDriver,
   type ContinuationStartInput,

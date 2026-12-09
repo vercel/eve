@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createStoredLineStore } from "#execution/core-actors/session-lines.js";
+import { createStoredLineStore, streamStoredEvents } from "#execution/core-actors/session-lines.js";
 import { createMemoryStorage } from "#execution/core-actors/storage.js";
+import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 
 const encoder = new TextEncoder();
 
@@ -80,5 +81,45 @@ describe("the session line store over SessionStorage", () => {
     );
     await expect(storage.list("lines:session-alice/")).resolves.toEqual([]);
     await expect(createStoredLineStore(storage).has("session-alice")).resolves.toBe(false);
+  });
+
+  it("resumes appending across store instances and streams events cleanly with follow true/false", async () => {
+    const storage = createMemoryStorage();
+    const first = createStoredLineStore(storage);
+    await first.append(
+      "session-resume",
+      encodeLineBytes({
+        at: "2026-10-01T00:00:00.000Z",
+        facts: [{ data: {}, type: "session.started" }],
+      }),
+    );
+
+    const second = createStoredLineStore(storage);
+    const live: string[] = [];
+    const following = (async () => {
+      for await (const event of streamStoredEvents(second, "session-resume", { follow: true })) {
+        live.push(event.type);
+      }
+    })();
+
+    await second.append(
+      "session-resume",
+      encodeLineBytes({
+        at: "2026-10-01T00:00:01.000Z",
+        facts: [{ data: { outcome: "completed" }, type: "session.ended" }],
+      }),
+    );
+    await second.close("session-resume");
+    await following;
+
+    expect(live).toEqual(["session.started", "session.ended"]);
+
+    const replayed: string[] = [];
+    for await (const event of streamStoredEvents(createStoredLineStore(storage), "session-resume", {
+      follow: false,
+    })) {
+      replayed.push(event.type);
+    }
+    expect(replayed).toEqual(["session.started", "session.ended"]);
   });
 });

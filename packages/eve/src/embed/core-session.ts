@@ -9,6 +9,11 @@ import type {
   ActorDeliverResult,
   FencedActorRuntime,
 } from "#execution/core-actors/fenced-actor.js";
+import {
+  createStoredLineStore,
+  streamStoredEvents,
+  type StoredEventStreamOptions,
+} from "#execution/core-actors/session-lines.js";
 import { loadHistoryChunks } from "#execution/core-actors/session-record.js";
 import {
   createMemoryStorage,
@@ -16,7 +21,22 @@ import {
   type SessionStorage,
 } from "#execution/core-actors/storage.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
+import { eventsOf } from "#harness/publication.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionPublication } from "#harness/types.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { encodeLineBytes } from "#protocol/session-events/envelope.js";
+import { linesOf } from "#protocol/session-lines.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
+import type { InteractionRow } from "#protocol/session-projection/tables.js";
+
+export type CoreSessionStreamOptions = StoredEventStreamOptions;
+
+export interface CoreSessionReader {
+  readonly id: string;
+  agent(target: { readonly data: { readonly sessionId: string } } | string): CoreSessionReader;
+  stream(options?: CoreSessionStreamOptions): AsyncIterable<SessionStreamEvent>;
+}
 
 export interface CoreSessionOptions {
   readonly agent: CoreAgentInput;
@@ -48,6 +68,12 @@ export interface CoreSessionHandle {
   ): Promise<ActorDeliverResult>;
   wake(options?: { readonly abortSignal?: AbortSignal }): Promise<ActorDeliverResult | undefined>;
   cancel(): Promise<ActorDeliverResult | undefined>;
+  clear(): Promise<ActorDeliverResult>;
+  compact(options?: { readonly abortSignal?: AbortSignal }): Promise<ActorDeliverResult>;
+  end(reason?: string): Promise<ActorDeliverResult>;
+  pending(): Promise<readonly InteractionRow[]>;
+  stream(options?: CoreSessionStreamOptions): AsyncIterable<SessionStreamEvent>;
+  agent(target: { readonly data: { readonly sessionId: string } } | string): CoreSessionReader;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   history(): Promise<readonly HarnessModelMessage[]>;
   close(): void;
@@ -62,23 +88,50 @@ export function sqlite(filename: string): SessionStorage {
 }
 
 export function createCoreSession(options: CoreSessionOptions): CoreSessionHandle {
+  const ownsStorage = options.storage === undefined;
   const storage = options.storage ?? createMemoryStorage();
   const sessionId = options.sessionId ?? `session_${randomUUID()}`;
+  const now = options.now ?? (() => Date.now());
+  const lines = createStoredLineStore(storage);
+
   const runtime = createCoreActorRuntime(options.agent, {
     capabilities: options.capabilities ?? { requestInput: true },
     continuations: options.continuations,
     hostPorts: options.hostPorts,
     leaseMs: options.leaseMs,
-    now: options.now,
-    onEvent:
-      options.onEvent === undefined
-        ? undefined
-        : (sid, publication, messages) =>
-            sid === sessionId ? options.onEvent!(publication, messages) : undefined,
+    now,
+    onEvent: async (sid, publication, messages) => {
+      const events = eventsOf(publication);
+      try {
+        if (events.length > 0) {
+          const at = new Date(now()).toISOString();
+          for (const line of linesOf(events, at)) {
+            await lines.append(sid, encodeLineBytes(line));
+          }
+          if (events.some((event) => event.type === "session.ended")) {
+            await lines.close(sid);
+          }
+        }
+      } finally {
+        if (sid === sessionId) await options.onEvent?.(publication, messages);
+      }
+    },
     storage,
   });
 
+  const readerOf = (
+    target: { readonly data: { readonly sessionId: string } } | string,
+  ): CoreSessionReader => {
+    const childId = typeof target === "string" ? target : target.data.sessionId;
+    return {
+      agent: readerOf,
+      id: childId,
+      stream: (streamOptions) => streamStoredEvents(lines, childId, streamOptions),
+    };
+  };
+
   return {
+    agent: readerOf,
     async answer(interactionId, answer, deliverOptions) {
       const deliveryId = `d_${randomUUID()}`;
       const responseId = `r_${randomUUID()}`;
@@ -99,10 +152,20 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
         deliverOptions,
       );
     },
+    cancel: () => runtime.cancel(sessionId),
+    clear: () => runtime.clear(sessionId),
     close() {
       storage.close?.();
     },
-    cancel: () => runtime.cancel(sessionId),
+    compact: (compactOptions) => runtime.compact(sessionId, compactOptions),
+    async end(reason) {
+      const result = await runtime.end(sessionId, reason);
+      if (result.exit?.kind === "ended") {
+        await lines.close(sessionId).catch(() => undefined);
+        if (ownsStorage) storage.close?.();
+      }
+      return result;
+    },
     async history() {
       for (let attempt = 0; ; attempt += 1) {
         const record = await runtime.getRecord(sessionId);
@@ -114,11 +177,16 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
         }
       }
     },
+    async pending() {
+      const record = await runtime.getRecord(sessionId);
+      return record === undefined ? [] : openRequests(storedProjection(record.state).view);
+    },
     runtime,
     scanDueAlarms: (at) => runtime.scanDueAlarms(at),
     send: (message, deliverOptions) => runtime.deliver(sessionId, { message }, deliverOptions),
     sessionId,
     storage,
+    stream: (streamOptions) => streamStoredEvents(lines, sessionId, streamOptions),
     wake: (wakeOptions) => runtime.wake(sessionId, wakeOptions),
   };
 }

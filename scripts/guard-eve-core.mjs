@@ -108,7 +108,6 @@ const BANNED_PREFIXES = [
   "shared/action-types.ts",
   "shared/json-schemas.ts",
   "protocol/session-events/families/call.ts",
-  "execution/compaction/control.ts",
   "approval/agent.ts",
   "context/turn-authority-host.ts",
   "protocol/session-projection/fold-events.ts",
@@ -326,7 +325,7 @@ if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   );
 }
 
-const MAX_MIN_BYTES = 352 * 1024;
+const MAX_MIN_BYTES = 364 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

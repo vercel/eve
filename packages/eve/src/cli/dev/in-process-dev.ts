@@ -15,7 +15,7 @@ import type { InProcessHttpServerHandle } from "#cli/dev/in-process-http.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { SessionAuthContext } from "#context/keys.js";
-import type { EmbeddedSession } from "#embed/session.js";
+import type { EmbeddedSession } from "#execution/local/dev-session.js";
 import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js";
 import type { LocalRuntime } from "#execution/local/runtime.js";
 import type { createInProcessSubscriptionOwners } from "#execution/local/subscriptions.js";
@@ -224,7 +224,7 @@ export async function startInProcessDev(
     watched,
     async createSession(): Promise<SessionHandle> {
       const [{ createSession }] = await Promise.all([
-        import("#embed/session.js"),
+        import("#execution/local/dev-session.js"),
         ensureInstrumentation(),
       ]);
       const session = await createSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
@@ -779,7 +779,7 @@ export function createInProcessDevelopmentServer(
         throw new Error("In-process development server is not running.");
       }
       const [{ createSession }, runtime] = await Promise.all([
-        import("#embed/session.js"),
+        import("#execution/local/dev-session.js"),
         ensureRuntimeFn(),
       ]);
       return await createSession(devHandle.watched.agent, {

@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#embed/session.js";
+import { createSession } from "#execution/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
 import { startTuiRunner, waitForScreenCondition } from "#internal/testing/tui-runner-harness.js";
