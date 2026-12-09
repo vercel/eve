@@ -238,27 +238,25 @@ export async function retireIdleTasksStep(
   input: SessionStepInput,
 ): Promise<SessionStateTransition> {
   "use step";
-  return await withSessionStateDelta(input, retireIdleTasks);
-}
-
-export async function retireIdleTasks(input: SessionStepState): Promise<PublishedSessionEvents> {
-  const session = readDurableSession(input.sessionState);
-  const { retired, table } = retireIdleResumableTasks(readTaskTable(session.state));
-  if (retired.length === 0) {
-    return { serializedContext: input.serializedContext, sessionState: input.sessionState };
-  }
-  const outcome: TaskOutcome = { reason: "deployment-handoff", status: "cancelled" };
-  const committed = await commitSessionStep(
-    { ...input, sessionState: saveTable(input.sessionState, session, table) },
-    (view) => retired.map(({ taskId }) => endTask(view, { outcome, taskId })),
-    { origin: "own" },
-  );
-  const cancelledOutright = await stopRuns(
-    retired.map(({ run }) => ({ ends: true, run })),
-    { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
-    { waitForEnd: false },
-  );
-  return finishCancelledRuns(committed, cancelledOutright);
+  return await withSessionStateDelta(input, async (step) => {
+    const session = readDurableSession(step.sessionState);
+    const { retired, table } = retireIdleResumableTasks(readTaskTable(session.state));
+    if (retired.length === 0) {
+      return { serializedContext: step.serializedContext, sessionState: step.sessionState };
+    }
+    const outcome: TaskOutcome = { reason: "deployment-handoff", status: "cancelled" };
+    const committed = await commitSessionStep(
+      { ...step, sessionState: saveTable(step.sessionState, session, table) },
+      (view) => retired.map(({ taskId }) => endTask(view, { outcome, taskId })),
+      { origin: "own" },
+    );
+    const cancelledOutright = await stopRuns(
+      retired.map(({ run }) => ({ ends: true, run })),
+      { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
+      { waitForEnd: false },
+    );
+    return finishCancelledRuns(committed, cancelledOutright);
+  });
 }
 
 function finishCancelledRuns(

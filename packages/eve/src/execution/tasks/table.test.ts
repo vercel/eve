@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   cancelTask,
   createTask,
-  hasIdleResumableTasks,
   idleTasks,
   isTaskAvailable,
   markTaskRunStarted,
@@ -380,7 +379,6 @@ describe("retireIdleResumableTasks", () => {
       taskId: oneShot.taskId,
     }).table;
 
-    expect(hasIdleResumableTasks(table)).toBe(true);
     const { retired, table: next } = retireIdleResumableTasks(table);
 
     expect(retired).toEqual([
@@ -390,7 +388,6 @@ describe("retireIdleResumableTasks", () => {
         taskId: unstartedCancelledServe.taskId,
       },
     ]);
-    expect(hasIdleResumableTasks(next)).toBe(false);
     expect(idleTasks(next)).toEqual([]);
 
     const retiredAgent = next.tasks.find((task) => task.id === idleAgent.taskId)!;

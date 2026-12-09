@@ -158,20 +158,11 @@ export function tasksAwaitingPerson(
   );
 }
 
-export interface RetiredTaskRun {
-  readonly run: TaskRunAddress;
-  readonly taskId: string;
-}
-
-export function hasIdleResumableTasks(table: TaskTable): boolean {
-  return table.tasks.some(isResumableTaskIdle);
-}
-
 export function retireIdleResumableTasks(table: TaskTable): {
-  readonly retired: readonly RetiredTaskRun[];
+  readonly retired: readonly { readonly run: TaskRunAddress; readonly taskId: string }[];
   readonly table: TaskTable;
 } {
-  const retired: RetiredTaskRun[] = [];
+  const retired: { readonly run: TaskRunAddress; readonly taskId: string }[] = [];
   const tasks = table.tasks.map((record) => {
     if (!isResumableTaskIdle(record)) return record;
     retired.push({ run: toRunAddress(record.run), taskId: record.id });

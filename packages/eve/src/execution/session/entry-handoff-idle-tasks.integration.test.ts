@@ -88,15 +88,75 @@ async function workflowToolRunIds(): Promise<string[]> {
   return runs.data.map((run) => run.runId);
 }
 
-it("retires idle agent and serve tasks on a cross-deployment delivery handoff", async () => {
+async function runHandoffSession(
+  config: {
+    readonly message: string;
+    readonly name: string;
+    readonly script: Parameters<typeof scriptedAgent>[0];
+    readonly withNotes?: boolean;
+  },
+  body: (session: {
+    readonly anchorRunId: string;
+    readonly inboxToken: string;
+    readonly stream: ReturnType<typeof captureTurnEvents>;
+    readonly taskRunsAfter: (earlierRuns: readonly string[]) => Promise<string[]>;
+    readonly workflowRuntime: ReturnType<typeof createWorkflowRuntime>;
+    readonly world: Awaited<ReturnType<typeof getWorld>>;
+  }) => Promise<void>,
+): Promise<void> {
   const output = captureConsoleOutput();
+  const runtime = await createTestRuntime({
+    agent: { ...scriptedAgent(config.script), name: config.name },
+    tools: config.withNotes === true ? { notes: notesServeTool() } : undefined,
+  });
+  await runtime.run(async () => {
+    const world = await getWorld();
+    const anchor = await startSessionOwner(workflowEntry, [
+      {
+        input: { message: config.message },
+        kind: "initial",
+        ownerDeploymentId: "dpl_a",
+        serializedContext: buildSerializedContext({
+          acceptedDeploymentId: "dpl_a",
+          channelKind: "http",
+        }),
+        sessionTimeoutMs: false,
+      },
+    ]);
+    const stream = captureTurnEvents(anchor);
+    const workflowRuntime = createWorkflowRuntime({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    });
+    const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
+    try {
+      await body({
+        anchorRunId: anchor.runId,
+        inboxToken,
+        stream,
+        taskRunsAfter: async (earlierRuns) =>
+          (await workflowToolRunIds()).filter((id) => !earlierRuns.includes(id)),
+        workflowRuntime,
+        world,
+      });
+    } finally {
+      stream.dispose();
+      await anchor.cancel().catch(() => {});
+    }
+  });
+  expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
+}
+
+it("retires idle agent and serve tasks on a cross-deployment delivery handoff", async () => {
   let turn1FinalTasksNote: string | undefined;
   let turn2FirstTasksNote: string | undefined;
   let agentTaskId = "";
   let notesTaskId = "";
-  const runtime = await createTestRuntime({
-    agent: {
-      ...scriptedAgent((prompt, firstUser, rawPrompt) => {
+  await runHandoffSession(
+    {
+      message: "Alice starts background helpers.",
+      name: "handoff-retire-delivery",
+      withNotes: true,
+      script: (prompt, firstUser, rawPrompt) => {
         if (firstUser.includes("CHILD:")) return textStreamResult("Brief ready.");
         if (prompt.includes("Bob asks to continue.")) {
           if (!prompt.includes("call_agent_followup")) {
@@ -132,50 +192,26 @@ it("retires idle agent and serve tasks on a cross-deployment delivery handoff", 
         }
         turn1FinalTasksNote = latestTasksNote(rawPrompt);
         return textStreamResult("Turn 1 done.");
-      }),
-      name: "handoff-retire-delivery",
-    },
-    tools: { notes: notesServeTool() },
-  });
-
-  await runtime.run(async () => {
-    const earlierRuns = await workflowToolRunIds();
-    const world = await getWorld();
-    const anchor = await startSessionOwner(workflowEntry, [
-      {
-        input: { message: "Alice starts background helpers." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_a",
-        serializedContext: buildSerializedContext({
-          acceptedDeploymentId: "dpl_a",
-          channelKind: "http",
-        }),
-        sessionTimeoutMs: false,
       },
-    ]);
-    const stream = captureTurnEvents(anchor);
-    const workflowRuntime = createWorkflowRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    });
-    try {
+    },
+    async ({ anchorRunId, inboxToken, stream, taskRunsAfter, workflowRuntime, world }) => {
+      const earlierRuns = await workflowToolRunIds();
       const turn1 = await stream.nextTurn();
-      await waitForParkedTurnStep(anchor.runId);
+      await waitForParkedTurnStep(anchorRunId);
       const started = turn1.filter((event) => event.type === "task.started");
       agentTaskId = started.find((event) => event.data.name === "agent")!.data.taskId;
       notesTaskId = started.find((event) => event.data.name === "notes")!.data.taskId;
       const childSessionId = turn1.find((event) => event.type === "child.opened")!.data.sessionId;
-      const taskRuns = (await workflowToolRunIds()).filter((id) => !earlierRuns.includes(id));
+      const taskRuns = await taskRunsAfter(earlierRuns);
       expect(taskRuns).toHaveLength(2);
       expect(turn1.filter((event) => event.type === "task.ended")).toEqual([]);
 
       await workflowRuntime.dispatchSession({
         command: handoffFollowUp("dpl_b", "Bob asks to continue.", "delivery-b"),
-        sessionId: anchor.runId,
+        sessionId: anchorRunId,
       });
       const turn2 = await stream.nextTurn();
-
-      const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
-      expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchor.runId);
+      expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchorRunId);
 
       const ended = turn2.filter((event) => event.type === "task.ended");
       expect(ended).toHaveLength(2);
@@ -209,19 +245,16 @@ it("retires idle agent and serve tasks on a cross-deployment delivery handoff", 
           expect((await world.runs.get(runId)).status).not.toBe("running");
         }
       });
-    } finally {
-      stream.dispose();
-      await anchor.cancel().catch(() => {});
-    }
-  });
-  expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
+    },
+  );
 });
 
 it("retires idle resumable tasks on a cross-deployment prewarm handoff", async () => {
-  const output = captureConsoleOutput();
-  const runtime = await createTestRuntime({
-    agent: {
-      ...scriptedAgent((prompt, firstUser) => {
+  await runHandoffSession(
+    {
+      message: "Alice starts a research helper.",
+      name: "handoff-retire-prewarm",
+      script: (prompt, firstUser) => {
         if (firstUser.includes("CHILD:")) return textStreamResult("Research complete.");
         if (!prompt.includes("call_agent_1")) {
           return toolCallsStreamResult([
@@ -233,44 +266,25 @@ it("retires idle resumable tasks on a cross-deployment prewarm handoff", async (
           ]);
         }
         return textStreamResult("Notes gathered.");
-      }),
-      name: "handoff-retire-prewarm",
-    },
-  });
-
-  await runtime.run(async () => {
-    const earlierRuns = await workflowToolRunIds();
-    const world = await getWorld();
-    const anchor = await startSessionOwner(workflowEntry, [
-      {
-        input: { message: "Alice starts a research helper." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_a",
-        serializedContext: buildSerializedContext({
-          acceptedDeploymentId: "dpl_a",
-          channelKind: "http",
-        }),
-        sessionTimeoutMs: false,
       },
-    ]);
-    const stream = captureTurnEvents(anchor);
-    const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
-    try {
+    },
+    async ({ anchorRunId, inboxToken, stream, taskRunsAfter, world }) => {
+      const earlierRuns = await workflowToolRunIds();
       const turn1 = await stream.nextTurn();
-      await waitForParkedTurnStep(anchor.runId);
+      await waitForParkedTurnStep(anchorRunId);
       const taskId = turn1.find((event) => event.type === "task.started")!.data.taskId;
       const childSessionId = turn1.find((event) => event.type === "child.opened")!.data.sessionId;
-      const taskRuns = (await workflowToolRunIds()).filter((id) => !earlierRuns.includes(id));
+      const taskRuns = await taskRunsAfter(earlierRuns);
       expect(taskRuns).toHaveLength(1);
 
       await resumeHook(inboxToken, {
-        expectedOwnerRunId: anchor.runId,
+        expectedOwnerRunId: anchorRunId,
         kind: "session-prewarm",
         targetDeploymentId: "dpl_b",
       });
 
       const prewarmEvents = await stream.nextUntil((event) => event.type === "task.ended");
-      expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchor.runId);
+      expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchorRunId);
       expect(prewarmEvents.find((event) => event.type === "task.ended")?.data).toEqual({
         outcome: "cancelled",
         reason: "deployment-handoff",
@@ -282,21 +296,19 @@ it("retires idle resumable tasks on a cross-deployment prewarm handoff", async (
           expect((await world.runs.get(runId)).status).not.toBe("running");
         }
       });
-    } finally {
-      stream.dispose();
-      await anchor.cancel().catch(() => {});
-    }
-  });
-  expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
+    },
+  );
 });
 
 it("keeps idle resumable tasks alive across a same-deployment compaction handoff", async () => {
-  const output = captureConsoleOutput();
   let agentTaskId = "";
   let notesTaskId = "";
-  const runtime = await createTestRuntime({
-    agent: {
-      ...scriptedAgent((prompt, firstUser) => {
+  await runHandoffSession(
+    {
+      message: "Alice starts helpers before compaction.",
+      name: "handoff-compaction-keep-idle",
+      withNotes: true,
+      script: (prompt, firstUser) => {
         if (firstUser.includes("CHILD:")) {
           return textStreamResult(
             prompt.includes("CHILD: second pass") ? "Child remembered pass 1." : "Pass 1 ready.",
@@ -334,50 +346,28 @@ it("keeps idle resumable tasks alive across a same-deployment compaction handoff
           ]);
         }
         return textStreamResult("Turn 1 done.");
-      }),
-      name: "handoff-compaction-keep-idle",
-    },
-    tools: { notes: notesServeTool() },
-  });
-
-  await runtime.run(async () => {
-    const anchor = await startSessionOwner(workflowEntry, [
-      {
-        input: { message: "Alice starts helpers before compaction." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_a",
-        serializedContext: buildSerializedContext({
-          acceptedDeploymentId: "dpl_a",
-          channelKind: "http",
-        }),
-        sessionTimeoutMs: false,
       },
-    ]);
-    const stream = captureTurnEvents(anchor);
-    const workflowRuntime = createWorkflowRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    });
-    try {
+    },
+    async ({ anchorRunId, inboxToken, stream, workflowRuntime }) => {
       const turn1 = await stream.nextTurn();
-      await waitForParkedTurnStep(anchor.runId);
+      await waitForParkedTurnStep(anchorRunId);
       const started = turn1.filter((event) => event.type === "task.started");
       agentTaskId = started.find((event) => event.data.name === "agent")!.data.taskId;
       notesTaskId = started.find((event) => event.data.name === "notes")!.data.taskId;
 
       await workflowRuntime.dispatchSession({
         command: { deliveryId: "compact-delivery", kind: "compact" },
-        sessionId: anchor.runId,
+        sessionId: anchorRunId,
       });
       const compactionEvents = await stream.nextUntil((event) => event.type === "context.settled");
-      const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
       await vi.waitFor(async () => {
-        expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchor.runId);
+        expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchorRunId);
       });
       expect(compactionEvents.filter((event) => event.type === "task.ended")).toEqual([]);
 
       await workflowRuntime.dispatchSession({
         command: handoffFollowUp("dpl_a", "Bob continues after compaction.", "delivery-after"),
-        sessionId: anchor.runId,
+        sessionId: anchorRunId,
       });
       const turn2 = await stream.nextTurn();
       expect(turn2.filter((event) => event.type === "task.ended")).toEqual([]);
@@ -390,10 +380,6 @@ it("keeps idle resumable tasks alive across a same-deployment compaction handoff
         turn2.find((event) => event.type === "call.settled" && event.data.callId === "call_notes_2")
           ?.data,
       ).toMatchObject({ outcome: "completed", output: { count: 2, text: "second" } });
-    } finally {
-      stream.dispose();
-      await anchor.cancel().catch(() => {});
-    }
-  });
-  expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
+    },
+  );
 });
