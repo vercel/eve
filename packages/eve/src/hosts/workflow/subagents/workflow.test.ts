@@ -576,28 +576,73 @@ it("still delivers the reply when the child ends before the task processes that 
   expect(started.settledCallIds?.()).toEqual([]);
 });
 
+async function followUpAsTheLastTurnEnds(
+  start: () => Promise<ReturnType<typeof startServeBody>>,
+  offset: number,
+) {
+  const started = await start();
+  await settle();
+  agent.turns[0]?.(
+    turnEnded({ kind: "succeeded", output: "Final review." }, usage(0, 0), "terminal"),
+  );
+  for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
+  started.control.apply(fridayCheck);
+  const outcome = await started.outcome;
+  await started.close();
+  return {
+    endedSessions: agent.endedSessions.mock.calls.length,
+    outcome,
+    read: [...agent.read],
+    replies: replies(),
+    settled: started.settledCallIds?.(),
+  };
+}
+
+it.each([
+  ["subagent tool", () => startReview()],
+  ["agent({ models }) tool", () => startModelReview("haiku")],
+])(
+  "keeps the final reply in %s when a follow-up lands at any point as the child's last turn ends",
+  async (_label, start) => {
+    const settledSets = new Set<string>();
+    for (let offset = 0; offset < 12; offset += 1) {
+      const run = await followUpAsTheLastTurnEnds(start, offset);
+      const arrival = `follow-up ${String(offset)} microtasks after the last turn ended`;
+      expect(run.outcome, arrival).toEqual({ output: "Final review.", status: "completed" });
+      expect(run.read, arrival).toEqual(["Review the release plan."]);
+      expect(run.replies, arrival).toEqual([]);
+      expect(run.endedSessions, arrival).toBe(0);
+      expect([["call-1", "call-2"], ["call-1"]], arrival).toContainEqual(run.settled);
+      settledSets.add(JSON.stringify(run.settled));
+    }
+    expect([...settledSets].sort()).toEqual(['["call-1","call-2"]', '["call-1"]']);
+  },
+);
+
 it.each([
   ["subagent tool", serveAgentTool],
   ["agent({ models }) tool", agentModelsServeWorkflow],
 ])(
   "keeps the final reply in %s when a message is queued as the child's last turn ends",
   async (_label, serve) => {
-    let queuedBehindLastTurn = 0;
-    for (let offset = 0; offset < 12; offset += 1) {
+    const paths = new Set<string>();
+    for (let offset = -3; offset < 12; offset += 1) {
       const run = startFakeServe(serve);
       await settle();
-      run.endWith("Final review.");
+      run.endSession();
+      if (offset < 0) run.deliver(serveCall("call-2", "Check it against the Friday freeze."));
+      for (let tick = 0; tick < -offset; tick += 1) await Promise.resolve();
+      run.finishTurn("Final review.");
       for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
-      run.deliver(serveCall("call-2", "Check it against the Friday freeze."));
+      if (offset >= 0) run.deliver(serveCall("call-2", "Check it against the Friday freeze."));
       const outcome = await run.outcome.catch((error: unknown) => error);
-      if (run.steps[0] === "send") continue;
-      queuedBehindLastTurn += 1;
-      const arrival = `message ${String(offset)} microtasks after the last turn ended`;
+      const arrival = `message ${String(offset)} microtasks after the last turn's result`;
       expect(outcome, arrival).toBe("Final review.");
       expect(run.sent, arrival).toEqual(["Review the release plan."]);
       expect(run.replied, arrival).toEqual([]);
+      paths.add(run.steps.includes("send") ? "follow-up refused" : "returned before follow-up");
     }
-    expect(queuedBehindLastTurn).toBeGreaterThan(0);
+    expect([...paths].sort()).toEqual(["follow-up refused", "returned before follow-up"]);
   },
 );
 
@@ -650,8 +695,10 @@ function startFakeServe(
       delivered = true;
       waiting?.resolve(call);
     },
-    endWith: (reply: string) => {
+    endSession: () => {
       ended = true;
+    },
+    finishTurn: (reply: string) => {
       lastTurn.resolve({ data: undefined, reply, sessionEnded: true, status: "completed" });
     },
     outcome: serve(receive, ctx as WorkflowServeContext<string>),
