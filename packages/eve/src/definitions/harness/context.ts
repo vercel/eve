@@ -169,7 +169,9 @@ const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
 
 export function coreToolDefinition(
   name: string,
-  def: ToolDefinition<any, any>,
+  def: Omit<ToolDefinition<any, any>, "execute"> & {
+    readonly execute?: ToolDefinition<any, any>["execute"];
+  },
 ): HarnessToolDefinition {
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const resolvedInputSchema = toInputSchema(def.inputSchema);

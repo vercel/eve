@@ -1,4 +1,9 @@
-export { createCoreAgent, defineTool, type CoreAgentInput } from "#embed/core-agent.js";
+export {
+  createCoreAgent,
+  defineTool,
+  type CoreAgentInput,
+  type CoreSubagentDefinition,
+} from "#embed/core-agent.js";
 export {
   createCoreSession,
   memory,
@@ -6,6 +11,10 @@ export {
   type CoreSessionHandle,
   type CoreSessionOptions,
 } from "#embed/core-session.js";
+export {
+  createCoreSubagentDriver,
+  type CoreSubagentDriverOptions,
+} from "#execution/core-actors/core-subagents.js";
 export {
   defineBuiltinDurableTool,
   type BuiltinDurableBody,

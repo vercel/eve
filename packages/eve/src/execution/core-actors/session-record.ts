@@ -14,6 +14,8 @@ export type SessionActorStatus = "idle" | "running" | "parked";
 export interface SessionRecord {
   readonly schemaVersion: 1;
   readonly sessionId: string;
+  readonly actorName?: string;
+  readonly rootSessionId?: string;
   readonly continuationToken: string;
   readonly fence: number;
   readonly ownerId?: string;
@@ -72,13 +74,19 @@ export function chunkStorageKey(chunkId: string): string {
   return `${HISTORY_CHUNK_PREFIX}${chunkId}`;
 }
 
-export function createInitialSessionRecord(sessionId: string, now: number): SessionRecord {
+export function createInitialSessionRecord(
+  sessionId: string,
+  now: number,
+  meta?: { readonly actorName?: string; readonly rootSessionId?: string },
+): SessionRecord {
   return {
+    ...(meta?.actorName !== undefined && { actorName: meta.actorName }),
     compaction: {},
     continuationToken: `actor:${sessionId}`,
     fence: 0,
     historyChunkIds: [],
     pendingInputs: [],
+    ...(meta?.rootSessionId !== undefined && { rootSessionId: meta.rootSessionId }),
     schemaVersion: SESSION_RECORD_SCHEMA_VERSION,
     sessionId,
     updatedAt: now,
@@ -168,6 +176,7 @@ export async function hydrateHarnessSession(
     compaction: record.compaction,
     continuationToken: record.continuationToken,
     history,
+    ...(record.rootSessionId !== undefined && { rootSessionId: record.rootSessionId }),
     sessionId: record.sessionId,
     ...(record.state !== undefined && { state: record.state }),
   };

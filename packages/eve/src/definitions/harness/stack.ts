@@ -773,7 +773,20 @@ export const evaluateValues = (ctx: ContextContainer, run: ValueRun) =>
 export async function stepCatalog(step: StepSource): Promise<StepCatalog> {
   const table = await (await stepDraft(step)).tools();
   if (table.catalog !== undefined) return table.catalog;
-  return buildCoreStepCatalog(new Map([...table.entries].map(([name, e]) => [name, e.definition])));
+  const subagent = step.session.rootSessionId !== undefined;
+  return buildCoreStepCatalog(
+    new Map(
+      [...table.entries]
+        .filter(
+          ([, e]) =>
+            !subagent ||
+            (e.definition.rootOnly !== true &&
+              e.definition.availableInSubagents !== false &&
+              e.definition.behavior?.availability.includes("root-session") !== true),
+        )
+        .map(([name, e]) => [name, e.definition]),
+    ),
+  );
 }
 
 function buildCoreStepCatalog(entries: ReadonlyMap<string, HarnessToolDefinition>): StepCatalog {
@@ -894,7 +907,7 @@ async function layerContext(
     }
     if (dirty && run.container.get(SessionIdKey) !== undefined) {
       (run.container as ContextContainer).set(ContextCacheKey, {
-        ...(run.container.get(ContextCacheKey) ?? {}),
+        ...run.container.get(ContextCacheKey),
         [id]: { cleared, turns: retained },
       });
     }
@@ -1034,7 +1047,7 @@ async function layerModel(
           : await resolveModel(chosen));
     }
     (run.container as ContextContainer).set(ModelCacheKey, {
-      ...(run.container.get(ModelCacheKey) ?? {}),
+      ...run.container.get(ModelCacheKey),
       [id]: {
         ...(live !== undefined && { live: true as const }),
         reference: choice?.reference ?? null,

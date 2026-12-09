@@ -1,5 +1,6 @@
 import type { LanguageModel } from "ai";
 
+import { z } from "#compiled/zod/index.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/default-harness.js";
 import {
@@ -22,10 +23,16 @@ import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definiti
 const TOOL_BRAND = Symbol.for("eve:tool-brand");
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
 
+export const CORE_SUBAGENT_TOOL_NAME = "agent";
+
 export const defineTool = ((definition: ToolDefinition<unknown, unknown>) => {
   Object.assign(definition, { [TOOL_BRAND]: true });
   return definition;
 }) as typeof DefineToolFn;
+
+export interface CoreSubagentDefinition extends CoreAgentInput {
+  readonly description: string;
+}
 
 export interface CoreAgentInput {
   readonly id?: string;
@@ -34,6 +41,7 @@ export interface CoreAgentInput {
   readonly modelContextWindowTokens?: number;
   readonly instructions?: string | readonly string[];
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
+  readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly harness?: Harness;
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {
@@ -99,6 +107,27 @@ export function createCoreAgent(input: CoreAgentInput): {
         value: `tool:${JSON.stringify([name, def.description])}`,
       });
     }
+  }
+  const targets = Object.keys(input.subagents ?? {});
+  if (targets.length > 0) {
+    if (toolMap.has(CORE_SUBAGENT_TOOL_NAME)) {
+      throw new Error(
+        `Core agent "${id}" cannot define both tool "${CORE_SUBAGENT_TOOL_NAME}" and subagents.`,
+      );
+    }
+    const catalog = targets
+      .map((name) => `- ${name}: ${input.subagents![name]!.description}`)
+      .join("\n");
+    toolMap.set(
+      CORE_SUBAGENT_TOOL_NAME,
+      coreToolDefinition(CORE_SUBAGENT_TOOL_NAME, {
+        description: `Delegate to a subagent:\n${catalog}`,
+        inputSchema: z.object({
+          prompt: z.string(),
+          target: z.enum(targets as [string, ...string[]]),
+        }),
+      }),
+    );
   }
 
   const instructionList =
