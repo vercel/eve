@@ -6,7 +6,7 @@ import {
   type GatewayCredentialPresence,
   resolveModelEndpointStatus,
 } from "#internal/resolve-model-endpoint-status.js";
-import type { ChatGptAuthState } from "#public/models/openai/chatgpt/token-broker.js";
+import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
 import type { ResolvedRuntimeAgentNode } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";

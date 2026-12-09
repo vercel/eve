@@ -1,7 +1,7 @@
 import type { AlsContext } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { Announcement } from "#harness/announcements.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 import { agentInstructionsOf, renderInstructionsBlock } from "#runtime/prompt/compose.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";

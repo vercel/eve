@@ -10,9 +10,9 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { type Channel, defineChannel, POST } from "#public/definitions/channel.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { type Channel, defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { defineTool } from "#tools/definition.js";
 
 const platformCall = () => new Promise((resolve) => setTimeout(resolve, 200));

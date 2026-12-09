@@ -3,7 +3,7 @@ import { normalizeMcpClientConnectionDefinition } from "#internal/authored-defin
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 
 const backend = { createAdapter: vi.fn(), verify: vi.fn() };
 const auth = {

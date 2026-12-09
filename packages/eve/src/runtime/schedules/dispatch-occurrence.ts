@@ -6,7 +6,7 @@ import type {
   DynamicSchedulesDefinition,
   ScheduleOccurrenceIdentity,
   ScheduleScopeValue,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#runtime/schedules/payload.js";
 import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";

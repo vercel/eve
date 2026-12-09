@@ -20,8 +20,8 @@ import {
 } from "#testing/workflow-tool-fixtures.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineTool } from "#tools/definition.js";
 import { type DynamicToolEntry, defineDynamic } from "#tools/dynamic.js";
 import {

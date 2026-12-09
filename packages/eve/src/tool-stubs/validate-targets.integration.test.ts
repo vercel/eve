@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { defineTool } from "#tools/definition.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";

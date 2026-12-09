@@ -9,9 +9,9 @@ import {
   toolCallStreamResult,
   toolCallsStreamResult,
 } from "#testing/approval-resume.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
 import {
   sessionCommandHookToken,

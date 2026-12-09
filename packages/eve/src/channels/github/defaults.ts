@@ -21,7 +21,7 @@ import type {
   GitHubProgressConfig,
 } from "#channels/github/githubChannel.js";
 import { splitGitHubCommentBody } from "#channels/github/limits.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
+import type { SessionContext } from "#definitions/authoring/callback-context.js";
 import type { RuntimeSandboxSession } from "#shared/sandbox-session.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";

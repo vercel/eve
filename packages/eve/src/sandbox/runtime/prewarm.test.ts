@@ -8,7 +8,7 @@ import { defineSandboxProvider, type SandboxPrepareContext } from "#sandbox/prov
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID, type ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { ResolvedSandboxDefinition } from "#runtime/types.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 
 const mocks = vi.hoisted(() => ({

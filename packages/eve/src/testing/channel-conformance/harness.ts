@@ -34,7 +34,7 @@ import {
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { AgentLimitsDefinition } from "#shared/agent-definition.js";
 import { defineInteractiveAuthorization } from "#shared/connection-types.js";
 

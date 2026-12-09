@@ -12,7 +12,7 @@ import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 

@@ -19,7 +19,7 @@ import {
 } from "#testing/active-session-context.js";
 import { toToolSpecRecord } from "#testing/compile-from-memory.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import type { AgentGraph } from "#runtime/graph.js";
 import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import {
@@ -39,7 +39,7 @@ import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared
 
 interface TestAppDescriptor {
   readonly agent?: {
-    readonly definition?: import("#public/definitions/agent.js").AgentDefinition;
+    readonly definition?: import("#definitions/authoring/agent.js").AgentDefinition;
     readonly limits?: import("#shared/agent-definition.js").AgentLimitsDefinition;
     readonly model?: string;
     readonly name?: string;

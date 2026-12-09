@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({
     getToken: async () => ({ token: "test-token", accountId: "test-account" }),
   }),

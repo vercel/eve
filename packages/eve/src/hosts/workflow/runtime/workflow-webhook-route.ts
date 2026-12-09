@@ -3,7 +3,7 @@ import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { dispatchInProcessWebhook } from "#hosts/local/workflow-shim.js";
 import { resumeWebhook } from "#hosts/workflow/runtime/runtime.js";
 import { WORKFLOW_WEBHOOK_ROUTE_PATTERN } from "#protocol/routes.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import { walkCauseChain } from "#shared/errors.js";
 
 export { WORKFLOW_WEBHOOK_ROUTE_PATTERN };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
-import { defineDynamicSchedules } from "#public/schedules/subscription.js";
-import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
+import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { namedScopeDefinition } from "#runtime/schedules/named-scope.js";
 
 describe("namedScopeDefinition", () => {

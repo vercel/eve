@@ -1,4 +1,4 @@
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { bindSandboxEnvironment, type SandboxSelector } from "#context/sandbox-environment.js";
 import { shellQuote } from "#shared/shell-quote.js";

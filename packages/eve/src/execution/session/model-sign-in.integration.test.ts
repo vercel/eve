@@ -24,7 +24,7 @@ import { startTestSession } from "#testing/test-session-hosts.js";
 import { type DefinedModel, defineModel } from "#models/definition.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { interactions } from "#protocol/session-projection/public-view.js";
-import { defineAgent, type AgentDefinition } from "#public/definitions/agent.js";
+import { defineAgent, type AgentDefinition } from "#definitions/authoring/agent.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 
 const alice = {

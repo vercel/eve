@@ -26,7 +26,7 @@ import { textStreamResult } from "#testing/approval-resume.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { localDev, placeholderAuth, vercelOidc } from "#channels/auth.js";
 import { eveChannel } from "#channels/eve.js";
-import { resolveEveDestinationPrefix } from "#public/next/server.js";
+import { resolveEveDestinationPrefix } from "#framework/adapters/next/server.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { createEveVitePlugin } from "#framework/vite-eve-plugin.js";
 

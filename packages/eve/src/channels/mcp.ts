@@ -14,7 +14,7 @@ import {
   OPTIONS,
   POST,
   type Channel,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type {
   AgentInvocation,

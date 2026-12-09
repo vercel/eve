@@ -13,7 +13,7 @@ import type {
   ChannelEventContext,
   ChannelEventOf,
   CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { failureNotice, replyTextOf } from "#channel/reply.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 

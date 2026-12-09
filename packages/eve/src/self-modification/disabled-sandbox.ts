@@ -1,5 +1,5 @@
-import { defineSandbox } from "#public/definitions/sandbox.js";
-import { defineSandboxProvider } from "#public/sandbox/provider.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
 import { bindSandboxEnvironment, type SandboxSelector } from "#context/sandbox-environment.js";
 
 const unavailable = async (): Promise<never> => {

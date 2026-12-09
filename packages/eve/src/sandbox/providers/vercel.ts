@@ -9,14 +9,14 @@ import {
 import type {
   VercelSandboxCreateOptions,
   VercelSandboxRuntimeOptions,
-} from "#public/sandbox/vercel-sandbox.js";
+} from "#sandbox/contracts/vercel-sandbox.js";
 
 /** Vercel create options plus `prepare`, which receives a {@link VercelSandboxSession}. */
 export type VercelSandboxEnvironmentOptions = WithPrepareOption<
   VercelSandboxCreateOptions,
   VercelSandboxSession
 >;
-export type { VercelSandboxRuntimeOptions } from "#public/sandbox/vercel-sandbox.js";
+export type { VercelSandboxRuntimeOptions } from "#sandbox/contracts/vercel-sandbox.js";
 
 /** Sandbox provider that runs each session's sandbox as a persistent Vercel Sandbox. */
 export const VercelSandbox: SandboxProvider<

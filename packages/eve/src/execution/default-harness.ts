@@ -5,7 +5,7 @@ import {
 import { defaultRecoveryLayers } from "#execution/model-port/default-policies.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { staleAnswersPolicy, textAnswersPolicy } from "#harness/hitl/index.js";
-import { defaultCompaction } from "#public/experimental/compaction/default.js";
+import { defaultCompaction } from "#execution/compaction/strategies/default.js";
 import { defaultCompactionOptionsOf } from "#shared/compaction-strategy.js";
 import {
   defineHarness,

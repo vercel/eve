@@ -24,9 +24,9 @@ import type {
   ScheduleScopeResolverContext,
   ScheduleScopeValue,
   ScheduleTiming,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import { projectScheduleRecord } from "#runtime/schedules/record.js";
-import { byPrincipal } from "#public/schedules/scope.js";
+import { byPrincipal } from "#schedules/scope.js";
 import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
 import {
   createScheduleCollectionPayload,
@@ -47,14 +47,14 @@ export interface ScheduleBoundCallContext extends ScheduleScopeContext {
 
 export interface PreparedScheduleCreate<TPrepared = unknown> {
   readonly displayName: string;
-  readonly expression: import("#public/schedules/subscription.js").ScheduleTiming;
+  readonly expression: import("#schedules/subscription.js").ScheduleTiming;
   readonly envelope: ScheduleEnvelope<TPrepared>;
 }
 
 export interface PreparedScheduleUpdate<TPrepared = unknown> {
   readonly name: string;
   readonly namespace: string;
-  readonly expression?: import("#public/schedules/subscription.js").ScheduleTiming;
+  readonly expression?: import("#schedules/subscription.js").ScheduleTiming;
   readonly envelope?: ScheduleEnvelope<TPrepared>;
 }
 
@@ -65,7 +65,7 @@ export interface ScheduleCollectionClient<TInput, TPrepared> extends ScheduleCli
   create(
     input: ScheduleClientCreate<TInput>,
     approved?: PreparedScheduleCreate,
-  ): Promise<import("#public/schedules/subscription.js").ScheduleRecord>;
+  ): Promise<import("#schedules/subscription.js").ScheduleRecord>;
   prepareUpdate(
     name: string,
     patch: ScheduleClientUpdate<unknown>,
@@ -74,7 +74,7 @@ export interface ScheduleCollectionClient<TInput, TPrepared> extends ScheduleCli
     name: string,
     patch: ScheduleClientUpdate<TInput>,
     approved?: PreparedScheduleUpdate,
-  ): Promise<import("#public/schedules/subscription.js").ScheduleRecord>;
+  ): Promise<import("#schedules/subscription.js").ScheduleRecord>;
 }
 
 function noScheduledRuns(): never {

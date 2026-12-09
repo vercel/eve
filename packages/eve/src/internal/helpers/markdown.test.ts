@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { defineSchedule } from "#public/definitions/schedule.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineSchedule } from "#definitions/authoring/schedule.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import {
   lowerInstructionsMarkdown,
   lowerScheduleMarkdown,

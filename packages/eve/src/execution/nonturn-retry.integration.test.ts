@@ -20,9 +20,9 @@ import {
   settleTurn,
   type TestStepAttempt,
 } from "#testing/nonturn-retry-steps.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic } from "#public/definitions/connections/dynamic.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#definitions/authoring/connections/dynamic.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { loadContext } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection.js";
 

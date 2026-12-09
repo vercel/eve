@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
-import { vercelScheduleProvider } from "#public/schedules/providers/vercel.js";
+import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
+import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
 import {
   defineDynamicSchedules,
   type DynamicSchedulesRunArgs,
   type ScheduleOperation,
   type ScheduleProvider,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import {
   createScheduleCollectionClient,
   type ScheduleBoundCallContext,

@@ -5,7 +5,7 @@ import {
 } from "#sandbox/runtime/connection-disposal.js";
 import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { Readable } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,7 @@ import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harne
 import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
-import type { VercelSandboxRuntimeOptions } from "#public/sandbox/vercel-sandbox.js";
+import type { VercelSandboxRuntimeOptions } from "#sandbox/contracts/vercel-sandbox.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";

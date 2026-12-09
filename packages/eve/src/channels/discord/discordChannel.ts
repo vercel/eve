@@ -1,6 +1,6 @@
 import type { DiscordChannelCredentials } from "#channels/discord/credentials.js";
 export type { DiscordChannelCredentials } from "#channels/discord/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { DiscordInstrumentationMetadata } from "#channels/discord/index.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
@@ -11,7 +11,7 @@ import {
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
   callDiscordApi,
@@ -74,7 +74,7 @@ import {
   POST,
   type Channel,
   type ChannelDelivery,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { createDiscordFetchFile, discordCommandContent } from "#channels/discord/attachments.js";
 import type { ValidatedAnswer } from "#shared/input.js";
 import type { InteractionOption } from "#protocol/session-events/families/interaction.js";

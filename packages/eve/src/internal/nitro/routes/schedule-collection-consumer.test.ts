@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ScheduleOccurrenceEvent } from "#public/schedules/subscription.js";
+import type { ScheduleOccurrenceEvent } from "#schedules/subscription.js";
 import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
 import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
 

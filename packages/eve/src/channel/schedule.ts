@@ -24,13 +24,13 @@ import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
   ScheduleRunHandler,
-} from "#public/definitions/schedule.js";
+} from "#definitions/authoring/schedule.js";
 import type {
   DynamicSchedulesDefinition,
   DynamicSchedulesRunArgs,
   ScheduleOccurrenceIdentity,
   SchedulePrincipalReference,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import {
   parseSchedulePayload,
   validateSchedulePayload,

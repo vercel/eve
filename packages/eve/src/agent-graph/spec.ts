@@ -8,18 +8,18 @@ import type {
   AgentReasoningDefinition,
   AgentWorkflowDefinition,
   DynamicSubagentResult,
-} from "#public/definitions/agent.js";
+} from "#definitions/authoring/agent.js";
 import type {
   ExtensionHandle,
   MountedExtension,
   NoConfigExtensionHandle,
-} from "#public/definitions/extension.js";
+} from "#definitions/authoring/extension.js";
 import type {
   DynamicInstructionsResult,
   InstructionsDefinition,
-} from "#public/definitions/instructions.js";
-import type { RemoteAgentDefinition } from "#public/definitions/remote-agent.js";
-import type { SkillDefinition } from "#public/definitions/skill.js";
+} from "#definitions/authoring/instructions.js";
+import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
+import type { SkillDefinition } from "#definitions/authoring/skill.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";

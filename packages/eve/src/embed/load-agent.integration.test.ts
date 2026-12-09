@@ -24,10 +24,10 @@ import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineTool } from "#public/tools/index.js";
 import {
   createDiskRuntimeCompiledArtifactsSource,

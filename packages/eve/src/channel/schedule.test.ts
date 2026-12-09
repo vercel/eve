@@ -23,14 +23,14 @@ import {
   type DynamicSchedulesToFn,
   type ScheduleHandle,
   type SchedulePrincipalReference,
-} from "#public/schedules/subscription.js";
-import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
+} from "#schedules/subscription.js";
+import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
 import { z } from "#compiled/zod/index.js";
-import { defineChannel } from "#public/definitions/channel.js";
+import { defineChannel } from "#definitions/authoring/channel.js";
 
 function createMockRunHandle(): RunHandle {
   return { events: new ReadableStream<SessionStreamEvent>(), sessionId: "mock-session-id" };

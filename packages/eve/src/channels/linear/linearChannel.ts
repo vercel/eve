@@ -3,7 +3,7 @@ import type {
   ChannelEventContext,
   ChannelEventOf,
   CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { PromptQueueState } from "#channel/prompt-queue.js";
 import type { ChannelContext } from "#shared/channel-context.js";
@@ -39,7 +39,7 @@ import {
   POST,
   type Channel,
   type ChannelContinuationOps,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 

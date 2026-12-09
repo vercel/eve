@@ -1,7 +1,7 @@
 // @linux-only: MCP protocol over loopback HTTP
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import {
   resolveConnectionValue,
   resolveDynamicConnectionValue,

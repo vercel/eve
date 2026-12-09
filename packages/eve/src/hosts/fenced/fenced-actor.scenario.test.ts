@@ -13,7 +13,7 @@ import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-rec
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { defineState } from "#public/definitions/state.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("FencedActor with node:sqlite persistence", () => {

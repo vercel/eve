@@ -13,13 +13,13 @@ import type {
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
-import type { DynamicSubagentResult } from "#public/definitions/agent.js";
+import type { DynamicSubagentResult } from "#definitions/authoring/agent.js";
 import type {
   ExtensionHandle,
   MountedExtension,
   NoConfigExtensionHandle,
-} from "#public/definitions/extension.js";
-import type { RemoteAgentDefinition } from "#public/definitions/remote-agent.js";
+} from "#definitions/authoring/extension.js";
+import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export type {

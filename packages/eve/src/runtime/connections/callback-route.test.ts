@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
 import { registerHost } from "#execution/hosts.js";
 

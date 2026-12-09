@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineOpenAPIConnection } from "#public/definitions/connections/openapi.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
 import {
   beforeModelCall,
   evaluationError,

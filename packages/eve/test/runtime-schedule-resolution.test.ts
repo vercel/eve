@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { compileFromMemory } from "../src/testing/compile-from-memory.js";
-import { defineSchedule } from "../src/public/definitions/schedule.js";
+import { defineSchedule } from "../src/definitions/authoring/schedule.js";
 import { resolveSchedules } from "../src/runtime/schedules/resolve-schedule.js";
 
 describe("resolveSchedules", () => {

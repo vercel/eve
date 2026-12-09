@@ -250,7 +250,7 @@ export function checkRule26(file, violations) {
 
 // ---------- Rule 27: hook return shapes have no `state` field ----------
 
-const HOOK_DEFINITIONS_PATH = "packages/eve/src/public/definitions/hook.ts";
+const HOOK_DEFINITIONS_PATH = "packages/eve/src/definitions/authoring/hook.ts";
 
 function checkRule27(file, violations) {
   if (file.posix !== HOOK_DEFINITIONS_PATH) return;
@@ -1269,11 +1269,10 @@ const PUBLIC_SERVER_FORBIDDEN_IMPORTS = new Set([
 ]);
 
 export function checkRule72(file, violations) {
-  if (!file.posix.startsWith("packages/eve/src/public/server/") || file.posix.endsWith(".test.ts"))
-    return;
+  if (!file.posix.startsWith("packages/eve/src/server/") || file.posix.endsWith(".test.ts")) return;
   checkImports(file, violations, 72, (imp, resolved) =>
     PUBLIC_SERVER_FORBIDDEN_IMPORTS.has(resolved) || WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved)
-      ? `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/public/server/\`. Route session operations through \`activeSessionRuntime()\` from \`#execution/hosts.js\` so \`eve/server\` works uniformly across local and Workflow hosts.`
+      ? `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/server/\`. Route session operations through \`activeSessionRuntime()\` from \`#execution/hosts.js\` so \`eve/server\` works uniformly across local and Workflow hosts.`
       : undefined,
   );
 }
@@ -1476,13 +1475,13 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/node-esm-compat-banner.ts": ["source-ast.js"],
     "channels/mcp.ts": ["invocation/workflow-execution.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
-    "public/tools/agent.ts": ["subagents/workflow.js"],
-    "public/workflow/api.ts": ["sdk-runtime.js"],
-    "public/workflow/index.ts": ["sdk.js"],
+    "public/workflow/api.ts": ["public-api.js"],
+    "public/workflow/index.ts": ["public-sdk.js"],
     "runtime/channels/registry.ts": ["subagents/adapter.js"],
     "runtime/subscriptions/sources/channel.ts": ["runtime.js", "subscriptions/owner.js"],
     "runtime/subscriptions/sources/connection.ts": ["runtime.js", "subscriptions/owner.js"],
     "tools/framework/agent-contract.ts": ["subagents/workflow.js"],
+    "tools/framework/agent-entry.ts": ["subagents/workflow.js"],
     "tools/provided/ask-question.ts": ["tools/provided/ask-question-workflow.js"],
     "tools/provided/sleep.ts": ["tools/provided/sleep-workflow.js"],
     "tools/provided/workflow.ts": ["dynamic-workflow/tool.js"],
@@ -1535,6 +1534,8 @@ const CHANNEL_ADAPTER_IMPORTERS =
   /^(?:channels|public\/channels|public\/experimental\/channels|testing)\//;
 const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
 const CLIENT_FRAMEWORK_ENTRY = /^(react|vue|solid|svelte)\/index\.ts$/;
+const PUBLIC_CONTRACT_IMPORTERS =
+  /^(?:public\/|testing\/|index\.ts$|tools\/provided\/|hosts\/workflow\/tools\/provided\/|hosts\/workflow\/subagents\/workflow\.ts$|sandbox\/providers\/|sandbox\/runtime\/bindings\/)/;
 
 export function checkAdapterBoundary(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
@@ -1546,9 +1547,17 @@ export function checkAdapterBoundary(file, violations) {
         : undefined,
     );
   }
+  if (!PUBLIC_CONTRACT_IMPORTERS.test(from)) {
+    checkImports(file, violations, 82, (_imp, resolved) =>
+      resolved.startsWith("#public/")
+        ? `imports public entry barrel ${resolved} from internal code. Import from the owning domain instead.`
+        : undefined,
+    );
+  }
   const framework = CLIENT_FRAMEWORK_ENTRY.exec(from)?.[1];
   const channelEntry = from.startsWith("public/channels/");
-  if (!channelEntry && framework === undefined) return;
+  const publicEntry = from.startsWith("public/");
+  if (!publicEntry && framework === undefined) return;
   const ast = file.getAst();
   for (const statement of ast.statements) {
     if (
@@ -1560,7 +1569,9 @@ export function checkAdapterBoundary(file, violations) {
       if (
         channelEntry
           ? /^#channels?\//.test(resolved)
-          : resolved === `#client/frameworks/${framework}/index.js`
+          : framework !== undefined
+            ? resolved === `#client/frameworks/${framework}/index.js`
+            : true
       )
         continue;
     }

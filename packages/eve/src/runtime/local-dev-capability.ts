@@ -103,7 +103,7 @@ export function installInProcessLocalDevCapability(capability: LocalDevCapabilit
  * Request provenance affects only the optional dev-TUI hint, never access to
  * the authored tree.
  *
- * This is deliberately not a {@link import("#public/definitions/tool.js").ToolContext}
+ * This is deliberately not a {@link import("#definitions/authoring/tool.js").ToolContext}
  * field: both values are meaningless in a deployed runtime, and a capability
  * that cannot exist there should be absent from the type rather than present
  * and undefined.

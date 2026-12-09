@@ -2,4 +2,4 @@ export type {
   ScheduleDelivery,
   ScheduleDeliveryTarget,
   ScheduleProviderContext,
-} from "#public/schedules/provider-types.js";
+} from "#schedules/provider-types.js";

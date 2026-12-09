@@ -12,10 +12,10 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineTool } from "#tools/definition.js";
 
-import { defineDynamic } from "#public/definitions/model.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 
 import { auto } from "./auto.js";
 

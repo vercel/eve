@@ -1,13 +1,13 @@
 import type { TwilioChannelCredentials } from "#channels/twilio/credentials.js";
 export type { TwilioChannelCredentials } from "#channels/twilio/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { PromptQueueState } from "#channel/prompt-queue.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { RouteHandler } from "#channel/routes.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
 import { createLogger } from "#internal/logging.js";
 import {
@@ -48,7 +48,7 @@ import {
 } from "#channels/twilio/routing.js";
 import { type TwilioWebhookUrl } from "#channels/twilio/verify.js";
 import { readNonEmptyString } from "#shared/guards.js";
-import { defineChannel, GET, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, GET, POST, type Channel } from "#definitions/authoring/channel.js";
 
 const log = createLogger("twilio.channel");
 

@@ -6,7 +6,7 @@ import { AuthKey, ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#c
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import type { RuntimeSandboxSession, SandboxSession } from "#public/definitions/sandbox.js";
+import type { RuntimeSandboxSession, SandboxSession } from "#definitions/authoring/sandbox.js";
 import { VercelSandbox } from "#public/sandbox/vercel.js";
 
 describe("buildCallbackContext – session", () => {

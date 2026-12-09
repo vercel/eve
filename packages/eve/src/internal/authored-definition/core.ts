@@ -6,9 +6,9 @@ import type {
   AgentDefinition,
   AgentBuildDefinition,
   AgentWorkflowDefinition,
-} from "#public/definitions/agent.js";
-import type { ScheduleDefinition, ScheduleRunHandler } from "#public/definitions/schedule.js";
-import type { SkillDefinition, SkillFileContent } from "#public/definitions/skill.js";
+} from "#definitions/authoring/agent.js";
+import type { ScheduleDefinition, ScheduleRunHandler } from "#definitions/authoring/schedule.js";
+import type { SkillDefinition, SkillFileContent } from "#definitions/authoring/skill.js";
 import {
   expectAgentToolExposure,
   expectBoolean,

@@ -10,7 +10,7 @@ import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slo
 import { evaluateValues } from "#definitions/harness/stack.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import * as compaction from "#public/experimental/compaction/default-engine.js";
+import * as compaction from "#execution/compaction/strategies/default-engine.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -34,8 +34,8 @@ import {
   type CompactionContext,
   type CompactionStrategy,
 } from "#shared/compaction-strategy.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";

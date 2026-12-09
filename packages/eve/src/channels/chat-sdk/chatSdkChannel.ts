@@ -61,7 +61,7 @@ import {
   type ChannelContinuationOps,
   type RouteHandlerArgs,
   type Delivery,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { chatSdkInstrumentation } from "#channels/chat-sdk/audience.js";
 
 const log = createLogger("chat-sdk.channel");

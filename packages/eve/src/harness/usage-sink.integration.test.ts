@@ -11,13 +11,13 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import {
   defineDynamic as defineDynamicInstructions,
   defineInstructions,
-} from "#public/definitions/instructions.js";
-import { defineDynamic } from "#public/definitions/model.js";
+} from "#definitions/authoring/instructions.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 

@@ -4,7 +4,7 @@ import { DEFAULT_EVE_SANDBOX_IMAGE } from "#sandbox/runtime/bindings/eve-image.j
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxPullPolicy,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 
 export const DEFAULT_DOCKER_SANDBOX_IMAGE = DEFAULT_EVE_SANDBOX_IMAGE;
 

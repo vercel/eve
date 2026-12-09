@@ -37,7 +37,7 @@ import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identit
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 import {
   SandboxSessionGoneError,
   SandboxTemplateNotProvisionedError,

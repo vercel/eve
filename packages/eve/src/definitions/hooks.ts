@@ -11,7 +11,7 @@ import {
   type HookContinueOptions,
   type HookContinueResult,
   type HookEventKey,
-} from "#public/definitions/hook.js";
+} from "#definitions/authoring/hook.js";
 import { principalOf } from "#execution/session/principal.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { MessageContent } from "#shared/message-content.js";

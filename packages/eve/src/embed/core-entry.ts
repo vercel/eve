@@ -52,7 +52,7 @@ export {
   type ContinuationStartInput,
 } from "#execution/continuation-driver.js";
 export { defaultEveHarness } from "#execution/default-harness.js";
-export { defineState, type StateHandle } from "#public/definitions/state.js";
+export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   defineHarness,
   type Harness,

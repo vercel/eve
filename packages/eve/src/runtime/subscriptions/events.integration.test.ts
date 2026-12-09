@@ -9,7 +9,7 @@ import { trace } from "@opentelemetry/api";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";

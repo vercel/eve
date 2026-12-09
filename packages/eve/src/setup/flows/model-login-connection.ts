@@ -16,7 +16,7 @@ import {
   validateVercelAccess,
   VERCEL_MODEL_CLIENT_ID,
 } from "#internal/model-auth/vercel.js";
-import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
+import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import type { Prompter } from "#setup/prompter.js";
 import { withLoginProgress } from "./model-login-progress.js";
 import { validateGatewayApiKey } from "#setup/validate-gateway-key.js";

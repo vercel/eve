@@ -12,7 +12,7 @@ import type {
   Channel,
   ChannelContinuationOps,
   ChannelEvents,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 

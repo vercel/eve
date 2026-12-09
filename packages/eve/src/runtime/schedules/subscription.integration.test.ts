@@ -27,7 +27,7 @@ import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.j
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";
 import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";
 import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
@@ -42,7 +42,7 @@ import { once } from "#tools/approval/policies.js";
 import { evaluateApproval } from "#approval/evaluation.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
 import type { ToolDefinition } from "#tools/definition.js";
-import type { ScheduleOccurrenceEvent, ScheduleRecord } from "#public/schedules/subscription.js";
+import type { ScheduleOccurrenceEvent, ScheduleRecord } from "#schedules/subscription.js";
 
 installWorkflowHost();
 

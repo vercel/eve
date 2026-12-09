@@ -1,5 +1,5 @@
 import { validateScheduleTimezone as validateTimezone } from "#shared/schedule-timezone.js";
-import type { ScheduleExpression, ScheduleTiming } from "#public/schedules/subscription.js";
+import type { ScheduleExpression, ScheduleTiming } from "#schedules/subscription.js";
 
 const SCHEDULE_IDENTIFIER = /^[0-9A-Za-z][0-9A-Za-z._-]{0,255}$/u;
 const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::00)?$/u;

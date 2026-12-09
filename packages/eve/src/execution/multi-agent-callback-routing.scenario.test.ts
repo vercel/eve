@@ -21,7 +21,7 @@ import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,
 } from "#protocol/routes.js";
-import { ensureEveVercelOutputConfig } from "#public/next/vercel-output-config.js";
+import { ensureEveVercelOutputConfig } from "#framework/adapters/next/vercel-output-config.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import type { HarnessSession } from "#harness/types.js";
 

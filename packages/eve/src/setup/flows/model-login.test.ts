@@ -54,7 +54,7 @@ vi.mock("#internal/model-auth/vercel.js", () => ({
 }));
 vi.mock("./chatgpt-auth.js", () => ({ ensureChatGptAuth: mocks.chatgpt }));
 vi.mock("./vercel-model-login.js", () => ({ loginVercelModel: mocks.oauth }));
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({
     refreshState: mocks.chatgptState,
     getToken: async () => ({ token: "chat-token" }),

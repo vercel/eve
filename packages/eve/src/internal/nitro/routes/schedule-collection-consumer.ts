@@ -17,11 +17,11 @@ import {
 import type {
   DynamicSchedulesDefinition,
   ScheduleOccurrenceIdentity,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
-} from "#public/schedules/providers/vercel.js";
+} from "#schedules/providers/vercel.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
 import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";
 import {

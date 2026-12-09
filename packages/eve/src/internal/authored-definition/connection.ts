@@ -1,10 +1,10 @@
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
-import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
+import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
+import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
 import type {
   ConnectionToolCallDefinition,
   ProvidedArgumentsDefinition,
-} from "#public/definitions/connections/tool-call.js";
+} from "#definitions/authoring/connections/tool-call.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
