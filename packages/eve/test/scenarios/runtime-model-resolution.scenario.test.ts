@@ -10,7 +10,7 @@ import { resolveBootstrapRuntimeModel } from "../../src/runtime/agent/bootstrap-
 import { createMockAuthoredRuntimeModel } from "../../src/runtime/agent/mock-model-adapter.js";
 import { resolveRuntimeModelReference } from "../../src/runtime/agent/resolve-model.js";
 import { MODEL_HELPERS } from "../../src/shared/model-helper.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "../../src/internal/application/runtime-compiled-artifacts-source.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "../../src/runtime/sessions/compiled-agent-cache.js";
 import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
 
@@ -38,13 +38,22 @@ describe("runtime model resolution", () => {
         `import { defineAgent } from "eve";\nimport { ${helper} } from "${module}";\nexport default defineAgent({ model: ${helper}(), modelContextWindowTokens: 100000 });\n`,
       );
       await writeFile(join(agentRoot, "instructions.md"), "Help Alice get started.\n");
-      await compileAgent({ startPath: appRoot });
-      const compiledArtifactsSource = createAuthoredSourceRuntimeCompiledArtifactsSource(appRoot);
-      const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+      const compiled = await compileAgent({ startPath: appRoot });
+      const bundle = await getCompiledRuntimeAgentBundle({
+        compiledArtifactsSource: {
+          appRoot,
+          graph: compiled.graph,
+          hostMetadata: compiled.hostMetadata,
+          id: `direct-model-${helper}`,
+          kind: "memory",
+          metadata: compiled.metadata,
+          modelMetadata: compiled.modelMetadata!,
+        },
+      });
       expect(JSON.stringify(bundle.turnAgent)).not.toContain("compile-must-not-capture-this-key");
       if (!bundle.turnAgent.model) throw new Error("Expected a compiled model");
       const model = await resolveRuntimeModelReference(bundle.turnAgent.model, {
-        moduleMap: bundle.moduleMap,
+        graph: bundle.graph,
         nodeId: bundle.nodeId,
       });
       expect(model).toMatchObject({ modelId: defaultModel });
@@ -103,7 +112,6 @@ describe("runtime model resolution", () => {
         "export default defineAgent({",
         "  model: weatherModel,",
         "  modelOptions: {",
-        // contextWindowTokens removed — catalog supplies it at compile time
         "    providerOptions: {",
         "      testProvider: {",
         '        reasoning: "enabled",',
@@ -120,7 +128,7 @@ describe("runtime model resolution", () => {
       startPath: appRoot,
     });
 
-    const compiledArtifactsSource = createAuthoredSourceRuntimeCompiledArtifactsSource(appRoot);
+    const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
     const bundle = await getCompiledRuntimeAgentBundle({
       compiledArtifactsSource,
     });
@@ -142,7 +150,7 @@ describe("runtime model resolution", () => {
 
     if (bundle.turnAgent.model === undefined) throw new Error("expected a static model");
     const resolvedModel = await resolveRuntimeModelReference(bundle.turnAgent.model, {
-      moduleMap: bundle.moduleMap,
+      graph: bundle.graph,
       nodeId: bundle.nodeId,
     });
 
@@ -199,16 +207,24 @@ describe("runtime model resolution", () => {
     );
     await writeFile(join(childRoot, "instructions.md"), "You are the research agent.\n");
 
-    await compileAgent({ startPath: appRoot });
-
-    const compiledArtifactsSource = createAuthoredSourceRuntimeCompiledArtifactsSource(appRoot);
+    const compiled = await compileAgent({ startPath: appRoot });
+    const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
     const childBundle = await getCompiledRuntimeAgentBundle({
-      compiledArtifactsSource,
+      compiledArtifactsSource: {
+        appRoot,
+        graph: compiled.graph,
+        hostMetadata: compiled.hostMetadata,
+        id: "child-model",
+        kind: "memory",
+        metadata: compiled.metadata,
+        modelMetadata: compiled.modelMetadata!,
+      },
       nodeId: "subagents/researcher",
     });
+    void compiledArtifactsSource;
     if (childBundle.turnAgent.model === undefined) throw new Error("expected a static model");
     const resolvedModel = await resolveRuntimeModelReference(childBundle.turnAgent.model, {
-      moduleMap: childBundle.moduleMap,
+      graph: childBundle.graph,
       nodeId: childBundle.nodeId,
     });
 

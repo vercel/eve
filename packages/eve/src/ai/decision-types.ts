@@ -1,5 +1,4 @@
-// Question and answer shapes adapted from AI SDK 7.0.137 (Apache-2.0).
-// eve owns these contracts; AI SDK remains the runtime validation boundary.
+/*! Question and answer shapes adapted from AI SDK 7.0.137 (Apache-2.0). */
 import type { HistoryMessage } from "#shared/history-message.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
@@ -87,4 +86,6 @@ export interface DecisionOptions<Questions extends Readonly<Record<string, Decis
   /** Maximum retries for transient provider failures. Defaults to 2. */
   readonly maxRetries?: number;
   readonly signal?: AbortSignal;
+  /** Provider-specific options, keyed by provider. */
+  readonly providerOptions?: Record<string, JsonObject>;
 }

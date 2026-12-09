@@ -5,21 +5,25 @@ on:
   pull_request:
 
 concurrency:
-  group: e2e-local-${{ github.ref }}
-  cancel-in-progress: true
+  group: e2e-local-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   # The e2e matrix jobs are required status checks, so they must report on
   # every PR. An `on.pull_request.paths` filter would leave them permanently
   # "expected" on PRs that don't touch e2e-relevant paths, blocking merge.
-  # Instead the workflow always triggers, this job decides relevance, and the
-  # matrix jobs skip when nothing relevant changed — skipped required checks
-  # count as satisfied.
+  # Instead the workflow always triggers, this job decides relevance and builds
+  # the matrix, and the matrix jobs skip when nothing relevant changed — skipped
+  # required checks count as satisfied.
   changes:
     name: changes
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
+      model_shards: ${{ steps.discover.outputs.model_shards }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,45 +31,27 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      - name: Check changed paths
-        id: filter
-        run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # HEAD is the PR merge commit; HEAD^1 is the base branch tip, so
-          # this diff is exactly the PR's changed files.
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(\.nvmrc$|package\.json$|tsconfig\.json$|turbo\.json$|packages/eve/|packages/eve-catalog/|packages/tracing/|packages/eve-code/extension/|packages/eve-git/extension/|packages/eve-computer-use/extension/|apps/fixtures/|e2e/|pnpm-workspace\.yaml$|pnpm-lock\.yaml$|scripts/sandbox-image-tag\.mjs$|\.github/actions/sandbox-image/|\.github/workflows/e2e-local\.yml$|\.github/scripts/discover-e2e-fixtures\.mjs$)'; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "relevant=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  discover-fixtures:
-    name: discover-fixtures
-    runs-on: ubuntu-latest
-    outputs:
-      model_matrix: ${{ steps.discover.outputs.model_matrix }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Discover eval fixtures
         id: discover
         run: node .github/scripts/discover-e2e-fixtures.mjs
 
-  # The model suite: every fixture runs here against the local world with
-  # real matrix models. Model-sensitive fixtures (`"e2e": { "modelMatrix":
-  # "full" }` in package.json) run on every matrix model; the rest run once
-  # on the default model. The world suites (e2e-vercel, e2e-postgres) cover
-  # the other workflow worlds with deterministic mock models.
+      - name: Check changed paths and settle duplicate PR triggers
+        id: filter
+        run: bash .github/scripts/e2e-changes.sh local
+
+  # The model suite: each fixture's `real-model` evals run here against the
+  # local world with real matrix models, packed into balanced shards so runner
+  # setup and `eve` builds are amortized across legs while keeping optional
+  # model legs isolated (`continue-on-error`). The world suites (e2e-vercel,
+  # and e2e:postgres on Vercel CI) cover the other workflow worlds with
+  # deterministic mock models.
   e2e:
-    name: e2e-local (${{ matrix.name }}, ${{ matrix.model_name }})${{ matrix.shard && format(' [{0}]', matrix.shard) || '' }}
+    name: e2e-local (${{ matrix.label }})
     runs-on: ubuntu-latest
-    needs: [changes, discover-fixtures]
+    needs: [changes]
+    environment:
+      name: eve-ci
+      deployment: false
     continue-on-error: ${{ matrix.optional }}
     # No job-level `if`: the stable aggregate check below requires a successful
     # matrix result. Guarding each step lets an irrelevant diff satisfy it in
@@ -73,12 +59,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.discover-fixtures.outputs.model_matrix) }}
+        include: ${{ fromJSON(needs.changes.outputs.model_shards) }}
 
     env:
-      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
-      EVE_E2E_MODEL: ${{ matrix.model_id }}
-      EVE_EVAL_IDS_JSON: ${{ toJSON(matrix.eval_ids) }}
       EVE_EVAL_JUNIT_DIR: ${{ github.workspace }}/.junit
 
     steps:
@@ -90,30 +73,46 @@ jobs:
 
       - name: Setup pnpm
         if: needs.changes.outputs.relevant == 'true'
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: ./.github/actions/setup-pnpm
 
       - name: Setup Node.js
         if: needs.changes.outputs.relevant == 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
-          cache: "pnpm"
 
+      # The first sandbox needs the image; pulling it now overlaps install and build.
       - name: Resolve eve sandbox image
         if: needs.changes.outputs.relevant == 'true'
         uses: ./.github/actions/sandbox-image
+        with:
+          pull: "background"
 
+      # The workspace packages a fixture's build and evals read: eve, the
+      # shared fixtures, and the workspace packages they depend on (the e2e
+      # config, extensions such as @eve/agent-browser). This workflow never
+      # runs on main, so it restores the store and lockfile verdict that
+      # ci.yml's e2e-store job saves from main for the same package set.
       - name: Install dependencies
         if: needs.changes.outputs.relevant == 'true'
-        run: pnpm install --frozen-lockfile
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: e2e
+          filters: |
+            eve...
+            {./apps/fixtures/*}...
+            {./e2e/fixtures/*}...
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
-        # Turbo resolves the selected fixture's workspace build graph. The
-        # dist-extensions task also builds and re-packs its file dependencies.
+        # Turbo resolves all fixtures in this shard together so shared builds
+        # (`eve`, `@eve/catalog`, `@eve-e2e/config`) run once per shard.
         env:
-          FIXTURE_PACKAGE: ${{ matrix.package }}
-        run: pnpm prepare:e2e --filter="$FIXTURE_PACKAGE"
+          SHARD_PACKAGES_JSON: ${{ toJSON(matrix.packages) }}
+        run: |
+          set -euo pipefail
+          mapfile -t filter_args < <(node -e 'for (const pkg of JSON.parse(process.env.SHARD_PACKAGES_JSON)) console.log(`--filter=${pkg}`);')
+          pnpm prepare:e2e "${filter_args[@]}"
 
       - name: Stage workspace extension fixtures as dist-only
         if: needs.changes.outputs.relevant == 'true'
@@ -126,31 +125,44 @@ jobs:
 
       - name: Run fixture evals
         if: needs.changes.outputs.relevant == 'true'
-        run: |
-          mkdir -p "$EVE_EVAL_JUNIT_DIR"
-          cd "${{ matrix.dir }}"
-          pnpm run --if-present e2e:prepare
-          mapfile -d '' -t eval_ids < <(node -e 'for (const id of JSON.parse(process.env.EVE_EVAL_IDS_JSON || "null") || []) process.stdout.write(`${id}\0`)')
-          shard_suffix="${{ matrix.shard || '' }}"
-          junit_suffix="${shard_suffix:+-$shard_suffix}"
-          pnpm exec eve eval "${eval_ids[@]}" --strict --verbose \
-            --junit "$EVE_EVAL_JUNIT_DIR/${{ matrix.name }}-${{ matrix.model_name }}${junit_suffix}.xml"
+        env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          SHARD_LEGS_JSON: ${{ toJSON(matrix.legs) }}
+          FAILED_DIRS_FILE: ${{ runner.temp }}/failed-e2e-dirs.json
+        run: node .github/scripts/run-e2e-local-shard.mjs
 
       - name: Capture failed workflow event ordering
         if: failure() && needs.changes.outputs.relevant == 'true'
-        run: node .github/scripts/capture-workflow-events.mjs "${{ matrix.dir }}" .artifacts
+        env:
+          SHARD_LEGS_JSON: ${{ toJSON(matrix.legs) }}
+          FAILED_DIRS_FILE: ${{ runner.temp }}/failed-e2e-dirs.json
+        run: |
+          set -euo pipefail
+          mapfile -t targets < <(node -e '
+            const fs = require("node:fs");
+            const file = process.env.FAILED_DIRS_FILE;
+            const entries = fs.existsSync(file)
+              ? JSON.parse(fs.readFileSync(file, "utf8"))
+              : [...new Map(JSON.parse(process.env.SHARD_LEGS_JSON).map((l) => [l.dir, { name: l.name, dir: l.dir }])).values()];
+            for (const entry of entries) console.log(`${entry.name}\t${entry.dir}`);
+          ')
+          for target in "${targets[@]}"; do
+            IFS=$'\t' read -r fixture_name fixture_dir <<<"$target"
+            node .github/scripts/capture-workflow-events.mjs "$fixture_dir" ".artifacts/$fixture_name"
+          done
 
       - name: Upload eval artifacts
         if: (failure()) && needs.changes.outputs.relevant == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: eval-artifacts-${{ matrix.name }}-${{ matrix.model_name }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
+          name: eval-artifacts-${{ matrix.shard_id }}
           path: |
             .junit
-            .artifacts/workflow-events.json
+            .artifacts
             e2e/fixtures/*/.eve/evals
             apps/fixtures/*/.eve/evals
-            ${{ matrix.dir }}/.eve/traces
+            e2e/fixtures/*/.eve/traces
+            apps/fixtures/*/.eve/traces
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

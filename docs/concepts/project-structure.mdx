@@ -30,7 +30,7 @@ project/
 └── next.config.ts          # optional Next.js integration
 ```
 
-Create the agent with [Getting Started](/docs/getting-started). The [Agent Files reference](/docs/reference/agent-files) lists supported paths. Keep agent-only helpers in `agent/lib/`. Share reusable tools, skills, and connections through [extensions](/docs/extensions).
+Create a new project with `eve init <name>` (pass `--non-interactive` in scripts or coding agents; see [Getting Started](/docs/getting-started)) rather than creating `package.json`, `tsconfig.json`, and `agent/` files by hand. `eve init` writes the standard project config, starter `agent/` files, and `AGENTS.md`. The [Agent Files reference](/docs/reference/agent-files) lists supported paths. Keep agent-only helpers in `agent/lib/`. Share reusable tools, skills, and connections through [extensions](/docs/extensions).
 
 For a generated chat UI, run `eve add channel/web` from the project root and choose Next.js or TanStack Start. For an existing browser app, follow your [framework integration guide](/docs/guides/frontend#per-framework-integration).
 
@@ -79,12 +79,7 @@ Either setup works with one agent or a workspace:
 
 `apps/web/` is a convention, not a directory eve reads. Your deployment configuration defines peer services, and eve finds only the agents. Both Vercel integrations deploy the services together, not as independent releases.
 
-Run `eve add channel/web` from a standalone agent, or pass `--agent <name>` in a workspace, to create a Next.js or TanStack Start frontend under `apps/web/`. The installer then asks how to host it:
-
-| Choice                            | Result                                                                                      |
-| --------------------------------- | ------------------------------------------------------------------------------------------- |
-| **Vercel services**               | Separate Vercel services, run locally with `pnpm dev:all` without linking a Vercel project. |
-| **Next.js** or **TanStack Start** | The frontend hosts the agent; run the application with `pnpm dev:web`.                      |
+Run `eve add channel/web` from a standalone agent, or pass `--agent <name>` in a workspace, to create a Next.js or TanStack Start frontend under `apps/web/`. The installer deploys it and the agents as separate Vercel services; run them locally with `pnpm dev:all` without linking a Vercel project. To run it outside Vercel, see [Next.js](/docs/guides/frontend/nextjs#run-the-generated-app-outside-vercel) or [TanStack Start](/docs/guides/frontend/tanstack#run-the-generated-app-outside-vercel).
 
 Use `pnpm dev` or `pnpm dev:eve` for one agent and the eve terminal UI.
 

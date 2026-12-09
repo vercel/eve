@@ -1,39 +1,68 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { requireSignIn, settleLimit } from "#harness/hitl/approvals.js";
+import {
+  askApprovals,
+  askRecheckedApprovals,
+  requireSignIn,
+  settleLimit,
+} from "#harness/hitl/approvals.js";
+import { checkResponders } from "#harness/hitl/responders.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { dropClosedRecords, saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { readHitlState } from "#harness/hitl/requests.js";
+import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
+import type { Relay } from "#harness/hitl/relays.js";
+import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
   awaitSignIns,
-  callSignInsSettled,
+  callSignInsSettledCommit,
   CANCELLED_CALL_RESULT,
   cancel,
   clear,
+  clearQueuedClientContext,
   completeSignIn,
   controlled,
   discardAttempt,
   fail,
-  matchSignIns,
-  relay,
-  routeAnswer,
   runnableCalls,
   settle,
 } from "#harness/session-machine/transitions.js";
+import {
+  forwardedShareId,
+  matchSignIns,
+  relay,
+  routeAnswer,
+  stopInterruptedSteps,
+} from "#harness/session-machine/host-transitions.js";
 import { sessionEndedFacts } from "#harness/facts.js";
-import type { SuspendedStep } from "#harness/session-machine/state.js";
+import { authHookToken } from "#harness/authorization-attempts.js";
+import { callsBackFor, signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
+import {
+  forwardAgentSessionRequest,
+  type AgentSessionRequest,
+} from "#execution/agent-sessions/requests.js";
+import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
+import { signInsAnswered } from "#execution/hitl/sign-in-callbacks.js";
+import { relayedAnswers } from "#subagents/event-proxy-step.js";
+import { respondToRemoteAgentSession } from "#execution/agent-sessions/remote.js";
+import { remoteAnswers } from "#execution/proxied-deliver-step.js";
+import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
+import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
+import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
+import type { ApprovalAsk, Batch } from "#harness/session-machine/state.js";
+import { createBatch } from "#harness/session-machine/suspended-steps.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withOpenTurn, withPublished, withQueuedInput } from "#internal/testing/session-machine.js";
 
 const BASE: HarnessSession = {
-  agent: { modelReference: { id: "test" }, system: "", tools: [] },
-  compaction: { recentWindowSize: 10, threshold: 0.8 },
+  compaction: {},
   continuationToken: "test",
   history: [],
   sessionId: "session-1",
@@ -45,7 +74,6 @@ function viewOf(session: HarnessSession) {
   return sessionView(storedProjection(session.state), session.state);
 }
 
-/** A turn whose run called `probe`, which started and is still running. */
 function runningCall(): HarnessSession {
   return withPublished(withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId }), [
     {
@@ -75,8 +103,8 @@ describe("the budget prompt", () => {
         type: "interaction.opened",
       },
     ]);
-    // The answer stands, admitted, as any answer to the prompt does.
     const answered = withPublished(asked, [
+      { data: { deliveryId: "d_1" }, type: "delivery.admitted" },
       {
         data: { deliveryId: "d_1", interactionId, responseId: "r_1", value: { optionId: "maybe" } },
         type: "response.submitted",
@@ -96,15 +124,15 @@ describe("the budget prompt", () => {
 });
 
 describe("requireSignIn", () => {
-  it("keeps the call a sign-in stopped open in its step, to run once the sign-in calls back", () => {
+  it("keeps a sign-in call open and binds its rechecked approval to the original requester", () => {
     const session = runningCall();
     const base = viewOf(session);
-    const view = {
+    const view: SessionView = {
       ...base,
       turn: {
         ...base.turn,
-        suspended: [
-          {
+        batches: [
+          createBatch({
             event: { sequence: 0, stepIndex: 0, turnId },
             messages: [
               {
@@ -119,9 +147,7 @@ describe("requireSignIn", () => {
                 role: "assistant" as const,
               },
             ],
-            requests: [],
-            tasks: [],
-          },
+          }),
         ],
       },
     };
@@ -131,23 +157,70 @@ describe("requireSignIn", () => {
       hookUrl: "https://example.test/callback",
       name: "auth-probe",
     };
+    const call = { callId: "probe", input: {}, toolName: "auth-probe" };
+    const requester = {
+      attributes: {},
+      authenticator: "test-idp",
+      principalId: "user-1",
+      principalType: "user" as const,
+    };
     const { events, turn } = requireSignIn(view, {
-      calls: [
-        {
-          call: { callId: "probe", input: {}, toolName: "auth-probe" },
-          connections: ["auth-probe"],
-        },
-      ],
+      calls: [{ call, connections: ["auth-probe"] }],
       challenges: [challenge],
+      requester,
     });
 
-    // The step pauses the turn once nothing it holds can run; the transition only asks. The call
-    // doesn't settle: its sign-in's outcome settles with it once it runs.
     expect(events.map((event) => event.type)).toEqual(["interaction.opened"]);
-    expect(turn.suspended[0]?.approved).toEqual([
-      { call: { callId: "probe", input: {}, toolName: "auth-probe" }, signIns: [challenge] },
-    ]);
+    expect(turn.batches[0]?.work[call.callId]).toMatchObject({
+      call: { input: call.input, toolName: call.toolName },
+      phase: { kind: "awaiting_sign_in", signIns: [challenge] },
+    });
     expect(accepted(session, events)).toEqual([]);
+
+    const rechecked = askRecheckedApprovals(
+      { ...view, turn },
+      {
+        requests: [
+          {
+            call,
+            callerOnly: true,
+            interactionId: "rechecked-approval",
+            request: { kind: "approval", prompt: "Approve?" },
+          },
+        ],
+        responseAuthRequiredRequestIds: [],
+      },
+    );
+    const waiting = viewOf(withPublished(saveTransition(session, rechecked), rechecked.events));
+    const result = checkResponders(
+      waiting,
+      {
+        answers: [
+          {
+            deliveryId: "delivery-other-user",
+            interactionId: "rechecked-approval",
+            optionId: "approve",
+            responder: { ...requester, principalId: "user-2" },
+            responseId: "other-user",
+          },
+          {
+            deliveryId: "delivery-requester",
+            interactionId: "rechecked-approval",
+            optionId: "approve",
+            responder: requester,
+            responseId: "requester",
+          },
+        ],
+      },
+      0,
+    );
+    expect(result.admit).toEqual(["requester"]);
+    expect(result.refused).toEqual([
+      {
+        responseId: "other-user",
+        reason: "Only the person who requested this action can respond to this approval.",
+      },
+    ]);
   });
 });
 
@@ -164,7 +237,6 @@ describe("sessionEndedFacts", () => {
   });
 });
 
-/** A turn whose run called a tool and started an agent task, then asked a person to approve. */
 function busyTurn(): HarnessSession {
   return withPublished(withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId }), [
     {
@@ -196,7 +268,6 @@ function busyTurn(): HarnessSession {
   ]);
 }
 
-/** What `events` settles, by type and id. */
 function settledBy(events: readonly SessionEvent[]): Record<string, string> {
   const settled: Record<string, string> = {};
   for (const event of events) {
@@ -213,7 +284,6 @@ describe("closing what a turn leaves open", () => {
       fail(view, { code: "BOOM", message: "It broke." }),
     );
 
-    // The failing model run keeps the error; its unfinished calls are interrupted.
     expect(settledBy(events)).toMatchObject({
       "call.settled:tool": "interrupted",
       "interaction.settled:approval-1": "interrupted",
@@ -289,7 +359,6 @@ describe("closing what a turn leaves open", () => {
   });
 });
 
-/** The callback that completes the GitHub sign-in. */
 const GITHUB_CALLBACK = {
   attemptId: "github-1",
   challenge: {},
@@ -297,7 +366,6 @@ const GITHUB_CALLBACK = {
   name: "github",
 };
 
-/** A paused turn waiting on `approval-1` about its call, and on a GitHub sign-in. */
 function waitingTurn(): HarnessSession {
   return withPublished(withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId }), [
     {
@@ -330,7 +398,6 @@ function waitingTurn(): HarnessSession {
   ]);
 }
 
-/** Whether the contract accepts `events` as the next line after `session`'s. */
 function accepted(session: HarnessSession, events: readonly SessionEvent[]) {
   const seed = storedProjection(session.state).view;
   return createStreamChecker({ seed }).check(
@@ -414,10 +481,11 @@ describe("controls and callbacks as deliveries", () => {
     },
   );
 
-  it("completes a sign-in from its callback without recording the provider's payload", () => {
+  it("completes a responder's sign-in from its callback without recording the provider's payload", () => {
     const session = waitingTurn();
     const { events } = completeSignIn(viewOf(session), {
-      completions: [GITHUB_CALLBACK],
+      completions: [{ ...GITHUB_CALLBACK, candidateId: "answer-1" }],
+      declined: new Set(),
     });
 
     expect(events.map((event) => event.type)).toEqual([
@@ -438,20 +506,40 @@ describe("controls and callbacks as deliveries", () => {
     expect(accepted(session, events)).toEqual([]);
   });
 
+  it("settles a sign-in that no call owns accepted from its callback", () => {
+    const { events } = completeSignIn(viewOf(waitingTurn()), {
+      completions: [GITHUB_CALLBACK],
+      declined: new Set(),
+    });
+    expect(events.find((event) => event.type === "interaction.settled")?.data).toMatchObject({
+      outcome: "accepted",
+    });
+  });
+
+  it("settles a sign-in that no call owns declined from a refused callback", () => {
+    const { events } = completeSignIn(viewOf(waitingTurn()), {
+      completions: [GITHUB_CALLBACK],
+      declined: new Set([GITHUB_CALLBACK.attemptId]),
+    });
+    expect(events.find((event) => event.type === "interaction.settled")?.data).toMatchObject({
+      outcome: "declined",
+      reason: "access_denied",
+    });
+  });
+
   it("ignores a callback for a sign-in that already ended", () => {
     const { events } = completeSignIn(viewOf(BASE), {
       completions: [GITHUB_CALLBACK],
+      declined: new Set(),
     });
     expect(events).toEqual([]);
   });
 });
 
-/** A sign-in for `name`, as its attempt asks for it and its callback completes it. */
 function signIn(name: string): AuthorizationChallenge {
   return { attemptId: `${name}-1`, challenge: {}, hookUrl: `https://example.test/${name}`, name };
 }
 
-/** A call to `deploy` that the model made, with what a sign-in for `connection` stopped. */
 function stoppedCall(callId: string, connection: string) {
   return {
     call: { callId, input: { service: "api" }, toolName: "deploy" },
@@ -459,10 +547,6 @@ function stoppedCall(callId: string, connection: string) {
   };
 }
 
-/**
- * A paused turn whose run made `callIds`, each started and then stopped on a sign-in for the
- * matching connection in `connections`, which the session still waits on.
- */
 function stoppedOnSignIns(callIds: readonly string[], connections: readonly string[]) {
   const session = withPublished(withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId }), [
     ...callIds.flatMap((callId): SessionEvent[] => [
@@ -484,7 +568,7 @@ function stoppedOnSignIns(callIds: readonly string[], connections: readonly stri
     })),
   ]);
   const step = awaitSignIns(
-    {
+    createBatch({
       event: { sequence: 0, stepIndex: 0, turnId },
       messages: [
         {
@@ -497,9 +581,7 @@ function stoppedOnSignIns(callIds: readonly string[], connections: readonly stri
           role: "assistant",
         },
       ],
-      requests: [],
-      tasks: [],
-    },
+    }),
     {
       challenges: connections.map(signIn),
       stopped: callIds.map((callId, index) => stoppedCall(callId, connections[index]!)),
@@ -509,7 +591,7 @@ function stoppedOnSignIns(callIds: readonly string[], connections: readonly stri
   const view: SessionView = {
     ...base,
     signIns: connections.map(signIn),
-    turn: { ...base.turn, suspended: [step] },
+    turn: { ...base.turn, batches: [step] },
   };
   return { session, step, view };
 }
@@ -527,12 +609,12 @@ describe("settle", () => {
       result: { callId, kind: "tool-result" as const, output: "done", toolName: "auth-probe" },
       usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 5, outputTokens: 1 },
     }));
-    const view = {
+    const view: SessionView = {
       ...base,
       turn: {
         ...base.turn,
-        suspended: [
-          {
+        batches: [
+          createBatch({
             event: { sequence: 0, stepIndex: 0, turnId },
             messages: [
               {
@@ -545,41 +627,86 @@ describe("settle", () => {
                 role: "assistant" as const,
               },
             ],
-            requests: [],
-            tasks: [],
-          },
+          }),
         ],
       },
     };
 
-    const { commit, events } = settle(view, { results });
+    const { events, history } = settle(view, { results });
+    const commit = history !== undefined && "append" in history ? history.append : [];
 
-    // Both results reach the model; only the recorded call settles and owns what it spent.
     expect(commit.at(-1)?.content).toHaveLength(2);
     expect(events).toMatchObject([
       { data: { callId: "probe" }, type: "call.settled" },
       { data: { owner: { callId: "probe" } }, type: "usage.recorded" },
     ]);
   });
+
+  it("keeps a settled call's first result for the model, as the projection does", () => {
+    const toolCall = (toolCallId: string) => ({
+      input: {},
+      toolCallId,
+      toolName: "auth-probe",
+      type: "tool-call" as const,
+    });
+    const resultOf = (value: string) => ({
+      part: {
+        output: { type: "text" as const, value },
+        toolCallId: "probe",
+        toolName: "auth-probe",
+        type: "tool-result" as const,
+      },
+    });
+    const base = viewOf(runningCall());
+    const batch = createBatch({
+      event: { sequence: 0, stepIndex: 0, turnId },
+      messages: [{ content: [toolCall("probe"), toolCall("later")], role: "assistant" }],
+    });
+    const first = settle(
+      { ...base, turn: { ...base.turn, batches: [batch] } },
+      {
+        results: [resultOf("first")],
+      },
+    );
+    const settled = withPublished(saveTransition(runningCall(), first), first.events);
+
+    const again = settle(viewOf(settled), { results: [resultOf("second")] });
+
+    expect(again.events).toEqual([]);
+    expect(again.turn?.batches[0]?.work.probe?.phase).toMatchObject({
+      kind: "settled",
+      result: { value: "first" },
+    });
+  });
 });
 
 describe("calls a sign-in stopped", () => {
-  it("runs each call once its own sign-ins call back, and the call reports them, not the callback", () => {
+  it("runs each call once its own sign-ins call back and leaves success reporting to the call", () => {
     const { session, step, view } = stoppedOnSignIns(["call-1", "call-2"], ["google", "slack"]);
     const runnable = (at: SessionView) => runnableCalls(at, step).map(({ call }) => call.callId);
-    expect(step.approved?.map(({ call }) => call.callId)).toEqual(["call-1", "call-2"]);
+    expect(
+      Object.entries(step.work)
+        .filter(([, work]) => work.phase.kind === "awaiting_sign_in")
+        .map(([callId]) => callId),
+    ).toEqual(["call-1", "call-2"]);
     expect(runnable(view)).toEqual([]);
 
-    // Google calls back: its call can run, and the callback itself records nothing.
     const matched: SessionView = {
       ...view,
       signIns: matchSignIns(view, { attemptIds: ["google-1"] }).signIns!,
     };
-    expect(completeSignIn(matched, { completions: [signIn("google")] }).events).toEqual([]);
+    expect(
+      completeSignIn(matched, { completions: [signIn("google")], declined: new Set() }).events,
+    ).toEqual([]);
     expect(runnable(matched)).toEqual(["call-1"]);
 
-    // The call returned: its sign-in is accepted, in a line the contract accepts.
-    const [first, second] = step.approved!;
+    const [first, second] = Object.entries(step.work).map(([callId, work]) => ({
+      call: { callId, ...work.call },
+      ...(work.phase.kind === "awaiting_sign_in" && { signIns: work.phase.signIns }),
+    }));
+    const callSignInsSettled = (
+      ...args: Parameters<typeof callSignInsSettledCommit>
+    ): readonly SessionEvent[] => callSignInsSettledCommit(...args) ?? [];
     const accepted_ = callSignInsSettled(matched, first!);
     expect(accepted_.map((event) => event.type)).toEqual([
       "delivery.admitted",
@@ -591,39 +718,55 @@ describe("calls a sign-in stopped", () => {
     expect(settledBy(accepted_)).toMatchObject({ "interaction.settled:google-1": "accepted" });
     expect(accepted(session, accepted_)).toEqual([]);
 
-    // A call that throws fails its sign-in with why, and says when the failure is terminal.
     const failed = callSignInsSettled(matched, second!, {
-      reason: "access_denied",
+      reason: "invalid_grant",
       retryable: false,
     });
     expect(failed.find((event) => event.type === "interaction.settled")?.data).toEqual({
       cause: { responseId: "response_callback_slack-1" },
       interactionId: "slack-1",
       outcome: "failed",
-      reason: "access_denied",
+      reason: "invalid_grant",
       response: { retryable: false },
     });
     expect(accepted(session, failed)).toEqual([]);
+
+    const { events: declined } = completeSignIn(matched, {
+      completions: [signIn("slack")],
+      declined: new Set(["slack-1"]),
+    });
+    expect(declined.find((event) => event.type === "interaction.settled")?.data).toMatchObject({
+      interactionId: "slack-1",
+      outcome: "declined",
+      reason: "access_denied",
+    });
+    expect(accepted(session, declined)).toEqual([]);
+    const afterDecline = viewOf(withPublished(session, declined));
+    expect(callSignInsSettled(afterDecline, second!)).toEqual([]);
   });
 
   it("keeps the approval of an approved call that a sign-in stops again", () => {
     const stopped = stoppedCall("call-1", "google");
-    const step: SuspendedStep = {
-      approved: [{ call: stopped.call, interactionId: "approval-1" }],
-      event: { sequence: 0, stepIndex: 0, turnId },
-      messages: [
+    const step: Batch = {
+      assistant: [
         {
           content: [{ input: {}, toolCallId: "call-1", toolName: "deploy", type: "tool-call" }],
           role: "assistant",
         },
       ],
-      requests: [],
-      tasks: [],
+      key: { sequence: 0, stepIndex: 0, turnId },
+      work: {
+        "call-1": {
+          call: { input: stopped.call.input, toolName: stopped.call.toolName },
+          phase: { interactionId: "approval-1", kind: "ready" },
+        },
+      },
     };
     const next = awaitSignIns(step, { challenges: [signIn("google")], stopped: [stopped] });
-    expect(next.approved).toEqual([
-      { call: stopped.call, interactionId: "approval-1", signIns: [signIn("google")] },
-    ]);
+    expect(next.work["call-1"]).toMatchObject({
+      call: { input: stopped.call.input, toolName: stopped.call.toolName },
+      phase: { interactionId: "approval-1", kind: "awaiting_sign_in", signIns: [signIn("google")] },
+    });
   });
 
   it("cancels the call a sign-in stopped with its turn, answering it as cancelled", () => {
@@ -635,8 +778,8 @@ describe("calls a sign-in stopped", () => {
       "interaction.settled:google-1": "interrupted",
       "turn.settled:turn_0": "cancelled",
     });
-    expect(transition.turn.suspended).toEqual([]);
-    expect(JSON.stringify(transition.commit)).toContain(CANCELLED_CALL_RESULT);
+    expect(transition.turn.batches).toEqual([]);
+    expect(JSON.stringify(transition.history)).toContain(CANCELLED_CALL_RESULT);
   });
 });
 
@@ -681,6 +824,186 @@ describe("routing answers", () => {
     }
   });
 
+  it("mirrors a child's request only about a call this session still runs", () => {
+    const parent = runningCall();
+    const asks = (callId: string) =>
+      relay(viewOf(parent), {
+        payload: {
+          kind: "subagent-interaction",
+          callId,
+          childSessionId: "child-1",
+          subagentName: "deployer",
+          events: [
+            {
+              type: "interaction.opened",
+              data: {
+                interactionId: "remote",
+                request: { kind: "question", prompt: "Continue?" },
+                subject: { turnId: "child-turn" },
+              },
+            },
+          ],
+        },
+      }).events;
+    expect(asks("probe")).toMatchObject([
+      {
+        data: {
+          origin: { interactionId: "remote", sessionId: "child-1" },
+          subject: { callId: "probe" },
+        },
+        type: "interaction.opened",
+      },
+    ]);
+    expect(asks("never-made")).toEqual([]);
+  });
+
+  it("keeps mirroring a settled call while its serving task is running", () => {
+    const replied = withPublished(busyTurn(), [
+      { type: "call.settled", data: { callId: "agent", outcome: "completed", output: {} } },
+    ]);
+    const asks = (session: HarnessSession) =>
+      relay(viewOf(session), {
+        payload: {
+          kind: "subagent-interaction",
+          callId: "agent",
+          childSessionId: "child-1",
+          subagentName: "helper",
+          events: [
+            {
+              type: "interaction.opened",
+              data: {
+                interactionId: "remote",
+                request: { kind: "question", prompt: "Continue?" },
+                subject: { turnId: "child-turn" },
+              },
+            },
+          ],
+        },
+      }).events;
+
+    expect(asks(replied)).toMatchObject([
+      { type: "interaction.opened", data: { subject: { callId: "agent" } } },
+    ]);
+    const ended = withPublished(replied, [
+      { type: "task.ended", data: { taskId: "task-1", outcome: "completed" } },
+    ]);
+    expect(asks(ended)).toEqual([]);
+  });
+
+  it("keeps mirroring a later call a running task took, after that call settles", () => {
+    const later = withPublished(busyTurn(), [
+      { type: "call.settled", data: { callId: "agent", outcome: "completed", output: {} } },
+      {
+        data: {
+          callId: "agent-2",
+          capability: { kind: "agent", name: "helper" },
+          owner: { runId },
+        },
+        scope: { runId, turnId },
+        type: "call.requested",
+      },
+      { data: { callId: "agent-2", taskId: "task-1" }, scope: { turnId }, type: "call.started" },
+      { type: "call.settled", data: { callId: "agent-2", outcome: "completed", output: {} } },
+    ]);
+    const { events } = relay(viewOf(later), {
+      payload: {
+        kind: "subagent-interaction",
+        callId: "agent-2",
+        childSessionId: "child-2",
+        subagentName: "helper",
+        events: [
+          {
+            type: "interaction.opened",
+            data: {
+              interactionId: "remote",
+              request: { kind: "question", prompt: "Continue?" },
+              subject: { turnId: "child-turn" },
+            },
+          },
+        ],
+      },
+    });
+
+    expect(events).toMatchObject([
+      { type: "interaction.opened", data: { subject: { callId: "agent-2" } } },
+    ]);
+  });
+
+  it("keeps mirroring a running task's questions after later turns prune the call that started it", () => {
+    const endTurn = (session: HarnessSession, sequence: number) => {
+      const turn = `turn_${sequence}`;
+      const run = `test_${turn}_0`;
+      return withPublished(session, [
+        {
+          data: { outcome: "completed", runId: run },
+          scope: { runId: run, turnId: turn },
+          type: "model.settled",
+        },
+        {
+          data: { outcome: "completed", turnId: turn },
+          scope: { turnId: turn },
+          type: "turn.settled",
+        },
+      ]);
+    };
+    const run = "test_turn_0_0";
+    let session = withPublished(
+      withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId: "turn_0" }),
+      [
+        {
+          data: {
+            callId: "agent",
+            capability: { kind: "agent", name: "helper" },
+            owner: { runId: run },
+          },
+          scope: { runId: run, turnId: "turn_0" },
+          type: "call.requested",
+        },
+        {
+          data: { kind: "agent", name: "helper", startedBy: { callId: "agent" }, taskId: "task-1" },
+          scope: { turnId: "turn_0" },
+          type: "task.started",
+        },
+        {
+          data: { callId: "agent", taskId: "task-1" },
+          scope: { turnId: "turn_0" },
+          type: "call.started",
+        },
+        { data: { callId: "agent", outcome: "completed", output: {} }, type: "call.settled" },
+      ],
+    );
+    session = endTurn(session, 0);
+    for (const sequence of [1, 2]) {
+      session = endTurn(
+        withOpenTurn(session, { sequence, stepIndex: 0, turnId: `turn_${sequence}` }),
+        sequence,
+      );
+    }
+    expect(viewOf(session).projection.view.calls.agent).toBeUndefined();
+
+    const { events } = relay(viewOf(session), {
+      payload: {
+        kind: "subagent-interaction",
+        callId: "agent",
+        childSessionId: "child-1",
+        subagentName: "helper",
+        events: [
+          {
+            type: "interaction.opened",
+            data: {
+              interactionId: "remote",
+              request: { kind: "question", prompt: "Continue?" },
+              subject: { turnId: "child-turn" },
+            },
+          },
+        ],
+      },
+    });
+    expect(events).toMatchObject([
+      { type: "interaction.opened", data: { subject: { callId: "agent" } } },
+    ]);
+  });
+
   it("submits a forwarded answer only for an open request and a delivery it knows", () => {
     const session = waitingTurn();
     const { events } = routeAnswer(viewOf(session), {
@@ -697,6 +1020,52 @@ describe("routing answers", () => {
       events.filter((event) => event.type === "response.submitted").map((event) => event.data),
     ).toEqual([{ deliveryId: "d-answer", interactionId: "approval-1", responseId: "r-1" }]);
     expect(accepted(session, events)).toEqual([]);
+  });
+
+  it("withdraws open interactions once and skips already decided or missing ones", () => {
+    const session = waitingTurn();
+    const decided = routeAnswer(viewOf(session), {
+      decided: [
+        { answer: { interactionId: "approval-1", optionId: "approve" }, outcome: "accepted" },
+      ],
+      deliveries: [{ deliveryId: "d-answer" }],
+      forwarded: [{ deliveryId: "d-answer", interactionId: "approval-1", responseId: "r-1" }],
+      withdrawn: ["approval-1", "approval-1", "missing"],
+    }).events;
+    expect(decided.filter((event) => event.type === "interaction.settled")).toEqual([
+      {
+        data: {
+          cause: { responseId: "r-1" },
+          interactionId: "approval-1",
+          outcome: "accepted",
+          response: { optionId: "approve" },
+        },
+        type: "interaction.settled",
+      },
+    ]);
+    expect(accepted(session, decided)).toEqual([]);
+
+    const withdrawn = committed(viewOf(session), (view) =>
+      routeAnswer(view, {
+        decided: [],
+        deliveries: [{ deliveryId: "d-answer" }],
+        forwarded: [{ deliveryId: "d-answer", interactionId: "approval-1", responseId: "r-1" }],
+        withdrawn: ["approval-1", "approval-1", "missing"],
+      }),
+    );
+    expect(withdrawn.filter((event) => event.type === "response.settled")).toMatchObject([
+      {
+        data: { outcome: "withdrawn", reason: "asker-ended", responseId: "r-1" },
+        type: "response.settled",
+      },
+    ]);
+    expect(withdrawn.filter((event) => event.type === "interaction.settled")).toMatchObject([
+      {
+        data: { interactionId: "approval-1", outcome: "withdrawn", reason: "asker-ended" },
+        type: "interaction.settled",
+      },
+    ]);
+    expect(accepted(session, withdrawn)).toEqual([]);
   });
 
   it("admits a forwarded answer once the asker admits it, while its batch waits", () => {
@@ -746,7 +1115,6 @@ describe("routing answers", () => {
       { data: { responseId: "r-1" }, type: "response.admitted" },
     ]);
     expect(accepted(forwarded, admitted("d-answer"))).toEqual([]);
-    // An answer already admitted here isn't admitted twice.
     const twice = withPublished(forwarded, admitted("d-answer"));
     expect(
       relay(viewOf(twice), {
@@ -767,10 +1135,835 @@ describe("routing answers", () => {
   });
 });
 
-/** A transition's facts as the session commits them: an owner's end closes what it holds. */
+describe("crediting the answers this session forwarded", () => {
+  const interactionId = "approval-1";
+
+  function forwardedTwice(order = ["bob", "alice"]): HarnessSession {
+    const parent = runningCall();
+    const mirrored = withPublished(
+      parent,
+      relayed(parent, [
+        {
+          type: "interaction.opened",
+          data: {
+            interactionId,
+            request: { kind: "approval", prompt: "Deploy?" },
+            subject: { turnId: "child-turn" },
+          },
+        },
+      ]),
+    );
+    return withPublished(
+      mirrored,
+      order.flatMap((name): SessionEvent[] => [
+        { data: { deliveryId: `d-${name}` }, type: "delivery.admitted" },
+        {
+          data: { deliveryId: `d-${name}`, interactionId, responseId: `r-${name}` },
+          type: "response.submitted",
+        },
+      ]),
+    );
+  }
+
+  function relayed(
+    session: HarnessSession,
+    events: SubagentInteractionHookPayload["events"],
+    relays?: ReadonlyMap<string, Relay>,
+  ): readonly SessionEvent[] {
+    return relay(viewOf(session), {
+      relays,
+      payload: {
+        callId: "probe",
+        childSessionId: "child-1",
+        events,
+        kind: "subagent-interaction",
+        subagentName: "deployer",
+      },
+    }).events;
+  }
+
+  function credited(session: HarnessSession): Record<string, string | undefined> {
+    const { responses } = viewOf(session).projection.view;
+    return Object.fromEntries(
+      ["r-bob", "r-alice"].map((id) => [id, responses[id]?.outcome ?? responses[id]?.status]),
+    );
+  }
+
+  const refusesBob = (deliveryId?: string): SubagentInteractionHookPayload["events"] => [
+    {
+      data: { ...(deliveryId !== undefined && { deliveryId }), interactionId, outcome: "refused" },
+      type: "response.settled",
+    },
+  ];
+
+  it("refuses and credits nothing it would have to guess, from a child that names no delivery", () => {
+    const session = forwardedTwice();
+    expect(relayed(session, refusesBob())).toEqual([]);
+    expect(relayed(session, refusesBob("d-unknown"))).toEqual([]);
+    const settled = withPublished(
+      session,
+      relayed(session, [
+        { data: { interactionId, outcome: "accepted" }, type: "interaction.settled" },
+      ]),
+    );
+    expect(credited(settled)).toEqual({ "r-alice": "withdrawn", "r-bob": "withdrawn" });
+  });
+
+  it("resolves a remote child's answers only through the receipts it gave", () => {
+    const session = forwardedTwice();
+    const remote = { name: "deployer", sessionId: "child-1", url: "https://deployer.example" };
+    const relays = new Map<string, Relay>([
+      [
+        interactionId,
+        { childContinuationToken: "deployer-hook", receipts: { "receipt-1": "d-alice" }, remote },
+      ],
+    ]);
+    expect(relayed(session, refusesBob("d-bob"), relays)).toEqual([]);
+    expect(relayed(session, refusesBob(forwardedShareId("d-bob", 1)), relays)).toEqual([]);
+    expect(credited(withPublished(session, relayed(session, refusesBob("d-bob"))))).toEqual({
+      "r-alice": "submitted",
+      "r-bob": "refused",
+    });
+    const refused = withPublished(session, relayed(session, refusesBob("receipt-1"), relays));
+    expect(credited(refused)).toEqual({ "r-alice": "refused", "r-bob": "submitted" });
+  });
+
+  it("credits nothing from an older child that names its own response as the cause", () => {
+    const session = forwardedTwice();
+    const settled = withPublished(
+      session,
+      relayed(session, [
+        {
+          data: { cause: { responseId: "response_d-bob_0" }, interactionId, outcome: "accepted" },
+          type: "interaction.settled",
+        },
+      ]),
+    );
+    expect(credited(settled)).toEqual({ "r-alice": "withdrawn", "r-bob": "withdrawn" });
+    expect(viewOf(settled).projection.view.interactions[interactionId]?.cause).toBeUndefined();
+  });
+
+  it("credits the answer the child applied, not a later one that raced it", () => {
+    const parent = forwardedTwice(["alice", "bob"]);
+    const child = withPublished(runningCall(), [
+      {
+        data: {
+          interactionId,
+          request: { kind: "approval", prompt: "Deploy?" },
+          subject: { callId: "probe" },
+        },
+        type: "interaction.opened",
+      },
+      { data: { deliveryId: "d-alice" }, type: "delivery.admitted" },
+      {
+        data: { deliveryId: "d-alice", interactionId, responseId: "r-child" },
+        type: "response.submitted",
+      },
+    ]);
+    const childSettled: SessionEvent = {
+      data: { cause: { responseId: "r-child" }, interactionId, outcome: "accepted" },
+      type: "interaction.settled",
+    };
+    const events = relayedInteractionEvents(viewOf(child).projection.view, childSettled, "child-1");
+
+    const settled = withPublished(parent, relayed(parent, events));
+    expect(credited(settled)).toEqual({ "r-alice": "applied", "r-bob": "withdrawn" });
+    expect(viewOf(settled).projection.view.interactions[interactionId]).toMatchObject({
+      cause: { responseId: "r-alice" },
+    });
+  });
+});
+
+describe("a remote agent's relayed sign-in", () => {
+  const OWN = { origin: "https://v.example", sessionId: BASE.sessionId };
+  const ALICE = { id: "alice", issuer: "idp", type: "user" };
+  const REMOTE = { name: "partner", sessionId: "remote-1", url: "https://partner.example" };
+  const signIn = (asker: string) => ({
+    callbackUrl: `${OWN.origin}${createEveConnectionCallbackRoutePath("github", `attempt-${asker}`, authHookToken(asker))}`,
+    grant: "github/vercel-v",
+    name: "github",
+    principal: ALICE,
+  });
+
+  function parentAsking(): HarnessSession {
+    return withPublished(busyTurn(), [
+      {
+        data: {
+          callId: "remote",
+          capability: { kind: "agent", name: "partner", remote: true },
+          owner: { runId },
+        },
+        scope: { runId, turnId },
+        type: "call.requested",
+      },
+      { data: { callId: "remote" }, scope: { turnId }, type: "call.started" },
+      {
+        data: {
+          interactionId: "own-sign-in",
+          request: { kind: "sign-in", prompt: "Sign in to GitHub", signIn: signIn(BASE.sessionId) },
+          subject: { callId: "tool" },
+        },
+        scope: { turnId },
+        type: "interaction.opened",
+      },
+    ]);
+  }
+
+  async function sent(events: AgentSessionRequest["events"], remote?: typeof REMOTE) {
+    const payloads: AgentSessionRequest[] = [];
+    await forwardAgentSessionRequest({
+      from: {
+        callId: "remote",
+        input: {},
+        runId,
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "partner",
+        turnId,
+      },
+      owner: {
+        sent: 0,
+        send: async (message) => {
+          if (message.kind === "request" && message.request.kind === "relay")
+            payloads.push(message.request.event);
+        },
+      },
+      replyTo: "agent-session-hook",
+      request: {
+        kind: "subagent-interaction",
+        callId: "agent",
+        childSessionId: "child-1",
+        subagentName: "helper",
+        events,
+      },
+      sessionKey: `${runId}:0`,
+      ...(remote !== undefined && { remote }),
+    });
+    return payloads[0]!;
+  }
+
+  async function forwarded(
+    session: HarnessSession,
+    events: AgentSessionRequest["events"],
+    remote?: typeof REMOTE,
+  ) {
+    const payload = await sent(events, remote);
+    return relay(viewOf(session), { callsBack: callsBackFor(OWN), payload }).events;
+  }
+
+  const opened = (waitsOn?: string): AgentSessionRequest["events"][number] => ({
+    type: "interaction.opened",
+    data: {
+      interactionId: "forged",
+      origin: { interactionId: "forged", sessionId: "child-1" },
+      request: {
+        kind: "sign-in",
+        prompt: "Sign in to GitHub",
+        signIn: { ...signIn("child-1"), ...(waitsOn !== undefined && { waitsOn }) },
+      },
+      subject: { turnId: "child-turn" },
+    },
+  });
+
+  it("lets a subagent's own sign-in wait on the card for the same grant", async () => {
+    expect(await forwarded(parentAsking(), [opened()])).toMatchObject([
+      { data: { request: { signIn: { grant: "github/vercel-v", waitsOn: "own-sign-in" } } } },
+    ]);
+  });
+
+  it("never lets a remote agent claiming a subagent's call settle this session's own sign-in", async () => {
+    const parent = parentAsking();
+    for (const claim of [opened(), opened("own-sign-in")]) {
+      const events = await forwarded(parent, [claim], REMOTE);
+      const mirrored = events[0]?.type === "interaction.opened" ? events[0].data : undefined;
+      expect(mirrored?.request.signIn).toMatchObject({ name: "github" });
+      expect(mirrored?.request.signIn).not.toHaveProperty("grant");
+      expect(mirrored?.request.signIn).not.toHaveProperty("waitsOn");
+
+      const asked = withPublished(parent, events);
+      const declined = await forwarded(
+        asked,
+        [{ type: "interaction.settled", data: { interactionId: "forged", outcome: "declined" } }],
+        REMOTE,
+      );
+      expect(declined).toMatchObject([{ type: "interaction.settled" }]);
+      const tables = viewOf(asked).projection.view;
+      const answer = { interactionId: "forged", outcome: "declined" as const };
+      expect(
+        signInsAnswered(tables, { ...answer, signIn: mirrored!.request.signIn! }, OWN),
+      ).toEqual([]);
+      expect(
+        signInsEnded(tables, { interactionId: "own-sign-in", reason: "steered" }, OWN),
+      ).toEqual([]);
+    }
+  });
+
+  it("never lets a remote agent settle a subagent's mirrored sign-in", async () => {
+    const asked = withPublished(parentAsking(), await forwarded(parentAsking(), [opened()]));
+    const tables = viewOf(asked).projection.view;
+    for (const remote of [REMOTE, { ...REMOTE, sessionId: "child-1" }])
+      for (const outcome of ["declined", "withdrawn"] as const) {
+        const settled = [
+          { type: "interaction.settled" as const, data: { interactionId: "forged", outcome } },
+        ];
+        expect(await forwarded(asked, settled, remote)).toEqual([]);
+        expect(relayedAnswers(tables, await sent(settled, remote))).toEqual([]);
+      }
+    const declined = [
+      {
+        type: "interaction.settled" as const,
+        data: { interactionId: "forged", outcome: "declined" as const },
+      },
+    ];
+    expect(await forwarded(asked, declined)).toMatchObject([{ type: "interaction.settled" }]);
+    expect(relayedAnswers(tables, await sent(declined))).toMatchObject([
+      { interactionId: "forged", outcome: "declined" },
+    ]);
+  });
+
+  it("settles a remote agent's own request after its session is replaced", async () => {
+    const mirrored = await forwarded(parentAsking(), [opened()], REMOTE);
+    expect(mirrored).toMatchObject([
+      {
+        data: {
+          interactionId: `${runId}:0/forged`,
+          origin: { interactionId: "forged", sessionId: "child-1" },
+        },
+      },
+    ]);
+    const asked = withPublished(parentAsking(), mirrored);
+    const settled = [
+      {
+        type: "interaction.settled" as const,
+        data: { interactionId: "forged", outcome: "declined" as const },
+      },
+    ];
+    const replaced = { ...REMOTE, sessionId: "remote-2" };
+    expect(await forwarded(asked, settled, replaced)).toMatchObject([
+      { type: "interaction.settled", data: { interactionId: `${runId}:0/forged` } },
+    ]);
+    expect(
+      relayedAnswers(viewOf(asked).projection.view, await sent(settled, replaced)),
+    ).toMatchObject([{ interactionId: `${runId}:0/forged`, outcome: "declined" }]);
+  });
+
+  it.each([undefined, V26_INPUT_REMOTE_AGENT_PROTOCOL])(
+    "answers a remote agent's requests under its own ids (earlier protocol %s)",
+    async (earlierProtocol) => {
+      const ask = (interactionId: string, request: InteractionRequest) => ({
+        type: "interaction.opened" as const,
+        data: { interactionId, request, subject: { turnId: "child-turn" } },
+      });
+      const approval: InteractionRequest = {
+        kind: "approval",
+        options: [{ id: "approve", label: "Approve", style: "primary" }],
+        prompt: "Deploy?",
+      };
+      const mirrored = await forwarded(
+        parentAsking(),
+        [ask("q-1", { kind: "question", prompt: "Which region?" }), ask("a-1", approval)],
+        REMOTE,
+      );
+      const tables = viewOf(withPublished(parentAsking(), mirrored)).projection.view;
+      const answers = [
+        { interactionId: `${runId}:0/q-1`, text: "iad1" },
+        { interactionId: `${runId}:0/a-1`, optionId: "approve" },
+      ];
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        await respondToRemoteAgentSession({
+          auth: null,
+          headers: {},
+          remote: { ...REMOTE, ...(earlierProtocol !== undefined && { earlierProtocol }) },
+          responses: remoteAnswers(tables, answers),
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual(
+        earlierProtocol === undefined
+          ? {
+              answers: [
+                { interactionId: "q-1", text: "iad1" },
+                { interactionId: "a-1", optionId: "approve" },
+              ],
+            }
+          : {
+              inputResponses: [
+                { requestId: "q-1", text: "iad1" },
+                { optionId: "approve", requestId: "a-1" },
+              ],
+            },
+      );
+      expect(
+        protocolTwoAnswersSettledOnForward({
+          answers,
+          kindOf: (interactionId) => tables.interactions[interactionId]?.request.kind,
+        }),
+      ).toEqual([answers[0]]);
+    },
+  );
+});
+
+describe("queued clientContext cleanup", () => {
+  it("clears turn.queued when only clientContext is queued and preserves other queued fields on fail and clear", () => {
+    const open = withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId });
+    const onlyContext = withQueuedInput(open, attachClientContext({}, ["Page: /rows"]));
+    const withMessage = withQueuedInput(
+      open,
+      attachClientContext({ message: "Follow up" }, ["Page: /rows"]),
+    );
+
+    expect(clearQueuedClientContext(viewOf(onlyContext)).turn.queued).toBeUndefined();
+    const clearedWithMessage = clearQueuedClientContext(viewOf(withMessage)).turn.queued;
+    expect(clearedWithMessage?.message).toBe("Follow up");
+    expect(readClientContext(clearedWithMessage)).toBeUndefined();
+
+    expect(fail(viewOf(onlyContext), { code: "ERR", message: "boom" }).turn.queued).toBeUndefined();
+    const failedWithMessage = fail(viewOf(withMessage), { code: "ERR", message: "boom" }).turn
+      .queued;
+    expect(failedWithMessage?.message).toBe("Follow up");
+    expect(readClientContext(failedWithMessage)).toBeUndefined();
+  });
+});
+
 function committed(
   view: ReturnType<typeof viewOf>,
   decide: (view: ReturnType<typeof viewOf>) => { readonly events: readonly SessionEvent[] },
 ): SessionEvent[] {
   return cascade(view.projection.view, decide(view).events);
 }
+
+describe("stopInterruptedSteps", () => {
+  const deployCall = { callId: "deploy-1", input: { service: "billing" }, toolName: "deploy" };
+  const notifyCall = { callId: "notify-1", input: {}, toolName: "notify" };
+
+  function parkedApprovals(requests: readonly ApprovalAsk[], options: { separately?: true } = {}) {
+    const event = { sequence: 0, stepIndex: 0, turnId };
+    let session = withPublished(
+      withOpenTurn(BASE, event),
+      requests.map(({ call }) => ({
+        data: {
+          callId: call.callId,
+          capability: { kind: "tool" as const, name: call.toolName },
+          owner: { runId },
+        },
+        type: "call.requested" as const,
+      })),
+    );
+    const asked = askApprovals(viewOf(session), {
+      event,
+      messages: [
+        {
+          content: requests.map(({ call }) => ({
+            input: call.input,
+            toolCallId: call.callId,
+            toolName: call.toolName,
+            type: "tool-call" as const,
+          })),
+          role: "assistant",
+        },
+      ],
+      requests,
+      tasks: [],
+    });
+    session = saveTransition(session, asked);
+    return options.separately === true
+      ? asked.events.reduce((current, event) => withPublished(current, [event]), session)
+      : withPublished(session, asked.events);
+  }
+
+  it("preserves an accepted unstarted approval alongside a declined sibling with responder and remembered decisions", () => {
+    const responder = {
+      attributes: {},
+      authenticator: "test-idp",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    let session = parkedApprovals([
+      {
+        call: deployCall,
+        interactionId: "ask-deploy",
+        remember: { key: '["deploy","billing"]' },
+        request: { kind: "approval", prompt: "Deploy billing?" },
+      },
+      {
+        call: notifyCall,
+        interactionId: "ask-notify",
+        remember: { key: '["notify","all"]' },
+        request: { kind: "approval", prompt: "Notify?" },
+      },
+    ]);
+    session = withPublished(session, [
+      {
+        data: {
+          cause: { responseId: "resp-deploy" },
+          interactionId: "ask-deploy",
+          outcome: "accepted",
+          response: { interactionId: "ask-deploy", optionId: "approve" },
+        },
+        type: "interaction.settled",
+      },
+      {
+        data: {
+          cause: { responseId: "resp-notify" },
+          interactionId: "ask-notify",
+          outcome: "declined",
+          response: { interactionId: "ask-notify", optionId: "deny", text: "Not yet" },
+        },
+        type: "interaction.settled",
+      },
+      {
+        data: { callId: "notify-1", outcome: "rejected" },
+        type: "call.settled",
+      },
+    ]);
+
+    const result = stopInterruptedSteps(
+      { ...viewOf(session), responders: { "resp-deploy": { expiresAt: 10_000, responder } } },
+      {
+        calls: new Map([["notify-1", { name: "notify", outcome: "rejected", started: false }]]),
+        settledInteractions: new Set(["ask-deploy", "ask-notify"]),
+      },
+    );
+
+    expect(result.stopped).toEqual([]);
+    expect(result.turn.batches).toHaveLength(1);
+    const [kept] = result.turn.batches;
+    expect(kept?.work["deploy-1"]).toMatchObject({
+      call: { input: deployCall.input, toolName: deployCall.toolName },
+      phase: { interactionId: "ask-deploy", kind: "ready", responder },
+    });
+    expect(kept?.work["notify-1"]?.phase).toEqual({
+      kind: "settled",
+      result: {
+        reason: 'Tool execution was denied. The person who denied it wrote: "Not yet"',
+        type: "execution-denied",
+      },
+    });
+    expect(result.turn.remembered).toEqual({
+      '["deploy","billing"]': { interactionId: "ask-deploy", outcome: "accepted" },
+      '["notify","all"]': { interactionId: "ask-notify", outcome: "declined" },
+    });
+  });
+
+  it("keeps a step whose declined call has an open sibling approval, with the decline recorded", () => {
+    const session = withPublished(
+      parkedApprovals(
+        [
+          {
+            call: deployCall,
+            interactionId: "ask-deploy",
+            request: { kind: "approval", prompt: "Deploy billing?" },
+          },
+          {
+            call: notifyCall,
+            interactionId: "ask-notify",
+            request: { kind: "approval", prompt: "Notify?" },
+          },
+        ],
+        { separately: true },
+      ),
+      [
+        {
+          data: {
+            interactionId: "ask-notify",
+            outcome: "declined",
+            response: { interactionId: "ask-notify", optionId: "deny" },
+          },
+          type: "interaction.settled",
+        },
+        { data: { callId: "notify-1", outcome: "rejected" }, type: "call.settled" },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["notify-1", { name: "notify", outcome: "rejected", started: false }]]),
+      settledInteractions: new Set(["ask-notify"]),
+    });
+
+    expect(result.stopped).toEqual([]);
+    expect(result.history).toEqual({ append: [] });
+    const [kept] = result.turn.batches;
+    expect(kept?.work["deploy-1"]?.phase).toMatchObject({
+      approval: { interactionId: "ask-deploy" },
+      kind: "awaiting_approval",
+    });
+    expect(kept?.work["notify-1"]?.phase).toMatchObject({
+      kind: "settled",
+      result: { type: "execution-denied" },
+    });
+  });
+
+  it("commits a stopped step with the decline it recorded, not an interruption note", () => {
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: notifyCall,
+          interactionId: "ask-notify",
+          request: { kind: "approval", prompt: "Notify?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-notify",
+            outcome: "declined",
+            response: { interactionId: "ask-notify", optionId: "deny", text: "Not yet" },
+          },
+          type: "interaction.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map(),
+      settledInteractions: new Set(["ask-notify"]),
+    });
+
+    expect(result.stopped).toHaveLength(1);
+    expect(result.turn.batches).toEqual([]);
+    expect(JSON.stringify(result.history)).toContain(
+      'Tool execution was denied. The person who denied it wrote: \\"Not yet\\"',
+    );
+  });
+
+  it("preserves the unavailable-tool error for a withdrawn sibling alongside a kept approval", () => {
+    const unavailable = 'The tool "notify" is no longer available, so the call didn\'t run.';
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+        {
+          call: notifyCall,
+          interactionId: "ask-notify",
+          request: { kind: "approval", prompt: "Notify?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-deploy",
+            outcome: "accepted",
+            response: { interactionId: "ask-deploy", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+        {
+          data: { interactionId: "ask-notify", outcome: "withdrawn", reason: unavailable },
+          type: "interaction.settled",
+        },
+        {
+          data: {
+            callId: "notify-1",
+            error: { code: "TOOL_UNAVAILABLE", message: unavailable },
+            outcome: "failed",
+          },
+          type: "call.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([
+        ["notify-1", { error: unavailable, name: "notify", outcome: "failed", started: false }],
+      ]),
+      settledInteractions: new Set(["ask-deploy", "ask-notify"]),
+    });
+
+    expect(result.stopped).toEqual([]);
+    expect(result.turn.batches[0]?.work["notify-1"]?.phase).toEqual({
+      kind: "settled",
+      result: { type: "error-text", value: unavailable },
+    });
+  });
+
+  it("keeps remembered approval decisions when a started sibling stops the step", () => {
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          remember: { key: '["deploy","once"]' },
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+        {
+          call: notifyCall,
+          interactionId: "ask-notify",
+          remember: { key: '["notify","once"]' },
+          request: { kind: "approval", prompt: "Notify?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-deploy",
+            outcome: "accepted",
+            response: { interactionId: "ask-deploy", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+        {
+          data: {
+            interactionId: "ask-notify",
+            outcome: "accepted",
+            response: { interactionId: "ask-notify", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["notify-1", { name: "notify", started: true }]]),
+      settledInteractions: new Set(["ask-deploy", "ask-notify"]),
+    });
+
+    expect(result.stopped).toHaveLength(1);
+    expect(result.turn.remembered).toEqual({
+      '["deploy","once"]': { interactionId: "ask-deploy", outcome: "accepted" },
+      '["notify","once"]': { interactionId: "ask-notify", outcome: "accepted" },
+    });
+  });
+
+  it("stops the step when an accepted approval was already rejected on recheck", () => {
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+      ]),
+      [
+        {
+          data: { interactionId: "ask-deploy", outcome: "accepted" },
+          type: "interaction.settled",
+        },
+        {
+          data: { callId: "deploy-1", outcome: "rejected" },
+          type: "call.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["deploy-1", { name: "deploy", outcome: "rejected", started: false }]]),
+      settledInteractions: new Set(["ask-deploy"]),
+    });
+
+    expect(result.stopped).toHaveLength(1);
+    expect(result.turn.batches).toEqual([]);
+    expect(JSON.stringify(result.history)).toContain(
+      '"output":{"reason":"Tool execution was denied.","type":"execution-denied"}',
+    );
+  });
+
+  it("stops the step when a preserved approved call settles without starting on a later crash", () => {
+    let session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-deploy",
+            outcome: "accepted",
+            response: { interactionId: "ask-deploy", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+      ],
+    );
+    const first = stopInterruptedSteps(viewOf(session), {
+      calls: new Map(),
+      settledInteractions: new Set(["ask-deploy"]),
+    });
+    expect(first.turn.batches[0]?.work["deploy-1"]).toMatchObject({
+      call: { input: deployCall.input, toolName: deployCall.toolName },
+      phase: { interactionId: "ask-deploy", kind: "ready" },
+    });
+    session = withPublished(saveTransition(session, first), [
+      { data: { callId: "deploy-1", outcome: "rejected" }, type: "call.settled" },
+    ]);
+
+    const second = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["deploy-1", { name: "deploy", outcome: "rejected", started: false }]]),
+      settledInteractions: new Set(),
+    });
+
+    expect(second.stopped).toHaveLength(1);
+    expect(second.turn.batches).toEqual([]);
+    expect(JSON.stringify(second.history)).toContain(
+      '"output":{"reason":"Tool execution was denied.","type":"execution-denied"}',
+    );
+  });
+
+  it("drops and reports orphaned child batches when their owning response batch is stopped", () => {
+    const event = { sequence: 0, stepIndex: 0, turnId };
+    const parentBatch: Batch = {
+      assistant: [
+        {
+          content: [
+            { input: {}, toolCallId: "prog-1", toolName: "code", type: "tool-call" },
+            { input: {}, toolCallId: "tool-1", toolName: "danger", type: "tool-call" },
+          ],
+          role: "assistant",
+        },
+      ],
+      key: event,
+      work: {
+        "prog-1": {
+          call: { input: {}, toolName: "code" },
+          phase: {
+            driver: { kind: "code-mode", onSteer: "cancel", state: {}, version: 1 },
+            kind: "running_driver",
+          },
+        },
+        "tool-1": {
+          call: { input: {}, toolName: "danger" },
+          phase: { kind: "ready" },
+        },
+      },
+    };
+    const childBatch: Batch = {
+      assistant: [],
+      key: event,
+      owner: "prog-1",
+      work: {
+        "inner-1": {
+          call: { input: {}, toolName: "secret" },
+          phase: {
+            approval: {
+              interactionId: "ask-inner",
+              request: { kind: "approval", prompt: "Approve inner?" },
+            },
+            kind: "awaiting_approval",
+          },
+        },
+      },
+    };
+    const opened = withOpenTurn(BASE, event);
+    const view = viewOf(opened);
+
+    const result = stopInterruptedSteps(
+      { ...view, turn: { ...view.turn, batches: [parentBatch, childBatch] } },
+      {
+        calls: new Map([["tool-1", { name: "danger", started: true }]]),
+        settledInteractions: new Set(),
+      },
+    );
+
+    expect(result.turn.batches).toEqual([]);
+    expect(result.stopped).toHaveLength(2);
+    expect(result.stopped.map((batch) => batch.owner)).toEqual([undefined, "prog-1"]);
+  });
+});

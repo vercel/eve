@@ -1,0 +1,1312 @@
+import { test, mock } from "node:test";
+import assert from "node:assert/strict";
+import {
+  config,
+  experiment,
+  candidate,
+  evidence,
+  observation,
+  BASE,
+  HEAD,
+  MERGED,
+} from "./fixtures.js";
+import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
+
+const c = config();
+let metadata = evidence();
+let feedback: ReviewFeedback = {
+  comments: [],
+  reviews: [],
+  threads: [],
+};
+let writes: string[] = [];
+let active: Active;
+const records = new Map<string, unknown>();
+let monitored: string[] = [];
+let monitorStatus: Experiment["status"] = "shipped";
+let failJournal = false;
+let prState: Record<string, unknown> = { state: "open", draft: false };
+let inspectionChecks: Experiment["checks"] = [];
+let inspectionOutputs: { name: string; text: string; url?: string }[] = [];
+let observationWindow: { complete: boolean; values: unknown[] } = { complete: false, values: [] };
+let sandboxChecks: Experiment["checks"] = [];
+let previewChecks: Experiment["checks"] = [];
+let verified: string[] = [];
+let verifiedBaselines: string[] = [];
+let releasedLeases = 0;
+let mergeError: Error | undefined;
+const readWindows: { from: number; to: number }[] = [];
+const db = {
+  async active() {
+    return structuredClone(active);
+  },
+  async renew() {},
+  async list(prefix: string) {
+    return [...records]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([, value]) => structuredClone(value));
+  },
+  async observations() {
+    return structuredClone(observationWindow);
+  },
+  async acquire() {
+    return structuredClone(active);
+  },
+  async purge() {},
+  async get(key: string) {
+    return structuredClone(records.get(key) ?? null);
+  },
+  async put(key: string, value: unknown) {
+    if (key === "release:last" && failJournal) throw new Error("Journal unavailable");
+    records.set(key, structuredClone(value));
+  },
+  async save(_lease: unknown, value: Experiment | null) {
+    active.experiment = structuredClone(value);
+  },
+  async release() {
+    releasedLeases++;
+  },
+};
+mock.module("../../extension/extension.js", { exports: { default: { config: c } } });
+mock.module("../../extension/lib/store.js", {
+  exports: { store: () => db, storageBackend: () => "blob" },
+});
+mock.module("../../extension/lib/monitor.js", {
+  exports: {
+    monitorRelease: async (_config: unknown, e: Experiment) => {
+      monitored.push(e.id);
+      e.status = monitorStatus;
+      return e;
+    },
+  },
+});
+const { GitHub, Vercel } = await import("../../extension/lib/providers.js");
+mock.method(GitHub.prototype, "api", async () => ({ id: 1, full_name: "fixture/agent" }));
+mock.method(GitHub.prototype, "feedback", async () => structuredClone(feedback));
+mock.method(Vercel.prototype, "api", async () => ({
+  id: "prj_fixture",
+  accountId: "team_fixture",
+  link: { repoId: 1 },
+}));
+const review = await import("../../extension/lib/review.js");
+mock.module("../../extension/lib/review.js", {
+  exports: {
+    ...review,
+    inspectCandidate: async () => ({
+      checks: inspectionChecks,
+      outputs: structuredClone(inspectionOutputs),
+      feedback,
+      pr: prState,
+    }),
+    reviewFingerprint: () => "reviewed",
+    mergeExact: async () => {
+      if (mergeError) throw mergeError;
+      writes.push("merge");
+      return MERGED;
+    },
+  },
+});
+mock.module("../../extension/lib/agent-runs.js", {
+  exports: {
+    readAgentRuns: async (_config: unknown, window: { from: number; to: number }) => {
+      readWindows.push(window);
+      return structuredClone(metadata);
+    },
+  },
+});
+let traceInsights: unknown;
+let tracedRuns: { id: string }[] = [];
+const traces = await import("../../extension/lib/traces.js");
+mock.module("../../extension/lib/traces.js", {
+  exports: {
+    ...traces,
+    readTraces: async (_config: unknown, runs: { id: string }[]) => {
+      tracedRuns = runs;
+      if (traceInsights instanceof Error) throw traceInsights;
+      return structuredClone(traceInsights);
+    },
+  },
+});
+const hosted = await import("../../extension/lib/hosted.js");
+mock.module("../../extension/lib/hosted.js", {
+  exports: {
+    ...hosted,
+    createHostedRunner: () => ({
+      verify: async (proposal: { head: string }) => {
+        verified.push(proposal.head);
+        return structuredClone(sandboxChecks);
+      },
+      deploy: async () => {
+        writes.push("deploy");
+      },
+    }),
+  },
+});
+const verification = await import("../../extension/lib/verify.js");
+mock.module("../../extension/lib/verify.js", {
+  exports: {
+    ...verification,
+    verifyChange: async () => structuredClone(previewChecks),
+    verifyRelease: async (_config: unknown, deployment: { id: string }) => {
+      verifiedBaselines.push(deployment.id);
+      return { checks: [{ name: "baseline", status: "passed", reason: "Healthy fixture" }] };
+    },
+  },
+});
+const { prepare, advance, acceptAnalysis, acceptReview, finish } =
+  await import("../../extension/lib/controller.js");
+const owner = {
+  authenticator: "basic",
+  principalId: "owner",
+  principalType: "user" as const,
+  attributes: {},
+};
+const ctx = {
+  toolName: "self-improvement__cycle",
+  callId: "call",
+  session: {
+    id: "owner-run",
+    auth: { current: owner, initiator: owner },
+  },
+  conversation: { space: { type: "direct", visibility: "private" } },
+} as Parameters<typeof prepare>[0];
+const released = (): Experiment => ({
+  ...experiment(),
+  id: "released",
+  status: "shipped",
+  release: {
+    sha: MERGED,
+    baseline: {
+      id: "baseline",
+      sha: BASE,
+      url: "https://baseline.example.com",
+      teamId: "team_fixture",
+      projectId: "prj_fixture",
+      environment: "production",
+      ready: true,
+    },
+    baselineChecks: [],
+    deployment: {
+      id: "released",
+      sha: MERGED,
+      url: "https://released.example.com",
+      teamId: "team_fixture",
+      projectId: "prj_fixture",
+      environment: "production",
+      ready: true,
+    },
+  },
+});
+function reset(e: Experiment) {
+  records.clear();
+  feedback = { comments: [], reviews: [], threads: [] };
+  writes = [];
+  metadata = evidence();
+  monitored = [];
+  monitorStatus = "shipped";
+  failJournal = false;
+  prState = { state: "open", draft: false };
+  inspectionChecks = [];
+  inspectionOutputs = [];
+  observationWindow = { complete: false, values: [] };
+  sandboxChecks = [];
+  previewChecks = [];
+  verified = [];
+  verifiedBaselines = [];
+  releasedLeases = 0;
+  mergeError = undefined;
+  c.policy.mode = "propose";
+  active = { lease: { owner: "owner", fence: 1, until: Date.now() + 60_000 }, experiment: e };
+}
+test("analysis and PR review still monitor the last production release", async () => {
+  for (const status of ["analyzing", "review"] as const) {
+    reset({ ...experiment(), id: "pending", status, candidate: candidate() });
+    records.set("release:last", released());
+    const result = await prepare(ctx);
+    assert.deepEqual(monitored, ["released"]);
+    assert.equal(active.experiment!.id, "pending");
+    assert.equal(result.action, status === "analyzing" ? "analyze" : "wait");
+  }
+});
+test("release recovery pauses and later resumes a pending experiment", async () => {
+  for (const status of ["blocked", "rolled-back"] as const) {
+    reset({ ...experiment(), id: "pending", status: "review", candidate: candidate() });
+    records.set("release:last", released());
+    monitorStatus = status;
+    await prepare(ctx);
+    assert.equal(active.experiment!.id, "released");
+    assert.equal(active.experiment!.status, status);
+    assert.equal((records.get("resume:experiment") as Experiment).id, "pending");
+  }
+  active.experiment = { ...experiment(), id: "revert", status: "rejected" };
+  records.set("release:last", null);
+  assert.equal((await prepare(ctx)).report!.status, "recovery-blocked");
+  assert.equal((records.get("resume:experiment") as Experiment).id, "pending");
+  active.experiment = { ...released(), id: "revert" };
+  monitorStatus = "shipped";
+  records.set("release:last", null);
+  await prepare(ctx);
+  assert.equal(active.experiment!.id, "pending");
+  assert.equal(records.get("resume:experiment"), null);
+});
+test("a failed release journal write is retried before discarding shipped recovery state", async () => {
+  reset(released());
+  failJournal = true;
+  assert.equal((await prepare(ctx)).report!.status, "setup-blocked");
+  assert.equal(active.experiment!.status, "shipped");
+  assert.equal(monitored.length, 0);
+  failJournal = false;
+  records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, { status: "no-findings" });
+  await prepare(ctx);
+  assert.equal((records.get("release:last") as Experiment).id, "released");
+  assert.deepEqual(monitored, ["released"]);
+});
+
+test("proposal mode blocks new writes while resuming merge and deployment intents", async (t) => {
+  for (const status of ["merging", "deploying"] as const) {
+    const e = { ...released(), status, candidate: candidate(), reviewedDigest: "reviewed" };
+    reset(e);
+    c.release = {
+      deploy: async () => {
+        writes.push("deploy");
+      },
+    };
+    const api = t.mock.method(GitHub.prototype, "api", async (path: string) =>
+      path.includes("/commits/")
+        ? { commit: { verification: { verified: true } } }
+        : {
+            merged: status === "deploying",
+            merge_commit_sha: MERGED,
+            head: { sha: candidate().head },
+          },
+    );
+    const main = t.mock.method(GitHub.prototype, "main", async () => MERGED);
+    const production = t.mock.method(Vercel.prototype, "deployment", async () =>
+      writes.includes("deploy") ? e.release!.deployment! : e.release!.baseline,
+    );
+    assert.equal((await advance(active.lease)).action, "done");
+    assert.deepEqual(writes, []);
+    assert.equal(active.experiment!.status, status);
+    api.mock.restore();
+    main.mock.restore();
+    production.mock.restore();
+  }
+});
+test("truncated local observations do not suppress complete independent run failures", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  metadata = {
+    ...evidence(),
+    runs: [0, 1].map((i) => ({ id: `run-${i}`, status: "failed", scheduled: false, createdAt: 1 })),
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  assert.equal(active.experiment!.finding.metric, "failure");
+  assert.equal(active.experiment!.finding.samples, 2);
+});
+test("oversized review text stays classifiable and bounded across resumed cycles", async () => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: candidate().head,
+    previewHead: candidate().head,
+  });
+  feedback.comments = Array.from({ length: 60 }, (_, i) => ({
+    id: String(i),
+    url: `https://github.com/fixture/comment/${i}`,
+    body: "大量のコメント".repeat(10000),
+  }));
+  feedback.reviews = feedback.comments.map((comment, i) => ({
+    id: `review-${i}`,
+    state: i === 0 ? "CHANGES_REQUESTED" : "COMMENTED",
+    body: comment.body,
+    submittedAt: "2026-11-12T00:00:00Z",
+  }));
+  feedback.threads = feedback.comments.map((comment, i) => ({
+    id: `thread-${i}`,
+    resolved: i !== 0,
+    outdated: i % 2 === 0,
+    body: comment.body,
+  }));
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const display = JSON.parse(result.payload!).feedback;
+  assert.ok(display.omittedComments >= 10);
+  assert.ok(Buffer.byteLength(JSON.stringify(display.comments)) < 20_002);
+  assert.equal(display.comments.at(-1).id, "59");
+  assert.ok(display.commentsDigest);
+  for (const key of ["reviews", "threads"] as const) {
+    assert.ok(Buffer.byteLength(JSON.stringify(display[key])) < 30_000);
+    assert.deepEqual(
+      display[key].map(({ body: _body, ...metadata }: { body: string }) => metadata),
+      feedback[key].map(({ body: _body, ...metadata }) => metadata),
+    );
+    assert.ok(display[`${key}Digest`]);
+  }
+  const resumed = await prepare(ctx);
+  assert.ok(Buffer.byteLength(resumed.payload!) < 100_000);
+  for (const key of ["commentsDigest", "reviewsDigest", "threadsDigest"])
+    assert.equal(JSON.parse(resumed.payload!).feedback[key], display[key]);
+  feedback.comments[0].body += " edited";
+  feedback.reviews[0].body += " edited";
+  feedback.threads[0].body += " edited";
+  const edited = await advance(active.lease);
+  for (const key of ["commentsDigest", "reviewsDigest", "threadsDigest"])
+    assert.notEqual(JSON.parse(edited.payload!).feedback[key], display[key]);
+});
+test("private status requires an owner-exclusive direct conversation", async () => {
+  reset(experiment());
+  const status = (await import("../../extension/tools/status.js")).default;
+  const owner = {
+    authenticator: "basic",
+    principalId: "owner",
+    principalType: "user",
+    attributes: {},
+  };
+  const context = (space: unknown) =>
+    ({ session: { auth: { current: owner, initiator: owner } }, conversation: { space } }) as never;
+  for (const space of [
+    undefined,
+    { type: "shared", visibility: "private" },
+    { type: "shared", visibility: "public" },
+    { type: "direct" },
+  ]) {
+    await assert.rejects(async () => {
+      await status.execute!({}, context(space));
+    }, /private direct/);
+  }
+  const result = await status.execute!({}, context({ type: "direct", visibility: "private" }));
+  assert.ok(result && "active" in result);
+  assert.equal(result.active!.id, "fixture");
+});
+test("a rejected recovery PR blocks new work even without a paused experiment", async (t) => {
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  reset({ ...experiment(), id: "revert-fixture", status: "rejected", candidate: candidate() });
+  const result = await prepare(ctx);
+  assert.equal(result.report!.status, "recovery-blocked");
+  assert.equal(active.experiment!.id, "revert-fixture");
+  assert.equal(active.experiment!.status, "blocked");
+});
+
+test("an externally merged verified proposal completes without blocking later cycles", async (t) => {
+  reset({ ...experiment(), status: "ready", candidate: candidate(), verifiedHead: HEAD });
+  prState = { state: "closed", merged: true, head: { sha: HEAD }, merge_commit_sha: MERGED };
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { id: 1, full_name: "fixture/agent" },
+  );
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.equal(active.experiment!.status, "merged");
+  records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, { status: "no-findings" });
+  await prepare(ctx);
+  assert.equal(active.experiment, null);
+  assert.deepEqual(writes, []);
+});
+test("an externally merged unverified head remains blocked", async () => {
+  reset({ ...experiment(), status: "review", candidate: candidate(), verifiedHead: HEAD });
+  prState = { state: "closed", merged: true, head: { sha: BASE }, merge_commit_sha: MERGED };
+  await advance(active.lease);
+  assert.equal(active.experiment!.status, "blocked");
+});
+test("a moving base exits merging so normal review can update and reverify the candidate", async (t) => {
+  reset({ ...released(), status: "merging", candidate: candidate(), reviewedDigest: "reviewed" });
+  c.policy.mode = "ship";
+  t.mock.method(GitHub.prototype, "api", async () => ({ merged: false }));
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+  t.mock.method(Vercel.prototype, "deployment", async () => released().release!.baseline);
+  inspectionChecks = [{ name: "up-to-date branch", status: "pending", reason: "Main moved" }];
+  assert.equal((await advance(active.lease)).action, "wait");
+  assert.equal(active.experiment!.status, "review");
+  assert.equal(active.experiment!.release, undefined);
+  assert.deepEqual(writes, []);
+});
+test("production already serving the verified release is adopted even when main advanced", async (t) => {
+  reset({ ...released(), status: "deploying", candidate: candidate() });
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { merged: true, merge_commit_sha: MERGED, head: { sha: HEAD } },
+  );
+  t.mock.method(GitHub.prototype, "main", async () => "d".repeat(40));
+  t.mock.method(Vercel.prototype, "deployment", async () => released().release!.deployment!);
+  await advance(active.lease);
+  assert.equal(active.experiment!.status, "shipped");
+  assert.deepEqual(monitored, ["released"]);
+  assert.deepEqual(writes, []);
+});
+test("ready but unaliased deployment attempts stop waiting after the reconciliation deadline", async (t) => {
+  const e = { ...released(), status: "deploying" as const, candidate: candidate() };
+  e.release!.deployment = undefined;
+  e.release!.deployStartedAt = Date.now() - 1_200_001;
+  e.release!.deployAttempts = c.policy.maxAttempts;
+  reset(e);
+  c.policy.mode = "ship";
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { merged: true, merge_commit_sha: MERGED, head: { sha: HEAD } },
+  );
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+  t.mock.method(Vercel.prototype, "deployment", async () => e.release!.baseline);
+  t.mock.method(Vercel.prototype, "deploymentAttempts", async () => [
+    { id: "attempt", state: "READY" },
+  ]);
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.equal(active.experiment!.status, "blocked");
+  assert.deepEqual(writes, []);
+});
+test("failed sandbox verification is recorded once per immutable candidate head", async (t) => {
+  reset({ ...experiment(), status: "review", candidate: candidate(), reviewedDigest: "reviewed" });
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  sandboxChecks = [{ name: "candidate tests", status: "failed", reason: "Regression fails" }];
+  await advance(active.lease);
+  await advance(active.lease);
+  assert.deepEqual(verified, [HEAD]);
+  active.experiment!.candidate!.head = MERGED;
+  await advance(active.lease);
+  assert.deepEqual(verified, [HEAD, MERGED]);
+});
+test("quiet completed cycles settle readiness and release their lease", async (t) => {
+  reset(experiment());
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  active.experiment = null;
+  const cycle = (await import("../../extension/tools/cycle.js")).default;
+  await cycle.execute!({ hours: 24 }, ctx as never);
+  const last = records.get("cycle:last") as { status: string; at: string };
+  assert.equal(last.status, "insufficient-evidence");
+  assert.ok(Date.parse(last.at) > 0);
+  assert.equal(releasedLeases, 1);
+});
+test("cycle:last is written only by the current lease holder or the cycle tool", async () => {
+  reset({ ...experiment(), status: "merged" });
+  const stale = { ...active.lease, fence: 0 };
+  await finish(stale);
+  assert.equal(records.get("cycle:last"), undefined);
+  active.lease.until = Date.now() - 1;
+  await finish(active.lease);
+  assert.equal(records.get("cycle:last"), undefined);
+  active.lease.until = Date.now() + 60_000;
+  await finish(active.lease);
+  assert.equal((records.get("cycle:last") as { status: string }).status, "merged");
+});
+test("every cycle root, including quiet ones, is excluded from later evidence", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const quiet = await prepare({ ...ctx, session: { ...ctx.session, id: "quiet-cycle" } });
+  assert.equal(quiet.action, "done");
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const root = pseudonym(c, "quiet-cycle");
+  assert.ok(records.has(`cycle-root:${root}`));
+  metadata = {
+    ...evidence(),
+    runs: [0, 1].map((i) => ({
+      id: `cycle-run-${i}`,
+      sessionId: "quiet-cycle",
+      status: "failed",
+      scheduled: false,
+      createdAt: 1,
+    })),
+  };
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [0, 1, 2].map((i) =>
+      observation(i, { at: now - 1000 + i, target: "bash", outcome: "failed", session: root }),
+    ),
+  };
+  const next = await prepare({ ...ctx, callId: "next" });
+  assert.equal(next.action, "done");
+  assert.equal(next.report!.usage?.runs, 0);
+});
+test("recovery-blocked cycles release their acquired lease", async () => {
+  reset({ ...experiment(), id: "revert-fixture", status: "rejected" });
+  const cycle = (await import("../../extension/tools/cycle.js")).default;
+  await cycle.execute!({ hours: 24 }, ctx as never);
+  assert.equal(releasedLeases, 1);
+});
+test("only verified feedback threads owned by the publishing bot are auto-resolved", async (t) => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: {
+      ...candidate(),
+      addressedThreads: ["own-bot", "human", "other-bot", "unknown"],
+    },
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  feedback.threads = ["own-bot", "human", "other-bot", "unknown"].map((id) => ({
+    id,
+    resolved: false,
+    outdated: false,
+    body: "Review finding",
+    canAutoResolve: id === "unknown" ? undefined : id === "own-bot",
+  }));
+  const resolved: string[] = [];
+  t.mock.method(GitHub.prototype, "resolveThread", async (id: string) => {
+    resolved.push(id);
+  });
+  await advance(active.lease);
+  assert.deepEqual(resolved, ["own-bot"]);
+});
+test("a changed production baseline is reverified before merging and used for recovery", async (t) => {
+  const e = {
+    ...released(),
+    status: "merging" as const,
+    candidate: candidate(),
+    reviewedDigest: "reviewed",
+  };
+  e.release!.deployment = undefined;
+  reset(e);
+  c.policy.mode = "ship";
+  inspectionChecks = [{ name: "required check", status: "passed", reason: "Verified fixture" }];
+  t.mock.method(GitHub.prototype, "api", async () => ({ merged: false }));
+  t.mock.method(GitHub.prototype, "main", async () => (writes.includes("merge") ? MERGED : BASE));
+  const baseline = { ...e.release!.baseline, id: "new-baseline" };
+  t.mock.method(Vercel.prototype, "deployment", async () =>
+    writes.includes("deploy") ? released().release!.deployment! : baseline,
+  );
+  await advance(active.lease);
+  assert.equal(active.experiment!.release!.baseline.id, "new-baseline");
+  assert.deepEqual(verifiedBaselines, ["new-baseline"]);
+  assert.deepEqual(writes, ["merge", "deploy"]);
+});
+test("pending GitHub merge policy returns to review without discarding the candidate", async (t) => {
+  const e = {
+    ...released(),
+    status: "merging" as const,
+    candidate: candidate(),
+    reviewedDigest: "reviewed",
+  };
+  e.release!.deployment = undefined;
+  reset(e);
+  c.policy.mode = "ship";
+  mergeError = new review.MergePolicyBlocked("GitHub mergeability is UNKNOWN");
+  inspectionChecks = [{ name: "required check", status: "passed", reason: "Verified fixture" }];
+  t.mock.method(GitHub.prototype, "api", async () => ({ merged: false }));
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  t.mock.method(Vercel.prototype, "deployment", async () => e.release!.baseline);
+  assert.equal((await advance(active.lease)).action, "wait");
+  assert.equal(active.experiment!.status, "review");
+  assert.equal(active.experiment!.candidate!.head, HEAD);
+  assert.equal(active.experiment!.release, undefined);
+  assert.deepEqual(writes, []);
+});
+
+test("a newer production release completes superseded deployment reconciliation in proposal mode", async (t) => {
+  const e = { ...released(), status: "deploying" as const, candidate: candidate() };
+  e.release!.deployment = undefined;
+  reset(e);
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { merged: true, merge_commit_sha: MERGED, head: { sha: HEAD } },
+  );
+  t.mock.method(GitHub.prototype, "main", async () => "d".repeat(40));
+  t.mock.method(Vercel.prototype, "deployment", async () => ({
+    ...released().release!.deployment!,
+    id: "newer",
+    sha: "d".repeat(40),
+  }));
+  await advance(active.lease);
+  assert.equal(active.experiment!.status, "superseded");
+  assert.deepEqual(writes, []);
+});
+
+test("analyst acceptance requires all fetched feedback to fit the classified evidence", async () => {
+  const { boundFeedback } = await import("../../extension/lib/providers.js");
+  const complete = {
+    comments: [
+      { id: "warning", body: "A complete warning", url: "https://github.com/fixture/comment" },
+    ],
+    reviews: [],
+    threads: [],
+  };
+  const flooded = {
+    ...complete,
+    comments: Array.from({ length: 60 }, (_, i) => ({
+      id: String(i),
+      body: i === 0 ? "Early security warning" : "Routine message",
+      url: `https://github.com/fixture/comment/${i}`,
+    })),
+  };
+  const shortened = {
+    ...complete,
+    reviews: [
+      {
+        id: "review",
+        body: "Review warning".repeat(1000),
+        state: "COMMENTED",
+        submittedAt: "2026-11-20T00:00:00Z",
+      },
+    ],
+  };
+  const legacy = boundFeedback(shortened);
+  delete legacy.truncated;
+  for (const raw of [flooded, shortened, legacy, complete]) {
+    const bounded = boundFeedback(raw);
+    reset({
+      ...experiment(),
+      status: "review",
+      candidate: candidate(),
+      reviewDigest: "observed",
+      feedback: bounded,
+    });
+    await acceptReview(
+      active.lease,
+      JSON.stringify({ action: "accept", reason: "Reviewed the displayed evidence" }),
+    );
+    assert.equal(active.experiment!.reviewedDigest, raw === complete ? "observed" : undefined);
+    if (raw !== complete) assert.match(active.experiment!.reason!, /omitted|truncated/i);
+  }
+});
+test("incomplete feedback cannot start a new deployment while resuming a merged release", async (t) => {
+  const e = { ...released(), status: "deploying" as const, candidate: candidate() };
+  e.release!.deployment = undefined;
+  reset(e);
+  c.policy.mode = "ship";
+  feedback.comments = [
+    {
+      id: "long-warning",
+      body: "Do not ship. ".repeat(1000),
+      url: "https://github.com/fixture/comment",
+    },
+  ];
+  t.mock.method(GitHub.prototype, "api", async (path: string) =>
+    path.includes("/commits/")
+      ? { commit: { verification: { verified: true } } }
+      : { merged: true, merge_commit_sha: MERGED, head: { sha: HEAD } },
+  );
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+  t.mock.method(Vercel.prototype, "deployment", async () => e.release!.baseline);
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.deepEqual(writes, []);
+  assert.equal(active.experiment!.release!.deployStartedAt, undefined);
+  assert.match(active.experiment!.reason!, /omitted|truncated/i);
+});
+
+test("proposal mode does not loop on update-branch when main advances", async (t) => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "propose";
+  inspectionChecks = [{ name: "up-to-date branch", status: "pending", reason: "Main moved" }];
+  const apiCalls: string[] = [];
+  t.mock.method(GitHub.prototype, "api", async (path: string) => {
+    apiCalls.push(path);
+    return { id: 1, full_name: "fixture/agent" };
+  });
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+  const result = await advance(active.lease);
+  assert.equal(result.action, "done");
+  assert.equal(
+    apiCalls.some((path) => path.includes("update-branch")),
+    false,
+  );
+  assert.equal(active.experiment!.baseUpdate, undefined);
+});
+
+test("oversized check-run outputs stay bounded inside reviewPayload while preserving diff and failures", async () => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  inspectionChecks = [
+    { name: "failing-ci", status: "failed", reason: "Test failed" },
+    { name: "passing-ci", status: "passed", reason: "Passed" },
+  ];
+  inspectionOutputs = [
+    ...Array.from({ length: 60 }, (_, i) => ({
+      name: `passing-ci-${i}`,
+      text: "verbose passing log line\n".repeat(400),
+    })),
+    { name: "failing-ci", text: "AssertionError: expected 1 to equal 2" },
+    { name: "actual candidate diff", text: "modified agent/tool.ts\n@@ -1 +1 @@\n-old\n+fixed" },
+  ];
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const parsed = JSON.parse(result.payload!);
+  assert.ok(
+    parsed.outputs.some(
+      (output: { name: string; text: string }) =>
+        output.name === "actual candidate diff" && output.text.includes("+fixed"),
+    ),
+  );
+  assert.ok(
+    parsed.outputs.some(
+      (output: { name: string; text: string }) =>
+        output.name === "failing-ci" && output.text.includes("AssertionError"),
+    ),
+  );
+});
+
+test("partial observation windows in prepare still surface concrete tool failures", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  observationWindow = {
+    complete: false,
+    values: [
+      observation(1, { target: "search", outcome: "failed" }),
+      observation(2, { target: "search", outcome: "failed" }),
+    ],
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  assert.equal(active.experiment!.finding.target, "search");
+  assert.equal(active.experiment!.finding.metric, "failure");
+  assert.equal(JSON.parse(result.payload!).source.observationsComplete, false);
+});
+
+test("candidate diffs over 80KB with newlines, escapes and multibyte text stay verbatim or fail closed", async () => {
+  const unit = '+const note = "日本語\\\\line";\n';
+  const largeDiff = unit.repeat(2600);
+  assert.ok(Buffer.byteLength(JSON.stringify(largeDiff)) > 90_000);
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  inspectionChecks = [{ name: "failing-ci", status: "failed", reason: "Test failed" }];
+  inspectionOutputs = [
+    ...Array.from({ length: 40 }, (_, i) => ({
+      name: `passing-ci-${i}`,
+      text: "verbose log\n".repeat(400),
+    })),
+    { name: "failing-ci", text: "AssertionError: boom" },
+    { name: "actual candidate diff", text: largeDiff },
+  ];
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const parsed = JSON.parse(result.payload!);
+  const diffOutput = parsed.outputs.find(
+    (output: { name: string; text: string }) => output.name === "actual candidate diff",
+  );
+  assert.equal(diffOutput?.text, largeDiff, "Candidate diff must never be truncated or omitted");
+
+  const oversizedDiff = unit.repeat(6000);
+  assert.ok(Buffer.byteLength(JSON.stringify(oversizedDiff)) > 200_000);
+  inspectionOutputs = [{ name: "actual candidate diff", text: oversizedDiff }];
+  await assert.rejects(advance(active.lease), /Review evidence exceeds bounded model context/);
+});
+
+test("authenticated owner can start ad-hoc and personal-schedule cycles without colliding with daily reports, while non-owners and shared channels are denied", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const owner = {
+    authenticator: "basic",
+    principalId: "owner",
+    principalType: "user" as const,
+    attributes: {},
+  };
+  const stranger = {
+    authenticator: "basic",
+    principalId: "stranger",
+    principalType: "user" as const,
+    attributes: {},
+  };
+
+  records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, {
+    id: "daily:fixture",
+    date: new Date().toISOString().slice(0, 10),
+    status: "no-findings",
+    checks: [],
+    findings: [],
+  });
+
+  const deniedContexts = [
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c1",
+      session: { id: "s1", auth: { current: stranger, initiator: stranger } },
+      conversation: { space: { type: "direct", visibility: "private" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c2",
+      session: { id: "s2", auth: { current: owner, initiator: owner } },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c3",
+      session: { id: "s3", auth: { current: owner, initiator: stranger } },
+      conversation: { space: { type: "direct", visibility: "private" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c4",
+      session: { id: "s4", auth: { current: owner, initiator: owner } },
+      conversation: { space: undefined },
+    },
+  ];
+  for (const denied of deniedContexts) {
+    await assert.rejects(prepare(denied as never), /a caller the host authorizes/);
+  }
+
+  const dmResult = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "c5",
+    session: { id: "owner-adhoc-1", auth: { current: owner, initiator: owner } },
+    conversation: { space: { type: "direct", visibility: "private" } },
+  } as never);
+  assert.equal(dmResult.action, "done");
+  assert.match(dmResult.report!.id, /^run:[^:]+:owner-adhoc-1-[0-9a-f]{12}$/);
+
+  const personalScheduleResult = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "c6",
+    session: {
+      id: "owner-sched-1",
+      auth: { current: owner, initiator: owner },
+      schedule: { definition: "personal-workflows" },
+    },
+    conversation: {},
+  } as never);
+  assert.equal(personalScheduleResult.action, "done");
+  assert.match(personalScheduleResult.report!.id, /^run:[^:]+:owner-sched-1-[0-9a-f]{12}$/);
+});
+
+test("a host authorize callback lets any caller it approves run a cycle over their chosen window in a shared thread", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const requests: { operation: string; principalId?: string; space?: unknown }[] = [];
+  c.authorize = (request) => {
+    requests.push({
+      operation: request.operation,
+      principalId: request.auth.current?.principalId,
+      space: request.conversation?.space,
+    });
+    return request.auth.current?.principalId !== "blocked";
+  };
+  t.after(() => {
+    delete c.authorize;
+  });
+  const person = (principalId: string) => ({
+    authenticator: "slack",
+    principalId,
+    principalType: "user" as const,
+    attributes: {},
+  });
+  const thread = { type: "shared", visibility: "private" };
+  const request = (principalId: string, callId: string) =>
+    ({
+      toolName: "self-improvement__cycle",
+      callId,
+      session: { id: "thread-1", auth: { current: person(principalId) } },
+      conversation: { space: thread },
+    }) as never;
+
+  await assert.rejects(prepare(request("blocked", "b1")), /a caller the host authorizes/);
+  await assert.rejects(prepare(request("anyone", "w1"), { hours: 0 }), /whole-hour window/);
+  await assert.rejects(prepare(request("anyone", "w2"), { hours: 24 * 8 }), /whole-hour window/);
+
+  readWindows.length = 0;
+  const day = await prepare(request("anyone", "r1"));
+  assert.equal(day.action, "done");
+  assert.match(day.report!.id, /^run:[^:]+:thread-1-[0-9a-f]{12}$/);
+  assert.equal(readWindows[0]!.to - readWindows[0]!.from, 24 * 3600);
+  assert.deepEqual(day.report!.window, metadata.window);
+
+  const week = await prepare(request("someone-else", "r2"), { hours: 72 });
+  assert.notEqual(week.report!.id, day.report!.id);
+  assert.equal(readWindows[1]!.to - readWindows[1]!.from, 72 * 3600);
+  assert.deepEqual(
+    requests.map((r) => [r.operation, r.principalId, r.space]),
+    [
+      ["cycle", "blocked", thread],
+      ["cycle", "anyone", thread],
+      ["cycle", "anyone", thread],
+      ["cycle", "anyone", thread],
+      ["cycle", "someone-else", thread],
+    ],
+  );
+});
+
+test("a requested cycle records its requester so only that person's delegated sessions can continue it", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  observationWindow = {
+    complete: false,
+    values: [
+      observation(1, { target: "search", outcome: "failed" }),
+      observation(2, { target: "search", outcome: "failed" }),
+    ],
+  };
+  c.authorize = () => true;
+  t.after(() => {
+    delete c.authorize;
+  });
+  const { authorizedPrincipal, requesterKey } = await import("../../extension/lib/delegation.js");
+  const requester = {
+    authenticator: "slack",
+    principalId: "requester",
+    principalType: "user" as const,
+    attributes: {},
+  };
+  const other = { ...requester, principalId: "other" };
+  const started = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "r",
+    session: { id: "thread-2", auth: { current: requester } },
+    conversation: { space: { type: "shared", visibility: "public" } },
+  } as never);
+  assert.equal(started.action, "analyze");
+  assert.equal(active.experiment!.requester, requesterKey(c, requester));
+  assert.ok(!JSON.stringify(active.experiment).includes("slack"));
+  assert.equal(authorizedPrincipal(c, { current: requester }, active.experiment), true);
+  assert.equal(authorizedPrincipal(c, { current: other }, active.experiment), false);
+  assert.equal(
+    authorizedPrincipal(c, { current: requester, steeredBy: [other] }, active.experiment),
+    false,
+  );
+  assert.deepEqual(active.experiment!.window, metadata.window);
+  const final = await finish(active.lease);
+  assert.deepEqual(final.window, metadata.window);
+  assert.equal(
+    authorizedPrincipal(
+      c,
+      {
+        current: {
+          authenticator: "app",
+          principalId: "eve:app",
+          principalType: "runtime",
+          attributes: {},
+        },
+      },
+      active.experiment,
+    ),
+    false,
+  );
+});
+
+test("status follows the host authorize callback when configured", async (t) => {
+  reset(experiment());
+  const status = (await import("../../extension/tools/status.js")).default;
+  c.authorize = (request) =>
+    request.operation === "status" && request.auth.current?.principalId === "member";
+  t.after(() => {
+    delete c.authorize;
+  });
+  const context = (principalId: string) =>
+    ({
+      session: {
+        auth: {
+          current: { authenticator: "slack", principalId, principalType: "user", attributes: {} },
+        },
+      },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    }) as never;
+  const result = await status.execute!({}, context("member"));
+  assert.ok(result && "active" in result);
+  await assert.rejects(async () => status.execute!({}, context("visitor")), /did not authorize/);
+});
+
+test("another participant steering an authorized caller's turn cannot use cycle, status or doctor", async (t) => {
+  reset(experiment());
+  const status = (await import("../../extension/tools/status.js")).default;
+  const { permitted } = await import("../../extension/lib/config.js");
+  const { authorizeCycle } = await import("../../extension/lib/controller.js");
+  const asked: string[] = [];
+  c.authorize = (request) => {
+    asked.push(request.operation);
+    return request.auth.current?.principalId === "member";
+  };
+  t.after(() => {
+    delete c.authorize;
+  });
+  const person = (principalId: string) => ({
+    authenticator: "slack",
+    principalId,
+    principalType: "user" as const,
+    attributes: {},
+  });
+  const turn = (steeredBy?: ReturnType<typeof person>[]) =>
+    ({
+      toolName: "self-improvement__cycle",
+      callId: "steered",
+      session: {
+        id: "shared-thread",
+        auth: steeredBy ? { current: person("member"), steeredBy } : { current: person("member") },
+      },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    }) as never;
+  const steered = turn([person("visitor")]);
+  await assert.rejects(async () => status.execute!({}, steered), /joined this turn/);
+  await assert.rejects(authorizeCycle(steered), /their own turn/);
+  assert.equal(await permitted(c, steered, "doctor"), false);
+  assert.deepEqual(asked, []);
+  const result = await status.execute!({}, turn());
+  assert.ok(result && "active" in result);
+  assert.deepEqual(asked, ["status"]);
+});
+
+test("the app schedule identity cannot start a cycle without host authorization", async () => {
+  reset(experiment());
+  active.experiment = null;
+  await assert.rejects(
+    prepare({
+      toolName: "self-improvement__cycle",
+      callId: "app",
+      session: {
+        id: "app-schedule",
+        auth: {
+          current: { authenticator: "app", principalId: "eve:app", principalType: "runtime" },
+        },
+        schedule: { definition: "self-improvement__daily" },
+      },
+    } as never),
+    /a caller the host authorizes/,
+  );
+  assert.equal(records.get("cycle:last"), undefined);
+});
+
+test("host signals callback merges validated findings and degrades cleanly when it fails", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const originalSignals = c.signals;
+  try {
+    c.signals = async () => [
+      {
+        id: "thumbs-down-routing",
+        target: "router",
+        metric: "correction",
+        count: 6,
+        samples: 12,
+        principals: 4,
+        summary: "6 thumbs-down routing ratings from host feedback table",
+      },
+    ];
+    const result = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "signals-run-1" },
+    } as never);
+    assert.equal(result.action, "analyze");
+    assert.equal(active.experiment!.finding.id, "thumbs-down-routing");
+    assert.equal(active.experiment!.finding.target, "router");
+
+    reset(experiment());
+    active.experiment = null;
+    c.signals = async () => {
+      throw new Error("DB unreachable");
+    };
+    const degraded = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "signals-run-2" },
+    } as never);
+    assert.equal(degraded.action, "done");
+    assert.ok(
+      degraded.report!.checks.some(
+        (check) => check.name === "host signals" && check.status === "unavailable",
+      ),
+    );
+  } finally {
+    c.signals = originalSignals;
+  }
+});
+
+test("a selected finding carries its pseudonymous breakdown into the ledger and analyst payload", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [
+      ...[0, 1, 2].map((i) =>
+        observation(i, {
+          at: now - 1000 + i,
+          session: "s",
+          turn: "t",
+          target: "git__gh",
+          outcome: "completed",
+          degraded: true,
+          attributes: { subcommand: "pr checks", exitCode: 8 },
+        }),
+      ),
+      observation(3, {
+        at: now - 900,
+        session: "s",
+        turn: "t",
+        target: "git__gh",
+        outcome: "failed",
+        error: { code: "ACCESS_DENIED" },
+      }),
+      observation(4, { at: now - 800, session: "s", turn: "t", target: "git__gh" }),
+      observation(5, { at: now - 700, session: "s", turn: "t", kind: "turn", target: "agent" }),
+      observation(6, { at: now - 600, kind: "gap", target: "telemetry", count: 4 }),
+    ],
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  const e = active.experiment!;
+  assert.equal(e.finding.target, "git__gh");
+  assert.match(e.finding.summary, /4\/5 .*3 returned a failure result/);
+  assert.equal(e.evidence?.failures, 4);
+  assert.equal(e.evidence?.telemetryGaps, 4);
+  assert.deepEqual(e.evidence?.errors[0], { key: "degraded:8", count: 3 });
+  assert.equal(e.evidence?.attributes.subcommand?.[0]?.failures, 3);
+  assert.equal(e.evidence?.recovery.recoveredInTurn, 4);
+  assert.deepEqual(e.evidence?.turnImpact, { completed: 1 });
+  const payload = JSON.parse(result.payload!);
+  assert.equal(payload.overview.tools[0].target, "git__gh");
+  assert.match(payload.source.reasons.join(" "), /4 observation\(s\) could not be written/);
+  assert.equal(payload.experiment.context, undefined);
+  assert.equal(e.context?.overview.tools[0]?.target, "git__gh");
+  const { analysisPayload } = await import("../../extension/lib/controller.js");
+  assert.deepEqual(JSON.parse(analysisPayload(e)), payload);
+});
+
+test("the analyst can close a finding without inventing a change", async () => {
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  const result = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: "failure-fixture",
+      decision: "no-action",
+      reason: "Failures are expected pending-check exits",
+    }),
+  );
+  assert.equal(result.action, "done");
+  assert.equal(active.experiment!.status, "rejected");
+  assert.match(active.experiment!.reason!, /No change justified.*pending-check/);
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: "other", decision: "no-action", reason: "x" }),
+    ),
+  );
+});
+
+test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  c.telemetry.traces = { maxRuns: 10, concurrency: 2 };
+  traceInsights = {
+    window: { from: 1, to: 2 },
+    coverage: {
+      runs: 4,
+      requested: 4,
+      read: 3,
+      unavailable: 1,
+      failed: 0,
+      contentOmitted: 0,
+      truncated: false,
+      reasons: [],
+    },
+    runs: { byStatus: {}, byTrigger: {}, byModel: {}, byFrameworkVersion: {}, byCommit: [] },
+    turns: {
+      total: 9,
+      byStatus: {},
+      errorCodes: [],
+      finishReasons: { length: 4 },
+      principals: {},
+      sessionLimitContinuations: 0,
+      humanInputRequests: 0,
+    },
+    tools: [],
+    decisions: {},
+    usage: {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      costUsd: 0,
+      cacheHitRatio: 0,
+    },
+  };
+  metadata = {
+    ...evidence(),
+    runs: [
+      { id: "user-run", status: "completed", scheduled: false, createdAt: 1 },
+      { id: "nightly", status: "completed", scheduled: true, createdAt: 2 },
+      {
+        id: "cycle-run",
+        sessionId: "cycle-root",
+        status: "completed",
+        scheduled: false,
+        createdAt: 3,
+      },
+    ],
+  };
+  const list = t.mock.method(db, "list", async () => [
+    { ...experiment(), rootSession: "cycle-root" },
+  ]);
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  try {
+    const result = await prepare(ctx);
+    list.mock.restore();
+    assert.deepEqual(
+      tracedRuns.map((run) => run.id),
+      ["user-run"],
+    );
+    assert.equal(result.action, "analyze");
+    assert.equal(active.experiment!.finding.target, "model-output-limit");
+    assert.equal(active.experiment!.traces?.coverage.read, 3);
+    const payload = JSON.parse(result.payload!);
+    assert.match(payload.source.checks[0].reason, /Read 3 of 4 runs' traces/);
+    traceInsights = new Error("PRIVATE provider failure");
+    reset(experiment());
+    active.experiment = null;
+    const quiet = await prepare(ctx);
+    assert.equal(quiet.action, "done");
+    const check = quiet.report!.checks.find((entry) => entry.name === "Agent Runs traces");
+    assert.equal(check?.status, "unavailable");
+    assert.ok(!JSON.stringify(quiet.report).includes("PRIVATE"));
+  } finally {
+    c.telemetry.traces = undefined;
+    traceInsights = undefined;
+  }
+});
+
+test("resuming in another session keeps earlier cycle roots excluded from evidence", async (t) => {
+  reset({ ...experiment(), status: "analyzing", rootSession: "old-root" });
+  const resumed = await prepare(ctx);
+  assert.equal(resumed.action, "analyze");
+  assert.equal(active.experiment!.rootSession, "owner-run");
+  assert.deepEqual(active.experiment!.previousRootSessions, ["old-root"]);
+
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const past = { ...active.experiment! };
+  reset(experiment());
+  active.experiment = null;
+  const now = Date.now();
+  observationWindow = {
+    complete: true,
+    values: [0, 1, 2].map((i) =>
+      observation(i, {
+        at: now - 1000 + i,
+        target: "bash",
+        outcome: "failed",
+        delegated: { parent: "p", root: pseudonym(c, "old-root") },
+      }),
+    ),
+  };
+  const list = t.mock.method(db, "list", async () => [past]);
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  list.mock.restore();
+  assert.equal(result.action, "done");
+});

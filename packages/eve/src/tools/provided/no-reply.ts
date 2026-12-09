@@ -3,6 +3,7 @@ import { defineTool, type ToolDefinition } from "#public/tools/index.js";
 const NO_REPLY_TOOL_DESCRIPTION =
   "End your turn without sending a reply. Use this when nothing needs to be said, such as when a scheduled check finds nothing to report or an action you already took is the whole answer.";
 
+/** Input to the `no_reply` tool: an optional reason for staying quiet. */
 export interface NoReplyToolInput {
   reason?: string;
 }
@@ -31,7 +32,7 @@ export const noReply: ToolDefinition<NoReplyToolInput, string> = frameworkTool(
     availableInSubagents: false,
     description: NO_REPLY_TOOL_DESCRIPTION,
     endsTurn: true,
-    execute: () => "No reply was sent.",
+    execute: interactionOnly(() => "No reply was sent."),
     inputSchema: {
       type: "object",
       properties: {
@@ -45,4 +46,4 @@ export const noReply: ToolDefinition<NoReplyToolInput, string> = frameworkTool(
     },
   }),
 );
-import { frameworkTool } from "./framework-tool.js";
+import { frameworkTool, interactionOnly } from "./framework-tool.js";

@@ -4,7 +4,14 @@ export type { TeamsChannelCredentials } from "#public/channels/teams/credentials
 import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TeamsInstrumentationMetadata } from "#public/channels/teams/index.js";
-import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
+import {
+  bindChannelSessionOperations,
+  type BoundChannelRespondOptions,
+  type BoundChannelSendOptions,
+  type BoundChannelSessionOperations,
+  type ChannelFrom,
+  type ChannelResolveSession,
+} from "#channel/channel-operations.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
@@ -75,6 +82,7 @@ import { readNonEmptyString } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
+import { teamsConversationSpace } from "#public/channels/teams/space.js";
 import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
 
 const log = createLogger("teams.channel");
@@ -85,8 +93,25 @@ export interface TeamsContext {
   readonly thread: TeamsThread;
 }
 
-/** Message-scoped context handed to `teamsChannel({ onMessage })`. */
-export interface TeamsInboundMessageContext extends TeamsContext {
+/** Options for a message send already bound to one Teams conversation or thread. */
+export type TeamsSendOptions = BoundChannelSendOptions<TeamsChannelState>;
+
+/** Options for an input response already bound to one Teams conversation or thread. */
+export type TeamsRespondOptions = BoundChannelRespondOptions<TeamsChannelState>;
+
+/**
+ * Operations on the session that owns one Teams conversation or channel thread,
+ * keyed by the same continuation token eve dispatches the message to. `auth`
+ * defaults to the message's sender.
+ */
+export interface TeamsSessionOperations extends BoundChannelSessionOperations<TeamsChannelState> {}
+
+/**
+ * Message-scoped context handed to `teamsChannel({ onMessage })`. Session
+ * operations act on this message's conversation or thread, so a reset command
+ * can call `ctx.clear()` or `ctx.end()` and return `null`.
+ */
+export interface TeamsInboundMessageContext extends TeamsContext, TeamsSessionOperations {
   /** Returns whether this message belongs to a thread with an active eve session. */
   isSubscribed(): Promise<boolean>;
 }
@@ -167,6 +192,8 @@ export type TeamsInboundResult = {
   readonly history?: readonly SessionHistoryMessage[];
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
+  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
+  readonly turnPolicy?: TurnPolicy;
 } | null;
 
 /** Sync or async {@link TeamsInboundResult}. */
@@ -295,7 +322,7 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
   const filesPolicy = normalizeTeamsFilesPolicy(config.files);
   const onMessage = config.onMessage ?? defaultOnMessage;
   const onAnswers =
-    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : rejectInput);
+    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : dropUnmappedAnswer);
   const mergedEvents: TeamsChannelEvents = { ...defaultEvents, ...config.events };
 
   return defineChannel<
@@ -317,12 +344,16 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
       teamId: state.teamId,
     }),
     audience: ({ state }) => teamsAudience(state.conversationType),
+    space: ({ state }) => teamsConversationSpace(state),
 
     context(state, session) {
       return rebuildTeamsContext(state, session, config);
     },
 
-    deliver(payload, channel) {
+    deliver(
+      payload,
+      channel: TeamsChannelContext & { readonly session: ChannelContext["session"] },
+    ) {
       const state = payload.state;
       const cards = state?.pendingPromptCards;
       if (cards !== undefined) {
@@ -331,7 +362,12 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
           ...channel.state.pendingPromptCards,
         };
       }
-      const responders = state?.approvalResponderAccounts;
+      const caller = payload.auth !== undefined ? payload.auth : channel.session.auth.current;
+      const sender = payload.message === undefined ? undefined : state?.triggeringUser;
+      const responders =
+        caller !== null && sender !== undefined && sender !== null
+          ? { ...state?.approvalResponderAccounts, [caller.principalId]: sender }
+          : state?.approvalResponderAccounts;
       if (responders !== undefined) {
         channel.state.approvalResponderAccounts = {
           ...channel.state.approvalResponderAccounts,
@@ -365,8 +401,7 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
           if (activity.type === "message") {
             waitUntil(
               isTeamsAnswerActivity(activity)
-                ? // The retired card is the notice here: a message has no private reply.
-                  dispatchAnswers({ activity, config, from, onAnswers }).then((answer) =>
+                ? dispatchAnswers({ activity, config, from, onAnswers }).then((answer) =>
                     answer?.outcome === "inactive" ? answer.retirement : undefined,
                   )
                 : dispatchMessage({
@@ -635,9 +670,27 @@ async function dispatchMessage(input: {
   const state = stateFromActivity(input.activity);
   const binding = buildTeamsBinding({ config: input.config, state });
   const continuationToken = stateToken(state);
+  const sessionOperations = bindChannelSessionOperations({
+    address: continuationToken,
+    defaultAuth: defaultTeamsAuth(input.activity),
+    from: input.from,
+    resolveSession: input.resolveSession,
+    respondState: (patch, auth) =>
+      auth === null
+        ? patch
+        : {
+            ...patch,
+            approvalResponderAccounts: {
+              ...patch?.approvalResponderAccounts,
+              [auth.principalId]: input.activity.from,
+            },
+          },
+    state,
+  });
   const ctx: TeamsInboundMessageContext = {
     ...binding,
-    isSubscribed: async () => (await input.resolveSession(continuationToken)) !== undefined,
+    ...sessionOperations,
+    isSubscribed: async () => (await sessionOperations.resolveSession()) !== undefined,
   };
 
   let result: TeamsInboundResult;
@@ -673,6 +726,7 @@ async function dispatchMessage(input: {
       history: result.history,
       state,
       title: result.title,
+      ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
     });
   } catch (error) {
     log.error("Teams message delivery failed", { error });
@@ -690,7 +744,6 @@ async function handleInvoke(input: {
   const reveal = readTeamsAuthorizationReveal(input.activity);
   if (reveal !== null) return Response.json(await revealAuthorization({ ...input, reveal }));
   if (isTeamsAnswerActivity(input.activity)) {
-    // Answered after delivery, so the presser learns when no session took it.
     const answer = await dispatchAnswers({
       activity: input.activity,
       config: input.config,
@@ -698,7 +751,6 @@ async function handleInvoke(input: {
       from: input.from,
     });
     if (answer?.outcome !== "inactive") return Response.json(teamsInvokeResponse());
-    // The reply doesn't wait for the card's edit, which the request still keeps.
     input.waitUntil(answer.retirement);
     return Response.json(teamsInvokeResponse({ message: INACTIVE_REQUEST_NOTICE }));
   }
@@ -711,7 +763,6 @@ async function handleInvoke(input: {
   return teamsOk();
 }
 
-/** Identifies the presser the same way a HITL card submission does. */
 async function revealAuthorization(input: {
   readonly activity: TeamsInvokeActivity;
   readonly config: TeamsChannelConfig;
@@ -741,11 +792,6 @@ async function revealAuthorization(input: {
   });
 }
 
-/**
- * Delivers a card submission and reports what became of it. When no session
- * can take it, the card's retirement has started and the caller keeps the
- * request alive until it settles.
- */
 async function dispatchAnswers(input: {
   readonly activity: TeamsInvokeActivity | TeamsMessageActivity;
   readonly from: ChannelFrom<TeamsChannelState>;
@@ -772,12 +818,11 @@ async function dispatchAnswers(input: {
         .from(cardContinuationToken(activity, state, readTeamsInputReplyToActivityId(activity)))
         .respond(answers, {
           auth,
-          state: approvalResponseStatePatch(activity, auth),
+          state: answerStatePatch(activity, auth),
         }),
     {
       async retirePrompt(label) {
         if (activity.replyToId === undefined) return;
-        // A card posted before prompts rode in its data still loses its buttons.
         await ctx.thread.update(
           activity.replyToId,
           renderInactiveInputRequestMessage(readTeamsInputPrompt(activity), label),
@@ -809,7 +854,6 @@ function stateFromActivity(
   };
 }
 
-/** Continues the thread a card recorded when posted, or the activity's own thread. */
 function cardContinuationToken(
   activity: TeamsMessageActivity | TeamsInvokeActivity,
   state: TeamsChannelState,
@@ -823,12 +867,13 @@ function cardContinuationToken(
   });
 }
 
-function approvalResponseStatePatch(
+function answerStatePatch(
   activity: TeamsInvokeActivity | TeamsMessageActivity,
   auth: SessionAuthContext | null,
 ): Partial<TeamsChannelState> | undefined {
-  if (auth?.principalId === undefined || !isTeamsToolApprovalResponseActivity(activity)) {
-    return undefined;
+  if (auth?.principalId === undefined) return undefined;
+  if (!isTeamsToolApprovalResponseActivity(activity)) {
+    return { approvalResponderAccounts: { [auth.principalId]: activity.from } };
   }
   const requestId = deriveTeamsAnswers(activity)[0]?.interactionId;
   const activityId = activity.replyToId;
@@ -853,7 +898,10 @@ function defaultOnAnswers(
   return { auth: defaultTeamsAuth(activity) };
 }
 
-function rejectInput(): null {
+function dropUnmappedAnswer(): null {
+  log.warn(
+    "dropped a Teams input response: onMessage is customized but onAnswers is not; set onAnswers to accept card submissions",
+  );
   return null;
 }
 

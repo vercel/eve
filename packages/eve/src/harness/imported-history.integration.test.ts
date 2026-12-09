@@ -1,14 +1,13 @@
+// @linux-only: imported history
 import { MockLanguageModelV3 } from "ai/test";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
-import { createToolLoopHarness } from "#harness/tool-loop.js";
+import { createTestKernel } from "#internal/testing/kernel.js";
+import { TOOL_RESULT_BOUNDARY } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { eachEvent, withPublished } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
-
-// The harness runs outside a workflow body here, where run attributes cannot be written.
-vi.mock("#runtime/attributes/emit.js", () => ({ setEveAttributes: vi.fn(async () => {}) }));
+import { toImportedHistoryMessages, type SessionHistoryMessage } from "#shared/session-history.js";
 
 const usage = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
@@ -38,11 +37,10 @@ const model = () =>
     }),
   });
 
-/** A delivery the session admitted, carrying a message and the history it brought. */
 function delivered(
   session: HarnessSession,
   deliveryId: string,
-  input: { readonly message: string; readonly history: readonly ImportedMessage[] },
+  input: { readonly message: string; readonly history: readonly SessionHistoryMessage[] },
   extra: Omit<HarnessStepInput, "message" | "history" | "deliveries"> = {},
 ): [HarnessSession, HarnessStepInput] {
   return [
@@ -50,7 +48,11 @@ function delivered(
     {
       ...extra,
       deliveries: [
-        { deliveryId, history: input.history, parts: [{ kind: "text", text: input.message }] },
+        {
+          deliveryId,
+          history: toImportedHistoryMessages(input.history),
+          parts: [{ kind: "text", text: input.message }],
+        },
       ],
       history: input.history,
       message: input.message,
@@ -72,7 +74,8 @@ const prompted = (call: MockLanguageModelV3["doStreamCalls"][number] | undefined
 it("reads imported history before each turn's context and message, and records it consumed", async () => {
   const llm = model();
   const events: SessionEvent[] = [];
-  const harness = createToolLoopHarness({
+  const harness = createTestKernel({
+    agent: { model: { id: "m" } },
     handleEvent: eachEvent(async (event) => {
       events.push(event);
     }),
@@ -80,13 +83,12 @@ it("reads imported history before each turn's context and message, and records i
     tools: new Map(),
   });
   const session: HarnessSession = {
-    agent: { modelReference: { id: "m" }, system: "You help Alice.", tools: [] },
-    compaction: { recentWindowSize: 10, threshold: 100_000 },
+    compaction: {},
     continuationToken: "http:history",
     history: [],
     sessionId: "history",
   };
-  const earlier: readonly ImportedMessage[] = [
+  const earlier: readonly SessionHistoryMessage[] = [
     { id: "m1", role: "user", text: "What is the code word?" },
     { role: "assistant", text: "It is heron." },
   ];
@@ -98,7 +100,9 @@ it("reads imported history before each turn's context and message, and records i
       { context: ["Current context"] },
     ),
   );
-  const later: readonly ImportedMessage[] = [{ role: "user", text: "Bob: it changed to egret." }];
+  const later: readonly SessionHistoryMessage[] = [
+    { role: "user", text: "Bob: it changed to egret." },
+  ];
   await harness(...delivered(first.session, "d_1", { history: later, message: "And now?" }));
 
   expect(prompted(llm.doStreamCalls[0])).toEqual([
@@ -122,4 +126,111 @@ it("reads imported history before each turn's context and message, and records i
     ["d_0", "turn_0", earlier],
     ["d_1", "turn_1", later],
   ]);
+});
+
+it("lowers narration, parallel tool calls, errors, and tool-only steps without running them", async () => {
+  const llm = model();
+  const events: SessionEvent[] = [];
+  const harness = createTestKernel({
+    agent: { model: { id: "m" } },
+    handleEvent: eachEvent(async (event) => {
+      events.push(event);
+    }),
+    resolveModel: async () => llm,
+    tools: new Map(),
+  });
+  const session: HarnessSession = {
+    compaction: {},
+    continuationToken: "http:history-parts",
+    history: [],
+    sessionId: "history-parts",
+  };
+  const earlier: readonly SessionHistoryMessage[] = [
+    { role: "user", text: "Is ticket T-1 open?" },
+    {
+      parts: [
+        { text: "Checking T-1 and its notes.", type: "text" },
+        {
+          input: { id: "T-1" },
+          name: "lookup_ticket",
+          output: { status: "open" },
+          type: "tool",
+        },
+        { error: "Timed out", name: "list_notes", type: "tool" },
+        { text: "T-1 is open, but its notes did not load.", type: "text" },
+      ],
+      role: "assistant",
+    },
+  ];
+  const first = await harness(
+    ...delivered(session, "d_0", { history: earlier, message: "Thanks, Alice here." }),
+  );
+  const later: readonly SessionHistoryMessage[] = [
+    {
+      parts: [{ input: { id: "T-1" }, name: "reopen_ticket", output: "ok", type: "tool" }],
+      role: "assistant",
+    },
+  ];
+  await harness(...delivered(first.session, "d_1", { history: later, message: "And now?" }));
+
+  const firstPrompt = (llm.doStreamCalls[0]?.prompt ?? []).filter(({ role }) => role !== "system");
+  expect(firstPrompt.map(({ role }) => role)).toEqual([
+    "user",
+    "assistant",
+    "tool",
+    "assistant",
+    "user",
+  ]);
+  expect(firstPrompt[1]?.content).toEqual([
+    { text: "Checking T-1 and its notes.", type: "text" },
+    expect.objectContaining({
+      input: { id: "T-1" },
+      toolCallId: "imported_0",
+      toolName: "lookup_ticket",
+      type: "tool-call",
+    }),
+    expect.objectContaining({
+      input: {},
+      toolCallId: "imported_1",
+      toolName: "list_notes",
+      type: "tool-call",
+    }),
+  ]);
+  expect(firstPrompt[2]?.content).toEqual([
+    expect.objectContaining({
+      output: { type: "json", value: { status: "open" } },
+      toolCallId: "imported_0",
+      type: "tool-result",
+    }),
+    expect.objectContaining({
+      output: { type: "error-text", value: "Timed out" },
+      toolCallId: "imported_1",
+      type: "tool-result",
+    }),
+  ]);
+  expect(prompted(llm.doStreamCalls[0]).slice(-2)).toEqual([
+    "assistant: T-1 is open, but its notes did not load.",
+    "user: Thanks, Alice here.",
+  ]);
+
+  const laterTail = (llm.doStreamCalls[1]?.prompt ?? []).slice(-4);
+  expect(laterTail.map(({ role }) => role)).toEqual(["assistant", "tool", "assistant", "user"]);
+  expect(laterTail[0]?.content).toEqual([
+    expect.objectContaining({
+      input: { id: "T-1" },
+      toolCallId: "imported_2",
+      toolName: "reopen_ticket",
+      type: "tool-call",
+    }),
+  ]);
+  expect(laterTail[1]?.content).toEqual([
+    expect.objectContaining({
+      output: { type: "text", value: "ok" },
+      toolCallId: "imported_2",
+      type: "tool-result",
+    }),
+  ]);
+  expect(laterTail[2]?.content).toEqual([{ text: TOOL_RESULT_BOUNDARY, type: "text" }]);
+
+  expect(events.filter(({ type }) => type.startsWith("call."))).toEqual([]);
 });

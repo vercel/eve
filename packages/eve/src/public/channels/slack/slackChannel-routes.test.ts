@@ -2,24 +2,38 @@ import { createHmac } from "node:crypto";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { startsNewAddress, type StartsNewAddressOption } from "#channel/channel-address.js";
+import {
+  createChannelOperations,
+  type ChannelReceiveContext,
+} from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { Card, CardText } from "#public/channels/slack/cards.js";
 import type { SlackPostInput } from "#public/channels/slack/api.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import type { Runtime } from "#channel/types.js";
 import {
   mockChannelContext,
   type ObservedChannelDelivery,
 } from "#internal/testing/mocks/mock-channel-operations.js";
+import { captureLogRecords } from "#internal/testing/log-records.js";
 import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
 import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
+import {
+  slackRenderingHarness,
+  type SlackTurnStep,
+} from "#internal/testing/slack-rendering-harness.js";
 import { ANSWER_ACTION_PREFIX } from "#public/channels/slack/hitl.js";
 import { defaultSlackAuth } from "#public/channels/slack/defaults.js";
 import {
   slackChannel,
   type SlackChannelConfig,
   type SlackChannelState,
+  type SlackInboundMessageContext,
+  type SlackViewResponse,
 } from "#public/channels/slack/slackChannel.js";
+import type { SlackMessage, SlackMessageEdit } from "#public/channels/slack/inbound.js";
 
 const SIGNING_SECRET = "test-signing-secret";
 
@@ -106,23 +120,32 @@ function approvalPress(): Request {
   );
 }
 
-/** Posts `request` to the channel's webhook and drains every task it hands to `waitUntil`. */
 async function firePost(
   channel: unknown,
   request: Request,
   send: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue({ id: "s1" }),
   resolveSession: () => Promise<unknown> = () => Promise.resolve({ id: "s1" }),
-): Promise<void> {
-  if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
-  const post = channel.routes.find((route) => route.method === "POST");
-  if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
-  const waitUntil = vi.fn();
-  await post.handler(request, {
-    ...mockAgentRouteArgs(),
+): Promise<Response> {
+  return postWith(channel, request, {
     from: mockChannelContext<SlackChannelState>(
       send as (address: string, input: ObservedChannelDelivery<SlackChannelState>) => unknown,
     ).from,
     resolveSession: resolveSession as never,
+  });
+}
+
+async function postWith(
+  channel: unknown,
+  request: Request,
+  operations: ChannelReceiveContext<SlackChannelState>,
+): Promise<Response> {
+  if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+  const post = channel.routes.find((route) => route.method === "POST");
+  if (!post || !isHttpRouteDefinition(post)) throw new Error("Expected a POST route.");
+  const waitUntil = vi.fn();
+  const response = await post.handler(request, {
+    ...mockAgentRouteArgs(),
+    ...operations,
     waitUntil,
     attachSession: vi.fn() as never,
     to: vi.fn() as never,
@@ -135,6 +158,14 @@ async function firePost(
     drained = waitUntil.mock.calls.length;
     await Promise.allSettled(pending);
   }
+  return response;
+}
+
+function interactionRequest(payload: unknown): Request {
+  return signed(
+    new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+    "application/x-www-form-urlencoded",
+  );
 }
 
 function slackCalls(operation: string): Record<string, unknown>[] {
@@ -148,6 +179,191 @@ function slackCalls(operation: string): Record<string, unknown>[] {
     });
 }
 
+describe("slackChannel onView", () => {
+  const values = {
+    draft: { line: { type: "plain_text_input", value: "Thanks for meeting, Bob." } },
+    facts: {
+      correct: { type: "checkboxes", selected_options: [{ value: "company" }, { value: "role" }] },
+    },
+    reason: { choice: { type: "static_select", selected_option: { value: "tone" } } },
+    follow_up: { day: { type: "datepicker", selected_date: "2026-10-06" } },
+    call: {
+      hour: { type: "timepicker", selected_time: "09:30" },
+      starts: { type: "datetimepicker", selected_date_time: 1791451800 },
+    },
+    owner: { person: { type: "users_select", selected_user: "U_BOB" } },
+    room: { where: { type: "conversations_select", selected_conversation: "C_SALES" } },
+    notes: { optional: { type: "plain_text_input", value: null } },
+  };
+
+  function modalPayload(type: "view_submission" | "view_closed", extra = {}) {
+    return {
+      type,
+      team: { id: "T_CALLBACK" },
+      enterprise: { id: "E01" },
+      user: { id: "U_ALICE", username: "alice", team_id: "T_ACTOR" },
+      view: {
+        id: "V_REVIEW",
+        app_installed_team_id: "T_INSTALLATION",
+        callback_id: "sales_review",
+        private_metadata: "draft-123",
+        state: { values },
+      },
+      ...extra,
+    };
+  }
+
+  it("hands a submission its values, native state, and the installation's Slack credentials", async () => {
+    const botToken = vi.fn(() => "xoxb-test");
+    const onView = vi.fn<NonNullable<SlackChannelConfig["onView"]>>((event, ctx) => {
+      ctx.waitUntil(ctx.slack.request("views.publish", { user_id: event.user.id }));
+    });
+    const onInteraction = vi.fn();
+
+    const response = await firePost(
+      slackChannel({ credentials: { botToken }, onInteraction, onView }),
+      interactionRequest(modalPayload("view_submission")),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("");
+    const [event] = onView.mock.calls[0]!;
+    expect(event).toMatchObject({
+      type: "submit",
+      callbackId: "sales_review",
+      viewId: "V_REVIEW",
+      privateMetadata: "draft-123",
+      user: { id: "U_ALICE", username: "alice" },
+      teamId: "T_ACTOR",
+      installationTeamId: "T_INSTALLATION",
+      enterpriseId: "E01",
+      values: {
+        line: "Thanks for meeting, Bob.",
+        correct: "",
+        choice: "tone",
+        day: "2026-10-06",
+        hour: "09:30",
+        starts: "1791451800",
+        person: "U_BOB",
+        where: "C_SALES",
+        optional: "",
+      },
+    });
+    expect(event.raw).toMatchObject({ view: { state: { values } } });
+    expect(botToken).toHaveBeenCalledWith({ teamId: "T_INSTALLATION" });
+    expect(slackCalls("views.publish")).toEqual([{ user_id: "U_ALICE" }]);
+    expect(onInteraction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ action: "close" }, null],
+    [{ action: "clear" }, { response_action: "clear" }],
+    [
+      { action: "errors", errors: { draft: "Enter a follow-up line." } },
+      { response_action: "errors", errors: { draft: "Enter a follow-up line." } },
+    ],
+    [
+      { action: "update", view: { type: "modal", blocks: [] } },
+      { response_action: "update", view: { type: "modal", blocks: [] } },
+    ],
+    [
+      { action: "push", view: { type: "modal", blocks: [] } },
+      { response_action: "push", view: { type: "modal", blocks: [] } },
+    ],
+  ] satisfies [SlackViewResponse, unknown][])(
+    "answers Slack with %o only after the hook finishes",
+    async (result, body) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const onView = vi.fn(async () => {
+        await gate;
+        return result;
+      });
+      let answered = false;
+      const pending = firePost(
+        slackChannel({ onView }),
+        interactionRequest(modalPayload("view_submission")),
+      ).then((response) => {
+        answered = true;
+        return response;
+      });
+
+      await vi.waitFor(() => expect(onView).toHaveBeenCalledOnce());
+      expect(answered).toBe(false);
+      release();
+      const response = await pending;
+      expect(response.status).toBe(200);
+      if (body === null) expect(await response.text()).toBe("");
+      else expect(await response.json()).toEqual(body);
+    },
+  );
+
+  it.each([
+    [
+      "throws",
+      () => {
+        throw new Error("CRM token rejected");
+      },
+    ],
+    ["returns an unsupported response", () => ({ response_action: "clear" }) as never],
+  ])("keeps the modal open without details when the hook %s", async (_, onView) => {
+    const logs = captureLogRecords();
+
+    const response = await firePost(
+      slackChannel({ onView }),
+      interactionRequest(modalPayload("view_submission")),
+    );
+
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("Unable to process modal submission");
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "error", message: "onView failed" }),
+    );
+  });
+
+  it("closes a custom modal without delivering it when no hook handles it", async () => {
+    const onInteraction = vi.fn();
+    const onAnswers = vi.fn();
+    const send = vi.fn();
+
+    const response = await firePost(
+      slackChannel({ onAnswers, onInteraction }),
+      interactionRequest(modalPayload("view_submission")),
+      send,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("");
+    expect(onInteraction).not.toHaveBeenCalled();
+    expect(onAnswers).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("delivers a close after answering Slack, and sends no response body", async () => {
+    const onView = vi.fn<NonNullable<SlackChannelConfig["onView"]>>(() => ({ action: "clear" }));
+
+    const response = await firePost(
+      slackChannel({ onView }),
+      interactionRequest(modalPayload("view_closed", { is_cleared: true })),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("");
+    expect(onView).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "close",
+        callbackId: "sales_review",
+        privateMetadata: "draft-123",
+        isCleared: true,
+        installationTeamId: "T_INSTALLATION",
+      }),
+      expect.objectContaining({ slack: expect.any(Object), waitUntil: expect.any(Function) }),
+    );
+  });
+});
+
 describe("slackChannel ephemeral threading", () => {
   const postEphemeralOnMention = () =>
     slackChannel({
@@ -158,7 +374,6 @@ describe("slackChannel ephemeral threading", () => {
       },
     });
 
-  // #5012: Slack only shows a threaded ephemeral once the thread has a reply.
   it("omits thread_ts from postEphemeral for a top-level mention", async () => {
     await firePost(postEphemeralOnMention(), mention({ ts: "1700000000.000001" }));
 
@@ -191,7 +406,6 @@ describe("slackChannel inactive prompt press", () => {
 
     const [update] = slackCalls("chat.update");
     expect(update).toMatchObject({ text: "No longer active", ts: "1700000000.000010" });
-    // Nobody's answer was taken, so the retired card credits nobody.
     const shown = JSON.stringify(update?.blocks);
     expect(shown).toContain("No longer active");
     expect(shown).not.toContain("U_APPROVER");
@@ -202,6 +416,198 @@ describe("slackChannel inactive prompt press", () => {
         user: "U_APPROVER",
       }),
     ]);
+  });
+});
+
+describe("slackChannel ephemeral request press", () => {
+  const RESPONSE_URL = "https://hooks.slack.com/actions/T01/1/abc";
+  const route = "route:C01:1700000000.000001:";
+
+  function ephemeralPress(action: Record<string, unknown>, { inThread = true } = {}): Request {
+    const payload = {
+      actions: [action],
+      channel: { id: "C01" },
+      container: {
+        channel_id: "C01",
+        is_ephemeral: true,
+        message_ts: "1700000000.000020",
+        ...(inThread && { thread_ts: "1700000000.000001" }),
+        type: "message",
+      },
+      response_url: RESPONSE_URL,
+      team: { id: "T01" },
+      trigger_id: "trigger-1",
+      type: "block_actions",
+      user: { id: "U01", name: "alice", team_id: "T01", username: "alice" },
+    };
+    return signed(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      "application/x-www-form-urlencoded",
+    );
+  }
+
+  function responseUrlPosts(): Record<string, unknown>[] {
+    return fetchMock.mock.calls
+      .filter(([url]) => String(url) === RESPONSE_URL)
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>);
+  }
+
+  it.each([
+    {
+      action: {
+        action_id: `${ANSWER_ACTION_PREFIX}${route}q_team`,
+        selected_option: { text: { text: "Acme", type: "plain_text" }, value: "team_acme" },
+        type: "radio_buttons",
+      },
+      name: "a picked option",
+    },
+    {
+      action: {
+        action_id: `${ANSWER_ACTION_PREFIX}${route}q_team:button:0`,
+        block_id: "eve_use:q_team",
+        text: { text: "Use Acme", type: "plain_text" },
+        type: "button",
+        value: "team_acme",
+      },
+      name: "the kept preselected option",
+    },
+  ])("replaces the card with $name through its response URL once delivered", async ({ action }) => {
+    const send = vi.fn().mockResolvedValue({ id: "s1" });
+    const press = ephemeralPress(action);
+
+    await firePost(slackChannel({ credentials: { botToken: "xoxb-test" } }), press, send);
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(slackCalls("chat.update")).toEqual([]);
+    const [replaced, ...more] = responseUrlPosts();
+    expect(more).toEqual([]);
+    expect(replaced).toMatchObject({
+      replace_original: true,
+      text: "Acme",
+      thread_ts: "1700000000.000001",
+    });
+    expect(JSON.stringify(replaced?.blocks)).toContain("Acme");
+  });
+
+  async function answerInModal(
+    channel: unknown,
+    send: ReturnType<typeof vi.fn>,
+    { inThread = true } = {},
+  ): Promise<void> {
+    await firePost(
+      channel,
+      ephemeralPress(
+        { action_id: `eve_input_freeform:${route}q_scope`, type: "button", value: "q_scope" },
+        { inThread },
+      ),
+      send,
+    );
+    const [opened] = slackCalls("views.open");
+    const view = opened?.view as { private_metadata: string };
+
+    const submission = {
+      type: "view_submission",
+      user: { id: "U01", name: "alice", team_id: "T01", username: "alice" },
+      view: {
+        callback_id: "eve_input_freeform_submit",
+        private_metadata: view.private_metadata,
+        state: {
+          values: {
+            eve_freeform_block: {
+              eve_freeform_text: { type: "plain_text_input", value: "The billing migration" },
+            },
+          },
+        },
+        team_id: "T01",
+      },
+    };
+    await firePost(
+      channel,
+      signed(
+        new URLSearchParams({ payload: JSON.stringify(submission) }).toString(),
+        "application/x-www-form-urlencoded",
+      ),
+      send,
+    );
+  }
+
+  it.each([
+    {
+      answer: (channel: unknown, send: ReturnType<typeof vi.fn>) =>
+        firePost(
+          channel,
+          ephemeralPress(
+            {
+              action_id: `${ANSWER_ACTION_PREFIX}${route}q_team`,
+              selected_option: { text: { text: "Acme", type: "plain_text" }, value: "team_acme" },
+              type: "radio_buttons",
+            },
+            { inThread: false },
+          ),
+          send,
+        ),
+      name: "a picked option",
+      text: "Acme",
+    },
+    {
+      answer: (channel: unknown, send: ReturnType<typeof vi.fn>) =>
+        answerInModal(channel, send, { inThread: false }),
+      name: "a typed answer",
+      text: "The billing migration",
+    },
+  ])(
+    "keeps a top-level card's replacement with $name out of a thread",
+    async ({ answer, text }) => {
+      const send = vi.fn().mockResolvedValue({ id: "s1" });
+
+      await answer(slackChannel({ credentials: { botToken: "xoxb-test" } }), send);
+
+      const [replaced] = responseUrlPosts();
+      expect(replaced).toMatchObject({ replace_original: true, text });
+      expect(replaced?.thread_ts).toBeUndefined();
+    },
+  );
+
+  it("replaces the card with a typed answer from its modal", async () => {
+    const onView = vi.fn();
+    const send = vi.fn().mockResolvedValue({ id: "s1" });
+
+    await answerInModal(slackChannel({ credentials: { botToken: "xoxb-test" }, onView }), send);
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(slackCalls("chat.update")).toEqual([]);
+    const [replaced] = responseUrlPosts();
+    expect(replaced).toMatchObject({
+      replace_original: true,
+      text: "The billing migration",
+      thread_ts: "1700000000.000001",
+    });
+    expect(onView).not.toHaveBeenCalled();
+  });
+});
+
+describe("slackChannel action token", () => {
+  it("adds Slack's action token to the default auth without a hook", async () => {
+    fetchMock.mockImplementation(async () => Response.json({ ok: true, ts: "1700000001.000001" }));
+    const channel = slackChannel({ credentials: { botToken: "xoxb-test" } });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const event = {
+      assistant_thread: { action_token: "action-token" },
+      channel: "C01",
+      text: "hello",
+      ts: "1700000000.000001",
+      type: "app_mention",
+      user: "U01",
+    };
+
+    await firePost(
+      channel,
+      signed(JSON.stringify({ event, event_id: "Ev1", team_id: "T01", type: "event_callback" })),
+      send,
+    );
+
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    expect(input.auth?.attributes).toMatchObject({ action_token: "action-token" });
   });
 });
 
@@ -242,6 +648,65 @@ describe("slackChannel messageContext.users", () => {
     expect(turn).toContain("id: U01\\ndisplay_name: alice\\nreal_name: Alice Doe\\n</sender>");
     expect(turn).not.toContain("alice@example.com");
     expect(input.auth?.attributes).toMatchObject({ full_name: "Alice Doe" });
+  });
+
+  it("starts the session of a mention that starts its thread without looking for one", async () => {
+    const channel = slackChannel({ credentials: { botToken: "xoxb-test" } });
+    const runtime: Runtime = {
+      createSession: vi.fn().mockResolvedValue({ events: new ReadableStream(), sessionId: "s1" }),
+      dispatchContinuation: vi.fn().mockResolvedValue({ sessionId: "s1", status: "accepted" }),
+      dispatchSession: vi.fn(),
+      getEventStream: vi.fn(),
+      getLineStream: vi.fn(),
+      getStreamTailIndex: vi.fn(),
+      resolveContinuation: vi.fn(),
+    };
+    const operations = createChannelOperations<SlackChannelState>({
+      adapter: { kind: "slack" },
+      channelName: "slack",
+      runtime,
+    });
+    const thread = { continuationToken: "slack:C01:1700000000.000001" };
+
+    await postWith(channel, mention({ ts: "1700000000.000001" }), operations);
+    expect(runtime.createSession).toHaveBeenCalledWith(expect.objectContaining(thread));
+    expect(runtime.dispatchContinuation).not.toHaveBeenCalled();
+
+    await postWith(
+      channel,
+      mention({ ts: "1700000000.000002", threadTs: "1700000000.000001" }),
+      operations,
+    );
+    expect(runtime.dispatchContinuation).toHaveBeenCalledWith(expect.objectContaining(thread));
+    expect(runtime.createSession).toHaveBeenCalledOnce();
+  });
+
+  it("sends a mention to its session while Slack is still confirming the acknowledgement", async () => {
+    const acknowledged = Promise.withResolvers<Response>();
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) =>
+      String(request).endsWith("assistant.threads.setStatus")
+        ? await acknowledged.promise
+        : await answer(request, init),
+    );
+    let statusPending = false;
+    const send = vi.fn(async () => {
+      statusPending = slackCalls("assistant.threads.setStatus").length === 1;
+      acknowledged.resolve(Response.json({ ok: true }));
+      return { sessionId: "s1" };
+    });
+
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      mention({ ts: "1700000000.000001" }),
+      send,
+    );
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(statusPending).toBe(true);
   });
 
   it("uses an authored resolve instead of the built-in users.info cache", async () => {
@@ -352,6 +817,164 @@ describe("slackChannel thread history", () => {
     ]);
     expect(history?.[0]?.text).toContain("id: U_ROOT");
     expect(history?.[1]?.text).toBe("Deploys are green.");
+  });
+
+  it("overlaps conversations.info, conversations.replies, and resolveSession before sending a thread reply", async () => {
+    const threadTs = "1700000000.000001";
+    const currentTs = "1700000000.000002";
+    const info = Promise.withResolvers<Response>();
+    const replies = Promise.withResolvers<Response>();
+    const session = Promise.withResolvers<undefined>();
+    const started: string[] = [];
+    const release = () => {
+      if (
+        started.includes("conversations.info") &&
+        started.includes("conversations.replies") &&
+        started.includes("resolveSession")
+      ) {
+        info.resolve(Response.json({ channel: { is_private: false }, ok: true }));
+        replies.resolve(
+          Response.json({
+            messages: [
+              { text: "Root question", thread_ts: threadTs, ts: threadTs, user: "U_ROOT" },
+              { text: "Follow up", thread_ts: threadTs, ts: currentTs, user: "U_CURRENT" },
+            ],
+            ok: true,
+          }),
+        );
+        session.resolve(undefined);
+      }
+    };
+
+    let repliesCount = 0;
+    fetchMock.mockImplementation(async (request: string | URL | Request) => {
+      const url = String(request);
+      if (url.includes("conversations.info")) {
+        started.push("conversations.info");
+        release();
+        return await info.promise;
+      }
+      if (url.includes("conversations.replies")) {
+        repliesCount += 1;
+        started.push("conversations.replies");
+        release();
+        return await replies.promise;
+      }
+      return Response.json({ ok: true, ts: "1700000001.000001" });
+    });
+
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention: () => ({ auth: null }),
+      threadContext: {},
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      channel,
+      signed(
+        JSON.stringify({
+          api_app_id: "A01",
+          authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+          event: {
+            channel: "C01",
+            event_ts: currentTs,
+            text: "Follow up",
+            thread_ts: threadTs,
+            ts: currentTs,
+            type: "app_mention",
+            user: "U_CURRENT",
+          },
+          event_id: "EvOverlap",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+      () => {
+        started.push("resolveSession");
+        release();
+        return session.promise;
+      },
+    );
+
+    expect(repliesCount).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [, input] = send.mock.calls[0]! as [
+      string,
+      ObservedChannelDelivery<SlackChannelState> & StartsNewAddressOption,
+    ];
+    expect(input[startsNewAddress]).toBe(true);
+    expect(input.state?.audience).toBe("public");
+    expect("history" in input ? input.history : undefined).toEqual([
+      expect.objectContaining({ id: threadTs, role: "user" }),
+    ]);
+  });
+
+  it("does not mark a thread reply as starting a new address when resolveSession finds an existing session", async () => {
+    const threadTs = "1700000000.000100";
+    const replyTs = "1700000000.000200";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("/conversations.info")) {
+          return Response.json({
+            channel: { id: "C01", is_channel: true, is_private: false },
+            ok: true,
+          });
+        }
+        if (url.includes("/conversations.replies")) {
+          return Response.json({
+            messages: [
+              { text: "Original", ts: threadTs, user: "U01" },
+              { text: "<@UBOT> follow up", ts: replyTs, user: "U01" },
+            ],
+            ok: true,
+          });
+        }
+        if (url.includes("/users.info")) {
+          return Response.json({
+            ok: true,
+            user: { id: "U01", name: "alice", profile: { display_name: "Alice" } },
+          });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      threadContext: {},
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      channel,
+      signed(
+        JSON.stringify({
+          authorizations: [{ user_id: "UBOT" }],
+          event: {
+            channel: "C01",
+            text: "<@UBOT> follow up",
+            thread_ts: threadTs,
+            ts: replyTs,
+            type: "app_mention",
+            user: "U01",
+          },
+          event_id: "EvExistingThread",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+      () => Promise.resolve({ id: "s1" }),
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [, input] = send.mock.calls[0]! as [
+      string,
+      ObservedChannelDelivery<SlackChannelState> & StartsNewAddressOption,
+    ];
+    expect(input[startsNewAddress]).toBeUndefined();
   });
 
   it("passes every send option from a generic event's send", async () => {
@@ -499,5 +1122,788 @@ describe("slackChannel thread history", () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("slackChannel message status and guidance", () => {
+  const guidance = "This reply doesn't mention you. Answer only if it's meant for you.";
+
+  function channelMessage(input: { readonly ts: string; readonly threadTs?: string }): Request {
+    return signed(
+      JSON.stringify({
+        api_app_id: "A01",
+        authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+        event: {
+          channel: "C01",
+          channel_type: "channel",
+          text: "Alice, I can take the rollback.",
+          ...(input.threadTs !== undefined && { thread_ts: input.threadTs }),
+          ts: input.ts,
+          type: "message",
+          user: "U_BOB",
+        },
+        event_id: `Ev${input.ts}`,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+  const rootTs = "1700000000.000001";
+  const threadReply = () => channelMessage({ ts: "1700000000.000003", threadTs: rootTs });
+
+  it("follows served threads with the documented onMessage hook", async () => {
+    const followGuidance =
+      "You are part of this Slack thread, so you see replies people send each other. This " +
+      "reply doesn't mention you. Answer only if it's meant for you; otherwise call `no_reply`.";
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      async onMessage(ctx, message) {
+        if (message.author?.isBot !== false) return null;
+        const auth = defaultSlackAuth(message, ctx);
+        const isDirectMessage = message.raw.channel_type === "im";
+        if (ctx.isBotMentioned() || ctx.slack.codeChannel || isDirectMessage) return { auth };
+        if (ctx.edit || (message.threadTs !== message.ts && (await ctx.isSubscribed()))) {
+          return { auth, status: "deferred", guidance: followGuidance };
+        }
+        return null;
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const noSession = async () => undefined;
+
+    await firePost(channel, threadReply(), send);
+    await firePost(channel, channelMessage({ ts: "1700000000.000005" }), send);
+    await firePost(
+      channel,
+      channelMessage({ ts: "1700000000.000007", threadTs: "1700000000.000006" }),
+      send,
+      noSession,
+    );
+    const root = {
+      text: "Who can take the rollback?",
+      thread_ts: rootTs,
+      ts: rootTs,
+      user: "U_BOB",
+    };
+    await firePost(
+      channel,
+      signed(
+        JSON.stringify({
+          api_app_id: "A01",
+          authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+          event: {
+            channel: "C01",
+            channel_type: "channel",
+            message: { ...root, text: "Who can take the rollback today?", edited: { ts: "1.9" } },
+            previous_message: root,
+            subtype: "message_changed",
+            ts: "1700000000.000009",
+            type: "message",
+          },
+          event_id: "EvRootEdit",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+    );
+
+    const deliveries = send.mock.calls as [string, ObservedChannelDelivery<SlackChannelState>][];
+    expect(deliveries.map(([address]) => address)).toEqual([`C01:${rootTs}`, `C01:${rootTs}`]);
+    for (const [, input] of deliveries) {
+      expect(input.auth?.principalId).toBe("slack:T01:U_BOB");
+      expect("message" in input && input.message).toEqual(
+        expect.stringContaining(`<guidance>\n${followGuidance}\n</guidance>`),
+      );
+    }
+    expect("message" in deliveries[1]![1] && deliveries[1]![1].message).toEqual(
+      expect.stringContaining("<slack_message_edit>"),
+    );
+    expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    request: () => Request;
+    status: "immediate" | "deferred";
+    steps?: readonly SlackTurnStep[];
+    trace: string;
+  }>([
+    {
+      name: "deferred reply",
+      request: threadReply,
+      status: "deferred",
+      trace: "post turn model tool model:Thinking...",
+    },
+    {
+      name: "immediate reply",
+      request: threadReply,
+      status: "immediate",
+      trace: "post:Thinking... turn:Thinking... model tool:Get weather model:Get weather",
+    },
+    {
+      name: "deferred mention",
+      request: () => mention({ ts: "1700000000.000004", threadTs: "1700000000.000001" }),
+      status: "deferred",
+      trace: "post:Thinking... turn model tool model:Thinking...",
+    },
+    {
+      name: "deferred reply with a hidden tool",
+      request: threadReply,
+      status: "deferred",
+      steps: ["turn", "model", "hidden", "model", "no_reply", "end"],
+      trace: "post turn model hidden model no_reply end:",
+    },
+    {
+      name: "deferred reply with a hidden tool, then a real one",
+      request: threadReply,
+      status: "deferred",
+      steps: ["turn", "model", "hidden", "model", "tool", "model"],
+      trace: "post turn model hidden model tool model:Thinking...",
+    },
+    {
+      name: "immediate reply with a hidden tool",
+      request: threadReply,
+      status: "immediate",
+      steps: ["turn", "model", "hidden", "model"],
+      trace: "post:Thinking... turn:Thinking... model hidden model:Thinking...",
+    },
+  ])("$name", async ({ request, status, steps = ["turn", "model", "tool", "model"], trace }) => {
+    const edits: unknown[] = [];
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onMessage: (ctx) => {
+        edits.push(ctx.edit);
+        return { auth: null, guidance, status };
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const statuses = () =>
+      slackCalls("assistant.threads.setStatus").map(({ status }) => String(status));
+
+    await firePost(channel, request(), send);
+    const observed = [["post", ...statuses()].join(":")];
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    const harness = slackRenderingHarness(channel, {
+      channelId: "C01",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    });
+    await harness.deliver(input);
+    for (const step of steps) {
+      const before = statuses().length;
+      await harness.step(step);
+      observed.push([step, ...statuses().slice(before)].join(":"));
+    }
+
+    expect(observed.join(" ")).toBe(trace);
+    expect(edits).toEqual([undefined]);
+    expect("message" in input && input.message).toEqual(
+      expect.stringContaining(`<guidance>\n${guidance}\n</guidance>`),
+    );
+  });
+
+  it("sends a hook's turnPolicy with its message, in place of the channel's", async () => {
+    const turnPolicy = { mode: "steer", principal: "retain" } as const;
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        turnPolicy: "queue",
+        onAppMention: () => ({ auth: null, turnPolicy }),
+      }),
+      mention({ ts: "1700000000.000001" }),
+      send,
+    );
+
+    expect(send.mock.calls[0]![1]).toMatchObject({ turnPolicy });
+  });
+
+  it("finishes a channel message's received acknowledgement before sending its turn", async () => {
+    const status = Promise.withResolvers<void>();
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request).endsWith("assistant.threads.setStatus")) await status.promise;
+      return answer(request, init);
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    const posted = firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, onMessage: () => ({ auth: null }) }),
+      threadReply(),
+      send,
+    );
+    await vi.waitFor(() => expect(slackCalls("assistant.threads.setStatus")).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(send).not.toHaveBeenCalled();
+    status.resolve();
+    await posted;
+
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes a turn's status without holding the turn, and posts the reply after it", async () => {
+    const slack = Promise.withResolvers<void>();
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request).endsWith("assistant.threads.setStatus")) await slack.promise;
+      return answer(request, init);
+    });
+    const background: Promise<unknown>[] = [];
+    const harness = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+      { waitUntil: (promise) => void background.push(promise) },
+    );
+    const operations = () =>
+      fetchMock.mock.calls
+        .map(([request]) => String(request).replace("https://slack.com/api/", ""))
+        .filter((operation) => operation !== "chat.getPermalink");
+
+    await harness.step("turn");
+    await harness.step("model");
+    expect(background).toHaveLength(2);
+    const replied = harness.event({
+      type: "content.completed",
+      data: { kind: "text", phase: "reply", value: "Sunny.", runId: "r1", partId: "p1" },
+      scope: { runId: "r1", turnId: "t1" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(operations()).toEqual(["assistant.threads.setStatus"]);
+    slack.resolve();
+    await replied;
+    await Promise.all(background);
+
+    expect(operations()).toEqual(["assistant.threads.setStatus", "chat.postMessage"]);
+  });
+
+  it("overlaps chat.getPermalink with an in-flight status write when completing without deltas", async () => {
+    const status = Promise.withResolvers<void>();
+    const permalink = Promise.withResolvers<void>();
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    let permalinkStarted = false;
+    fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request).endsWith("assistant.threads.setStatus")) await status.promise;
+      if (String(request).endsWith("chat.getPermalink")) {
+        permalinkStarted = true;
+        permalink.resolve();
+      }
+      return answer(request, init);
+    });
+    const background: Promise<unknown>[] = [];
+    const harness = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+      { waitUntil: (promise) => void background.push(promise) },
+    );
+
+    await harness.step("turn");
+    const replied = harness.event({
+      type: "content.completed",
+      data: { kind: "text", phase: "reply", value: "Sunny.", runId: "r1", partId: "p1" },
+      scope: { runId: "r1", turnId: "t1" },
+    });
+    await permalink.promise;
+    expect(permalinkStarted).toBe(true);
+    status.resolve();
+    await replied;
+    await Promise.all(background);
+
+    const permalinks = fetchMock.mock.calls.filter(([request]) =>
+      String(request).endsWith("chat.getPermalink"),
+    );
+    expect(permalinks).toHaveLength(1);
+  });
+
+  it("prefetches chat.getPermalink on the first text delta and reuses it for that run's final reply", async () => {
+    const background: Promise<unknown>[] = [];
+    const harness = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+      { waitUntil: (promise) => void background.push(promise) },
+    );
+
+    await harness.event({
+      type: "content.delta",
+      data: { delta: "Sun", kind: "text", partId: "p1" },
+      scope: { runId: "r1", turnId: "t1" },
+    });
+    const permalinksAfterDelta = fetchMock.mock.calls.filter(([request]) =>
+      String(request).endsWith("chat.getPermalink"),
+    );
+    expect(permalinksAfterDelta).toHaveLength(1);
+
+    await harness.event({
+      type: "content.completed",
+      data: { kind: "text", phase: "reply", value: "Sunny.", runId: "r1", partId: "p1" },
+      scope: { runId: "r1", turnId: "t1" },
+    });
+    await Promise.all(background);
+
+    const permalinksAfterReply = fetchMock.mock.calls.filter(([request]) =>
+      String(request).endsWith("chat.getPermalink"),
+    );
+    expect(permalinksAfterReply).toHaveLength(1);
+    const posts = fetchMock.mock.calls.filter(([request]) =>
+      String(request).endsWith("chat.postMessage"),
+    );
+    expect(posts).toHaveLength(1);
+  });
+});
+
+describe("slackChannel message edits", () => {
+  const rootTs = "1700000000.000001";
+
+  function edited(input: {
+    readonly channelType?: "channel" | "im";
+    readonly previousText?: string;
+    readonly text: string;
+  }): Request {
+    const message = { text: input.text, thread_ts: rootTs, ts: "1700000000.000002", user: "U01" };
+    return signed(
+      JSON.stringify({
+        api_app_id: "A01",
+        authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+        event: {
+          channel: "C01",
+          channel_type: input.channelType ?? "channel",
+          message: { ...message, edited: { ts: "1700000000.000009", user: "U01" } },
+          ...(input.previousText !== undefined && {
+            previous_message: { ...message, text: input.previousText },
+          }),
+          subtype: "message_changed",
+          ts: "1700000000.000009",
+          type: "message",
+        },
+        event_id: `EvEdit:${input.text}`,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
+  it("sends an edited mention to the thread's session as a diff, showing no status", async () => {
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      edited({ previousText: "<@U_BOT> weather in Pari?", text: "<@U_BOT> weather in Paris?" }),
+      send,
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [address, input] = send.mock.calls[0]! as [
+      string,
+      ObservedChannelDelivery<SlackChannelState>,
+    ];
+    expect(address).toBe(`C01:${rootTs}`);
+    expect(input).toMatchObject({ state: { quiet: true } });
+    expect(input).not.toHaveProperty("turnPolicy");
+    expect(input).not.toHaveProperty("title");
+    expect("message" in input && input.message).toEqual(
+      expect.stringContaining(
+        "<diff>\n-<@U_BOT> weather in Pari?\n+<@U_BOT> weather in Paris?\n</diff>",
+      ),
+    );
+    expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
+  });
+
+  it("ignores an edit in a thread without a session", async () => {
+    const send = vi.fn();
+
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      edited({ text: "<@U_BOT> weather in Paris?" }),
+      send,
+      async () => undefined,
+    );
+
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("drops an edit to a message not addressed to the agent unless onMessageEdited takes it", async () => {
+    const request = () => edited({ previousText: "Lunch?", text: "Lunch at noon?" });
+    const dropped = vi.fn();
+    await firePost(slackChannel({ credentials: { botToken: "xoxb-test" } }), request(), dropped);
+    expect(dropped).not.toHaveBeenCalled();
+
+    const onMessageEdited = vi.fn<NonNullable<SlackChannelConfig["onMessageEdited"]>>(() => ({
+      auth: null,
+    }));
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, onMessageEdited }),
+      request(),
+      send,
+    );
+
+    expect(onMessageEdited.mock.calls[0]?.[1]).toMatchObject({
+      editedTs: "1700000000.000009",
+      message: { text: "Lunch at noon?", ts: "1700000000.000002" },
+      previousText: "Lunch?",
+    });
+    expect(send).toHaveBeenCalledWith(`C01:${rootTs}`, expect.anything());
+  });
+
+  it("sends an edit that removes the bot mention, which the model sees as unmentioned", async () => {
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      edited({ previousText: "<@U_BOT> can you review?", text: "<@U_ALICE> can you review?" }),
+      send,
+    );
+
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    expect("message" in input && input.message).toEqual(
+      expect.stringContaining("<bot>\nid: U_BOT\nmentioned: false\n</bot>"),
+    );
+  });
+
+  type MessageHook = "onAppMention" | "onDirectMessage" | "onMessage" | "onMessageEdited";
+  const allHooks: readonly MessageHook[] = ["onAppMention", "onDirectMessage", "onMessage"];
+  const mentionEdit = { previousText: "<@U_BOT> hi", text: "<@U_BOT> hello" };
+  const dmEdit = { channelType: "im", previousText: "hi", text: "hello" } as const;
+  const otherEdit = { previousText: "Lunch?", text: "Lunch at noon?" };
+
+  it.each<{
+    name: string;
+    edit: Parameters<typeof edited>[0];
+    hooks: readonly MessageHook[];
+    reached: MessageHook | "default" | null;
+  }>([
+    {
+      name: "mention edit to onAppMention",
+      edit: mentionEdit,
+      hooks: allHooks,
+      reached: "onAppMention",
+    },
+    {
+      name: "mention edit to onMessage",
+      edit: mentionEdit,
+      hooks: ["onDirectMessage", "onMessage"],
+      reached: "onMessage",
+    },
+    {
+      name: "mention edit to the default",
+      edit: mentionEdit,
+      hooks: ["onDirectMessage"],
+      reached: "default",
+    },
+    {
+      name: "DM edit to onDirectMessage",
+      edit: dmEdit,
+      hooks: allHooks,
+      reached: "onDirectMessage",
+    },
+    {
+      name: "DM edit to onMessage",
+      edit: dmEdit,
+      hooks: ["onAppMention", "onMessage"],
+      reached: "onMessage",
+    },
+    { name: "DM edit to the default", edit: dmEdit, hooks: ["onAppMention"], reached: "default" },
+    { name: "other edit to onMessage", edit: otherEdit, hooks: allHooks, reached: "onMessage" },
+    {
+      name: "other edit, ignored",
+      edit: otherEdit,
+      hooks: ["onAppMention", "onDirectMessage"],
+      reached: null,
+    },
+    {
+      name: "DM mention edit to onDirectMessage",
+      edit: { ...dmEdit, previousText: "<@U_BOT> hi", text: "<@U_BOT> hello" },
+      hooks: allHooks,
+      reached: "onDirectMessage",
+    },
+    {
+      name: "onMessageEdited before onMessage",
+      edit: mentionEdit,
+      hooks: ["onMessage", "onMessageEdited"],
+      reached: "onMessageEdited",
+    },
+  ])("$name", async ({ edit, hooks, reached }) => {
+    const calls: string[] = [];
+    const hook = (name: MessageHook) =>
+      name === "onMessageEdited"
+        ? (ctx: SlackInboundMessageContext, decided: SlackMessageEdit) => {
+            calls.push(`${name}: ${decided.message.text} @${ctx.edit?.editedTs}`);
+            return { auth: null };
+          }
+        : (ctx: SlackInboundMessageContext, message: SlackMessage) => {
+            calls.push(`${name}: ${message.text} @${ctx.edit?.editedTs}`);
+            return { auth: null };
+          };
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        ...Object.fromEntries(hooks.map((name) => [name, hook(name)])),
+      }),
+      edited(edit),
+      send,
+    );
+
+    expect(calls).toEqual(
+      reached === null || reached === "default"
+        ? []
+        : [`${reached}: ${edit.text} @1700000000.000009`],
+    );
+    expect(send).toHaveBeenCalledTimes(reached === null ? 0 : 1);
+    const auth = (send.mock.calls[0]?.[1] as ObservedChannelDelivery<SlackChannelState> | undefined)
+      ?.auth;
+    if (reached === "default") expect(auth?.principalId).toBe("slack:T01:U01");
+  });
+
+  it("sends an edit's guidance from onMessage, ignoring its status, and drops what it drops", async () => {
+    const guidance = "This reply doesn't mention you. Answer only if it's meant for you.";
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onMessage: (_ctx, message) =>
+        message.text.includes("rollback") ? { auth: null, guidance, status: "immediate" } : null,
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(channel, edited({ previousText: "Lunch?", text: "Lunch at noon?" }), send);
+    await firePost(
+      channel,
+      edited({ previousText: "I can take it", text: "I can take the rollback" }),
+      send,
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    expect(input).toMatchObject({ state: { quiet: true } });
+    expect("message" in input && input.message).toEqual(
+      expect.stringContaining(`<slack_message_edit>`),
+    );
+    expect("message" in input && input.message).toEqual(
+      expect.stringContaining(`<guidance>\n${guidance}\n</guidance>`),
+    );
+    expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
+  });
+
+  it("leaves an edit to an authored onEvent before the hooks it would reach", async () => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => ({ auth: null }));
+    const onEvent = vi.fn();
+    const send = vi.fn();
+
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, onAppMention, onEvent, onMessage }),
+      edited({ previousText: "<@U_BOT> hi", text: "<@U_BOT> hello" }),
+      send,
+    );
+
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ subtype: "message_changed" }),
+    );
+    expect(onAppMention).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("slackChannel Slackbot system notices", () => {
+  function slackbotRequest(event: Record<string, unknown>, eventId: string): Request {
+    return signed(
+      JSON.stringify({
+        api_app_id: "A01",
+        authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+        event,
+        event_id: eventId,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
+  it.each(["USLACK", "USLACKBOT"])(
+    "drops %s direct message notices before defaults or message hooks run",
+    async (systemUserId) => {
+      const dm = (eventId: string) =>
+        slackbotRequest(
+          {
+            channel: "D01",
+            channel_type: "im",
+            text: "<@U01> deleted the canvas: *Notes*. Only a workspace admin can restore it.",
+            ts: "1700000000.000100",
+            type: "message",
+            user: systemUserId,
+          },
+          eventId,
+        );
+      const send = vi.fn();
+      const onDirectMessage = vi.fn(() => ({ auth: null }));
+      const onMessage = vi.fn(() => ({ auth: null }));
+
+      await firePost(
+        slackChannel({ credentials: { botToken: "xoxb-test" } }),
+        dm(`EvDefault:${systemUserId}`),
+        send,
+      );
+      await firePost(
+        slackChannel({ credentials: { botToken: "xoxb-test" }, onDirectMessage, onMessage }),
+        dm(`EvHooks:${systemUserId}`),
+        send,
+      );
+
+      expect(onDirectMessage).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("drops Slackbot notices across channel messages, mentions, code channels, and edits", async () => {
+    fetchMock.mockImplementation(async (request: string | URL | Request) =>
+      String(request).includes("conversations.info")
+        ? Response.json({
+            channel: {
+              is_private: false,
+              properties: { record_channel: { record_type: "agent_channel" } },
+            },
+            ok: true,
+          })
+        : Response.json({ ok: true, ts: "1700000001.000001" }),
+    );
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => ({ auth: null }));
+    const onMessageEdited = vi.fn(() => ({ auth: null }));
+    const send = vi.fn();
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onMessage,
+      onMessageEdited,
+    });
+    const codeChannel = slackChannel({
+      codeChannels: true,
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+    });
+
+    const cases: ReadonlyArray<
+      readonly [ReturnType<typeof slackChannel>, Record<string, unknown>, string]
+    > = [
+      [
+        channel,
+        {
+          channel: "C01",
+          channel_type: "channel",
+          text: "System notice",
+          ts: "1700000000.000101",
+          type: "message",
+          user: "USLACK",
+        },
+        "EvChan:USLACK",
+      ],
+      [
+        channel,
+        {
+          channel: "C01",
+          text: "<@U_BOT> System notice",
+          ts: "1700000000.000102",
+          type: "app_mention",
+          user: "USLACK",
+        },
+        "EvMention:USLACK",
+      ],
+      [
+        codeChannel,
+        {
+          channel: "C_CODE_SLACKBOT",
+          channel_type: "channel",
+          text: "System notice",
+          ts: "1700000000.000103",
+          type: "message",
+          user: "USLACKBOT",
+        },
+        "EvCode:USLACKBOT",
+      ],
+      [
+        channel,
+        {
+          channel: "D01",
+          channel_type: "im",
+          message: {
+            edited: { ts: "1700000000.000109", user: "USLACK" },
+            text: "Updated notice",
+            thread_ts: "1700000000.000100",
+            ts: "1700000000.000104",
+            user: "USLACK",
+          },
+          previous_message: {
+            text: "System notice",
+            thread_ts: "1700000000.000100",
+            ts: "1700000000.000104",
+            user: "USLACK",
+          },
+          subtype: "message_changed",
+          ts: "1700000000.000109",
+          type: "message",
+        },
+        "EvEdit:USLACK",
+      ],
+    ];
+
+    for (const [target, event, eventId] of cases) {
+      await firePost(target, slackbotRequest(event, eventId), send);
+    }
+
+    expect(onAppMention).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onMessageEdited).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves Slackbot notices to an authored onEvent fallback without invoking message hooks", async () => {
+    const onDirectMessage = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => ({ auth: null }));
+    const onEvent = vi.fn();
+    const send = vi.fn();
+
+    await firePost(
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onDirectMessage,
+        onEvent,
+        onMessage,
+      }),
+      slackbotRequest(
+        {
+          channel: "D01",
+          channel_type: "im",
+          text: "<@U01> deleted the canvas: *Notes*.",
+          ts: "1700000000.000200",
+          type: "message",
+          user: "USLACK",
+        },
+        "EvOnEvent:USLACK",
+      ),
+      send,
+    );
+
+    expect(onDirectMessage).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "message", user: "USLACK" }),
+    );
   });
 });

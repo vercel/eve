@@ -10,8 +10,17 @@ import {
   packageImportName,
   resolveConfiguredExternalDependency,
 } from "#internal/authored-package-boundary.js";
-import type { RolldownOutputAsset, RolldownOutputChunk } from "#internal/bundler/nitro-rolldown.js";
+import { escapeRegex } from "#internal/bundler/filters.js";
+import type { RolldownOutputAsset, RolldownOutputChunk } from "#internal/bundler/rolldown.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
+
+export type CheckedBundle = Readonly<
+  Record<
+    string,
+    | Pick<RolldownOutputChunk, "code" | "dynamicImports" | "fileName" | "imports" | "type">
+    | Pick<RolldownOutputAsset, "fileName" | "type">
+  >
+>;
 
 interface ExternalImport {
   readonly chunk: string;
@@ -19,23 +28,13 @@ interface ExternalImport {
   readonly specifier: string;
 }
 
-/** Placed beside a chunk, so `import.meta.resolve` resolves exactly as that chunk's imports do. */
+const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/;
+
 const PROBE_SOURCE = "export const resolve = (specifier) => import.meta.resolve(specifier);\n";
 
-/**
- * Fails the hosted build when a written chunk imports (statically or by a
- * literal dynamic import) a configured external that Node does not resolve,
- * from that chunk, to a file inside the output. Nitro's tracer only warns
- * when it cannot find a package to copy, so without this check the build
- * succeeds and the deployed function fails with ERR_MODULE_NOT_FOUND (or
- * ERR_PACKAGE_PATH_NOT_EXPORTED when it copied a different version).
- *
- * Resolution is Node's own ESM resolver, run by the build's Node in a child
- * process; no dependency code is loaded.
- */
 export async function checkExternalDependencyOutput(input: {
   readonly appRoot: string;
-  readonly bundle: Readonly<Record<string, RolldownOutputChunk | RolldownOutputAsset>>;
+  readonly bundle: CheckedBundle;
   readonly externalDependencies: readonly string[];
   readonly outputDir: string;
 }): Promise<void> {
@@ -47,12 +46,18 @@ export async function checkExternalDependencyOutput(input: {
       continue;
     }
     const probe = join(dirname(join(outputDir, output.fileName)), probeName);
-    for (const specifier of [...output.imports, ...output.dynamicImports]) {
+    for (const id of [...output.imports, ...output.dynamicImports]) {
+      const traced = NITRO_TRACED_ID_RE.exec(id)?.[1];
+      const specifier = traced ?? id;
       if (
-        resolveConfiguredExternalDependency(specifier, input.externalDependencies) !== undefined
+        resolveConfiguredExternalDependency(specifier, input.externalDependencies) === undefined
       ) {
-        externalImports.push({ chunk: output.fileName, probe, specifier });
+        continue;
       }
+      if (traced !== undefined && !importsSpecifier(output.code, traced)) {
+        continue;
+      }
+      externalImports.push({ chunk: output.fileName, probe, specifier });
     }
   }
   if (externalImports.length === 0) {
@@ -75,12 +80,12 @@ export async function checkExternalDependencyOutput(input: {
   });
 }
 
-/**
- * Returns, for each import, the URL Node's ESM resolver selects from beside
- * its chunk, or null when resolution throws. `import.meta.resolve` returns an
- * `exports` target's URL even when that file is missing, so callers must
- * check the file exists.
- */
+function importsSpecifier(code: string, specifier: string): boolean {
+  return new RegExp(
+    String.raw`(?:\bfrom|\bimport)\s*\(?\s*(["'\`])${escapeRegex(specifier)}\1`,
+  ).test(code);
+}
+
 async function resolveWithNode(
   outputDir: string,
   probeName: string,
@@ -115,7 +120,6 @@ async function resolveWithNode(
         maxBuffer: 10 * 1024 * 1024,
       }));
     } catch (error) {
-      // execFile's message carries the child's stderr.
       throw new Error(
         `Cannot check build.externalDependencies in the hosted output: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },

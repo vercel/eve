@@ -1,16 +1,15 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import { watch } from "node:fs";
-import { lstat, mkdir, readFile, readdir, readlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { pathToFileURL } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { EVE_HEALTH_ROUTE_PATH } from "../../src/protocol/routes.js";
 import { WEATHER_AGENT_DESCRIPTOR } from "../../src/internal/testing/scenario-apps/weather-agent.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { materializeScenarioApp, useScenarioApp } from "../../src/internal/testing/scenario-app.js";
 
 const scenarioApp = useScenarioApp();
 const PROCESS_DEADLINE_MS = 180_000;
@@ -119,7 +118,7 @@ function stripAnsi(text: string): string {
 }
 
 function parseServerUrl(stdout: string): string | undefined {
-  return /server listening at (https?:\/\/\S+)/.exec(stripAnsi(stdout))?.[1];
+  return /\[DEV\] ready at (https?:\/\/\S+)/.exec(stripAnsi(stdout))?.[1];
 }
 
 async function startEveDev(appRoot: string): Promise<RunningDevServer> {
@@ -310,36 +309,6 @@ async function observeConcurrentBuildWorkspaces(input: {
   });
 }
 
-async function watchActiveDevHostWorkspace(appRoot: string): Promise<{
-  readonly events: readonly string[];
-  readonly initialHash: string;
-  readonly name: string;
-  readonly path: string;
-  close(): void;
-}> {
-  const devHostsRoot = join(appRoot, ".eve", "dev-hosts");
-  const workspaces = (await readdir(devHostsRoot, { withFileTypes: true })).filter((entry) =>
-    entry.isDirectory(),
-  );
-  expect(workspaces.map((entry) => entry.name)).toHaveLength(1);
-  const name = workspaces[0]!.name;
-  const path = join(devHostsRoot, name);
-  const events: string[] = [];
-  const watcher = watch(path, { recursive: true }, (eventType, filename) => {
-    events.push(`${eventType}:${filename?.toString() ?? ""}`);
-  });
-
-  return {
-    events,
-    initialHash: await hashPath(path),
-    name,
-    path,
-    close() {
-      watcher.close();
-    },
-  };
-}
-
 async function hashPath(path: string): Promise<string> {
   const hash = createHash("sha256");
 
@@ -385,7 +354,7 @@ interface PublishedCompilationState {
 async function readPublishedCompilationState(appRoot: string): Promise<PublishedCompilationState> {
   const metadataPath = join(appRoot, ".output", ".eve", "compile", "compile-metadata.json");
   const metadata = JSON.parse(await readFile(metadataPath, "utf8")) as {
-    compile: { moduleMap: { path: string } };
+    compile: { agentEntry: { path: string } };
     discovery: {
       diagnostics: { path: string };
       manifest: { path: string };
@@ -393,7 +362,7 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
     };
   };
   const artifactPaths = [
-    metadata.compile.moduleMap.path,
+    metadata.compile.agentEntry.path,
     metadata.discovery.diagnostics.path,
     metadata.discovery.manifest.path,
   ];
@@ -402,11 +371,9 @@ async function readPublishedCompilationState(appRoot: string): Promise<Published
     expect((await lstat(join(appRoot, artifactPath))).isFile()).toBe(true);
   }
 
-  const moduleMapPath = join(appRoot, metadata.compile.moduleMap.path);
-  const moduleMap = (await import(`${pathToFileURL(moduleMapPath).href}?test=${Date.now()}`)) as {
-    moduleMap: { nodes: Record<string, unknown> };
-  };
-  expect(Object.keys(moduleMap.moduleMap.nodes)).not.toHaveLength(0);
+  const agentEntryPath = join(appRoot, metadata.compile.agentEntry.path);
+  const agentEntrySource = await readFile(agentEntryPath, "utf8");
+  expect(agentEntrySource).toContain("createBundledAgentEntry");
 
   const serverSource = await readFile(join(appRoot, ".output", "server", "index.mjs"), "utf8");
   expect(serverSource).not.toContain("__eveInstallCompiledArtifactsStep");
@@ -425,11 +392,9 @@ describe("production build isolation", () => {
       const processes: RunningProcess[] = [];
       let continueProbing = false;
       let healthProbe: Promise<number> | undefined;
-      let devHostWatcher: Awaited<ReturnType<typeof watchActiveDevHostWorkspace>> | undefined;
 
       try {
         await expectHealthy(server);
-        devHostWatcher = await watchActiveDevHostWorkspace(app.appRoot);
         const builds = [
           startEveProcess({ appRoot: app.appRoot, args: ["build"] }),
           startEveProcess({ appRoot: app.appRoot, args: ["build"] }),
@@ -460,25 +425,16 @@ describe("production build isolation", () => {
         ]);
         continueProbing = false;
         const healthChecks = await healthProbe;
-        devHostWatcher.close();
 
         expect(workspaces).toHaveLength(2);
         expect(results.map((result) => result.code)).toEqual([0, 0]);
         expect(results.map((result) => result.signal)).toEqual([null, null]);
         expect(healthChecks).toBeGreaterThan(0);
-        expect(devHostWatcher.events).toEqual([]);
-        expect(await hashPath(devHostWatcher.path)).toBe(devHostWatcher.initialHash);
-        expect(
-          (await readdir(join(app.appRoot, ".eve", "dev-hosts"), { withFileTypes: true }))
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => entry.name),
-        ).toEqual([devHostWatcher.name]);
         expect(await listBuildWorkspaces(app.appRoot)).toEqual([]);
         await expectHealthy(server);
       } finally {
         continueProbing = false;
         await healthProbe?.catch(() => undefined);
-        devHostWatcher?.close();
         await Promise.all(processes.map((processHandle) => processHandle.stop()));
         await server.stop();
       }
@@ -486,65 +442,77 @@ describe("production build isolation", () => {
     SCENARIO_DEADLINE_MS,
   );
 
-  it(
-    "preserves the byte-for-byte last-good output when a later real bundle fails",
-    async () => {
-      const app = await scenarioApp(WEATHER_AGENT_DESCRIPTOR);
-      const successfulBuild = startEveProcess({ appRoot: app.appRoot, args: ["build"] });
-      const successfulResult = await successfulBuild.result;
+  describe("after a successful real build", () => {
+    let appRoot: string;
+    let cleanupBuiltApp: (() => Promise<void>) | undefined;
+
+    beforeAll(async () => {
+      const app = await materializeScenarioApp(WEATHER_AGENT_DESCRIPTOR);
+      cleanupBuiltApp = app.cleanup;
+      appRoot = app.appRoot;
+      const successfulResult = await startEveProcess({ appRoot, args: ["build"] }).result;
       expect(successfulResult.code).toBe(0);
       expect(successfulResult.signal).toBeNull();
+    }, SCENARIO_DEADLINE_MS);
 
-      const outputDir = join(app.appRoot, ".output");
-      const summaryPath = join(app.appRoot, ".eve", "agent-summary.json");
-      const lastGoodOutputHash = await hashPath(outputDir);
-      const lastGoodSummaryHash = await hashPath(summaryPath);
-      await writeFile(
-        join(app.appRoot, "agent", "tools", "broken.ts"),
-        [
-          'import { missing } from "./does-not-exist";',
-          "export default {",
-          '  description: "Force the production bundle to fail.",',
-          '  inputSchema: { type: "object", properties: {}, required: [] },',
-          "  execute: async () => missing,",
-          "};",
-          "",
-        ].join("\n"),
-      );
+    afterAll(async () => {
+      await cleanupBuiltApp?.();
+    }, SCENARIO_DEADLINE_MS);
 
-      const failedBuild = startEveProcess({ appRoot: app.appRoot, args: ["build"] });
-      const failedResult = await failedBuild.result;
+    it(
+      "preserves the byte-for-byte last-good output when a later real bundle fails",
+      async () => {
+        const outputDir = join(appRoot, ".output");
+        const summaryPath = join(appRoot, ".eve", "agent-summary.json");
+        const brokenToolPath = join(appRoot, "agent", "tools", "broken.ts");
+        const lastGoodOutputHash = await hashPath(outputDir);
+        const lastGoodSummaryHash = await hashPath(summaryPath);
+        await writeFile(
+          brokenToolPath,
+          [
+            'import { missing } from "./does-not-exist";',
+            "export default {",
+            '  description: "Force the production bundle to fail.",',
+            '  inputSchema: { type: "object", properties: {}, required: [] },',
+            "  execute: async () => missing,",
+            "};",
+            "",
+          ].join("\n"),
+        );
 
-      expect(failedResult.code).toBe(1);
-      expect(failedResult.signal).toBeNull();
-      expect(failedResult.stdout).toBe("");
-      expect(failedResult.stderr).toContain("Could not resolve './does-not-exist'");
-      expect(failedResult.stderr).toContain("Build failed with 1 error:");
-      expect(failedResult.stderr).toContain("agent/tools/broken.ts");
-      expect(failedResult.stderr).not.toContain("Diagnostics artifact:");
-      expect(await hashPath(outputDir)).toBe(lastGoodOutputHash);
-      expect(await hashPath(summaryPath)).toBe(lastGoodSummaryHash);
-      expect(await listBuildWorkspaces(app.appRoot)).toEqual([]);
-    },
-    SCENARIO_DEADLINE_MS,
-  );
+        try {
+          const failedResult = await startEveProcess({ appRoot, args: ["build"] }).result;
 
-  it(
-    "publishes relocatable compiler artifacts without workspace-derived step ids",
-    async () => {
-      const app = await scenarioApp(WEATHER_AGENT_DESCRIPTOR);
+          expect(failedResult.code).toBe(1);
+          expect(failedResult.signal).toBeNull();
+          expect(failedResult.stdout).toBe("");
+          expect(failedResult.stderr).toContain("Could not resolve './does-not-exist'");
+          expect(failedResult.stderr).toContain("Build failed with 1 error:");
+          expect(failedResult.stderr).toContain("agent/tools/broken.ts");
+          expect(failedResult.stderr).not.toContain("Diagnostics artifact:");
+          expect(await hashPath(outputDir)).toBe(lastGoodOutputHash);
+          expect(await hashPath(summaryPath)).toBe(lastGoodSummaryHash);
+          expect(await listBuildWorkspaces(appRoot)).toEqual([]);
+        } finally {
+          await rm(brokenToolPath, { force: true });
+        }
+      },
+      SCENARIO_DEADLINE_MS,
+    );
 
-      const firstBuild = startEveProcess({ appRoot: app.appRoot, args: ["build"] });
-      await expect(firstBuild.result).resolves.toMatchObject({ code: 0, signal: null });
-      const firstCompilation = await readPublishedCompilationState(app.appRoot);
+    it(
+      "publishes relocatable compiler artifacts without workspace-derived step ids",
+      async () => {
+        const firstCompilation = await readPublishedCompilationState(appRoot);
 
-      const secondBuild = startEveProcess({ appRoot: app.appRoot, args: ["build"] });
-      await expect(secondBuild.result).resolves.toMatchObject({ code: 0, signal: null });
-      const secondCompilation = await readPublishedCompilationState(app.appRoot);
+        const secondBuild = startEveProcess({ appRoot, args: ["build"] });
+        await expect(secondBuild.result).resolves.toMatchObject({ code: 0, signal: null });
+        const secondCompilation = await readPublishedCompilationState(appRoot);
 
-      expect(secondCompilation).toEqual(firstCompilation);
-      expect(await listBuildWorkspaces(app.appRoot)).toEqual([]);
-    },
-    SCENARIO_DEADLINE_MS,
-  );
+        expect(secondCompilation).toEqual(firstCompilation);
+        expect(await listBuildWorkspaces(appRoot)).toEqual([]);
+      },
+      SCENARIO_DEADLINE_MS,
+    );
+  });
 });

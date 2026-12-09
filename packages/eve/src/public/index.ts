@@ -1,7 +1,3 @@
-/**
- * Core agent authoring helpers for `agent/agent.ts`.
- */
-
 export {
   type AgentCompactionDefinition,
   type AgentDefinition,
@@ -32,6 +28,7 @@ export type {
   Occurrence,
   SessionFrame,
 } from "#dynamic/definition.js";
+export type { Harness } from "#shared/harness-definition.js";
 export {
   type RemoteAgentDefinition,
   type RemoteAgentDefinitionInput,
@@ -45,5 +42,10 @@ export type {
   AgentToolExposure,
   EveLanguageModel,
 } from "#shared/agent-definition.js";
-// Named in `limits.sessionUsage` callbacks, so declaration emit for `agent.ts` must reach it.
 export type { TokenUsage } from "#shared/token-usage.js";
+export type {
+  ApprovalContext,
+  ApprovalPolicy,
+  ApprovalStatus,
+  ConnectionToolAnnotations,
+} from "#public/definitions/approval.js";

@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installWorkflowHost } from "#execution/workflow-host/host.js";
 
 import { ContextContainer } from "#context/container.js";
 import { serializeContext } from "#context/serialize.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
-import { BundleKey, ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import {
   bindTurnCallerContext,
   NOT_PENDING_RETRY_DELAYS_MS,
+  notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
 } from "#subagents/parent-notification.js";
@@ -23,6 +26,8 @@ vi.mock("../runtime/sessions/compiled-agent-cache.js", () => ({
 vi.mock("#compiled/@workflow/core/runtime.js", () => ({
   resumeHook: vi.fn(),
 }));
+
+installWorkflowHost();
 
 const resumeHookMock = vi.mocked(resumeHook);
 const fetchMock = vi.fn();
@@ -43,7 +48,7 @@ function createSerializedContext(
   vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle);
 
   const ctx = new ContextContainer();
-  ctx.set(BundleKey, bundle);
+  ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
   ctx.set(SessionIdKey, "child-session");
   ctx.set(ChannelKey, {
     ...SUBAGENT_ADAPTER,
@@ -100,6 +105,38 @@ describe("turn caller notification", () => {
       callId: "call-1",
       replyTo: { kind: "hook", token: "invocation-reply-hook" },
       subagentName: "research",
+    });
+  });
+
+  it("propagates replyId from initial adapter state through settled and cancelled notifications", async () => {
+    const caller = await resolveInitialTurnCallerStep({
+      serializedContext: createSerializedContext({ replyId: "0" }),
+    });
+    expect(caller).toEqual({
+      callId: "call-1",
+      replyId: "0",
+      replyTo: { kind: "hook", token: "parent-tok" },
+      subagentName: "research",
+    });
+
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-session",
+      settled: { output: "answer" },
+    });
+    expect(resumeHookMock).toHaveBeenLastCalledWith("parent-tok", {
+      kind: "runtime-action-result",
+      results: [expect.objectContaining({ callId: "call-1", replyId: "0" })],
+    });
+
+    await notifyCancelledTaskCallerStep({
+      caller: caller!,
+      sessionId: "child-session",
+    });
+    expect(resumeHookMock).toHaveBeenLastCalledWith("parent-tok", {
+      kind: "runtime-action-result",
+      results: [expect.objectContaining({ callId: "call-1", replyId: "0" })],
     });
   });
 
@@ -353,7 +390,6 @@ describe("turn caller notification", () => {
     });
 
     it("leaves the session alive when the caller already took the result or stopped waiting", async () => {
-      // A delivery whose 202 was lost: the caller applied it, so its repeat finds nothing pending.
       fetchMock.mockImplementation(async () => notPending());
       const notified = notify();
       await vi.runAllTimersAsync();
@@ -420,6 +456,7 @@ describe("turn caller binding", () => {
       bindTurnCallerContext(
         {
           callId: "call-new",
+          replyId: "1",
           replyTo: { kind: "hook", token: "turn-new" },
           subagentName: "research",
         },
@@ -430,6 +467,42 @@ describe("turn caller binding", () => {
               callId: "call-old",
               parentContinuationToken: "turn-old",
               parentSessionId: "parent",
+              replyId: "0",
+              subagentName: "research",
+            },
+          },
+        },
+      ),
+    ).toEqual({
+      [ChannelKey.name]: {
+        kind: SUBAGENT_ADAPTER_KIND,
+        state: {
+          callId: "call-new",
+          parentContinuationToken: "turn-new",
+          parentSessionId: "parent",
+          replyId: "1",
+          subagentName: "research",
+        },
+      },
+    });
+  });
+
+  it("clears a previous replyId when rebinding to a caller without one", () => {
+    expect(
+      bindTurnCallerContext(
+        {
+          callId: "call-new",
+          replyTo: { kind: "hook", token: "turn-new" },
+          subagentName: "research",
+        },
+        {
+          [ChannelKey.name]: {
+            kind: SUBAGENT_ADAPTER_KIND,
+            state: {
+              callId: "call-old",
+              parentContinuationToken: "turn-old",
+              parentSessionId: "parent",
+              replyId: "0",
               subagentName: "research",
             },
           },

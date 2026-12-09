@@ -1,53 +1,52 @@
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { resolveKey } from "#context/key.js";
+import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { coreHost } from "#execution/core-host.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { mountedStateKeyName } from "#public/definitions/state.js";
-import { BundleKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import {
+  readAgentReference,
+  SessionAgentKey,
+  writeAgentReference,
+} from "#runtime/sessions/session-agent-key.js";
+import { resolveHeldSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 const log = createLogger("context.serialize");
 const STATE_LAYOUT_KEY = "eve.stateLayout";
 const STATE_LAYOUT_VERSION = 1;
+const AGENT_FIELDS: ReadonlySet<string> = new Set([
+  BUNDLE_CONTEXT_KEY_NAME,
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+]);
 
-/**
- * Serializes every value in the context to a plain JSON record.
- *
- * Keys with a codec are run through `codec.serialize`; keys without one
- * are stored as-is (they must already be JSON-safe).
- */
 export function serializeContext(ctx: AlsContext): Record<string, unknown> {
   const data: Record<string, unknown> = {};
+  let holdsAgent = false;
   for (const [key, value] of ctx.entries()) {
     try {
+      if (key.name === SessionAgentKey.name) {
+        const [name, reference] = writeAgentReference((value as SessionAgent).reference);
+        data[name] = reference;
+        holdsAgent = true;
+        continue;
+      }
       data[key.name] = key.codec ? key.codec.serialize(value) : value;
     } catch (error) {
-      // Name the offending key before it surfaces as an opaque failure inside the workflow SDK.
       logError(log, "failed to serialize context key", error, { key: key.name });
       throw error;
     }
   }
-  if (
-    data[BundleKey.name] !== undefined ||
-    Object.keys(data).some((name) => name.startsWith("eve:mount."))
-  ) {
+  if (holdsAgent || Object.keys(data).some((name) => name.startsWith("eve:mount."))) {
     data[STATE_LAYOUT_KEY] = STATE_LAYOUT_VERSION;
   }
   return data;
 }
 
-/**
- * Deserializes a plain JSON record into a fresh context container.
- *
- * Each entry is matched to a registered {@link ContextKey} by name.
- * Unknown entries (no registered key) are dropped with a warning.
- */
 export async function deserializeContext(
   serialized: Record<string, unknown>,
 ): Promise<ContextContainer> {
   let data = serialized;
   const ctx = new ContextContainer();
 
-  const serializedBundle = data[BundleKey.name];
   if (data[STATE_LAYOUT_KEY] !== undefined && data[STATE_LAYOUT_KEY] !== STATE_LAYOUT_VERSION) {
     throw new IncompatibleStateLayoutError();
   }
@@ -57,22 +56,34 @@ export async function deserializeContext(
   ) {
     throw new IncompatibleStateLayoutError();
   }
-  if (serializedBundle !== undefined) {
-    const codec = BundleKey.codec;
-    if (codec === undefined) {
-      throw new Error('Context key "eve.bundle" is missing a codec.');
+  const reference = readAgentReference(data);
+  if (reference !== undefined) {
+    const resolver = coreHost().sessionAgentResolver;
+    const agent =
+      resolver !== undefined
+        ? await resolver.resolveSessionAgent(reference)
+        : reference.kind === "runtime"
+          ? resolveHeldSessionAgent(reference.id)
+          : (() => {
+              throw new Error(
+                "Deserializing a compiled bundle agent requires CoreHost.sessionAgentResolver (import #runtime/register-eve-host.js).",
+              );
+            })();
+    if (
+      agent.compiled !== undefined &&
+      data[STATE_LAYOUT_KEY] === undefined &&
+      resolver !== undefined
+    ) {
+      data = await resolver.adoptLegacyStateLayout(data, agent.compiled);
     }
-    const bundle = await codec.deserialize(serializedBundle, ctx);
-    if (data[STATE_LAYOUT_KEY] === undefined) data = await adoptLegacyStateLayout(data, bundle);
-    ctx.set(BundleKey, bundle);
+    ctx.set(SessionAgentKey, agent);
   }
 
   for (const [name, raw] of Object.entries(data)) {
     if (raw === undefined) continue;
-    if (name === BundleKey.name || name === STATE_LAYOUT_KEY) continue;
+    if (AGENT_FIELDS.has(name) || name === STATE_LAYOUT_KEY) continue;
     const key = resolveKey(name);
     if (key === undefined) {
-      // Unregistered key (e.g. renamed): dropping it silently loses data, so warn.
       log.warn("dropping unknown context key during deserialization", { key: name });
       continue;
     }
@@ -86,56 +97,6 @@ export async function deserializeContext(
   return ctx;
 }
 
-/**
- * Admits a context written before mount-scoped state (eve 0.68 and earlier).
- * Extension state moves to the one mount that still defines it. Authored state
- * nothing defines was removed, so the loader drops it as in the current layout.
- * State that several mounts define refuses rather than guessing an owner.
- */
-async function adoptLegacyStateLayout(
-  data: Record<string, unknown>,
-  bundle: CompiledBundle,
-): Promise<Record<string, unknown>> {
-  const manifest = await loadCompiledManifest({
-    compiledArtifactsSource: bundle.compiledArtifactsSource,
-  });
-  const mounts = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-    (node) => node.extensionMounts,
-  );
-  const adopted: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(data)) {
-    if (value === undefined) continue;
-    if (name === BundleKey.name || resolveKey(name) !== undefined) {
-      adopted[name] = value;
-      continue;
-    }
-    const owners = mounts.flatMap((mount) => {
-      const prefix = `${legacyPackageStateNamespace(mount.packageName)}.`;
-      if (!name.startsWith(prefix)) return [];
-      const mounted = mountedStateKeyName(mount.mountId, name.slice(prefix.length));
-      return resolveKey(mounted) === undefined ? [] : [mounted];
-    });
-    // Authored state cannot use `eve.`, so an unknown framework key means a
-    // checkpoint migration missed it.
-    if (owners.length > 1 || (owners.length === 0 && name.startsWith("eve."))) {
-      throw new IncompatibleStateLayoutError(name);
-    }
-    adopted[owners[0] ?? name] = value;
-  }
-  return adopted;
-}
-
-/** The `defineState` prefix extensions used before state was scoped to mounts. */
-function legacyPackageStateNamespace(packageName: string): string {
-  return (
-    packageName
-      .replace(/^@/, "")
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "extension"
-  );
-}
-
-/** A context whose saved state this deployment cannot place; retrying never changes the answer. */
 export class IncompatibleStateLayoutError extends Error {
   constructor(key?: string) {
     super(

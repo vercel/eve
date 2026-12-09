@@ -9,6 +9,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
 
 import type { MessageContent } from "#shared/message-content.js";
+import { startsNewAddress, type StartsNewAddressOption } from "#channel/channel-address.js";
 import { toSessionSendOptions, type SessionSendOptions } from "#channel/session.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
 import type {
@@ -31,7 +32,6 @@ import type { ChannelContinuationOps } from "#public/definitions/channel.js";
 
 import { maxBytesOf } from "#internal/attachments/limited-read.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { attachInputText } from "#internal/input-text.js";
 import type { Answer, StrictAnswers, ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import {
@@ -67,6 +67,7 @@ import {
   defaultEvents,
   defaultInteractionEvents,
   defaultOnMessage,
+  defaultOnMessageEdited,
   defaultReceived,
 } from "#public/channels/slack/defaults.js";
 import { withFinalReplyDelivery } from "#public/channels/slack/reply-delivery.js";
@@ -84,6 +85,7 @@ import {
 } from "#public/channels/slack/task-card.js";
 import type { SlackThreadStatus } from "#public/channels/slack/thread-status.js";
 import {
+  parseMessageEditEvent,
   parseMessageEvent,
   type SlackEvent,
   slackEventBotUserId,
@@ -92,15 +94,21 @@ import {
   type SlackEventEnvelope,
   type SlackInboundContext,
   type SlackMessage,
+  type SlackMessageEdit,
   parseSlackEventEnvelope,
   slackMessageFromWebhookPayload,
 } from "#public/channels/slack/inbound.js";
 import {
   formatSlackInboundMessage,
+  formatSlackInboundMessageEdit,
   formatSlackThreadContext,
   slackThreadSessionHistory,
 } from "#public/channels/slack/model-context.js";
-import { isPrivateSlackConversation } from "#public/channels/slack/privacy.js";
+import {
+  createSlackConversationKindReader,
+  type SlackConversationKind,
+  type SlackConversationKindReader,
+} from "#public/channels/slack/privacy.js";
 import {
   createSlackUserResolver,
   resolveSlackUsers,
@@ -134,6 +142,12 @@ import {
 } from "#public/channels/undelivered-reply.js";
 import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
+import type {
+  ConversationSpaceType,
+  ConversationSpaceVisibility,
+} from "#shared/conversation-context.js";
+import { slackConversationSpace } from "#public/channels/slack/space.js";
+import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { markEventHandled } from "./utils.js";
 
 export type {
@@ -235,11 +249,12 @@ export interface SlackInteractionCardRequest {
 export interface SlackInteractionCardRecord {
   /** The message's conversation: the session's channel, or the reviewer's DM. */
   readonly channelId: string;
+  /** The message's `ts`. An ephemeral's identifies it but can't be edited. */
   readonly ts: string;
   readonly destination: SlackApprovalChannel;
-  /** The session a card's controls answer back to: a direct message's thread, or a code channel. */
+  /** The session a card's controls answer back to: a private request's thread, or a code channel. */
   readonly route?: SlackHitlRoute;
-  /** Thread post announcing a direct-message request; updated with the outcome. */
+  /** Thread post announcing a private request; updated with the outcome. */
   readonly announcementTs?: string;
   readonly requests: readonly SlackInteractionCardRequest[];
 }
@@ -254,6 +269,10 @@ export interface SlackChannelState extends UndeliveredReplyState {
   audience?: ChannelAudience;
   /** Slack channel id seeded by the inbound mention. */
   channelId: string | null;
+  /** The conversation's space type, read from the inbound event's `channel_type`. */
+  spaceType?: ConversationSpaceType;
+  /** Whether the conversation is public or private, when Slack said. */
+  spaceVisibility?: ConversationSpaceVisibility;
   /** Slack thread root ts; `null` in a code channel, which is one session across its threads. */
   threadTs: string | null;
   /** Whether this session serves a Slack code channel. */
@@ -297,6 +316,25 @@ export interface SlackChannelState extends UndeliveredReplyState {
    */
   threadStatus?: SlackThreadStatus | null;
   /**
+   * Stamped on the delivery of an edit or a message whose hook returned
+   * `status: "deferred"`, so `deliver` can tell it from one that shows status.
+   * @internal
+   */
+  quiet?: boolean;
+  /**
+   * Whether every message delivered since the last turn ended was quiet. The
+   * next turn starts quiet when it was.
+   * @internal
+   */
+  pendingQuietTurn?: boolean | null;
+  /**
+   * The turn is quiet, so the default renderer shows no status until the
+   * turn's first tool call finishes or a message that isn't quiet joins it. A
+   * model that ends the turn without a reply then leaves no trace in the thread.
+   * @internal
+   */
+  quietStatus?: boolean | null;
+  /**
    * Connection name to Slack message ts. Each entry is the public
    * link-free status post created by the default
    * sign-in `interaction.opened` handler; the matching
@@ -305,6 +343,13 @@ export interface SlackChannelState extends UndeliveredReplyState {
    * @internal
    */
   pendingAuthMessageTs?: Record<string, string>;
+  /**
+   * Sign-in interaction id to the prompt the default sign-in `interaction.opened` handler sent as
+   * a direct message, because the session had no thread to hold a public status. The matching
+   * sign-in `interaction.settled` handler edits it in place to surface the resolution outcome.
+   * @internal
+   */
+  pendingAuthDirectMessages?: Record<string, { readonly channelId: string; readonly ts: string }>;
   /**
    * @internal The messages holding open or recently answered approvals, questions, and budget prompts.
    * Each is updated as its requests change and forgotten once all of them settle. eve ignores
@@ -527,14 +572,27 @@ export interface SlackInboundEventContext {
  */
 export interface SlackInboundMessageContext extends SlackContext, SlackSessionOperations {
   /**
-   * Returns whether the inbound message belongs to a DM, group DM, or private channel.
-   * Unknown conversation types fail closed and return `true`.
+   * Returns whether the message is in a DM, group DM, or private channel (`true` if unknown).
+   * Results are cached up to 5 minutes, so a channel's privacy change can take that long to apply.
    */
   isDMOrPrivateChannel(): Promise<boolean>;
   /** Returns whether this message belongs to a thread with an active eve session. */
   isSubscribed(): Promise<boolean>;
-  /** Returns whether the inbound event explicitly mentions this bot. */
+  /**
+   * Returns whether the inbound event explicitly mentions this bot. For an edit,
+   * returns whether the message mentioned it before or after the edit, so an
+   * edit that removes a mention still reaches a hook that answers mentions.
+   */
   isBotMentioned(): boolean;
+  /**
+   * The edit being decided, when a person edited a message instead of posting
+   * a new one: set for `onMessageEdited`, and for `onMessage`, `onAppMention`,
+   * or `onDirectMessage` when they decide an edit in its place. `edit.message`
+   * is the message the hook receives. A hook with side effects, such as
+   * `ctx.send()`, `ctx.end()`, or a decision model call, should check it so an
+   * edit doesn't repeat them.
+   */
+  readonly edit?: SlackMessageEdit;
   /**
    * Opens a Slack code channel from this message and returns session
    * operations bound to the channel's one session. Slack links the channel
@@ -567,6 +625,69 @@ export interface SlackShortcutContext {
   readonly slack: SlackWorkspaceHandle;
 }
 
+/** Workspace-scoped context handed to `slackChannel({ onView })`. */
+export interface SlackViewContext {
+  /** Slack workspace identity and raw Web API escape hatch. */
+  readonly slack: SlackWorkspaceHandle;
+  /** Keeps work alive after eve answers Slack. */
+  readonly waitUntil: (task: Promise<unknown>) => void;
+}
+
+/** Fields every `onView` event carries about the app's own Slack view. */
+export interface SlackViewEventFields {
+  /** The view's `callback_id`. */
+  readonly callbackId: string;
+  readonly viewId: string;
+  /** The view's `private_metadata`, exactly as the app set it. */
+  readonly privateMetadata?: string;
+  readonly user: SlackInteractionUser;
+  /** Workspace of the person who acted. */
+  readonly teamId?: string;
+  /** Workspace whose app installation supplies `ctx.slack` credentials. */
+  readonly installationTeamId?: string;
+  readonly enterpriseId?: string;
+  /** The complete decoded Slack payload, including `view.state.values`. */
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+
+/** A person submitted a modal. */
+export interface SlackViewSubmitEvent extends SlackViewEventFields {
+  readonly type: "submit";
+  /**
+   * One string per input, keyed by action ID, as in Chat SDK's
+   * `ModalSubmitEvent.values`: the text, date, time, Unix date-time, option,
+   * user, conversation, or channel. An empty input, and a control with several
+   * values such as checkboxes or a multi-select, is `""`; read those from
+   * `raw.view.state.values`.
+   */
+  readonly values: Readonly<Record<string, string>>;
+}
+
+/** A person closed a modal opened with `notify_on_close: true`. */
+export interface SlackViewCloseEvent extends SlackViewEventFields {
+  readonly type: "close";
+  /** Whether Slack closed the whole view stack rather than only this view. */
+  readonly isCleared: boolean;
+}
+
+/** An interaction with the app's own Slack view, handed to `onView`. */
+export type SlackViewEvent = SlackViewSubmitEvent | SlackViewCloseEvent;
+
+/** A native Slack modal view, the same object `views.open` takes. */
+export type SlackModalView = Readonly<Record<string, unknown>>;
+
+/**
+ * How `onView` answers a `"submit"` event, using Chat SDK's modal response
+ * actions. Returning nothing is the same as `{ action: "close" }`. `errors`
+ * keys are block IDs.
+ */
+export type SlackViewResponse =
+  | { readonly action: "close" }
+  | { readonly action: "clear" }
+  | { readonly action: "errors"; readonly errors: Readonly<Record<string, string>> }
+  | { readonly action: "update"; readonly view: SlackModalView }
+  | { readonly action: "push"; readonly view: SlackModalView };
+
 /** Workspace-scoped context handed to `slackChannel({ onSlashCommand })`. */
 export interface SlackSlashCommandContext {
   /** Slack workspace identity and raw Web API escape hatch. */
@@ -579,6 +700,10 @@ export interface SlackAnswerContext extends SlackContext {
   readonly defaultAuth: SessionAuthContext;
 }
 
+/**
+ * One action from a Slack interactive payload, such as a button click or select choice, passed to
+ * `onInteraction`.
+ */
 export interface SlackInteractionAction {
   readonly actionId: string;
   readonly value?: string;
@@ -607,6 +732,13 @@ export interface SlackInteractionAction {
    * "answered" card without re-fetching the original request.
    */
   readonly label?: string;
+  /**
+   * Slack `response_url` of the click. POST to it to replace or delete the
+   * message hosting the component, for example `{ delete_original: true }`.
+   * It is the only way to change an ephemeral message, which `chat.update`
+   * and `chat.delete` can't reach.
+   */
+  readonly responseUrl?: string;
   /**
    * Slack actor who triggered the interaction, letting `onInteraction`
    * handlers attribute resolutions back to the clicker without re-parsing
@@ -688,19 +820,50 @@ export type SlackAnswerSubmission =
 export type SlackAnswerResult = { readonly auth: SessionAuthContext | null } | null;
 
 /**
- * Result of an `onAppMention` or `onDirectMessage` callback. Return an
- * object (auth may be `null`) to dispatch a turn, or `null` to drop the
- * inbound message. `context` strings are appended as user messages to
- * session history before the delivery message. `history` entries are added as
- * user and assistant turns before it; when present, `threadContext` keeps its
- * transcript and never seeds. `title` overrides the workflow run title without
- * changing the message sent to the model.
+ * Result of a message hook: `onMessage`, `onAppMention`, `onDirectMessage`,
+ * or `onMessageEdited`. Return an object (auth may be `null`) to dispatch a
+ * turn, or `null` to drop the inbound message. `context` strings are appended
+ * as user messages to session history before the delivery message. `history`
+ * entries are added as user and assistant turns before it; when present,
+ * `threadContext` keeps its transcript and never seeds. `title` overrides the
+ * workflow run title without changing the message sent to the model.
  */
 export type SlackMentionResult = {
   readonly auth: SessionAuthContext | null;
   readonly context?: readonly string[];
   readonly history?: readonly SessionHistoryMessage[];
   readonly title?: string;
+  /**
+   * When eve shows that the agent is working on this message. `"immediate"`
+   * (the default) runs the renderer chain's `received` acknowledgement and
+   * shows the thread status through the turn. `"deferred"` skips the
+   * `received` acknowledgement, and eve's default renderer shows no status
+   * until the turn's first tool call finishes, so a turn that ends with the
+   * `no_reply` tool leaves no trace in the thread.
+   *
+   * Mentions and DMs outside code channels get the `received` acknowledgement
+   * before their hook runs, so `"deferred"` keeps their turn quiet but can't
+   * take the acknowledgement back. A message that isn't deferred and joins the
+   * turn shows the status again. Edits are always deferred: `status` on an
+   * edit's result has no effect.
+   */
+  readonly status?: "immediate" | "deferred";
+  /**
+   * Text that tells the model how to treat this one message, such as "This
+   * reply doesn't mention you. Answer only if it's meant for you." eve adds it
+   * as a `<guidance>` block inside the message's `<slack_message>` or
+   * `<slack_message_edit>` block, after the metadata and before `<content>`.
+   *
+   * The model reads guidance as eve's own annotation, outside the message
+   * content. Never put user-controlled text in it.
+   */
+  readonly guidance?: string;
+  /**
+   * How this one message treats a running turn. Replaces the channel's `turnPolicy` as a whole,
+   * so `{ mode: "steer", principal: "retain" }` lets a message join a turn that runs as someone
+   * else even when the channel's other messages wait for it.
+   */
+  readonly turnPolicy?: TurnPolicy;
 } | null;
 
 /**
@@ -709,14 +872,6 @@ export type SlackMentionResult = {
  */
 export type SlackInboundResult = SlackMentionResult;
 
-/** {@link SlackInboundResult}, or a promise resolving to one. */
-
-/**
- * eve's full-context Slack event handlers: the innermost link of every
- * channel's renderer chain. The default sign-in `interaction.opened` handler keeps
- * the full {@link SlackEventContext} because it owns the public link-free
- * status, which authored renderers, limited to private delivery, can't post.
- */
 export type SlackChannelInternalEvents = {
   readonly [T in SlackRenderedEvent]?: SlackEventHandler<T>;
 } & {
@@ -726,7 +881,11 @@ export type SlackChannelInternalEvents = {
   ) => void | Promise<void>;
 };
 
-export type SlackApprovalChannel = "direct-message" | "thread";
+/**
+ * Where an input request appears: the shared `"thread"`, or only for the Slack user who
+ * triggered the turn, in their `"direct-message"` or as an `"ephemeral"` message in the thread.
+ */
+export type SlackApprovalChannel = "direct-message" | "ephemeral" | "thread";
 
 /** Input request passed to a {@link SlackApprovalChannelResolver}. */
 export type SlackApprovalRequest = Interaction;
@@ -737,6 +896,10 @@ export type SlackApprovalChannelResolver = (
   ctx: SessionContext,
 ) => SlackApprovalChannel | Promise<SlackApprovalChannel>;
 
+/**
+ * Options for {@link slackChannel}: credentials, routing, message and interaction hooks, and
+ * rendering overrides.
+ */
 export interface SlackChannelConfig {
   /** Slack API transport overrides: base URLs and a custom fetch. */
   readonly api?: SlackTransportOptions;
@@ -744,9 +907,9 @@ export interface SlackChannelConfig {
   readonly botName?: string;
 
   /**
-   * Chooses where each input request is delivered. Direct-message requests go to the
-   * Slack user who triggered the active turn; the session thread names that reviewer
-   * without exposing the request. Defaults to `"thread"` when omitted.
+   * Chooses where each input request is delivered. Direct-message and ephemeral requests
+   * go only to the Slack user who triggered the active turn; the session thread names that
+   * reviewer without exposing the request. Defaults to `"thread"` when omitted.
    */
   readonly approvalChannel?: SlackApprovalChannelResolver;
 
@@ -813,7 +976,9 @@ export interface SlackChannelConfig {
   /**
    * Handles human-authored Slack messages. Specialized `onAppMention` and
    * `onDirectMessage` handlers take precedence for their event types. Other
-   * channel messages are ignored when this hook is omitted.
+   * channel messages are ignored when this hook is omitted. Without
+   * `onMessageEdited`, this hook also decides edits to messages it would
+   * receive; see `onMessageEdited`.
    */
   onMessage?(
     ctx: SlackInboundMessageContext,
@@ -824,7 +989,9 @@ export interface SlackChannelConfig {
    * Invoked when a Slack `app_mention` event arrives (only `app_mention`;
    * other event types are ignored). Decides whether to dispatch and with
    * what auth. It renders nothing: the renderer chain's `received`
-   * acknowledges the mention while this hook runs.
+   * acknowledges the mention while this hook runs. Without
+   * `onMessageEdited`, it also decides edits to messages that mention the bot
+   * before or after the edit.
    *
    * Return `{ auth }` to dispatch with that session auth context, or `null`
    * to drop the mention. May be sync or async; the result is awaited before
@@ -843,6 +1010,7 @@ export interface SlackChannelConfig {
    * filtered out first, so handlers only see plain user-authored DMs.
    * Decides whether to dispatch and with what auth. It renders nothing: the
    * renderer chain's `received` acknowledges the message while this hook runs.
+   * Without `onMessageEdited`, it also decides edits to direct messages.
    *
    * Return `{ auth }` to dispatch with that session auth context, or `null`
    * to drop the message. May be sync or async; the result is awaited before
@@ -857,11 +1025,44 @@ export interface SlackChannelConfig {
   ): SlackMentionResult | Promise<SlackMentionResult>;
 
   /**
+   * Invoked when a person edits one of their Slack messages in a thread that
+   * already has an eve session. Bot and app edits, link unfurls, and edits
+   * outside such a thread never reach it.
+   *
+   * Return `{ auth }` to send the edit to the session, or `null` to drop it.
+   * eve sends it as a `<slack_message_edit>` block: a diff of the changed lines
+   * when Slack includes the previous text, and always the full edited text. The
+   * edit follows the channel's `turnPolicy` like any message: by default it
+   * steers an active turn, and it starts a turn otherwise. A turn an edit
+   * starts shows no status until its first tool call finishes, so pair this
+   * with the `no_reply` tool to let the agent stay silent when the edit
+   * changes nothing. `title`, `history`, and thread context don't apply to
+   * edits, and `status` has no effect: edits are always deferred. `guidance`
+   * goes into the `<slack_message_edit>` block.
+   *
+   * By default, the edited message goes to the hook a new message of the same
+   * kind would reach: for a DM, `onDirectMessage`, then `onMessage`; for a
+   * message that mentions the bot before or after the edit, `onAppMention`,
+   * then `onMessage`; in a code channel, `onMessage`, then `onAppMention`;
+   * otherwise `onMessage`. Without one, DMs, mentions, and code channel
+   * messages use the author's workspace-scoped auth, and other edits are
+   * dropped. An authored `onEvent` comes before this default. Thrown errors
+   * are caught and logged and the edit is dropped. Requires the
+   * `message.channels`, `message.groups`, `message.im`, and `message.mpim`
+   * events, which the generated app manifest includes.
+   */
+  onMessageEdited?(
+    ctx: SlackInboundMessageContext,
+    edit: SlackMessageEdit,
+  ): SlackMentionResult | Promise<SlackMentionResult>;
+
+  /**
    * Fallback handler for signed Slack Events API callbacks. An authored
-   * `onAppMention` or `onDirectMessage` takes precedence for events accepted
-   * by that specialized handler; otherwise the raw event arrives here. When
-   * neither a specialized handler nor `onEvent` is authored, mentions and DMs
-   * retain their built-in defaults and other event types are ignored.
+   * `onAppMention`, `onDirectMessage`, or `onMessageEdited` takes precedence
+   * for events accepted by that specialized handler; otherwise the raw event
+   * arrives here. When neither a specialized handler nor `onEvent` is
+   * authored, mentions, DMs, and message edits retain their built-in defaults
+   * and other event types are ignored.
    *
    * The handler owns control flow. Call `ctx.send(...)` zero, one, or many
    * times to start turns on Slack, and use `ctx.waitUntil(...)` for detached
@@ -896,6 +1097,27 @@ export interface SlackChannelConfig {
     action: SlackInteractionAction,
     ctx: SlackInteractionContext,
   ): void | Promise<void>;
+
+  /**
+   * Handles the app's own Slack views. `event.type` says what happened:
+   *
+   * - `"submit"`: a person submitted a modal. The hook runs before eve answers
+   *   Slack, so it can return field errors or a replacement view. Finish within
+   *   Slack's three-second deadline and use `ctx.waitUntil(...)` for later
+   *   work. A thrown error returns a 500, which keeps the modal open. Without
+   *   this hook, eve closes custom modals without delivering them.
+   * - `"close"`: a person closed a modal opened with `notify_on_close: true`.
+   *   eve answers Slack first and runs the hook through `waitUntil()`, so its
+   *   return value is ignored. Errors are caught and logged.
+   *
+   * eve's **Type your answer** modal goes to `onAnswers` instead. The context
+   * has no thread or session: carry a record ID in `private_metadata` and
+   * authorize `event.user` against it.
+   */
+  onView?(
+    event: SlackViewEvent,
+    ctx: SlackViewContext,
+  ): SlackViewResponse | void | Promise<SlackViewResponse | void>;
 
   /**
    * Handles Slack message shortcuts (`message_action`) and global shortcuts
@@ -952,7 +1174,6 @@ function rebuildSlackContext(
     channelId: state.channelId ?? "",
     threadTs: state.threadTs ?? "",
     codeChannel: state.codeChannel === true,
-    // Read at post time: `deliver` may move replies to a new thread after the context is built.
     replyThreadTs: () => state.replyThreadTs ?? undefined,
     installationTeamId: state.installationTeamId ?? undefined,
     teamId: state.teamId ?? undefined,
@@ -995,6 +1216,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
+  const conversationKindReader = createSlackConversationKindReader();
   const slackFetchFile = createSlackFetchFile({
     api,
     botToken: config.credentials?.botToken,
@@ -1011,6 +1233,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     taskCard: renderDefaultSlackTaskCard,
   });
   const renderTurnStarted = rendering.events["turn.started"];
+  const renderCallSettled = rendering.events["call.settled"];
+  const renderTurnSettled = rendering.events["turn.settled"];
   const events = withTaskCards(
     {
       ...rendering.events,
@@ -1021,19 +1245,30 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         if (triggeringUserId !== undefined) {
           channel.state.triggeringUserId = triggeringUserId;
         }
-        // A message folded into a running turn doesn't move that turn's replies.
         if (channel.state.pendingReplyThreadTs !== undefined) {
           channel.state.replyThreadTs = channel.state.pendingReplyThreadTs;
           channel.state.pendingReplyThreadTs = undefined;
         }
+        channel.state.quietStatus = channel.state.pendingQuietTurn === true;
+        channel.state.pendingQuietTurn = null;
         await renderTurnStarted?.(event, ctx);
+      },
+      async "call.settled"(event, ctx) {
+        const settled = sessionTables(ctx.view).calls[event.data.callId];
+        if (settled === undefined || settled.capability.hidden !== true) {
+          ctx.channel.state.quietStatus = null;
+        }
+        await renderCallSettled?.(event, ctx);
+      },
+      async "turn.settled"(event, ctx) {
+        ctx.channel.state.quietStatus = null;
+        ctx.channel.state.pendingQuietTurn = null;
+        await renderTurnSettled?.(event, ctx);
       },
     },
     rendering.taskCard,
   );
 
-  // Set of events we've already handled on this process.
-  // Light weight dedup mechanism - not reliable across multiple invocations.
   const handledEvents = new Set<string>();
 
   const channel = defineChannel<
@@ -1063,28 +1298,30 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         teamId: state.teamId,
         threadTs: state.threadTs,
         triggeringUserId: state.triggeringUserId ?? null,
-        // Unlisted in SlackInstrumentationMetadata, so not public API: openCodeChannel() locates
-        // the conversation with these whatever auth the session runs as.
         installationTeamId: state.installationTeamId ?? null,
         triggeringMessageTs: state.triggeringMessageTs ?? null,
         ...(state.codeChannel === true && { codeChannel: true }),
       };
     },
     audience: ({ state }) => state.audience ?? "unknown",
+    space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
       return rebuildSlackContext(state, session, api, config.credentials);
     },
 
-    // The runtime hands `deliver` the full adapter context; `session.auth.current`
-    // is the caller of this delivery.
     deliver(
       payload,
       channel: SlackChannelContext & { readonly session: ChannelContext["session"] },
     ) {
-      recordSlackPrincipal(channel.state, channel.session.auth.current, payload);
+      recordSlackPrincipal(
+        channel.state,
+        payload.auth !== undefined ? payload.auth : channel.session.auth.current,
+        payload,
+      );
       followReplyThread(channel.state, payload);
       followTriggeringMessage(channel.state, payload);
+      followQuietTurn(channel.state, payload);
       return withUndeliveredReplyNote(channel.state, payload, "Slack");
     },
 
@@ -1116,6 +1353,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
           config,
           received: rendering.received,
           userResolver,
+          conversationKindReader,
           uploadPolicy,
           handledEvents,
           headers: req.headers,
@@ -1152,23 +1390,15 @@ function defaultOnAnswers(ctx: SlackAnswerContext): SlackAnswerResult {
   return { auth: ctx.defaultAuth };
 }
 
-/**
- * Shared proactive Slack receive path used by both the channel's public
- * `receive` hook and the pre-bound `send` function exposed to `onEvent`.
- */
 async function receiveOnSlack(
   input: GenericReceiveInput<SlackReceiveTarget>,
   deps: {
     readonly from: ChannelFrom<SlackChannelState>;
     readonly api: SlackTransportOptions | undefined;
-    /** Whether `slackChannel({ codeChannels: true })` enabled code channels. */
     readonly codeChannels: boolean;
     readonly credentials: SlackChannelCredentials | undefined;
-    /** Installation workspace inherited from an inbound trigger. */
     readonly installationTeamId?: string;
-    /** Slack team id seeded into session state, when the trigger carried one. */
     readonly teamId?: string;
-    /** Slack user id seeded into session state, when the trigger carried one. */
     readonly triggeringUserId?: string;
   },
 ): Promise<Delivery> {
@@ -1218,7 +1448,6 @@ async function receiveOnSlack(
       installationTeamId,
       teamId: deps.teamId,
     });
-    // Upload-only posts return a file ID, not a message ts; always anchor the root first.
     const { files, ...rootMessage } = initialMessage;
     const posted = await thread.post(rootMessage);
     threadTs = posted.id;
@@ -1231,9 +1460,6 @@ async function receiveOnSlack(
     }
   }
 
-  // Threadless proactive runs need distinct identities until their first
-  // Slack post supplies the real thread timestamp and aliases the session.
-  // A keyed send derives its identity from the key, so a retry finds its session.
   const continuationThreadTs =
     threadTs ||
     (send.idempotencyKey === undefined
@@ -1270,7 +1496,6 @@ function threadlessIdentityFromKey(idempotencyKey: string): string {
   return `key-${createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)}`;
 }
 
-/** Opens a code channel from the origin message and starts its one session. */
 async function receiveInNewCodeChannel(
   input: Parameters<typeof receiveOnSlack>[0],
   deps: Parameters<typeof receiveOnSlack>[1],
@@ -1297,19 +1522,12 @@ async function receiveInNewCodeChannel(
     teamId: deps.teamId,
     triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
   });
-  // A session someone already started in the channel gets the history too, so
-  // a repeated call delivers it twice rather than an early message losing it.
   const { message, target: _target, ...send } = input;
   return await deps
     .from(opened.address)
     .send(message, { ...send, auth: opened.auth, state: opened.state });
 }
 
-/**
- * Opens a Slack code channel from a message and returns what its one session
- * needs: the address, the state, and the auth moved into the channel. Both
- * `target.codeChannel` and `ctx.openCodeChannel()` open through it.
- */
 async function openSlackCodeChannel(input: {
   readonly auth: SessionAuthContext | null;
   readonly installationTeamId: string | undefined;
@@ -1337,7 +1555,6 @@ async function openSlackCodeChannel(input: {
     auth: codeChannelAuth(input.auth, channelId),
     channelId,
     state: {
-      // The channel has the origin's privacy, which eve checked before copying anything.
       audience: isPrivate ? "private" : "public",
       channelId,
       codeChannel: true,
@@ -1350,13 +1567,11 @@ async function openSlackCodeChannel(input: {
   };
 }
 
-/** The origin's Slack auth, moved to the code channel, so the session knows where it runs. */
 function codeChannelAuth(
   auth: SessionAuthContext | null,
   codeChannelId: string,
 ): SessionAuthContext | null {
   if (auth?.authenticator !== "slack-webhook") return auth;
-  // A code channel session has no thread of its own.
   const { thread_ts: _threadTs, ...attributes } = auth.attributes;
   return {
     ...auth,
@@ -1369,12 +1584,6 @@ function shouldDropSlackHttpTimeoutRetry(headers: Headers): boolean {
   return retryNum >= 1 && headers.get("x-slack-retry-reason") === "http_timeout";
 }
 
-/**
- * Handles an inbound non-interactivity Slack POST: parses the JSON envelope,
- * answers URL verification, selects one authored specific handler, generic
- * fallback, or built-in message default, and schedules it under `waitUntil`.
- * Returns `200 OK` in every case because Slack only requires an immediate ACK.
- */
 async function handleEventPost(input: {
   readonly api: SlackTransportOptions | undefined;
   readonly body: string;
@@ -1385,6 +1594,7 @@ async function handleEventPost(input: {
   readonly config: SlackChannelConfig;
   readonly received: SlackRenderChain["received"];
   readonly userResolver: SlackUserResolver | undefined;
+  readonly conversationKindReader: SlackConversationKindReader;
   readonly uploadPolicy: UploadPolicy;
   readonly handledEvents: Set<string>;
 }): Promise<Response> {
@@ -1412,8 +1622,6 @@ async function handleEventPost(input: {
   const receivingBotUserId = slackEventReceivingBotUserId(envelope);
   const installationTeamId = slackEventInstallationTeamId(envelope);
 
-  // Slack requires an agent to stop when a person stops a code channel session.
-  // The stop names the channel, or a thread in it; both are the channel's one session.
   const stopped = envelope.event;
   const stoppedChannelId = stopped.channel;
   if (
@@ -1421,7 +1629,6 @@ async function handleEventPost(input: {
     stopped.type === "agent_session_stopped" &&
     typeof stoppedChannelId === "string"
   ) {
-    // A redelivered stop must not cancel a turn that started after the first one.
     if (isDuplicateEvent(envelope, payload.retry, input.handledEvents)) {
       return new Response("ok");
     }
@@ -1434,7 +1641,6 @@ async function handleEventPost(input: {
     const onEvent = config.onEvent;
     input.waitUntil(
       (async () => {
-        // A threaded stop needs the code channel lookup, which must not hold Slack's ack.
         if (
           stopped.thread_ts !== undefined &&
           !(await isSlackCodeChannel(stoppedChannelId, workspaceRequest))
@@ -1452,8 +1658,6 @@ async function handleEventPost(input: {
           });
           return;
         }
-        // A turn that died without ending leaves the status at `processing`, which
-        // never times out, so stop must still reset it.
         if (!(await cancelledARunningTurn(input.from, stoppedChannelId))) {
           await setSlackCodeChannelStatus(workspaceRequest, stoppedChannelId, "active");
         }
@@ -1466,48 +1670,43 @@ async function handleEventPost(input: {
     return new Response("ok");
   }
 
-  // Handler precedence, in fall-through order:
-  // 1) an authored mention/DM handler for its own event kind,
-  // 2) an authored generic `onEvent` fallback,
-  // 3) the built-in mention/DM defaults.
   let dispatch: (() => Promise<void>) | null = null;
   let builtinDefault: (() => Promise<void>) | null = null;
 
+  const dispatchInput = (kind: SlackMessageKind, message: SlackMessage) => ({
+    api: input.api,
+    appId,
+    botUserId,
+    codeChannelOnly: undefined,
+    detectCodeChannels: config.codeChannels === true,
+    receivingBotUserId,
+    from: input.from,
+    resolveSession: input.resolveSession,
+    credentials: config.credentials,
+    installationTeamId,
+    kind,
+    message,
+    received: input.received,
+    resolvesTypedInput: config.onAnswers === undefined && config.approvalChannel === undefined,
+    threadContext: config.threadContext,
+    uploadPolicy: input.uploadPolicy,
+    userResolver: input.userResolver,
+    conversationKindReader: input.conversationKindReader,
+  });
   const dispatchMessage =
     (
-      kind: "app_mention" | "channel_message" | "direct_message",
+      kind: SlackMessageKind,
       message: SlackMessage,
       handler: NonNullable<SlackChannelConfig["onMessage"]>,
       codeChannelOnly?: SlackCodeChannelOnly,
     ) =>
     () =>
-      dispatchSlackMessage({
-        api: input.api,
-        appId,
-        botUserId,
-        codeChannelOnly,
-        detectCodeChannels: config.codeChannels === true,
-        receivingBotUserId,
-        from: input.from,
-        resolveSession: input.resolveSession,
-        credentials: config.credentials,
-        handler,
-        installationTeamId,
-        kind,
-        message,
-        received: input.received,
-        // A typed reply would bypass a custom `onAnswers` and could answer
-        // a request `approvalChannel` sent privately, so either one disables it.
-        resolvesTypedInput: config.onAnswers === undefined && config.approvalChannel === undefined,
-        threadContext: config.threadContext,
-        uploadPolicy: input.uploadPolicy,
-        userResolver: input.userResolver,
-      });
+      dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
 
   if (payload.kind === "app_mention" || payload.kind === "direct_message") {
     const kind = payload.kind;
     const message = slackMessageFromWebhookPayload(payload, installationTeamId);
-    if (message !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
       const specialized = kind === "app_mention" ? config.onAppMention : config.onDirectMessage;
       const handler = specialized ?? config.onMessage;
       if (handler !== undefined) dispatch = dispatchMessage(kind, message, handler);
@@ -1515,12 +1714,22 @@ async function handleEventPost(input: {
     }
   }
 
+  const edit = parseMessageEditEvent(envelope);
+  if (edit !== null && !isIgnoredSlackMessage({ appId, botUserId }, edit.message)) {
+    const dispatchEdit = (handler: NonNullable<SlackChannelConfig["onMessageEdited"]>) => () =>
+      dispatchSlackMessage({
+        ...dispatchInput(slackEditKind(edit, botUserId), edit.message),
+        edit,
+        handler: (ctx, message) => handler(ctx, { ...edit, message }),
+      });
+    if (config.onMessageEdited !== undefined) dispatch = dispatchEdit(config.onMessageEdited);
+    else builtinDefault = dispatchEdit(defaultOnMessageEdited(config));
+  }
+
   const onMessage = config.onMessage;
   if (dispatch === null && onMessage !== undefined) {
     const message = parseMessageEvent(envelope);
-    if (message !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, message)) {
-      // Slack also emits message.channels for an app mention. The app_mention
-      // callback owns that user action so the generic message is not duplicated.
+    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
       if (botUserId === undefined || !message.text.includes(`<@${botUserId}`)) {
         dispatch = dispatchMessage("channel_message", message, onMessage);
       }
@@ -1543,15 +1752,12 @@ async function handleEventPost(input: {
             installationTeamId,
           });
 
-  // Slack asks agents to answer in a code channel without a mention. Every message
-  // there is addressed to the agent, so an authored mention handler gates it. Only the
-  // lookup tells a code channel apart, so a message elsewhere falls back to `onEvent`.
   if (dispatch === null && builtinDefault === null && config.codeChannels === true) {
     const message = parseMessageEvent(envelope);
     if (
       message !== null &&
       message.author?.isBot === false &&
-      !isSelfAuthoredSlackMessage({ appId, botUserId }, message) &&
+      !isIgnoredSlackMessage({ appId, botUserId }, message) &&
       !isSlackCodeChannelOriginContext(message.raw) &&
       (botUserId === undefined || !message.text.includes(`<@${botUserId}`))
     ) {
@@ -1566,8 +1772,6 @@ async function handleEventPost(input: {
     }
   }
 
-  // Specialized handlers retain their bot/subtype filters. onMessage receives
-  // newly posted messages except this app's own; onEvent is the raw fallback.
   dispatch ??= dispatchOnEvent ?? builtinDefault;
   if (dispatch === null) return new Response("ok");
 
@@ -1577,7 +1781,6 @@ async function handleEventPost(input: {
   return new Response("ok");
 }
 
-/** Whether this process already handled the event; marks it handled otherwise. */
 function isDuplicateEvent(
   envelope: SlackEventEnvelope,
   retry: { readonly num?: unknown; readonly reason?: unknown } | undefined,
@@ -1598,20 +1801,37 @@ function isDuplicateEvent(
   return false;
 }
 
-function isSelfAuthoredSlackMessage(
+const SLACK_SYSTEM_USER_IDS: ReadonlySet<string> = new Set(["USLACK", "USLACKBOT"]);
+
+function isIgnoredSlackMessage(
   identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
   message: SlackMessage,
 ): boolean {
-  if (identity.botUserId !== undefined && message.author?.userId === identity.botUserId) {
+  const userId = message.author?.userId;
+  if (
+    userId !== undefined &&
+    (userId === identity.botUserId || SLACK_SYSTEM_USER_IDS.has(userId))
+  ) {
     return true;
   }
 
-  // App-authored message events can omit `user`, so match Slack's app identity
-  // as a fallback. Other bots keep flowing to authored onMessage handlers.
   return identity.appId !== undefined && message.raw.app_id === identity.appId;
 }
 
-/** Limits a message hook to code channels; `otherwise` serves a message posted elsewhere. */
+type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
+
+function slackEditKind(edit: SlackMessageEdit, botUserId: string | undefined): SlackMessageKind {
+  if (edit.message.raw.channel_type === "im") return "direct_message";
+  if (mentionsBot(edit.message.text, botUserId) || mentionsBot(edit.previousText, botUserId)) {
+    return "app_mention";
+  }
+  return "channel_message";
+}
+
+function mentionsBot(text: string | undefined, botUserId: string | undefined): boolean {
+  return botUserId !== undefined && text !== undefined && text.includes(`<@${botUserId}`);
+}
+
 interface SlackCodeChannelOnly {
   readonly otherwise?: () => Promise<void>;
 }
@@ -1620,7 +1840,6 @@ async function dispatchSlackMessage(input: {
   readonly api: SlackTransportOptions | undefined;
   readonly appId: string | undefined;
   readonly botUserId: string | undefined;
-  /** Serves the message only when it was posted in a code channel. */
   readonly codeChannelOnly: SlackCodeChannelOnly | undefined;
   readonly detectCodeChannels: boolean;
   readonly receivingBotUserId: string | undefined;
@@ -1629,14 +1848,17 @@ async function dispatchSlackMessage(input: {
   readonly credentials: SlackChannelCredentials | undefined;
   readonly handler: NonNullable<SlackChannelConfig["onMessage"]>;
   readonly installationTeamId: string | undefined;
-  readonly kind: "app_mention" | "channel_message" | "direct_message";
+  readonly kind: SlackMessageKind;
   readonly message: SlackMessage;
+  readonly edit?: SlackMessageEdit;
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly uploadPolicy: UploadPolicy;
   readonly userResolver: SlackUserResolver | undefined;
+  readonly conversationKindReader: SlackConversationKindReader;
 }): Promise<void> {
+  const { edit } = input;
   const request = buildSlackWorkspaceHandle({
     api: input.api,
     botToken: input.credentials?.botToken,
@@ -1647,31 +1869,36 @@ async function dispatchSlackMessage(input: {
     request,
     teamId: input.installationTeamId ?? input.message.teamId,
   };
+  let conversationInfo: ReturnType<typeof request> | undefined;
+  const conversationRequest: typeof request = (operation, body) =>
+    operation === "conversations.info"
+      ? (conversationInfo ??= request(operation, body))
+      : request(operation, body);
   let resolvedMessage: Promise<SlackMessage> | undefined;
   const resolveMessage = () =>
     (resolvedMessage ??=
       input.userResolver === undefined
         ? Promise.resolve(input.message)
         : withSlackUserInfo(input.message, input.userResolver, userLookup));
-  // Mentions and DMs are addressed to the agent, so their hooks see the looked-up author.
-  // Other channel messages are mostly dropped, so they are looked up only at delivery.
-  const message = input.kind === "channel_message" ? input.message : await resolveMessage();
+  const codeChannelLookup =
+    input.detectCodeChannels && input.kind !== "direct_message"
+      ? isSlackCodeChannel(input.message.channelId, conversationRequest)
+      : Promise.resolve(false);
+  const [message, codeChannel] = await Promise.all([
+    input.kind === "channel_message" || edit !== undefined
+      ? Promise.resolve(input.message)
+      : input.codeChannelOnly === undefined
+        ? resolveMessage()
+        : codeChannelLookup.then((isCodeChannel) =>
+            isCodeChannel ? resolveMessage() : input.message,
+          ),
+    codeChannelLookup,
+  ]);
   const author = message.author;
-  // Code channel detection and the privacy check read the same conversation.
-  let conversationInfo: ReturnType<typeof request> | undefined;
-  const conversationRequest: typeof request = (operation, body) =>
-    operation === "conversations.info"
-      ? (conversationInfo ??= request(operation, body))
-      : request(operation, body);
-  const codeChannel =
-    input.detectCodeChannels &&
-    input.kind !== "direct_message" &&
-    (await isSlackCodeChannel(input.message.channelId, conversationRequest));
   if (!codeChannel && input.codeChannelOnly !== undefined) {
     await input.codeChannelOnly.otherwise?.();
     return;
   }
-  // A code channel is one session: every message in it, threaded or not, shares its address.
   const threadTs = codeChannel ? "" : input.message.threadTs;
   const isThreadReply = input.message.threadTs !== input.message.ts;
   const replyThreadTs = codeChannel && isThreadReply ? input.message.threadTs : null;
@@ -1699,6 +1926,7 @@ async function dispatchSlackMessage(input: {
     triggeringMessageTs: input.message.ts,
     triggeringUserId: author?.userId ?? null,
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
+    ...(edit !== undefined && { quiet: true }),
   };
   const sessionDefaultAuth =
     author === undefined
@@ -1721,13 +1949,15 @@ async function dispatchSlackMessage(input: {
     resolveSession: input.resolveSession,
     state: channelState,
   });
-  let privateConversation: Promise<boolean> | undefined;
-  const isDMOrPrivateChannel = () =>
-    (privateConversation ??= isPrivateSlackConversation({
+  let conversationKind: Promise<SlackConversationKind> | undefined;
+  const readConversationKind = () =>
+    (conversationKind ??= input.conversationKindReader({
       channelId: input.message.channelId,
       raw: input.message.raw,
       request: conversationRequest,
+      teamId: input.installationTeamId ?? input.message.teamId,
     }));
+  const isDMOrPrivateChannel = async () => (await readConversationKind()).isPrivate;
   const openCodeChannel = async (options: SlackOpenCodeChannelOptions = {}) => {
     if (!input.detectCodeChannels) {
       throw new Error(
@@ -1743,17 +1973,20 @@ async function dispatchSlackMessage(input: {
       installationTeamId: input.installationTeamId,
       message: input.message,
       name: options.name,
-      // Not `conversationRequest`: its cached origin lookup would answer the
-      // privacy check on the new channel.
       request,
       resolveSession: input.resolveSession,
     });
   };
-  const isBotMentioned =
-    input.kind === "app_mention" ||
-    (input.botUserId !== undefined && input.message.text.includes(`<@${input.botUserId}`));
+  const isMentionedNow =
+    (input.kind === "app_mention" && edit === undefined) ||
+    mentionsBot(input.message.text, input.botUserId);
+  const isBotMentioned = isMentionedNow || mentionsBot(edit?.previousText, input.botUserId);
+
+  if (edit !== undefined && (await sessionOperations.resolveSession()) === undefined) return;
+  const hookMessage = edit === undefined ? message : await resolveMessage();
   const ctx: SlackInboundMessageContext = {
     ...sessionOperations,
+    ...(edit !== undefined && { edit: { ...edit, message: hookMessage } }),
     isBotMentioned: () => isBotMentioned,
     isDMOrPrivateChannel,
     isSubscribed: async () => (await sessionOperations.resolveSession()) !== undefined,
@@ -1762,19 +1995,15 @@ async function dispatchSlackMessage(input: {
     thread,
   };
 
-  // A mention or DM is addressed to the agent, so it is acknowledged while the
-  // hook decides. Other channel messages are mostly dropped, so they are
-  // acknowledged only once the hook dispatches. A code channel's status belongs
-  // to its one session, so a dropped message must not clear it mid-turn.
-  const acknowledgeFirst = input.kind !== "channel_message" && !codeChannel;
+  const acknowledgeFirst = input.kind !== "channel_message" && !codeChannel && edit === undefined;
   const acknowledged = acknowledgeFirst
     ? acknowledgeMessage(input.received, input.message, { slack, thread })
     : undefined;
   let result;
   try {
-    result = await input.handler(ctx, message);
+    result = await input.handler(ctx, hookMessage);
   } catch (error) {
-    logError(log, `${input.kind} handler failed`, error, {
+    logError(log, `${edit === undefined ? input.kind : "message edit"} handler failed`, error, {
       channelId: input.message.channelId,
     });
   }
@@ -1785,18 +2014,32 @@ async function dispatchSlackMessage(input: {
     }
     return;
   }
-  await (acknowledged ?? acknowledgeMessage(input.received, input.message, { slack, thread }));
+  if (edit === undefined && result.status === "deferred") channelState.quiet = true;
+  const acknowledgedBeforeSend =
+    acknowledged === undefined && channelState.quiet !== true
+      ? acknowledgeMessage(input.received, input.message, { slack, thread })
+      : undefined;
 
-  const isPrivateConversation = await isDMOrPrivateChannel();
-  channelState.audience =
-    input.kind === "direct_message" || isPrivateConversation ? "private" : "public";
   await deliverSlackMessage({
+    startsThread:
+      !codeChannel &&
+      !isThreadReply &&
+      edit === undefined &&
+      (input.kind === "app_mention" || input.kind === "direct_message"),
+    acknowledged: acknowledgedBeforeSend,
+    applyConversationKind: ({ isPrivate, spaceType, visibility }) => {
+      channelState.audience = input.kind === "direct_message" || isPrivate ? "private" : "public";
+      if (spaceType !== undefined) channelState.spaceType = spaceType;
+      if (visibility !== undefined) channelState.spaceVisibility = visibility;
+    },
     botUserId: input.receivingBotUserId,
+    conversationKind: readConversationKind(),
     credentials: input.credentials,
     kind: input.kind,
-    isPrivateConversation,
-    isMentioned: isBotMentioned,
-    message: await resolveMessage(),
+    isMentioned: isMentionedNow,
+    message: resolveMessage(),
+    rawMessage: input.message,
+    edit,
     resolvesTypedInput: input.resolvesTypedInput,
     result,
     sessionOperations,
@@ -1805,9 +2048,9 @@ async function dispatchSlackMessage(input: {
     uploadPolicy: input.uploadPolicy,
     users: input.userResolver && { resolver: input.userResolver, ...userLookup },
   });
+  await acknowledged;
 }
 
-/** Opens a code channel from an inbound message and binds operations to its one session. */
 async function openCodeChannelFromMessage(input: {
   readonly defaultAuth: SessionAuthContext | null;
   readonly from: ChannelFrom<SlackChannelState>;
@@ -1834,10 +2077,7 @@ async function openCodeChannelFromMessage(input: {
     resolveSession: input.resolveSession,
     state: opened.state,
   });
-  // Slack auth a hook passes names the origin thread; the session runs in the channel.
-  const moved = <T extends { readonly auth?: SessionAuthContext | null }>(
-    options: T | undefined,
-  ) =>
+  const moved = <T extends { readonly auth?: SessionAuthContext | null }>(options: T | undefined) =>
     options?.auth ? { ...options, auth: codeChannelAuth(options.auth, opened.channelId) } : options;
   return {
     ...operations,
@@ -1847,7 +2087,6 @@ async function openCodeChannelFromMessage(input: {
   };
 }
 
-/** Runs the renderer chain's `received`; an acknowledgement that fails never fails dispatch. */
 async function acknowledgeMessage(
   received: SlackRenderChain["received"],
   message: SlackMessage,
@@ -1860,7 +2099,6 @@ async function acknowledgeMessage(
   }
 }
 
-/** Runs a generic Events API handler with an imperative Slack operation surface. */
 async function dispatchSlackEvent(input: {
   readonly api: SlackTransportOptions | undefined;
   readonly from: ChannelFrom<SlackChannelState>;
@@ -1895,21 +2133,22 @@ async function dispatchSlackEvent(input: {
           typeof input.envelope.event.user === "string" ? input.envelope.event.user : undefined,
         ),
       }),
-    send: async (message, options) =>
-      await receiveOnSlack(
+    send: async (message, options) => {
+      const baseContext = {
+        from: input.from,
+        api: input.api,
+        codeChannels: input.codeChannels,
+        credentials: input.credentials,
+        installationTeamId: input.installationTeamId,
+        teamId,
+      };
+      return await receiveOnSlack(
         { ...toSessionSendOptions(options), target: options.target, message },
-        {
-          from: input.from,
-          api: input.api,
-          codeChannels: input.codeChannels,
-          credentials: input.credentials,
-          installationTeamId: input.installationTeamId,
-          teamId,
-          ...(typeof input.envelope.event.user === "string"
-            ? { triggeringUserId: input.envelope.event.user }
-            : {}),
-        },
-      ),
+        typeof input.envelope.event.user === "string"
+          ? { ...baseContext, triggeringUserId: input.envelope.event.user }
+          : baseContext,
+      );
+    },
     slack: buildSlackWorkspaceHandle({
       api: input.api,
       botToken: input.credentials?.botToken,
@@ -1933,11 +2172,6 @@ async function dispatchSlackEvent(input: {
   await Promise.allSettled(waitUntilTasks);
 }
 
-/**
- * Verifies the inbound Slack request and returns its raw body, or
- * `null` when verification fails. Failures are logged so misconfigured
- * deployments are visible — the route returns 401 to Slack.
- */
 async function verifyInbound(
   req: Request,
   credentials: SlackChannelCredentials | undefined,
@@ -1956,19 +2190,23 @@ async function verifyInbound(
 }
 
 async function deliverSlackMessage(input: {
+  readonly acknowledged: Promise<void> | undefined;
+  readonly applyConversationKind: (kind: SlackConversationKind) => void;
   readonly botUserId: string | undefined;
+  readonly conversationKind: Promise<SlackConversationKind>;
   readonly sessionOperations: SlackSessionOperations;
   readonly credentials: SlackChannelCredentials | undefined;
-  readonly isPrivateConversation: boolean;
   readonly isMentioned: boolean;
+  readonly startsThread: boolean;
   readonly kind: string;
-  readonly message: SlackMessage;
+  readonly message: Promise<SlackMessage>;
+  readonly rawMessage: SlackMessage;
+  readonly edit: SlackMessageEdit | undefined;
   readonly resolvesTypedInput: boolean;
   readonly result: Exclude<SlackInboundResult, null>;
   readonly thread: SlackThread;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly uploadPolicy: UploadPolicy;
-  /** Looks up thread-reply senders; `undefined` when `messageContext.users` is off. */
   readonly users:
     | {
         readonly resolver: SlackUserResolver;
@@ -1977,42 +2215,60 @@ async function deliverSlackMessage(input: {
       }
     | undefined;
 }): Promise<void> {
-  const { message, thread } = input;
-  // This runs in the webhook's `waitUntil` task; an unguarded throw would
-  // reject silently into the dispatch `allSettled` ("no response, no logs").
+  const { edit, rawMessage, thread } = input;
   try {
-    const priorMessages =
-      input.threadContext === undefined
-        ? []
-        : await loadThreadContextMessages(thread, message, input.threadContext);
-    // A message that starts the thread's session carries the replies as history; a started
-    // session gets them as a transcript, as before. Authored history keeps the transcript.
+    const loadsThreadContext = input.threadContext !== undefined && edit === undefined;
+    const priorMessagesPromise = loadsThreadContext
+      ? loadThreadContextMessages(thread, rawMessage, input.threadContext)
+      : Promise.resolve([]);
+    const existingSessionPromise =
+      loadsThreadContext &&
+      input.result.history === undefined &&
+      rawMessage.threadTs !== rawMessage.ts
+        ? input.sessionOperations.resolveSession()
+        : undefined;
+    const filePartsPromise =
+      edit !== undefined
+        ? Promise.resolve([])
+        : collectInboundFileParts({
+            botUserId: input.botUserId,
+            fetchThreadWindow: (latest, size) => fetchSlackThreadWindow(thread, latest, size),
+            isMentioned: input.kind === "app_mention",
+            mention: rawMessage,
+            thread,
+            policy: input.uploadPolicy,
+          });
+    const usersPromise =
+      input.users === undefined
+        ? Promise.resolve(undefined)
+        : priorMessagesPromise.then((priorMessages) =>
+            resolveSlackUsers(input.users!.resolver, {
+              request: input.users!.request,
+              teamId: input.users!.teamId,
+              userIds: priorMessages.flatMap((prior) => (prior.user ? [prior.user] : [])),
+            }),
+          );
+
+    const [conversationKind, message, priorMessages, existingSession, users, fileParts] =
+      await Promise.all([
+        input.conversationKind,
+        input.message,
+        priorMessagesPromise,
+        existingSessionPromise,
+        usersPromise,
+        filePartsPromise,
+        input.acknowledged,
+      ]);
+
+    input.applyConversationKind(conversationKind);
     const seedsHistory =
       priorMessages.length > 0 &&
       input.result.history === undefined &&
-      (await input.sessionOperations.resolveSession()) === undefined;
-    // Thread replies are only model-visible, so their senders are looked up here.
-    const users =
-      input.users === undefined
-        ? undefined
-        : await resolveSlackUsers(input.users.resolver, {
-            request: input.users.request,
-            teamId: input.users.teamId,
-            userIds: priorMessages.flatMap((prior) => (prior.user ? [prior.user] : [])),
-          });
+      existingSession === undefined;
     const threadContext = seedsHistory ? undefined : formatSlackThreadContext(priorMessages, users);
     const history =
       input.result.history ??
       (seedsHistory ? slackThreadSessionHistory(priorMessages, users) : undefined);
-    const fileParts = await collectInboundFileParts({
-      botUserId: input.botUserId,
-      fetchThreadWindow: (latest, size) => fetchSlackThreadWindow(thread, latest, size),
-      // A DM can mention the app too, but every DM message brings its own files.
-      isMentioned: input.kind === "app_mention",
-      mention: message,
-      thread,
-      policy: input.uploadPolicy,
-    });
     const inboundContext: SlackInboundContext = {
       botUserId: input.botUserId,
       channelId: message.channelId,
@@ -2025,32 +2281,49 @@ async function deliverSlackMessage(input: {
       userId: message.author?.userId ?? "",
       userName: message.author?.userName,
     };
-    const attributedMessage = formatSlackInboundMessage(inboundContext, message);
+    const { guidance } = input.result;
+    const attributedMessage =
+      edit === undefined
+        ? formatSlackInboundMessage(inboundContext, {
+            guidance,
+            text: message.text,
+            ts: message.ts,
+          })
+        : formatSlackInboundMessageEdit(inboundContext, {
+            editedTs: edit.editedTs,
+            guidance,
+            previousText: edit.previousText,
+            text: message.text,
+            ts: message.ts,
+          });
     const turnMessage = buildSlackTurnMessage(
       threadContext === undefined ? attributedMessage : `${threadContext}\n\n${attributedMessage}`,
       fileParts,
     );
 
     const channelContext = input.result.context ?? [];
-    const title = input.isPrivateConversation
+    const title = conversationKind.isPrivate
       ? PRIVATE_SLACK_RUN_TITLE
       : (input.result.title ?? message.markdown);
-    // The envelope stays model-visible; pending input matches what the person typed.
-    // With typed answers off, empty text keeps the envelope itself from answering.
-    const typedText = input.resolvesTypedInput ? slackTypedText(message.text, input.botUserId) : "";
-    const sendOptions: SlackSendOptions = attachInputText(
-      {
-        auth: input.result.auth,
-        title,
-        ...(channelContext.length > 0 && { context: channelContext }),
-        ...(history !== undefined && { history }),
-      },
-      fileParts.length === 0 ? typedText : undefined,
-    );
+    const typedText =
+      input.resolvesTypedInput && edit === undefined
+        ? slackTypedText(message.text, input.botUserId)
+        : "";
+    const sendOptions: SlackSendOptions = {
+      auth: input.result.auth,
+      ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
+      ...(channelContext.length > 0 && { context: channelContext }),
+      ...(edit === undefined && { title, ...(history !== undefined && { history }) }),
+      ...(fileParts.length === 0 && { answerText: typedText }),
+    };
 
-    await input.sessionOperations.send(turnMessage, sendOptions);
+    const startsSession: SlackSendOptions & StartsNewAddressOption =
+      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined)
+        ? { ...sendOptions, [startsNewAddress]: true }
+        : sendOptions;
+    await input.sessionOperations.send(turnMessage, startsSession);
   } catch (error) {
-    logError(log, `${input.kind} delivery failed`, error, { channelId: message.channelId });
+    logError(log, `${input.kind} delivery failed`, error, { channelId: rawMessage.channelId });
   }
 }
 
@@ -2059,7 +2332,6 @@ function slackTypedText(text: string, botUserId: string | undefined): string {
   return text.replace(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "gu"), "").trim();
 }
 
-/** Whether a stop for a code channel cancelled a turn; an idle session settles the cancel `ignored`. */
 async function cancelledARunningTurn(
   from: ChannelFrom<SlackChannelState>,
   channelId: string,
@@ -2074,14 +2346,19 @@ async function cancelledARunningTurn(
   }
 }
 
-/** In a code channel, the next turn replies in the thread of the latest message delivered. */
 function followReplyThread(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {
   if (payload.message === undefined || state.codeChannel !== true) return;
   const stamped = payload.state as Partial<SlackChannelState> | undefined;
   state.pendingReplyThreadTs = stamped?.replyThreadTs ?? null;
 }
 
-/** The latest message delivered is the one the next turn answers. */
+function followQuietTurn(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {
+  if (payload.message === undefined) return;
+  const quiet = (payload.state as Partial<SlackChannelState> | undefined)?.quiet === true;
+  state.pendingQuietTurn = quiet && state.pendingQuietTurn !== false;
+  if (!quiet) state.quietStatus = null;
+}
+
 function followTriggeringMessage(
   state: SlackChannelState,
   payload: ChannelDelivery<unknown>,
@@ -2091,11 +2368,6 @@ function followTriggeringMessage(
   if (typeof stamped === "string") state.triggeringMessageTs = stamped;
 }
 
-/**
- * Records the Slack user behind a delivery's principal. Slack-authenticated
- * callers carry their user id; custom auth relies on the message author or
- * clicking user stamped on the payload.
- */
 function recordSlackPrincipal(
   state: SlackChannelState,
   caller: SessionAuthContext | null,

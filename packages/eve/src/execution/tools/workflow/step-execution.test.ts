@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import { withWorkflowStepAuthorization } from "#execution/tools/workflow/step-execution.js";
+import {
+  withWorkflowStepAuthorization,
+  withWorkflowStepScope,
+} from "#execution/tools/workflow/step-execution.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import {
@@ -15,13 +18,10 @@ import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineState } from "#public/definitions/state.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { withDevelopmentWorkflowGeneration } from "#internal/workflow/development-generation-context.js";
-import {
-  createBundledRuntimeCompiledArtifactsSource,
-  createDiskRuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 
@@ -66,12 +66,6 @@ vi.mock("#internal/workflow/runtime.js", () => ({
   }),
 }));
 
-/**
- * A provider whose `start` upserts a sandbox by session id and whose
- * `onSessionEnd` deletes by it, as the provider contract requires. Each open
- * hands out its own connection over the shared sandbox; `stopped` and
- * `closed` record which connections eve stopped and closed.
- */
 function upsertSandboxes() {
   const live = new Map<string, ReturnType<typeof mockSandbox>>();
   const starts: string[] = [];
@@ -199,38 +193,9 @@ describe("workflow step authorization", () => {
     },
   );
 
-  it("resolves a development delivery's generation and starts the sandbox by key", async () => {
-    const { registry, starts } = upsertSandboxes();
-    bundle.registry = registry;
-    const owner = { ...context("user-1", "owner-session") };
-    // `eve dev` deliveries carry the generation a development source resolves to.
-    const generation = {
-      generationId: "generation-1",
-      source: createDiskRuntimeCompiledArtifactsSource("/virtual/app"),
-    };
-    const plan = { path: "/workspace/plan.txt" };
-    await expect(
-      withDevelopmentWorkflowGeneration(generation, () =>
-        runStep(
-          async (ctx) => {
-            await (await ctx.getSandbox()).writeTextFile({ ...plan, content: "draft" });
-            return "written";
-          },
-          {
-            ...owner,
-            sandbox: { bundle: { source: { kind: "development" } }, sessionId: "owner-session" },
-          },
-        ),
-      ),
-    ).resolves.toMatchObject({ kind: "result", output: "written" });
-    expect(bundle.loadedFrom).toEqual([generation.source]);
-    expect(starts).toEqual(["owner-session"]);
-  });
-
   it("closes the step's connection and leaves the session's tracked for runtime shutdown", async () => {
     const { closed, connections, registry, stopped } = upsertSandboxes();
     bundle.registry = registry;
-    // The session's turn opened its sandbox in this process.
     const session = await ensureSandboxAccess({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       nodeId: "__root__",
@@ -245,7 +210,6 @@ describe("workflow step authorization", () => {
     const [sessionConnection, stepConnection] = connections;
     expect(closed).toEqual([stepConnection]);
     await shutdownActiveSandboxConnections();
-    // The step's connection neither replaced nor dropped the session's.
     expect(connections).toHaveLength(2);
     expect(stopped).toEqual([sessionConnection]);
   });
@@ -264,10 +228,30 @@ describe("workflow step authorization", () => {
     expect(starts).toEqual([]);
   });
 
+  it.each([
+    { called: "with ctx", run: (step: () => unknown) => runStep(step) },
+    {
+      called: "without ctx",
+      run: async (step: () => unknown) => await withWorkflowStepScope(step)(),
+    },
+  ])("fails defineState() reads and writes $called without retrying the step", async ({ run }) => {
+    const notes = defineState("step-test.notes", () => ["initial"]);
+    for (const access of [
+      () => notes.get(),
+      () => notes.update((current) => [...current, "step"]),
+    ]) {
+      await expect(run(access)).rejects.toMatchObject({
+        fatal: true,
+        message: expect.stringContaining(
+          'defineState() get() and update() are unavailable inside a "use step" function.',
+        ),
+      });
+    }
+  });
+
   it("accepts its own copy of the session's environment and leaves stopping and deleting to the session", async () => {
     const { deleted, provider, registry, stopped } = upsertSandboxes();
     bundle.registry = registry;
-    // The step imports its own copy of the module that declares the environment.
     await expect(
       runStep(async (ctx) => {
         await ctx.getSandbox(provider.environment());
@@ -344,7 +328,6 @@ describe("workflow step authorization", () => {
     expect(complete).toHaveBeenCalledOnce();
     expect(getToken).toHaveBeenCalledOnce();
     expect([...durable.entries.values()]).toEqual([[true]]);
-    // Retries still reject a fresh token that the service refuses, without another sign-in.
     await expect(
       runStep(async (ctx) => {
         await ctx.getToken(provider);
@@ -410,7 +393,8 @@ describe("workflow step authorization", () => {
     };
     const pending = await runStep(execute);
     if (pending.kind !== "authorization-required") throw new Error("Expected authorization");
-    const challenge = pending.signal.challenges[0]!;
+    expect(structuredClone(pending)).toEqual(pending);
+    const challenge = pending.challenges[0]!;
     if (challenge.attemptId === undefined) {
       throw new Error("Expected authorization attempt id");
     }

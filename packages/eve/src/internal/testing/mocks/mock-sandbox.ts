@@ -25,112 +25,40 @@ import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 
-/**
- * Declarative description of a mock sandbox surface.
- *
- * Mock sandboxes capture every interaction in-memory: `writeFile` stores
- * bytes, `readFile` returns previously stored content, and `run`
- * dispatches to a declarative stub map (or a user-supplied default
- * handler). Tests can read the captured state off the returned
- * `MockSandbox` after running a tool to assert on ordering, arguments,
- * or file contents without touching disk or spawning processes.
- */
 interface MockSandboxInput {
-  /** Callback invoked when authored runtime code deletes this sandbox. */
   readonly delete?: () => Promise<void> | void;
-  /**
-   * Stable sandbox identifier. Defaults to `"sbx_mock"`.
-   */
   readonly id?: string;
-  /** Sandbox name exposed by Vercel sessions. Defaults to `"sbx_mock"`. */
   readonly name?: string;
-  /**
-   * Initial file contents visible to the sandbox.
-   *
-   * Keys are paths (relative paths are anchored under `/workspace`, matching
-   * the real public-surface contract).
-   */
   readonly initialFiles?: Readonly<Record<string, string>>;
-  /**
-   * Pre-registered command responses keyed by the exact command string. The
-   * first matching entry for a `run({ command })` call wins. Missing keys
-   * fall through to {@link MockSandboxInput.run}.
-   */
   readonly commands?: Readonly<Record<string, SandboxCommandResult>>;
-  /**
-   * Fallback command handler. Invoked when the request does not match a
-   * {@link MockSandboxInput.commands} entry. Defaults to a no-op exit code 0
-   * handler with empty stdout/stderr.
-   */
   readonly run?: (
     options: SandboxRunOptions,
   ) => Promise<SandboxCommandResult> | SandboxCommandResult;
-  /** Callback invoked when authored runtime code stops this sandbox. */
   readonly stop?: () => Promise<void> | void;
 }
 
-/**
- * One write observed by {@link MockSandbox} with the exact `content`
- * argument preserved. Binary payloads (`Uint8Array`) are kept as-is so
- * tests that care about byte fidelity (attachment staging, file upload
- * pipelines) can assert on the raw bytes.
- */
 export interface MockSandboxWrite {
   readonly path: string;
   readonly content: string | Uint8Array;
 }
 
-/**
- * A materialized mock sandbox returned from {@link mockSandbox}.
- *
- * Exposes the `SandboxAccess` object expected by context plumbing plus
- * inspection affordances (`commandLog`, `files`, `writes`) that tests
- * assert against.
- */
 export interface MockSandbox {
-  /** Drop-in `SandboxAccess` suitable for `ctx.set(SandboxKey, ...)`. */
   readonly access: SandboxAccess;
-  /**
-   * Direct handle to the underlying sandbox session. Exposed for tests that
-   * want to call the session surface outside a `ctx` scope.
-   */
   readonly session: NetworkPolicySandboxSession;
-  /** A provider connection over the same sandbox; its `stop` calls {@link MockSandboxInput.stop}. */
   readonly connection: SandboxConnection<Pick<NetworkPolicySandboxSession, "setNetworkPolicy">>;
-  /** Ordered log of every command received through `run`/`spawn`. */
   readonly commandLog: readonly string[];
-  /** Ordered log of every path received through `removePath`. */
   readonly removedPaths: readonly string[];
-  /** Ordered log of every network policy applied via `setNetworkPolicy`. */
   readonly networkPolicyUpdates: readonly SandboxNetworkPolicy[];
-  /**
-   * Mutable map of current file contents. Binary writes are stored as
-   * the UTF-8 decoding of the bytes; use {@link MockSandbox.writes} for
-   * byte-exact assertions.
-   */
   readonly files: Map<string, string>;
-  /**
-   * Mutable map of the exact bytes observed on the most recent write
-   * for each resolved path. Populated for every `writeFile` call and
-   * consumed by {@link SandboxAccess.readFileBytes} on the mock
-   * `access` so attachment hydration sees byte-for-byte identical
-   * content.
-   */
   readonly fileBytes: Map<string, Buffer>;
-  /**
-   * Ordered log of every write received through `writeFile`, preserving
-   * the exact `content` argument (including `Uint8Array` payloads) so
-   * tests can assert byte-level fidelity.
-   */
   readonly writes: readonly MockSandboxWrite[];
 }
 
-/**
- * Builds an in-memory {@link MockSandbox} from a declarative descriptor.
- */
 export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
   const files = new Map<string, string>();
   const fileBytes = new Map<string, Buffer>();
+  const modified = new Map<string, number>();
+  let clock = 0;
   const writes: MockSandboxWrite[] = [];
   const commandLog: string[] = [];
   const removedPaths: string[] = [];
@@ -142,7 +70,25 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
     fileBytes.set(resolved, Buffer.from(contents, "utf8"));
   }
 
-  async function defaultRun(): Promise<SandboxCommandResult> {
+  async function defaultRun(options: SandboxRunOptions): Promise<SandboxCommandResult> {
+    const existsMatch = /^test -e '((?:[^']|'\\'')*)'$/.exec(options.command);
+    if (existsMatch !== null) {
+      const target = resolveWorkspacePath(existsMatch[1]!.replaceAll("'\\''", "'"));
+      const exists = files.has(target) || fileBytes.has(target);
+      return { exitCode: exists ? 0 : 1, stderr: "", stdout: "" };
+    }
+    const find =
+      /^find (\S+) -maxdepth 1 -type f -exec (?:stat -c '%Y %s %n' \{\} \+ 2>\/dev\/null|sh -c 'stat -c "%Y %s %n" (?:-- )?"\$@" 2>\/dev\/null \|\| stat -f "%m %z %N" (?:-- )?"\$@" 2>\/dev\/null' _ \{\} \+) \| head -c (\d+)$/.exec(
+        options.command,
+      );
+    if (find !== null) {
+      const prefix = `${find[1]}/`;
+      const lines = [...fileBytes]
+        .filter(([path]) => path.startsWith(prefix))
+        .map(([path, bytes]) => `${modified.get(path) ?? 0} ${bytes.byteLength} ${path}`);
+      const listing = lines.map((line) => `${line}\n`).join("");
+      return { exitCode: 0, stderr: "", stdout: listing.slice(0, Number(find[2])) };
+    }
     return { exitCode: 0, stderr: "", stdout: "" };
   }
 
@@ -160,7 +106,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
       return await fallback(options);
     }
 
-    return await defaultRun();
+    return await defaultRun(options);
   }
 
   async function removePath(options: SandboxRemovePathOptions): Promise<void> {
@@ -200,6 +146,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
     );
     files.set(resolved, buf.toString("utf8"));
     fileBytes.set(resolved, buf);
+    modified.set(resolved, (clock += 1));
   }
 
   const baseSession: NetworkPolicySandboxSession = {
@@ -250,6 +197,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
       writes.push({ content: buf, path: resolved });
       files.set(resolved, buf.toString("utf8"));
       fileBytes.set(resolved, buf);
+      modified.set(resolved, (clock += 1));
     },
     writeBinaryFile,
     async writeFiles(options: SandboxWriteFilesOptions): Promise<void> {
@@ -260,6 +208,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
       writes.push({ content: options.content, path: resolved });
       files.set(resolved, options.content);
       fileBytes.set(resolved, Buffer.from(options.content, "utf8"));
+      modified.set(resolved, (clock += 1));
     },
   };
   const session = baseSession;
@@ -274,7 +223,6 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
     writeFiles: async (options) => await session.writeFiles(options),
   };
 
-  // Queued preparation runs in order; `get()` waits for it, as the runtime's does.
   let preparations: Promise<unknown> = Promise.resolve();
   const access: SandboxAccess = {
     async captureState(): Promise<SandboxState> {
@@ -311,11 +259,6 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
   };
 }
 
-/**
- * Wraps a pre-materialized {@link SandboxCommandResult} in a synthetic
- * {@link SandboxProcess} so the mock `spawn` path can satisfy the same
- * shape live backends expose.
- */
 function synthesizeMockProcess(result: SandboxCommandResult): SandboxProcess {
   const encoder = new TextEncoder();
   return {

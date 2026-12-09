@@ -5,13 +5,14 @@ import type {
   RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
 
-/**
- * Verifies one HTTP Basic credential against a resolved eve strategy.
- */
 export function authenticateHttpBasicStrategy(input: {
   readonly authorization: string;
   readonly strategy: ResolvedHttpBasicAuthStrategy;
 }): RouteStrategyAuthenticationResult {
+  if (!isHttpBasicStrategyConfigured(input.strategy)) {
+    return { kind: "not-authenticated" };
+  }
+
   const credentials = parseBasicAuthorizationHeader(input.authorization);
 
   if (credentials === null) {
@@ -20,8 +21,6 @@ export function authenticateHttpBasicStrategy(input: {
     };
   }
 
-  // Compare both fields every time so response timing does not reveal
-  // whether the username matched.
   const usernameMatches = timingSafeStringEquals(
     normalizeCredential(credentials.username),
     normalizeCredential(input.strategy.username),
@@ -47,6 +46,18 @@ export function authenticateHttpBasicStrategy(input: {
       principalType: "user",
     },
   };
+}
+
+export function isHttpBasicStrategyConfigured(strategy: {
+  readonly password: string;
+  readonly username: string;
+}): boolean {
+  return (
+    typeof strategy?.username === "string" &&
+    strategy.username.trim().length > 0 &&
+    typeof strategy.password === "string" &&
+    strategy.password.trim().length > 0
+  );
 }
 
 function parseBasicAuthorizationHeader(value: string): {

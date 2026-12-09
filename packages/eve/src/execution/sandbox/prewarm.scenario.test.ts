@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
-import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { populatedPaths } from "#internal/testing/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "#sandbox/provider.js";
@@ -43,7 +42,7 @@ describe("prewarmAppSandboxes", () => {
       ].join("\n"),
     );
     const compilerAppRoot = join(appRoot, ".eve", "builds", "isolated", "compiler");
-    await compileAgentInWorkspace({
+    const compiled = await compileAgentInWorkspace({
       artifactLocations: {
         publishedRoot: join(compilerAppRoot, ".eve"),
         writeRoot: join(compilerAppRoot, ".eve"),
@@ -55,11 +54,9 @@ describe("prewarmAppSandboxes", () => {
     await prewarmAppSandboxes({
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(compilerAppRoot, {
-        moduleMapLoaderPath: resolvePackageSourceFilePath(
-          "src/internal/authored-module-map-loader.ts",
-        ),
         sandboxAppRoot: appRoot,
       }),
+      loadAgentGraph: async () => compiled.compileResult.graph,
       dispatch: async ({ context }) => {
         await context.files.read("Dockerfile");
         dockerfilePaths.push(join(agentRoot, "sandbox", "Dockerfile"));
@@ -93,7 +90,7 @@ describe("prewarmAppSandboxes", () => {
 
     const appRoot = await createScenarioAppRoot();
     const compilerAppRoot = join(appRoot, ".eve", "builds", "isolated", "compiler");
-    await compileAgentInWorkspace({
+    const compiled = await compileAgentInWorkspace({
       artifactLocations: {
         publishedRoot: join(compilerAppRoot, ".eve"),
         writeRoot: join(compilerAppRoot, ".eve"),
@@ -105,11 +102,9 @@ describe("prewarmAppSandboxes", () => {
     await prewarmAppSandboxes({
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(compilerAppRoot, {
-        moduleMapLoaderPath: resolvePackageSourceFilePath(
-          "src/internal/authored-module-map-loader.ts",
-        ),
         sandboxAppRoot: appRoot,
       }),
+      loadAgentGraph: async () => compiled.compileResult.graph,
       dispatch: createRecordingDispatch(events),
     });
 

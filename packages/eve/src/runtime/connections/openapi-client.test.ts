@@ -123,7 +123,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** The tool's input schema and a function returning the issues it reports for an input. */
 async function inputContract(spec: Record<string, unknown>, toolName: string) {
   const client = new OpenApiConnectionClient(
     makeConnection({ spec, url: "https://api.example.com" }),
@@ -144,7 +143,6 @@ describe("OpenApiConnectionClient", () => {
 
     expect(names).toContain("getProject");
     expect(names).toContain("createProject");
-    // Operation without an operationId gets a synthesized name.
     expect(names).toContain("get_v1_health");
   });
 
@@ -207,6 +205,158 @@ describe("OpenApiConnectionClient", () => {
     const [calledUrl] = fetchMock.mock.calls[0]!;
     expect(String(calledUrl)).toBe("https://api.example.com/v1/projects/prj_1?teamId=call-1");
     expect(resolver).toHaveBeenCalledWith(expect.objectContaining({ callId: "call-1" }));
+  });
+
+  describe("output schema", () => {
+    const PET = {
+      type: "object",
+      properties: { id: { type: "integer" }, name: { type: "string" } },
+      required: ["id", "name"],
+    };
+    const PET_REF = { $ref: "#/components/schemas/Pet" };
+    const ERROR = { type: "object", properties: { message: { type: "string" } } };
+    const json = (schema: unknown) => ({ content: { "application/json": { schema } } });
+
+    async function petsTool(
+      responses: Record<string, unknown>,
+      options?: {
+        readonly documentProduces?: readonly string[];
+        readonly operationProduces?: readonly string[];
+      },
+    ) {
+      const client = new OpenApiConnectionClient(
+        makeConnection({
+          spec: {
+            ...(options?.documentProduces !== undefined && { produces: options.documentProduces }),
+            paths: {
+              "/pets": {
+                get: {
+                  operationId: "listPets",
+                  ...(options?.operationProduces !== undefined && {
+                    produces: options.operationProduces,
+                  }),
+                  responses,
+                },
+              },
+            },
+            components: { responses: { Pet: json(PET_REF) }, schemas: { Pet: PET } },
+          },
+        }),
+      );
+      return (await client.getToolMetadata())[0]!;
+    }
+
+    it("types the result's body from the success response, keeping its $ref targets", async () => {
+      const tool = await petsTool({
+        "200": json({ type: "array", items: PET_REF }),
+        "404": json(ERROR),
+      });
+
+      expect(tool.outputSchema).toEqual({
+        type: "object",
+        properties: {
+          status: { type: "integer" },
+          statusText: { type: "string" },
+          body: { type: "array", items: { $ref: "#/$defs/Pet" } },
+          location: { type: "string" },
+        },
+        required: ["status", "statusText", "body"],
+        $defs: { Pet: PET },
+      });
+      expect(tool.inputSchema).not.toHaveProperty("$defs");
+      expect(renderToolSignature(tool)).toBe(
+        "listPets(input: Record<string, unknown>): Promise<{ status: number; statusText: string; body: { id: number; name: string }[]; location?: string }>",
+      );
+    });
+
+    it.each([
+      ["a Swagger 2.0 response", { "200": { schema: PET_REF } }, undefined],
+      [
+        "a Swagger 2.0 operation overriding non-JSON document produces with JSON",
+        { "200": { schema: PET_REF } },
+        {
+          documentProduces: ["application/xml"],
+          operationProduces: ["Application/JSON; charset=utf-8"],
+        },
+      ],
+      [
+        "a parameterized JSON content key",
+        { "200": { content: { "Application/JSON; charset=utf-8": { schema: PET_REF } } } },
+        undefined,
+      ],
+      ["a shared response", { "201": { $ref: "#/components/responses/Pet" } }, undefined],
+      ["the first 2xx response to declare one", { "202": {}, "203": json(PET_REF) }, undefined],
+      ["the default response when there is no 2xx response", { default: json(PET_REF) }, undefined],
+    ])("reads the body's schema from %s", async (_name, responses, options) => {
+      expect((await petsTool(responses, options)).outputSchema).toMatchObject({
+        properties: { body: { $ref: "#/$defs/Pet" } },
+      });
+    });
+
+    it.each([
+      ["no body", { "204": { description: "deleted" } }, undefined],
+      [
+        "a body that isn't JSON",
+        { "200": { content: { "text/csv": { schema: PET } } } },
+        undefined,
+      ],
+      [
+        "a Swagger 2.0 operation producing only XML",
+        { "200": { schema: PET_REF } },
+        { operationProduces: ["application/xml"] },
+      ],
+      [
+        "a Swagger 2.0 document producing only XML",
+        { "200": { schema: PET_REF } },
+        { documentProduces: ["application/xml"] },
+      ],
+      [
+        "a bodiless 2xx alongside a default error response",
+        { "200": {}, default: json(ERROR) },
+        undefined,
+      ],
+      ["an unserializable response schema", { "200": json({ const: Number.NaN }) }, undefined],
+    ])("declares none when the responses describe %s", async (_name, responses, options) => {
+      const tool = await petsTool(responses, options);
+      expect(tool.name).toBe("listPets");
+      expect(tool).not.toHaveProperty("outputSchema");
+    });
+    it("parses case-varied Application/JSON response headers as JSON", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify([{ id: 1, name: "Milo" }]), {
+              status: 200,
+              headers: { "content-type": "Application/JSON; charset=utf-8" },
+            }),
+        ),
+      );
+      const client = new OpenApiConnectionClient(
+        makeConnection({
+          spec: {
+            paths: {
+              "/pets": {
+                get: {
+                  operationId: "listPets",
+                  responses: {
+                    "200": {
+                      content: {
+                        "Application/JSON; charset=utf-8": {
+                          schema: { type: "array", items: PET },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+      );
+      const result = await client.executeTool("listPets", {}, EXECUTE_OPTIONS);
+      expect(result).toMatchObject({ status: 200, body: [{ id: 1, name: "Milo" }] });
+    });
   });
 
   it("builds input schemas from Swagger 2.0 top-level parameters", async () => {
@@ -284,7 +434,6 @@ describe("OpenApiConnectionClient", () => {
         },
       },
     });
-    // `nullable` is not a draft 2020-12 keyword and must not survive anywhere.
     expect(JSON.stringify(createItem?.inputSchema)).not.toContain("nullable");
   });
 
@@ -610,7 +759,6 @@ describe("OpenApiConnectionClient", () => {
     expect(await issues({ body: tree(20, true) })).toBeDefined();
   });
 
-  // Regression for https://github.com/vercel/eve/issues/3267
   it("keeps nested union constraints so valid deep input validates", async () => {
     const property = {
       oneOf: [
@@ -1179,8 +1327,6 @@ describe("OpenApiConnectionClient", () => {
     };
     const client = new OpenApiConnectionClient(makeConnection({ spec }));
 
-    // Schemas the local validator cannot evaluate stay advertised and pass
-    // values through instead of dropping the operation — the API validates.
     await expect(client.getToolMetadata()).resolves.toMatchObject([
       { name: "getValid" },
       { name: "getInvalid", inputSchema: { properties: { state: { enum: "not-an-array" } } } },
@@ -1354,7 +1500,6 @@ describe("OpenApiConnectionClient", () => {
   });
 });
 
-/** Builds a minimal spec whose single operation requires `scheme`. */
 function securitySpec(scheme: Record<string, unknown>): Record<string, unknown> {
   return {
     openapi: "3.0.3",

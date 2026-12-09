@@ -4,23 +4,16 @@ import {
   type CrossChannelToFn,
 } from "#channel/cross-channel-receive.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { activeSessionRuntime } from "#execution/hosts.js";
+import type { CreateRuntime } from "#execution/node-step.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
-/**
- * `ctx.to()` for a tool or a workflow tool's step: the root agent's channels,
- * reached through their `receive()` hooks as a route's `ctx.to()` reaches them.
- */
 export function createToolChannelTo(input: {
-  /** Whether a parent, local or remote, delegated the session running the tool. */
+  readonly createRuntime: CreateRuntime;
   readonly delegated: boolean;
-  /** The compiled agent that owns the tool. */
-  readonly loadBundle: () => CompiledRuntimeAgentBundle | Promise<CompiledRuntimeAgentBundle>;
+  readonly loadAgent: () => SessionAgent | Promise<SessionAgent>;
 }): CrossChannelToFn {
   return (channel, target) => {
-    // A channel session runs the root agent with all its tools, as whoever the
-    // sender names, and outlives the delegation. A delegated session would
-    // reach tools and identities its parent never gave it.
     if (input.delegated) {
       throw new Error(
         "ctx.to() isn't available in a delegated session (a subagent, a root copy, or a remote " +
@@ -30,13 +23,21 @@ export function createToolChannelTo(input: {
     }
     return {
       async send(message, options) {
-        const bundle = await input.loadBundle();
+        const agent = await input.loadAgent();
+        const { compiled } = agent;
+        if (compiled === undefined) {
+          throw new Error(
+            "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
+          );
+        }
+        const runtime = activeSessionRuntime({
+          compiledArtifactsSource: compiled.compiledArtifactsSource,
+          createRuntime: input.createRuntime,
+        });
         const to = createCrossChannelToFn(
-          createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
-          toCrossChannelTargets(bundle.graph.root.channels),
+          runtime,
+          toCrossChannelTargets(compiled.graph.root.channels),
         );
-        // The session belongs to the channel, so it starts outside the tool's
-        // session context and inherits none of its lineage.
         return await contextStorage.run(new ContextContainer(), () =>
           to(channel, target).send(message, options),
         );

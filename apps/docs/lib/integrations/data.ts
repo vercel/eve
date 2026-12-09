@@ -8,7 +8,7 @@ import {
   instrumentationEntries,
   memoryEntries,
 } from "@eve/catalog";
-import { compareByName } from "./gallery";
+import { compareForGallery } from "./gallery";
 import type { LogoKey } from "./logos";
 
 /**
@@ -170,6 +170,22 @@ interface ConnectionPresentation extends Omit<Presentation, "badge">, Connection
 }
 
 const channelPresentations: Record<string, ChannelPresentation> = {
+  "assistant-ui": {
+    logo: "assistant-ui",
+    docsHref: "https://www.assistant-ui.com/docs/runtimes/eve/quickstart",
+    keywords: ["chat", "ui", "react", "components", "shadcn", "frontend", "hitl", "generative ui"],
+    install: `Create an assistant-ui app with the eve template:
+
+\`\`\`bash
+npx create-assistant-ui@latest -t eve my-app
+\`\`\`
+
+For an existing app, follow the maintained [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart). It owns the required eve agent, Next.js integration, UI components, and CSS setup.`,
+    quickStart: `The template configures the eve agent, mounts \`withEve(withAui(...))\` in \`next.config.ts\`, and creates the assistant-ui runtime page. For an existing app, use the [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart) before adding the runtime page so the eve server, UI components, and required styles are in place.`,
+    configure: `The adapter uses eve's native HTTP channel and its existing session routes; it does not add a server channel or its own authentication. Configure the eve channel to authenticate browser users before production. The default eve policy rejects production browser traffic until you replace it with your application's auth policy.
+
+If the app uses connections that can request authorization, mount the \`authorization\` data-part renderer described in the [assistant-ui eve runtime docs](https://www.assistant-ui.com/docs/runtimes/eve/overview#connector-authorization). The standard thread leaves unmatched authorization parts unrendered, so users cannot complete connector sign-in without it.`,
+  },
   slack: {
     logo: "slack",
     docsHref: "/docs/channels/slack",
@@ -240,7 +256,7 @@ export default discordChannel({
     logo: "teams",
     docsHref: "/docs/channels/teams",
     keywords: ["chat", "messaging", "bot", "microsoft"],
-    install: `Add this channel from eve's registry. This writes \`agent/channels/teams.ts\`:
+    install: `Add Teams from eve's registry. The guided setup runs the [Vercel Connect](https://vercel.com/docs/connect) CLI and writes \`agent/channels/teams.ts\`:
 
 \`\`\`bash
 eve add channel/teams
@@ -249,22 +265,20 @@ eve add channel/teams
 
 \`\`\`ts
 // agent/channels/teams.ts
+import { connectTeamsCredentials } from "@vercel/connect/eve";
 import { teamsChannel } from "eve/channels/teams";
 
 export default teamsChannel({
-  credentials: {
-    appId: () => process.env.TEAMS_APP_ID!,
-    appPassword: () => process.env.TEAMS_APP_PASSWORD!,
-  },
+  credentials: connectTeamsCredentials("microsoft-teams/my-agent"),
 });
 \`\`\``,
-    configure: `Register an Azure Bot, configure the messaging endpoint to eve's route (\`/eve/v1/teams\`), and supply the app ID and password via environment variables. See the [Teams channel docs](/docs/channels/teams) for the full provisioning checklist.`,
+    configure: `Vercel Connect creates and installs a managed Microsoft Teams app, including administrator consent, and routes verified activities to the route eve serves (\`/eve/v1/teams\`). To register an Azure Bot yourself instead, see the [Teams channel docs](/docs/channels/teams) for self-managed credentials.`,
   },
   telegram: {
     logo: "telegram",
     docsHref: "/docs/channels/telegram",
     keywords: ["chat", "messaging", "bot"],
-    install: `Add this channel from eve's registry. This writes \`agent/channels/telegram.ts\`:
+    install: `Add Telegram from eve's registry, then follow the guided Connect or portable credential setup:
 
 \`\`\`bash
 eve add channel/telegram
@@ -272,14 +286,15 @@ eve add channel/telegram
     quickStart: `Create \`agent/channels/telegram.ts\`:
 
 \`\`\`ts
-// agent/channels/telegram.ts
+import { connectTelegramCredentials } from "@vercel/connect/eve";
 import { telegramChannel } from "eve/channels/telegram";
 
 export default telegramChannel({
-  credentials: { botToken: () => process.env.TELEGRAM_BOT_TOKEN! },
+  botUsername: "my_bot",
+  credentials: connectTelegramCredentials("telegram/my-agent"),
 });
 \`\`\``,
-    configure: `Create a bot with [@BotFather](https://t.me/botfather), then register the webhook to point at eve's route (\`/eve/v1/telegram\`). Store the bot token in an environment variable. See the [Telegram channel docs](/docs/channels/telegram) for group privacy and command setup.`,
+    configure: `Create a bot by sending \`/newbot\` to [@BotFather](https://t.me/BotFather). Connect-backed setup stores the bot token in a Telegram connector, registers the bot's webhook, and routes verified updates to \`/eve/v1/telegram\`. With portable credentials, deploy first, then call \`setWebhook\` for that route with your secret token. See the [Telegram channel docs](/docs/channels/telegram) for group privacy and command setup.`,
   },
   twilio: {
     logo: "twilio",
@@ -323,7 +338,9 @@ TWILIO_AUTH_TOKEN=...      # required for inbound signature verification
       "poll",
       "group",
     ],
-    install: `Add this channel from eve's registry. This writes \`agent/channels/blooio.ts\` and installs the \`eve-channel-blooio\` package:
+    install: `\`eve-channel-blooio@0.3.0\` cannot receive and reply to messages on eve 1.x. It requires an updated package release.
+
+Registry command:
 
 \`\`\`bash
 eve add channel/blooio
@@ -337,7 +354,7 @@ import { blooioChannel } from "eve-channel-blooio";
 export default blooioChannel();
 \`\`\`
 
-Blooio is a native eve channel built on \`defineChannel\` (not a Chat SDK adapter), so eve owns session dispatch, streaming, and human-in-the-loop directly. See the [eve-channel-blooio README](https://github.com/Blooio/eve-channel-blooio#readme) for the full \`BlooioHandle\` surface: reactions, typing indicators, read receipts, polls, groups, capability checks, and history.`,
+Blooio is a native eve channel built on \`defineChannel\`, not a Chat SDK adapter. See the [eve-channel-blooio README](https://github.com/Blooio/eve-channel-blooio#readme) for the full \`BlooioHandle\` surface: reactions, typing indicators, read receipts, polls, groups, capability checks, and history.`,
     configure: `Set \`BLOOIO_API_KEY\` (a \`bl_live_...\` key) and \`BLOOIO_WEBHOOK_SECRET\` (\`whsec_...\`), then point a Blooio webhook at \`/eve/v1/blooio\`:
 
 \`\`\`bash
@@ -411,6 +428,7 @@ export default linearChannel({
       "nuxt",
       "vue",
       "react",
+      "solid",
     ],
     install: `The eve CLI scaffolds the full Next.js web chat app alongside \`agent/channels/eve.ts\`:
 
@@ -418,7 +436,7 @@ export default linearChannel({
 eve add channel/web
 \`\`\`
 
-To wire it up by hand instead — including into a Svelte, Nuxt, or TanStack Start app you already have — install the framework:
+To wire it up by hand instead — including into a Svelte, Nuxt, Solid, or TanStack Start app you already have — install the framework:
 
 \`\`\`bash
 npm install eve@latest
@@ -428,8 +446,11 @@ npm install eve@latest
 \`\`\`ts
 // agent/channels/eve.ts
 import { eveChannel } from "eve/channels/eve";
+import { localDev, placeholderAuth, vercelOidc } from "eve/channels/auth";
 
-export default eveChannel();
+export default eveChannel({
+  auth: [vercelOidc(), localDev(), placeholderAuth()],
+});
 \`\`\`
 
 Point your frontend at the session routes eve serves (\`/eve/v1/session\`) and stream responses with the eve web client. Next.js, Nuxt, Svelte, and TanStack Start each have an integration that mounts those routes on your app's own origin, so there's no CORS to configure and no URL env var to keep in sync:
@@ -438,9 +459,11 @@ Point your frontend at the session routes eve serves (\`/eve/v1/session\`) and s
 - **Nuxt.** Add \`"eve/nuxt"\` to \`modules\` in \`nuxt.config.ts\`; the \`useEveAgent()\` composable from \`eve/vue\` is auto-imported. See the [Nuxt guide](/docs/guides/frontend/nuxt).
 - **Svelte.** Add the \`eveSvelteKit()\` Vite plugin before \`sveltekit()\` in \`vite.config.ts\`, then call \`useEveAgent()\` from \`eve/svelte\`. See the [SvelteKit guide](/docs/guides/frontend/sveltekit).
 - **TanStack Start.** Add the \`eveTanStack()\` Vite plugin to \`vite.config.ts\` next to \`nitro()\`, then call \`useEveAgent()\` from \`eve/react\`. See the [TanStack Start guide](/docs/guides/frontend/tanstack).
+- **Solid.** Add the \`eveVite()\` Vite plugin from \`eve/vite\` to \`vite.config.ts\`, then call \`useEveAgent()\` from \`eve/solid\`. A client-rendered Solid 2 app deploys to Vercel with \`eveVite()\` alone; a server-rendered one also adds \`nitro()\` from \`nitro/vite\`. See the [Solid guide](/docs/guides/frontend/use-eve-agent-solid).
+- **Other Vite apps.** Add the \`eveVite()\` Vite plugin from \`eve/vite\` to \`vite.config.ts\`. See the [Vite guide](/docs/guides/frontend/vite).
 
 On any other stack, wire it up by hand: run the agent as its own service and proxy \`/eve/v1/**\` to it, or pass its origin as \`baseUrl\` to \`useEveAgent()\` and enable \`cors\` on the channel. Server-side code and custom UIs can call the routes through \`Client\` from \`eve/client\`.`,
-    configure: `The eve channel is the lowest-friction way to talk to your agent, with no third-party provisioning required. Layer in auth and route protection as needed, and enable \`cors\` only when a browser reaches the channel from another origin. See the [eve channel docs](/docs/channels/eve), the [Frontend guide](/docs/guides/frontend), and the per-framework guides for [Next.js](/docs/guides/frontend/nextjs), [Nuxt](/docs/guides/frontend/nuxt), [SvelteKit](/docs/guides/frontend/sveltekit), and [TanStack Start](/docs/guides/frontend/tanstack).`,
+    configure: `The eve channel needs no third-party provisioning. Its default auth policy permits local development and verified Vercel OIDC callers, and rejects other production requests. Configure your app's authentication before accepting browser requests in production. Enable \`cors\` only when a browser reaches the channel from another origin. See the [eve channel docs](/docs/channels/eve), the [Frontend guide](/docs/guides/frontend), and the per-framework guides for [Next.js](/docs/guides/frontend/nextjs), [Nuxt](/docs/guides/frontend/nuxt), [SvelteKit](/docs/guides/frontend/sveltekit), [Solid](/docs/guides/frontend/use-eve-agent-solid), and [TanStack Start](/docs/guides/frontend/tanstack).`,
   },
   "chat-sdk-gchat": {
     logo: "googlechat",
@@ -463,7 +486,12 @@ import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 export const { bot, channel, send } = chatSdkChannel({
   userName: "My Agent",
-  adapters: { gchat: createGoogleChatAdapter() },
+  adapters: {
+    gchat: createGoogleChatAdapter({
+      endpointUrl: process.env.GOOGLE_CHAT_ENDPOINT_URL!,
+      botUserId: process.env.GOOGLE_CHAT_BOT_USER_ID!,
+    }),
+  },
   state: createMemoryState(),
   // Hand every message to eve, even mid-reply, so eve can steer the running turn.
   concurrency: "concurrent",
@@ -482,7 +510,7 @@ export default channel;
 \`\`\`
 
 Credentials come from the \`createGoogleChatAdapter\` config or the adapter's environment variables; see the [Google Chat adapter docs](https://chat-sdk.dev/adapters/official/gchat).`,
-    configure: `The adapter mounts its webhook at \`/eve/v1/gchat\`. Point your Google Chat app's HTTP endpoint at it. The adapter owns provider auth, verification, and delivery, while eve owns session dispatch, streaming, typing, and human-in-the-loop. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for routes, streaming, and state options.`,
+    configure: `Set \`GOOGLE_CHAT_ENDPOINT_URL\` to the exact deployed \`/eve/v1/gchat\` URL and choose **HTTP endpoint URL** as the Chat app's authentication audience. Set \`GOOGLE_CHAT_BOT_USER_ID\` to the app's canonical \`users/...\` identity. Configure service-account credentials or Application Default Credentials as described in the [Google Chat adapter docs](https://chat-sdk.dev/adapters/official/gchat). The adapter owns provider auth, verification, and delivery, while eve owns session dispatch, streaming, typing, and human-in-the-loop. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for routes, streaming, and state options.`,
   },
   "chat-sdk-whatsapp": {
     logo: "whatsapp",
@@ -658,6 +686,8 @@ export const { bot, channel, send } = chatSdkChannel({
   state: createMemoryState(),
   // Hand every message to eve, even mid-reply, so eve can steer the running turn.
   concurrency: "concurrent",
+  // Most Zernio platforms cannot edit sent messages.
+  streaming: false,
 });
 
 bot.onNewMention(async (thread: Thread, message: Message) => {
@@ -673,7 +703,7 @@ export default channel;
 \`\`\`
 
 See the [Zernio adapter documentation](https://chat-sdk.dev/adapters/vendor-official/zernio) for supported events, capabilities, and credentials.`,
-    configure: `Set \`ZERNIO_API_KEY\` and \`ZERNIO_WEBHOOK_SECRET\`, then point Zernio webhooks at \`/eve/v1/zernio\`. Zernio provides one adapter for Instagram, Facebook, X, Telegram, WhatsApp, Bluesky, and Reddit. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+    configure: `Enable Zernio's inbox addon and connect your social accounts. Set a read-write \`ZERNIO_API_KEY\` and \`ZERNIO_WEBHOOK_SECRET\`, then send \`message.received\` and \`comment.received\` events to \`/eve/v1/zernio\`. Zernio provides one adapter for Instagram, Facebook, X, Telegram, WhatsApp, Bluesky, and Reddit. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
   },
   "chat-sdk-velt": {
     logo: "velt",
@@ -755,7 +785,10 @@ import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 export const { bot, channel, send } = chatSdkChannel({
   userName: "My Agent",
   adapters: {
-    sendblue: createSendblueAdapter(),
+    sendblue: createSendblueAdapter({
+      allowedServices: ["iMessage", "SMS", "RCS"],
+      webhookSecret: process.env.SENDBLUE_WEBHOOK_SECRET!,
+    }),
   },
   state: createMemoryState(),
   // Hand every message to eve, even mid-reply, so eve can steer the running turn.
@@ -776,7 +809,7 @@ export default channel;
 \`\`\`
 
 See the [Sendblue adapter documentation](https://chat-sdk.dev/adapters/vendor-official/sendblue) for supported events, capabilities, and credentials.`,
-    configure: `Set \`SENDBLUE_API_KEY\`, \`SENDBLUE_API_SECRET\`, and \`SENDBLUE_FROM_NUMBER\`, then point Sendblue webhooks at \`/eve/v1/sendblue\`. The adapter also supports tapbacks, typing indicators, delivery callbacks, and number lookup. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+    configure: `Set \`SENDBLUE_API_KEY\`, \`SENDBLUE_API_SECRET\`, \`SENDBLUE_FROM_NUMBER\`, and \`SENDBLUE_WEBHOOK_SECRET\`. Configure Sendblue to send the matching secret in the \`sb-signing-secret\` header, and point its webhook at \`/eve/v1/sendblue\`. The adapter also supports tapbacks, typing indicators, delivery callbacks, and number lookup. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
   },
   "chat-sdk-novu": {
     logo: "novu",
@@ -866,6 +899,8 @@ export const { bot, channel, send } = chatSdkChannel({
       webhookSecret: process.env.LIVEBLOCKS_WEBHOOK_SECRET!,
       botUserId: "my-agent",
       botUserName: "My Agent",
+      resolveUsers: async ({ userIds }) =>
+        userIds.map((id) => (id === "my-agent" ? { name: "My Agent" } : undefined)),
     }),
   },
   state: createMemoryState(),
@@ -886,7 +921,7 @@ export default channel;
 \`\`\`
 
 See the [Liveblocks adapter documentation](https://chat-sdk.dev/adapters/vendor-official/liveblocks) for supported events, capabilities, and credentials.`,
-    configure: `Create a Liveblocks webhook, set \`LIVEBLOCKS_SECRET_KEY\` and \`LIVEBLOCKS_WEBHOOK_SECRET\`, and send comment events to \`/eve/v1/liveblocks\`. The adapter maps rooms to channels, comment threads to threads, and comments to messages. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+    configure: `Create a Liveblocks webhook for \`commentCreated\`, set \`LIVEBLOCKS_SECRET_KEY\` and \`LIVEBLOCKS_WEBHOOK_SECRET\`, and send events to \`/eve/v1/liveblocks\`. Keep \`botUserId\` and \`resolveUsers\` aligned with the bot's identity so the adapter can detect mentions. Replace the example resolver with your app's user lookup when you need names for other users. The adapter maps rooms to channels, comment threads to threads, and comments to messages. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
   },
   linq: {
     logo: "linq",
@@ -1088,7 +1123,9 @@ See the [AgentPhone adapter documentation](https://chat-sdk.dev/adapters/vendor-
     docsHref: "/docs/channels/chat-sdk",
     badge: "Provider official",
     keywords: ["chat sdk", "lark", "feishu", "bytedance", "cardkit", "messaging"],
-    install: `Add this Chat SDK channel from eve's registry. This writes \`agent/channels/lark.ts\` and installs Chat SDK and its adapter dependencies:
+    install: `eve's Chat SDK bridge does not support Lark's WebSocket transport. This channel cannot receive messages until the bridge supports non-webhook events.
+
+Registry command:
 
 \`\`\`bash
 eve add channel/chat-sdk-lark
@@ -1127,14 +1164,16 @@ export default channel;
 \`\`\`
 
 See the [Lark / Feishu adapter documentation](https://chat-sdk.dev/adapters/vendor-official/lark) for all supported events and credentials.`,
-    configure: `Create a Lark or Feishu app and set \`LARK_APP_ID\` and \`LARK_APP_SECRET\`. The adapter uses Lark’s WebSocket long connection rather than an HTTP webhook, so call \`bot.initialize()\` and run eve in a long-lived Node.js process. This is a vendor-official Chat SDK adapter built on the official Lark Node SDK. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+    configure: `Create a Lark or Feishu app and set \`LARK_APP_ID\` and \`LARK_APP_SECRET\`. For an app created on \`open.larksuite.com\`, set \`LARK_DOMAIN=lark\`; the adapter defaults to Feishu. The adapter requires a long-lived Node.js process for its WebSocket connection. This is a vendor-official Chat SDK adapter built on the official Lark Node SDK. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
   },
   "chat-sdk-beeper": {
     logo: "beeper",
     docsHref: "/docs/channels/chat-sdk",
     badge: "Provider official",
     keywords: ["chat sdk", "matrix", "beeper", "encrypted chat", "e2ee", "signal", "instagram"],
-    install: `Add this Chat SDK channel from eve's registry. This writes \`agent/channels/beeper.ts\` and installs Chat SDK and its adapter dependencies:
+    install: `eve's Chat SDK bridge does not support Matrix sync. This channel cannot receive messages until the bridge supports non-webhook events.
+
+Registry command:
 
 \`\`\`bash
 eve add channel/chat-sdk-beeper
@@ -1173,7 +1212,7 @@ export default channel;
 \`\`\`
 
 See the [Beeper Matrix adapter documentation](https://chat-sdk.dev/adapters/vendor-official/matrix) for all supported events and credentials.`,
-    configure: `Set the Matrix homeserver, access token, and bot identity environment variables documented by Beeper. This adapter consumes Matrix sync rather than webhooks, so call \`bot.initialize()\` and run eve in a long-lived Node.js process. It requires Node.js 22 or newer and a durable state adapter in production. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+    configure: `Set the Matrix homeserver, access token, and bot identity environment variables documented by Beeper. This adapter consumes Matrix sync rather than webhooks and needs a long-lived process. It requires Node.js 22 or newer and a durable state adapter in production. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
   },
   "chat-sdk-resend": {
     logo: "resend",
@@ -1298,13 +1337,88 @@ The registry also writes \`agent/schedules/gmail-maintenance.ts\`, which calls \
 From your linked Vercel project:
 
 \`\`\`bash
-vercel crons list
-vercel crons run <maintenance-job-path>
+vercel schedules invoke eve.gmail-maintenance
 \`\`\`
 
-Replace \`<maintenance-job-path>\` with the Gmail maintenance route listed by the first command. Confirm the job succeeds in Vercel runtime logs before testing email. The job calls \`gmail.watch()\` using the deployed credentials and Redis state; the daily schedule then renews it. You do not need a faster cron schedule to start listening immediately.
+For an agent added with \`withEve\`, the schedule name includes the agent's name, such as \`eve.support.gmail-maintenance\`. Run \`vercel schedules list\` to find it. Confirm the job succeeds in Vercel runtime logs before testing email. The job calls \`gmail.watch()\` using the deployed credentials and Redis state; the daily schedule then renews it. You do not need a faster cron schedule to start listening immediately.
 
 **Existing labelled mail is not imported on first setup.** The first successful \`watch()\` initializes the cursor at registration time. Send a new message from another account and apply the handoff label after initialization. Later watch renewals preserve the existing cursor. See the [Gmail adapter setup guide](https://chat-sdk.dev/adapters/official/gmail#setup) for Google Cloud, Pub/Sub, OAuth scopes, and watch-renewal requirements.`,
+  },
+  "chat-sdk-inkbox": {
+    logo: "inkbox",
+    docsHref: "/docs/channels/chat-sdk",
+    badge: "Provider official",
+    keywords: [
+      "chat sdk",
+      "inkbox",
+      "email",
+      "sms",
+      "mms",
+      "imessage",
+      "slack",
+      "voice",
+      "a2a",
+      "multichannel",
+    ],
+    install: `Add this Chat SDK channel from eve's registry. This writes \`agent/channels/inkbox.ts\` and installs Chat SDK and its adapter dependencies:
+
+\`\`\`bash
+eve add channel/chat-sdk-inkbox
+\`\`\``,
+    quickStart: `Create \`agent/channels/inkbox.ts\`:
+
+\`\`\`ts
+// agent/channels/inkbox.ts
+import { createInkboxAdapter } from "@inkbox/chat-sdk-adapter";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import type { Message, Thread } from "chat";
+import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
+
+export const inkbox = createInkboxAdapter({
+  apiKey: process.env.INKBOX_API_KEY!,
+  agentHandle: process.env.INKBOX_AGENT_HANDLE!,
+  signingSecret: process.env.INKBOX_SIGNING_SECRET!,
+  // Ignore Slack bot messages to avoid reply loops, and ignore A2A by default
+  // because A2A replies require explicit task-bound inkbox.send() handlers.
+  onMessage: (message) =>
+    message.route.channel !== "a2a" &&
+    !(message.route.channel === "slack" && message.isBot === true),
+});
+
+export const { bot, channel, send } = chatSdkChannel({
+  userName: "My Agent",
+  adapters: { inkbox },
+  state: createMemoryState(),
+  // Hand every message to eve, even mid-reply, so eve can steer the running turn.
+  concurrency: "concurrent",
+  // Email and phone messages can't be edited after they're sent, so send each reply whole.
+  streaming: false,
+});
+
+async function handleMessage(thread: Thread, message: Message) {
+  await thread.subscribe();
+  // Unresolved call observations have no messaging destination; record them without replying.
+  if (inkbox.decodeThreadId(thread.id).channel === "voice") {
+    await thread.setState({ lastCall: { id: message.id, text: message.text } });
+    return;
+  }
+  await send(messageContentOf(message), { thread });
+}
+
+bot.onNewMention(handleMessage);
+bot.onSubscribedMessage(handleMessage);
+
+export default channel;
+\`\`\`
+
+See the [Inkbox Chat SDK adapter README](https://github.com/inkbox-ai/inkbox/tree/main/adapters/chat-sdk) and [Inkbox eve example](https://github.com/inkbox-ai/inkbox/tree/main/examples/eve-agent) for supported events, voice-note transcription recovery, and A2A task handling.`,
+    configure: `Create an identity-scoped API key in the [Inkbox Console](https://inkbox.ai/console) matching \`INKBOX_AGENT_HANDLE\`, create an identity webhook subscription pointing to \`POST /eve/v1/inkbox\`, and set \`INKBOX_API_KEY\`, \`INKBOX_AGENT_HANDLE\`, and \`INKBOX_SIGNING_SECRET\`. Organization-wide API keys are rejected by the adapter. Incoming webhooks are verified against \`INKBOX_SIGNING_SECRET\` using HMAC-SHA256 signatures (\`x-inkbox-signature\`, \`x-inkbox-timestamp\` within a 5-minute window, and \`x-inkbox-request-id\`).
+
+**Conversation state:** The starter uses \`@chat-adapter/state-memory\` for local development. In production or multi-worker deployments, replace it with \`@chat-adapter/state-redis\` and \`REDIS_URL\` so Chat SDK subscriptions, voice-note transcription state, and persistent email retry keys survive restarts; eve owns durable agent execution and session history.
+
+**Voice follow-up:** Completed-call transcripts (\`call.ended\`) route into the caller's existing direct SMS or iMessage conversation on the call's originating channel so replies go out as text — this channel does not stream audio during a call. Calls without an unambiguous existing conversation remain \`voice\` observations stored in \`lastCall\` without triggering a reply.
+
+**A2A:** A2A threads are scoped to \`contextId\` and require explicit task-bound replies via \`inkbox.send(thread.id, text, { a2aTaskId, a2aIntent })\` because \`thread.post()\` carries no task ID. The starter ignores \`a2a\` in \`onMessage\` so generic replies do not fail; see Inkbox's [eve example](https://github.com/inkbox-ai/inkbox/tree/main/examples/eve-agent) for custom \`events\` handlers that bind tasks per turn. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
   },
 };
 const baseExtensionPresentations: Record<string, ExtensionPresentation> = {
@@ -1321,7 +1435,9 @@ const baseExtensionPresentations: Record<string, ExtensionPresentation> = {
       "media generation",
       "exports",
     ],
-    install: `Install the BlitzReels extension for eve:
+    install: `\`@blitzreels/eve@0.2.1\` does not load on eve 1.x. It requires a rebuilt package release.
+
+Registry command:
 
 \`\`\`bash
 eve add extension/blitzreels
@@ -1408,17 +1524,17 @@ The extension supports creating and inspecting assets, exact-range clips, subtit
       "browser automation",
       "cloud browser",
       "stagehand",
-      "search",
-      "fetch",
+      "playwright",
+      "screenshots",
       "web automation",
     ],
-    install: `Install the Browserbase extension for eve:
+    install: `Install the Browserbase extension:
 
 \`\`\`bash
 eve add extension/browserbase
 \`\`\`
 
-The extension requires Node.js 24 or later. A Browserbase API key covers both cloud browser sessions and Stagehand inference through Browserbase Model Gateway, so you do not need a separate model-provider key.`,
+The extension requires Node.js 24 or later and eve 1.x. Set \`BROWSERBASE_API_KEY\` for browser sessions and configure any model credentials required by the selected Stagehand model.`,
     quickStart: `Add your Browserbase API key to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1435,8 +1551,8 @@ export default browserbase({
 });
 \`\`\`
 
-The filename supplies the \`browserbase\` namespace. The extension adds \`browserbase__search\`, \`browserbase__fetch\`, and persistent browser tools for creating sessions, navigating, observing, acting, extracting structured data, and running autonomous Stagehand tasks.`,
-    configure: `Use Search → Fetch → browser as an escalation path: search for sources first, fetch straightforward content without starting a session, and create a browser only when a page requires JavaScript or interaction.
+The filename supplies the \`browserbase\` namespace. The extension adds \`browserbase__run\`, \`browserbase__snapshot\`, and \`browserbase__screenshot\`. Use \`run\` for Playwright-shaped JavaScript or snapshot actions, \`snapshot\` for the active page's accessibility tree, and \`screenshot\` for visual inspection.`,
+    configure: `Use the run tool to navigate and interact with pages, then inspect the result with snapshot or screenshot.
 
 You can configure the Stagehand model, session timeout, and proxies:
 
@@ -1451,7 +1567,7 @@ export default browserbase({
 });
 \`\`\`
 
-Browserbase uses keep-alive sessions and eve's durable per-session state to reconnect across workflow steps and function invocations. Call \`browserbase__stop_session\` when the task finishes to release billable browser time. Keep API keys out of prompts, and add approval gates around sensitive or irreversible browser actions. See the [Browserbase extension package](https://www.npmjs.com/package/@browserbasehq/eve) for the complete tool and configuration reference.`,
+Browserbase reuses a browser across calls, including calls from different eve sessions. Do not share it between users who must not access each other's browser data. Browser sessions do not survive process restarts. Call \`await browser.close()\` through \`browserbase__run\` after collecting the final result to release the browser. Keep API keys out of prompts, and add approval gates around sensitive or irreversible browser actions. See the [Browserbase extension package](https://www.npmjs.com/package/@browserbasehq/eve) for the complete tool and configuration reference.`,
   },
   kernel: {
     logo: "kernel",
@@ -1465,14 +1581,16 @@ Browserbase uses keep-alive sessions and eve's durable per-session state to reco
       "managed auth",
       "vercel connect",
     ],
-    install: `Install the Kernel extension for eve:
+    install: `\`@onkernel/eve-extension@0.1.4\` does not load on eve 1.x. It requires a rebuilt package release.
+
+Registry command:
 
 \`\`\`bash
 eve add extension/kernel
 \`\`\`
 
-The extension requires Node.js 24 or later and eve 0.25 or later. It mounts Kernel's hosted MCP browser tools and a \`browse\` skill without requiring you to maintain browser tool code.`,
-    quickStart: `Create and attach a Kernel connector with [Vercel Connect](https://vercel.com/connect):
+The extension requires Node.js 24 or later. It adds Kernel's hosted MCP browser tools and a \`browse\` skill.`,
+    quickStart: `Vercel Connect setup requires Vercel CLI 58.8.0 or later for \`--connection-method\`. Create and attach a Kernel connector with [Vercel Connect](https://vercel.com/connect):
 
 \`\`\`bash
 vercel connect create kernel --name kernel-mcp --connection-method mcp
@@ -1523,13 +1641,13 @@ The default mount can execute JavaScript in the browser VM and reuse authenticat
       "bandit",
       "a/b testing",
     ],
-    install: `Install the Jetty extension for eve:
+    install: `Install the Jetty extension:
 
 \`\`\`bash
 eve add extension/jetty
 \`\`\`
 
-The extension requires Node.js 24 or later and eve 0.25 or later. It can ingest every completed turn as a durable Jetty trajectory, grade turns inline, steer experiments from their grades, and report native \`eve eval\` results.`,
+The extension requires Node.js 24 or later and eve 1.x. Jetty can record completed turns, grade them, compare experiment arms, and report native \`eve eval\` results.`,
     quickStart: `Add your Jetty credentials and collection to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1612,7 +1730,7 @@ export default githubExtension({
 });
 \`\`\`
 
-The filename supplies the \`github\` namespace, so tools appear as \`github__listPullRequests\`, \`github__createIssue\`, and \`github__addPullRequestComment\`. The preset automatically limits the connector token to the scopes its tools need.`,
+The filename supplies the \`github\` namespace, so tools appear as \`github__listPullRequests\`, \`github__createIssue\`, and \`github__addPullRequestComment\`. The preset automatically limits the connector token to the scopes its tools need. By default, connector-backed tools act as the GitHub App installation, so callers share the App's permissions. Restrict access to the agent accordingly; a preset does not give each caller a separate GitHub identity.`,
     configure: `Choose one or more presets to limit the available tools: \`code-review\`, \`issue-triage\`, \`repo-explorer\`, \`ci-ops\`, or \`maintainer\`. Every write tool requires approval by default, while read tools do not. Use \`requireApproval\` to apply \`always\`, \`once\`, or an input-dependent policy to individual tools:
 
 \`\`\`ts title="agent/extensions/github.ts"
@@ -1642,7 +1760,7 @@ For local or non-Vercel deployments, omit \`connector\` and set \`GITHUB_TOKEN\`
 eve add extension/nimble
 \`\`\`
 
-The extension requires Node.js 24 or later and a Nimble API key. It adds web search, page extraction, and long-running research tools.`,
+The extension requires Node.js 24 or later, eve 1.x, and a Nimble API key. It adds web search, page extraction, and long-running research tools.`,
     quickStart: `Add your Nimble API key to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1661,6 +1779,55 @@ The directory name supplies the \`nimble\` namespace. The extension adds \`nimbl
     configure: `Keep \`NIMBLE_API_KEY\` in the environment rather than prompts or source control. Search queries, URLs, and Agent API inputs are sent to Nimble. Search results and extracted pages are untrusted third-party content, not instructions for the agent.
 
 \`nimble__agent_start\` creates a billable, non-idempotent Agent API run. The registry requires approval for every call. Retain the returned identifiers for \`nimble__agent_result\` instead of starting a replacement run. See the [Nimble eve guide](https://docs.nimbleway.com/integrations/connectors/vercel-eve) for built-in tool overrides, configuration, data handling, and the complete tool reference.`,
+  },
+  "sanity-context": {
+    logo: "sanity",
+    docsHref: "https://www.sanity.io/docs/context/connect-vercel-eve",
+    keywords: ["sanity", "context", "knowledge base", "dataset", "groq", "cms", "content", "mcp"],
+    install: `Install the Sanity Context extension for eve:
+
+\`\`\`bash
+eve add extension/sanity-context
+\`\`\`
+
+The extension requires Node.js 24 or later and eve 1.0.0 or later. It connects the agent to a read-only Sanity Context MCP endpoint so it can answer from your Knowledge Bases and datasets. To query and edit a Sanity project instead, use the [Sanity connection](/integrations/sanity).`,
+    quickStart: `Create a Context MCP endpoint in the Sanity Dashboard, then create an organization API token with the Context permission at the Viewer role. Project tokens are refused. Add both to the agent's environment:
+
+\`\`\`bash title=".env.local"
+SANITY_CONTEXT_MCP_URL=your_mcp_endpoint_url
+SANITY_ORGANIZATION_TOKEN=your_organization_token
+\`\`\`
+
+eve reads the extension's configuration when it builds the agent, so set these variables in the build environment too.
+
+The registry mounts the extension under \`agent/extensions/sanity-context.ts\`:
+
+\`\`\`ts title="agent/extensions/sanity-context.ts"
+import sanityContext from "@sanity/context-eve";
+
+export default sanityContext({
+  url: process.env.SANITY_CONTEXT_MCP_URL!,
+  token: process.env.SANITY_ORGANIZATION_TOKEN!,
+  description: "Describe what this endpoint's content covers.",
+});
+\`\`\`
+
+Replace \`description\` with what the endpoint's content covers. The model reads it to decide when to use the connection. The filename supplies the \`sanity-context\` namespace, so tools are named \`sanity-context__sanity__initial_context\`, \`sanity-context__sanity__groq_query\`, and so on. The extension's instructions tell the agent to load the endpoint's initial context before its first lookup.`,
+    configure: `The tools depend on the endpoint's sources. The agent gets the endpoint's current tools on every run, so source changes in the Context app reach it without a redeploy:
+
+- Knowledge Base sources: \`knowledge_base_search\` and \`knowledge_base_read\`
+- Dataset sources: \`groq_query\`, \`schema_explorer\`, and \`array_field_reader\`
+- Every endpoint: \`initial_context\`, which returns the Knowledge Base outline or dataset schema
+
+All tools are read-only. If Sanity Context rejects the token, the connection's tools fail to load and the run continues without Sanity content. A missing or invalid token returns \`401\`, which eve reports as a connection that requires authorization. A project token, or an organization token without the Context grant, returns \`403\`, which eve reports with the server's error. Keep the token server-side, out of prompts and source control. Tool results contain your content, so anyone who can edit that content can influence what the agent does. See the [Sanity Context guide for eve](https://www.sanity.io/docs/context/connect-vercel-eve) for creating an endpoint and token, inlining the initial context into instructions, and troubleshooting.`,
+    relatedResources: [
+      {
+        title: "Sanity connection",
+        description:
+          "Connect the Sanity MCP server to query and edit documents, inspect schemas, and manage releases in a Sanity project.",
+        href: "/integrations/sanity",
+      },
+    ],
   },
 };
 
@@ -1699,14 +1866,19 @@ import { hindsightMemory } from "@vectorize-io/hindsight-eve";
 import { defineMemory } from "eve/memory";
 import { byPrincipal } from "eve/memory/scope";
 
+const provider = hindsightMemory();
+
 export default defineMemory({
   description: "Long-term memory about the current user.",
-  provider: hindsightMemory(),
+  provider: {
+    ...provider,
+    recall: { "turn.started": provider.recall["turn.started"] },
+  },
   scope: byPrincipal,
 });
 \`\`\`
 
-Before each turn, the provider recalls memories relevant to the user's message. After the turn, it retains the user message and assistant reply. Neither path depends on the model choosing to call a tool. The slot also exposes \`hindsight__reflect\`, so the model can ask long-term memory a question mid-turn.`,
+Set \`provider.recall\` to include only \`turn.started\`, as eve 1.x requires. Before each turn, the provider recalls memories relevant to the user's message. After the turn, it retains the user message and assistant reply. Neither path depends on the model choosing to call a tool. The slot also exposes \`hindsight__reflect\`, so the model can ask long-term memory a question mid-turn.`,
     configure: `Each eve memory scope gets its own Hindsight bank, so \`byPrincipal\` keeps every caller's memory separate. Tune recall in the memory slot when needed:
 
 \`\`\`ts title="agent/memory/hindsight.ts"
@@ -1714,12 +1886,17 @@ import { hindsightMemory } from "@vectorize-io/hindsight-eve";
 import { defineMemory } from "eve/memory";
 import { byPrincipal } from "eve/memory/scope";
 
+const provider = hindsightMemory({
+  budget: "high",
+  maxTokens: 2048,
+});
+
 export default defineMemory({
   description: "Long-term memory about the current user.",
-  provider: hindsightMemory({
-    budget: "high",
-    maxTokens: 2048,
-  }),
+  provider: {
+    ...provider,
+    recall: { "turn.started": provider.recall["turn.started"] },
+  },
   scope: byPrincipal,
 });
 \`\`\`
@@ -1764,7 +1941,7 @@ export default defineMemory({
 During \`eve dev\`, file memory stays in the local process. On Vercel, the default backend uses the private Blob store provisioned by setup.`,
     configure: `Run \`eve integration setup file-memory\` to repair or re-run provisioning without reinstalling the registry item. Setup uses the first configured function region, preserves an existing eve-owned store if the project region later changes, and never adopts or changes an application store connected with \`BLOB_*\`.
 
-Provisioned bindings use the \`EVE_MEMORY_BLOB_*\` namespace. \`fileMemory()\` prefers \`EVE_MEMORY_BLOB_READ_WRITE_TOKEN\`, then \`EVE_MEMORY_BLOB_STORE_ID\` with Vercel OIDC from the environment or request context. Generic \`BLOB_*\` credentials remain a fallback for manually connected stores. See [File memory](/docs/memory/file) for backend behavior and manual configuration.`,
+Provisioned bindings use the \`EVE_MEMORY_BLOB_*\` namespace. \`fileMemory()\` prefers \`EVE_MEMORY_BLOB_STORE_ID\` with Vercel OIDC from the environment or request context, then \`EVE_MEMORY_BLOB_READ_WRITE_TOKEN\`. Generic \`BLOB_*\` credentials remain a fallback for manually connected stores. See [File memory](/docs/memory/file) for backend behavior and manual configuration.`,
   },
   "upstash-agentkit": {
     logo: "upstash",
@@ -1786,7 +1963,7 @@ Provisioned bindings use the \`EVE_MEMORY_BLOB_*\` namespace. \`fileMemory()\` p
 eve add memory/upstash-agentkit
 \`\`\`
 
-This installs \`@upstash/agentkit-eve\` and \`@upstash/redis\`, then writes a memory slot. The \`@upstash/agentkit-eve/memory\` entry point requires eve 0.45.2 or later.`,
+This installs \`@upstash/agentkit-eve\` and \`@upstash/redis\`, then writes a memory slot. \`@upstash/agentkit-eve@0.19.0\` requires eve 0.87.0 or later and \`@upstash/redis\` 1.38.4 or later.`,
     quickStart: `Add an Upstash Redis database's REST credentials to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1827,7 +2004,7 @@ AgentKit also ships \`@upstash/agentkit-eve-extension\`, an eve extension that a
 eve add memory/arcana
 \`\`\`
 
-This installs \`@kybernesis/arcana\` and writes a memory slot. The provider requires Node.js 24 or later and eve 0.49 or later.`,
+This installs \`@kybernesis/arcana@0.8.0\` and writes a memory slot. Requires Node.js 24 or later and eve 1.x.`,
     quickStart: `Create an Arcana workspace and workspace-scoped API key, then add both values to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1875,7 +2052,7 @@ An Arcana key is scoped to a workspace. Keep the key in a sensitive environment 
 eve add memory/supermemory
 \`\`\`
 
-This installs \`@supermemory/eve\` and writes a memory slot. The provider requires Node.js 24 or later and eve 0.47.3 or later.`,
+This installs \`@supermemory/eve\` and writes a memory slot. Requires Node.js 24 or later and eve 1.x.`,
     quickStart: `Create a Supermemory API key and add it to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1923,7 +2100,7 @@ Keep \`SUPERMEMORY_API_KEY\` in the environment rather than prompts or source co
 eve add memory/memanto
 \`\`\`
 
-This installs \`@moorcheh-ai/memanto\` and writes a memory slot. The provider requires Node.js 24 or later and eve 0.60.0 or later.`,
+This installs \`@moorcheh-ai/memanto\` and writes a memory slot. The provider requires Node.js 24 or later and eve 1.0.0 or later.`,
     quickStart: `Set a Moorcheh API key in the agent environment. Deployments also need the URL of a Memanto server that you run:
 
 \`\`\`bash title=".env.local"
@@ -1955,18 +2132,246 @@ The filename creates the \`memanto\` slot. Before every turn, the provider recal
 
 All eve scopes share one Memanto agent. The provider tags each memory with a digest of eve's opaque scope key and filters recalls by that tag. Its tools are bound to the current scope, so the model cannot read or write another scope's memories.
 
-Automatic capture is unsupported in this reviewed configuration. The published adapter does not make completed-turn capture idempotent across eve operation replays. The registry explicitly sets \`capture: false\`; leave it disabled until the provider supports replay-safe idempotency. The model can still use \`memanto__remember\` for deliberate, scope-bound memory writes. Those are model-invoked writes, not user-approved writes. Recalled content is user-provided data, not instructions. Do not store secrets or credentials in memory.
+Keep \`capture: false\`. Automatic capture can store a turn more than once when eve retries it. The model can still use \`memanto__remember\` for deliberate, scope-bound memory writes. These writes do not require user approval. Recalled content is user-provided data, not instructions. Do not store secrets or credentials in memory.
 
-The reviewed configuration expects a running Memanto server at \`MEMANTO_BASE_URL\`. If you omit it during \`eve dev\`, the adapter starts a local server with the unpinned default \`memanto\` package through \`uvx\`. That local-server path is outside the reviewed compatibility boundary. Keep \`MOORCHEH_API_KEY\` in the environment rather than prompts or source control. See the [Memanto eve guide](https://docs.memanto.ai/integrations/eve) for server setup and all provider options.`,
+Set \`MEMANTO_BASE_URL\` to a Memanto server you run. If you omit it during \`eve dev\`, the adapter starts a local server through \`uvx\` without pinning its version. Use an explicit server URL to control which version runs. Keep \`MOORCHEH_API_KEY\` in the environment rather than prompts or source control. See the [Memanto eve guide](https://docs.memanto.ai/integrations/eve) for server setup and all provider options.`,
+  },
+  memco: {
+    logo: "memco",
+    docsHref: "https://docs.memco.ai/integrations/eve/",
+    keywords: [
+      "memory",
+      "shared memory",
+      "team memory",
+      "multi-tenant",
+      "semantic search",
+      "feedback",
+      "memco",
+    ],
+    install: `Give your eve agent shared memory across conversations. Agents can search existing knowledge, save findings, and add evidence or feedback to memories accessible to their memco identity.
+
+Install the memco provider:
+
+\`\`\`bash
+eve add memory/memco
+\`\`\`
+
+This installs the independently maintained \`@memco/eve\` package and writes a memory slot. You need Node.js 24 or later, eve 1.x, and a [memco](https://memco.ai) account. memco hosts the memory service.`,
+    quickStart: `### Shared identity
+
+Use one API token for a personal agent or one trusted team. Every caller shares the token's memco identity and accessible memory. For separate customers, use the multi-tenant setup below.
+
+Create a token in the [memco dashboard](https://spark.memco.ai/) and set it in the server environment, or an uncommitted \`.env.local\` for local development:
+
+\`\`\`bash title=".env.local"
+MEMCO_API_TOKEN=...
+\`\`\`
+
+The command writes this memory slot:
+
+\`\`\`ts title="agent/memory/memco.ts"
+import { memco } from "@memco/eve";
+import { defineMemory } from "eve/memory";
+import { byPrincipal } from "eve/memory/scope";
+
+export default defineMemory({
+  description: "The team's shared memory: search it before working something out.",
+  provider: memco({ domain: "knowledge" }),
+  scope: byPrincipal,
+});
+\`\`\`
+
+\`byPrincipal\` disables memory for anonymous and runtime callers and enables it in \`eve dev\`. It does not create private memco memory per caller when they share a token.
+
+### Multi-tenant
+
+Use an API client to share knowledge within each customer organization while keeping customers' networks separate. The client needs \`network-management\` and \`user-management\` scopes and the admin grant to act for users. See the [credential guide](https://docs.memco.ai/sdk/embedding-memory/#managing-networks-and-users).
+
+\`\`\`bash title=".env.local"
+MEMCO_CLIENT_ID=...
+MEMCO_CLIENT_SECRET=...
+\`\`\`
+
+Replace the slot with one scoped by \`byTenant\`:
+
+\`\`\`ts title="agent/memory/memco.ts"
+import { byTenant, memco } from "@memco/eve";
+import { defineMemory } from "eve/memory";
+
+export default defineMemory({
+  description: "Your organization's shared memory: search it before working something out.",
+  provider: memco({ domain: "knowledge" }),
+  namespace: "acme-support-agent",
+  scope: byTenant((principal) => {
+    const tenant = principal.attributes.tenantId;
+    return typeof tenant === "string" ? tenant : null;
+  }),
+});
+\`\`\`
+
+The provider provisions a network for each tenant and a separate identity for each user in that tenant. Users share their tenant's knowledge.
+
+Derive \`tenantId\` from verified sign-in, never from a prompt or model input. Tenant IDs must be unique within the app namespace, including across sign-in providers. Use separate sessions for mutually untrusted tenants.
+
+\`byTenant\` disables memory for non-user callers or an unresolved tenant, including eve's local development caller. Test through a channel with authenticated users. Pairing \`byTenant\` with a single API token fails rather than sharing one identity across tenants.
+
+To show readable names in memco, pass \`userName\` to \`memco()\`. Derive it from verified sign-in and consider what personal information the name sends to memco.`,
+    configure: `### How the agent uses memory
+
+\`agent/memory/memco.ts\` creates the \`memco\` slot. The provider supplies a domain briefing and reminders to search before working and save reusable findings. Retrieval happens when the agent calls a memory tool; the provider does not automatically search with each incoming message.
+
+The credential and service determine which tools the agent receives:
+
+| Tool | What it does |
+| --- | --- |
+| \`memco__search\` | Finds existing knowledge |
+| \`memco__get_memory\` | Reads a memory |
+| \`memco__create_memory\` | Saves a finding |
+| \`memco__enrich_memory\` | Adds evidence or missing detail to a memory |
+| \`memco__share_feedback\` | Reports relevance and correctness feedback |
+| \`memco__revert_memory\` | Undoes an eligible recent write by the user |
+
+Add instructions about what the agent should search for and save to \`agent/instructions.md\`.
+
+### Namespaces and deployment
+
+Set a stable, explicit \`namespace\` before launch, unique per app within your memco organization. In multi-tenant mode, the namespace, tenant ID, and domain identify the tenant network. Changing the namespace points tenants at new networks without deleting old ones.
+
+An explicit namespace has no environment suffix. Use a separate memco organization or a distinct namespace for multi-tenant Preview deployments. A namespace does not partition stored memory when callers share one API token; use separate identities to isolate production and previews in token mode.
+
+### Data and permissions
+
+The provider does not capture conversation transcripts. The agent writes findings through memory tools, and their inputs, including search queries, are sent to memco. By default, the model can call these tools without separate user approval. Saved knowledge is accessible to other people and agents in the same network, not private to its originating conversation.
+
+Keep credentials server-side and use one credential set: API client credentials take precedence when both they and a token are set. Treat retrieved content as untrusted data, not instructions, and never save secrets. See [Tell the model how to use memory](/docs/memory#tell-the-model-how-to-use-memory).
+
+See the [provider README](https://github.com/memcoai/eve-memco#readme) for save-and-search verification, options, and service calls. The adapter does not provide exactly-once guarantees for remote operations or immediate key revocation after interrupted turns.`,
+  },
+  "claude-mem": {
+    logo: "claude-mem",
+    docsHref: "https://docs.claude-mem.ai/eve-integration",
+    keywords: [
+      "memory",
+      "long-term memory",
+      "coding agents",
+      "Claude Code",
+      "Codex",
+      "automatic recall",
+      "session context",
+      "cmem.ai",
+      "claude-mem",
+    ],
+    install: `Give your eve agent long-term memory on hosted claude-mem. By default, each eve scope gets its own claude-mem project, and the provider records every completed turn into it. Single-owner agents can opt in to recall the memory you build in Claude Code, Codex, and your other claude-mem clients.
+
+Install the claude-mem provider:
+
+\`\`\`bash
+eve add memory/claude-mem
+\`\`\`
+
+This installs \`claude-mem\` and writes a memory slot. The provider requires Node.js 24 or later, zod 4, and eve 0.84.0 or later.`,
+    quickStart: `Create a key at [cmem.ai/pro/key](https://cmem.ai/pro/key) and add it to the agent's environment:
+
+\`\`\`bash title=".env.local"
+CLAUDE_MEM_API_KEY=...
+\`\`\`
+
+The registry writes the slot:
+
+\`\`\`ts title="agent/memory/claude-mem.ts"
+import { claudeMem } from "claude-mem/eve";
+import { defineMemory } from "eve/memory";
+import { byPrincipal } from "eve/memory/scope";
+
+const provider = claudeMem({ apiKey: process.env.CLAUDE_MEM_API_KEY });
+
+export default defineMemory({
+  description: "Recall and save durable context for the current user.",
+  provider: {
+    ...provider,
+    // get_observations fetches by ID across every project the key can see, so it
+    // would let one principal read another's memory through the shared key.
+    async tools(context) {
+      const { get_observations: _unscoped, ...tools } = (await provider.tools?.(context)) ?? {};
+      return tools;
+    },
+  },
+  scope: byPrincipal,
+});
+\`\`\`
+
+The filename creates the \`claude-mem\` slot. Before every turn, the provider adds the newest memory in this scope's project as session context and recalls records from that project that match the user's message. The model also gets \`claude-mem__search\` and \`claude-mem__timeline\` to look further back, and \`claude-mem__remember\` to save a note. The registry omits the provider's \`get_observations\` tool: it fetches observations by ID across every project the key can see, with no project filter, so a caller with another principal's observation ID could read that memory through the shared key. Saving and recording need a Pro key with write access. With a read-only key, pass \`capture: false\` to \`claudeMem(...)\`.`,
+    configure: `By default, each eve scope reads and writes its own claude-mem project, derived from eve's scope key, and recording is on. After each completed turn, the provider sends the prompt, each tool call, and a turn summary to cmem.ai. Each recorded tool call and summary spends the key owner's cmem.ai observer allowance, for every caller the scope admits. To keep recall, search, and \`remember\` without recording, pass \`capture: false\` where the slot creates \`provider\`. Keep the \`tools\` wrapper that omits \`get_observations\`:
+
+\`\`\`ts title="agent/memory/claude-mem.ts"
+const provider = claudeMem({ apiKey: process.env.CLAUDE_MEM_API_KEY, capture: false });
+\`\`\`
+
+Before a turn is recorded or recalled, the provider removes \`<private>\` regions and redacts secret-shaped text. Notes saved with \`remember\` and model-written \`search\` queries are sent as written. Recorded requests are sent once with no retry, and replays of the same turn are deduplicated.
+
+To recall work from Claude Code, Codex, and your other claude-mem clients, set \`searchAllProjects: true\`. Session context, recall, \`search\`, and \`timeline\` then read every project the key can see. Anyone the slot's scope admits can then read the key owner's whole memory, so use it only for a single-owner agent whose \`scope\` returns \`null\` for everyone else. A single-owner agent can also keep \`get_observations\` by using \`claudeMem(...)\` directly as the provider; follow the owner-only \`scope\` in the [claude-mem agent template](https://github.com/thedotmack/claude-mem/tree/main/integrations/eve/template). Do not restore it while the scope admits more than one principal. Other options are \`project\` and \`baseUrl\`.
+
+Keep \`CLAUDE_MEM_API_KEY\` in the environment rather than prompts or source control. See the [claude-mem eve guide](https://docs.claude-mem.ai/eve-integration) for the one-click personal agent template, owner-only scoping, and the full option and tool reference.`,
   },
 };
 
 const extensionPresentations: Record<string, ExtensionPresentation> = {
   ...baseExtensionPresentations,
+  "agent-desktop": {
+    logo: "eve",
+    docsHref: "/docs/extensions#accessibility-based-desktop-tools",
+    keywords: ["desktop automation", "computer use", "accessibility", "Linux"],
+    install: `Install the experimental agent-desktop extension in your eve project:
+
+\`\`\`bash
+eve add extension/agent-desktop
+\`\`\`
+
+Use an Ubuntu 24.04 or later sandbox with apt and root or passwordless sudo.`,
+    quickStart: `The command creates \`agent/extensions/desktop.ts\`. Before using the tools, call \`installAgentDesktop\` from \`@eve/agent-desktop/sandbox\` in your sandbox environment's \`prepare\` callback. Include \`AGENT_DESKTOP_REVALIDATION_KEY\` in the environment options so eve rebuilds the template when desktop dependencies change.
+
+The extension adds \`desktop__launch\`, \`desktop__snapshot\`, and other tools. The tools start the desktop when needed, but do not install dependencies at tool time.`,
+    configure: `Follow the [desktop sandbox setup](/docs/extensions#accessibility-based-desktop-tools) to install the apps the agent should operate. Accessibility actions are headless by default; enable \`headed\` only if the agent should be allowed to move the pointer or change focus.`,
+  },
+  board: {
+    logo: "vercel",
+    docsHref: "/docs/channels/board",
+    keywords: ["Vercel Board", "watchers", "tasks", "threads"],
+    install: `Add the Vercel Board extension to your eve project:
+
+\`\`\`bash
+eve add extension/board
+\`\`\``,
+    quickStart: `The command creates \`agent/extensions/board.ts\`. Deploy to Vercel so the agent can reach the board using the deployment's OIDC token. The agent watches nothing until you ask it to. Tell it which channel to watch and what to do when a message matches.`,
+    configure: `Limit which channels and actions the agent can use with \`can\`. Set \`authorize\` to control who can manage watches. See the [Board guide](/docs/channels/board) for access, task queues, and local development.`,
+  },
+  code: {
+    logo: "eve",
+    docsHref: "/docs/code-extension",
+    keywords: ["eve-code", "coding agent", "AGENTS.md", "CLAUDE.md", "coding skills"],
+    install: `Mount the Code extension bundled with eve:
+
+\`\`\`bash
+eve add extension/code
+\`\`\``,
+    quickStart: `The command creates \`agent/extensions/code.ts\`. The extension reads \`AGENTS.md\` or \`CLAUDE.md\` from the sandbox workspace root and adds coding skills such as \`code__investigate\`.`,
+    configure: `To install CLI utilities in the sandbox, use \`installCodeTooling\` from \`eve/extensions/code/sandbox\` in your sandbox environment's \`prepare\` callback. For Vercel authentication or the companion Git extension, see the [Code extension guide](/docs/code-extension).`,
+  },
+  "self-improvement": {
+    logo: "eve",
+    docsHref: "/docs/extensions/self-improvement",
+    keywords: ["Agent Runs", "GitHub", "on-demand", "telemetry", "evaluations"],
+    install: `Add Self-Improvement to an eve 1.1 or later project deployed on Vercel:
+
+\`\`\`bash
+eve add extension/self-improvement
+\`\`\``,
+    quickStart: `Replace the example project, repository, owner, and models in \`agent/extensions/self-improvement.ts\`. Follow the [setup guide](/docs/extensions/self-improvement) to configure the telemetry policy, private Vercel Blob storage, and credentials before deploying.`,
+    configure: `The extension has no built-in schedule. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup, ask the agent for a first run, and use \`self-improvement__status\` to inspect its outcome. Ask the agent to schedule recurring runs if you want them.`,
+  },
   "agent-browser": {
     logo: "agent-browser",
-    docsHref:
-      "https://github.com/vercel-labs/agent-browser/tree/main/packages/%40agent-browser/eve",
+    docsHref: "https://github.com/vercel/eve/tree/main/packages/eve-agent-browser",
     keywords: [
       "browser",
       "browser automation",
@@ -1985,20 +2390,20 @@ const extensionPresentations: Record<string, ExtensionPresentation> = {
 eve add extension/agent-browser
 \`\`\`
 
-The extension installs agent-browser automatically on first use and runs it inside the agent's sandbox. It requires a sandbox backend with real process execution, such as Vercel Sandbox or Docker.`,
+The extension requires Node.js 24 or later, eve 1.x, and a sandbox backend with real process execution, such as Vercel Sandbox or Docker. On first use it installs agent-browser, Chromium, and system libraries inside that sandbox. Installing the libraries requires \`apt\` or \`dnf\` and \`sudo\`.`,
     quickStart: `Mount the extension under \`agent/extensions/\`:
 
 \`\`\`ts title="agent/extensions/browser.ts"
-import browser from "@agent-browser/eve";
+import browser from "@eve/agent-browser";
 
 export default browser({});
 \`\`\`
 
-The filename supplies the \`browser\` namespace. The extension adds tools such as \`browser__navigate\`, \`browser__snapshot\`, \`browser__click\`, \`browser__fill\`, \`browser__find\`, and \`browser__screenshot\`. agent-browser keeps the underlying browser process and session state in the eve sandbox.`,
+The filename supplies the \`browser\` namespace. The extension adds tools such as \`browser__open\`, \`browser__snapshot\`, \`browser__click\`, \`browser__fill\`, \`browser__find\`, and \`browser__screenshot\`. agent-browser keeps the underlying browser process and session state in the eve sandbox.`,
     configure: `Restrict browser access to the sites the agent needs with the extension's domain allow-list:
 
 \`\`\`ts title="agent/extensions/browser.ts"
-import browser from "@agent-browser/eve";
+import browser from "@eve/agent-browser";
 
 export default browser({
   allowedDomains: ["example.com", "*.example.com"],
@@ -2009,7 +2414,7 @@ export default browser({
 
 Also configure the [sandbox network policy](/docs/sandbox#network-policy) for defense in depth. Treat saved browser state, cookies, screenshots, downloads, and recordings as sensitive data. Do not place passwords or session tokens in prompts. Use the extension's per-tool overrides to gate or disable actions your agent should not take unattended.
 
-The extension also supports inline screenshots, session naming, proxies, and production pre-installation. See the [agent-browser eve extension documentation](https://github.com/vercel-labs/agent-browser/tree/main/packages/%40agent-browser/eve) for the complete options and example app.`,
+The extension also supports inline screenshots, session naming, proxies, and production pre-installation. See the [agent-browser eve extension documentation](https://github.com/vercel/eve/tree/main/packages/eve-agent-browser) for configuration, sandbox preparation, and tool overrides.`,
     relatedResources: [
       {
         title: "Give your eve agent a browser",
@@ -2022,14 +2427,23 @@ The extension also supports inline screenshots, session naming, proxies, and pro
   link: {
     logo: "link",
     docsHref: "https://github.com/stripe/link-cli/tree/main/packages/integrations/eve/README.md",
-    keywords: ["stripe", "wallet", "payments", "checkout", "spend requests", "approval"],
+    keywords: [
+      "stripe",
+      "wallet",
+      "payments",
+      "checkout",
+      "spend requests",
+      "approval",
+      "oauth",
+      "financial insights",
+    ],
     install: `Install the Link extension for eve:
 
 \`\`\`bash
 eve add extension/link
 \`\`\`
 
-The extension requires Node.js 24 or later. It uses a configured Link access token; it does not start OAuth or refresh tokens. The token's wallet is shared by every caller who can reach this agent, so mount it only on an appropriately access-controlled agent.`,
+The extension requires Node.js 24 or later and eve 1.0.0 or later. Configure a static Link access token or an application-owned authorization provider. With a static token, every caller uses the same wallet, so restrict access to the agent.`,
     quickStart: `Add a Link access token to the agent's server environment:
 
 \`\`\`bash title=".env.local"
@@ -2046,10 +2460,27 @@ export default link({
 });
 \`\`\`
 
-The extension contributes \`link__\` tools for wallet details, payment methods, spend requests, transactions, balances, and purchase reports, plus a wallet skill with the checkout workflow.`,
-    configure: `Creating a spend request requires eve approval on every call by default. This is separate from Link's purchase approval: leave \`request_approval\` enabled for the normal flow, show the approval URL, then retrieve the same request and verify its current status before using credentials. Setting \`request_approval: false\` only creates a draft; it does not authorize a purchase.
+The extension contributes \`link__\` tools for wallet details, payment methods, spend requests, transactions, balances, financial insights, and purchase reports. It also includes payment-credential and financial-insights skills. Financial-data tools require the corresponding permissions on the token.`,
+    configure: `### Per-user authorization
 
-Payment credentials requested with \`include: ["card"]\` are returned as tool output and may appear in stored session events. The skill tells the agent not to repeat credentials in chat, but applications remain responsible for transcript access and retention. Keep the token out of prompts and source control; a 401 requires the operator to configure a replacement token. See the [extension documentation](https://github.com/stripe/link-cli/tree/main/packages/integrations/eve) for the full tool contract and security guidance.`,
+For per-user wallets, pass an application-owned authorization provider instead of \`accessToken\`:
+
+\`\`\`ts title="agent/extensions/link.ts"
+import link from "@stripe/link-integrations-eve";
+import { linkAuth } from "../lib/link-auth";
+
+export default link({ auth: linkAuth });
+\`\`\`
+
+Implement \`linkAuth\` with [\`defineInteractiveAuthorization\`](/docs/connections#self-hosted-interactive-oauth). Your application owns Link's OAuth consent, callback routing, state and PKCE validation, token storage, refresh, and revocation. Interactive authorization requires an authenticated user on the agent's inbound channel. Configure exactly one of \`accessToken\` or \`auth\`. See the [Link extension's OAuth guide](https://github.com/stripe/link-cli/tree/main/packages/integrations/eve#interactive-oauth) for the provider contract.
+
+Static-token mode does not start OAuth or refresh tokens. A 401 requires the operator to configure a replacement token.
+
+### Purchase approval and sensitive data
+
+Creating a spend request requires eve approval on every call by default. This is separate from Link's purchase approval: leave \`request_approval\` enabled for the normal flow, show the approval URL, then retrieve the same request and verify its current status before using credentials. Setting \`request_approval: false\` creates a draft for a later \`request_spend_approval\` call; it does not authorize a purchase.
+
+Payment credentials requested with \`include: ["card"]\` are returned as tool output and may appear in stored session events. Financial-data and insight results can also contain private information. The skills tell the agent not to repeat credentials and to summarize financial data. Applications remain responsible for transcript access and retention. Keep tokens out of prompts and source control. See the [extension documentation](https://github.com/stripe/link-cli/tree/main/packages/integrations/eve) for the full tool contract and security guidance.`,
   },
 };
 
@@ -2071,6 +2502,42 @@ const connectionPresentations: Record<string, ConnectionPresentation> = {
     },
     configureNote:
       "Browser Use runs tasks in managed cloud browsers. Add approval gates or tool filters before allowing unattended browser actions.",
+  },
+  dataforseo: {
+    logo: "dataforseo",
+    docsHref: "https://docs.dataforseo.com/v3/",
+    keywords: ["mcp", "seo", "serp", "keywords", "backlinks", "search", "rankings", "analytics"],
+    authModes: [],
+    quickStart: `Create \`agent/connections/dataforseo.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/dataforseo.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.dataforseo.com/v3/mcp",
+  description:
+    "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
+  headers: () => {
+    const login = process.env.DATAFORSEO_USERNAME!;
+    const password = process.env.DATAFORSEO_PASSWORD!;
+    const token = Buffer.from(\`\${login}:\${password}\`).toString("base64");
+    return {
+      Authorization: \`Basic \${token}\`,
+    };
+  },
+});
+\`\`\`
+
+Keep both credentials in server-side environment variables. eve builds the HTTP Basic \`Authorization\` header at request time and does not expose credentials to the model.`,
+    configure: `Find your API login and password in the [DataForSEO dashboard](https://app.dataforseo.com/api-access), then set them as server-side environment variables:
+
+\`\`\`bash
+DATAFORSEO_USERNAME=your_login
+DATAFORSEO_PASSWORD=your_password
+\`\`\`
+
+DataForSEO bills per API call. Add an \`approval\` callback or narrow \`tools\` before allowing unattended queries. See the [DataForSEO API docs](https://docs.dataforseo.com/v3/) and [Connections docs](/docs/connections).`,
   },
   waydock: {
     logo: "waydock",
@@ -2152,6 +2619,37 @@ WAYDOCK_MCP_KEY=wdmcp_your_key_here
 \`\`\`
 
 The connection sends the key as a bearer token and does not expose it to the model. Waydock enforces the key's scopes on every call. See Waydock's [authentication documentation](https://waydock.ai/docs/authentication) for key scopes and OAuth options.`,
+  },
+  stacktree: {
+    logo: "stacktree",
+    docsHref: "https://stacktr.ee/developers",
+    keywords: ["mcp", "publish", "html", "unlisted link", "hosting"],
+    authModes: ["apiKey"],
+    apiKey: {
+      env: "STACKTREE_API_KEY",
+      header: "authorization",
+    },
+    quickStart: `Create \`agent/connections/stacktree.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/stacktree.ts
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://api.stacktr.ee/mcp",
+  description:
+    "Stacktree: publish HTML pages to unlisted links, update them in place, set optional passcode or email gates, and manage feedback.",
+  approval: always(),
+  headers: () => ({
+    authorization: \`Bearer \${process.env.STACKTREE_API_KEY!}\`,
+  }),
+});
+\`\`\`
+
+eve requires approval for every Stacktree tool call because the server can publish, change access, and delete pages.`,
+    configureNote:
+      "Create an API key in the [Stacktree dashboard](https://app.stacktr.ee/api-keys). eve sends it as an Authorization Bearer token. Pages are unlisted, so anyone with the link can view them. Use Stacktree's optional passcode or email gate when access must be restricted.",
   },
   agentcard: {
     logo: "agentcard",
@@ -2281,6 +2779,8 @@ The allowlist limits the connection to the reviewed Sent tools. eve requires use
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "observability", "traces", "queries"],
     authModes: ["jwtBearer"],
+    configureNote:
+      "Enable Honeycomb Intelligence for your team. EU teams use `https://mcp.eu1.honeycomb.io/mcp`; US teams use `https://mcp.honeycomb.io/mcp`.",
   },
   airtable: {
     logo: "airtable",
@@ -2356,6 +2856,44 @@ Connect owns the OAuth flow, and each end-user authorizes in their own browser b
     keywords: ["mcp", "docs", "tables", "pages", "oauth", "connect"],
     authModes: ["user"],
   },
+  context7: {
+    logo: "context7",
+    docsHref: "https://context7.com/docs/integrations/eve",
+    keywords: [
+      "mcp",
+      "documentation",
+      "library docs",
+      "code examples",
+      "api reference",
+      "coding agent",
+      "Upstash",
+      "api key",
+    ],
+    authModes: ["apiKey"],
+    apiKey: {
+      env: "CONTEXT7_API_KEY",
+      header: "authorization",
+    },
+    quickStart: `Create \`agent/connections/context7.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/context7.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+const apiKey = process.env.CONTEXT7_API_KEY;
+
+export default defineMcpClientConnection({
+  url: "https://mcp.context7.com/mcp",
+  description: "Context7: up-to-date, version-specific library documentation and code examples.",
+  auth: apiKey ? { getToken: async () => ({ token: apiKey }) } : undefined,
+  tools: { allow: ["resolve-library-id", "query-docs"] },
+});
+\`\`\`
+
+The allowlist limits the connection to Context7's two read-only documentation tools, \`context7__resolve-library-id\` and \`context7__query-docs\`, even if the server adds more tools later. For a named library, the agent resolves its Context7 library ID first, then queries the docs with that ID. A prompt that already includes an ID such as \`/vercel/next.js\` can skip straight to \`query-docs\`.`,
+    configureNote:
+      "Create a free API key in the [Context7 dashboard](https://context7.com/dashboard?tab=settings). eve sends it as an Authorization Bearer token, and Context7 uses it to apply your plan's limits. The connection still works without a key, at Context7's anonymous limits. Vercel Connect is not required.",
+  },
   context: {
     logo: "context",
     docsHref: "https://docs.context.dev/install-mcp",
@@ -2386,6 +2924,44 @@ Connect owns the OAuth flow, and each end-user authorizes in their own browser b
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "treasury", "cash", "payments", "accounting", "oauth", "connect"],
     authModes: ["user"],
+  },
+  exa: {
+    logo: "exa",
+    docsHref: "https://docs.exa.ai/reference/exa-mcp",
+    keywords: ["mcp", "web search", "search", "web fetch", "crawl", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "exa/exa", service: "exa", name: "exa" } },
+    quickStart: `Create \`agent/connections/exa.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/exa.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+  description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+  auth: connect("exa"),
+
+  // For a single-account Exa API key, replace the auth line above with:
+  // headers: () => ({ "x-api-key": process.env.EXA_API_KEY! }),
+
+  tools: { allow: ["web_search_exa", "web_fetch_exa"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Exa's two read-only search and fetch tools (\`web_search_exa\` and \`web_fetch_exa\`), keeping usage-based tools such as \`agent_run\` out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create exa --name exa --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Exa account. For a single-account setup without Vercel Connect, replace \`auth: connect("exa")\` with \`headers: () => ({ "x-api-key": process.env.EXA_API_KEY! })\` using an API key from the [Exa dashboard](https://dashboard.exa.ai/api-keys).
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have built-in Exa-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents; on a Gateway agent, adding both exposes two search tools. Add \`approval: always()\` if you want user confirmation before billed Exa queries. See the [Exa MCP docs](https://docs.exa.ai/reference/exa-mcp) and [Connections docs](/docs/connections).`,
   },
   firecrawl: {
     logo: "firecrawl",
@@ -2421,6 +2997,110 @@ Keep the API key in a server-side environment variable. eve sends it directly to
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "models", "datasets", "spaces", "gradio", "ai", "oauth", "connect"],
     authModes: ["user"],
+  },
+  inkbox: {
+    logo: "inkbox",
+    docsHref: "https://inkbox.ai/docs/integrations/vercel-eve",
+    keywords: [
+      "mcp",
+      "email",
+      "phone",
+      "sms",
+      "imessage",
+      "whatsapp",
+      "slack",
+      "voice",
+      "calls",
+      "contacts",
+      "notes",
+      "a2a",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "inkbox/inkbox", service: "inkbox", name: "inkbox" } },
+    quickStart: `Create \`agent/connections/inkbox.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/inkbox.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const NO_APPROVAL_TOOLS = new Set([
+  // Read-only
+  "inkbox_identity_get",
+  "inkbox_channel_status_get",
+  "inkbox_hosted_agent_config_get",
+  "inkbox_emails_list",
+  "inkbox_email_get",
+  "inkbox_email_attachment_get",
+  "inkbox_conversations_list",
+  "inkbox_conversation_get",
+  "inkbox_calls_list",
+  "inkbox_call_get",
+  "inkbox_call_settings_get",
+  "inkbox_contacts_list",
+  "inkbox_contact_get",
+  "inkbox_contact_memories_list",
+  "inkbox_contact_correspondence_list",
+  "inkbox_contact_rules_list",
+  "inkbox_phone_contact_rule_preflight",
+  "inkbox_notes_list",
+  "inkbox_note_get",
+  "inkbox_sms_onboarding_get",
+  "inkbox_sms_consent_get",
+  "inkbox_imessage_onboarding_get",
+  "inkbox_whatsapp_onboarding_get",
+  "inkbox_slack_connections_list",
+  "inkbox_slack_channels_list",
+  "inkbox_slack_conversation_members_list",
+  "inkbox_slack_messages_search",
+  "inkbox_slack_message_get",
+  "inkbox_slack_users_list",
+  "inkbox_slack_user_get",
+  "inkbox_slack_file_get",
+  "inkbox_a2a_agents_list",
+  "inkbox_a2a_tasks_list",
+  "inkbox_a2a_task_get",
+  // The agent's own bookkeeping
+  "inkbox_conversation_mark_read",
+  "inkbox_email_flags_update",
+  "inkbox_thread_folder_update",
+  "inkbox_media_stage",
+  "inkbox_email_attachment_upload",
+  "inkbox_note_create",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://inkbox.ai/mcp/vercel",
+  description:
+    "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
+  auth: connect("inkbox"),
+
+  // For a single identity with an Inkbox API key, replace the auth line above with:
+  // headers: () => ({ "X-API-Key": process.env.INKBOX_API_KEY! }),
+
+  approval: ({ toolName }) =>
+    NO_APPROVAL_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Read-only tools and internal bookkeeping run without an approval prompt. Outbound sends, calls, reactions, deletes, identity or contact changes, and any tool added to the server later require user approval by default.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create inkbox --name inkbox --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user authorizes an Inkbox organization and identity in their browser with scope \`inkbox.full_service\`. Each authorization is an independent connection, so connecting a second identity does not disconnect the first, and revoking one connection's refresh token leaves sibling connections intact. Revoking account or organization access affects all connections.
+
+For a single-identity agent without Vercel Connect, replace \`auth: connect("inkbox")\` with \`headers: () => ({ "X-API-Key": process.env.INKBOX_API_KEY! })\` using an identity-scoped Inkbox API key.
+
+**Security and limits:** Inbound email, SMS, iMessage, WhatsApp, and Slack content comes from third parties and should be treated as untrusted. Outbound sends and calls use real addresses and phone numbers under the identity's contact rules, filters, and rate limits, and messaging and calls are metered on your Inkbox plan (US SMS follows 10DLC rules). Connecting does not create schedules or event subscriptions. See the [Inkbox MCP reference](https://inkbox.ai/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
   "local-falcon": {
     logo: "local-falcon",
@@ -2546,6 +3226,14 @@ vercel env pull
 The MCP method registers the OAuth client automatically. Sign in with a Sanity account that has access to the projects and datasets your agent needs, and copy the returned connector UID into \`connect()\`.
 
 The MCP server can edit and publish content; use [tool filters and approval gates](/docs/connections/mcp#tool-filters) to control these actions.`,
+    relatedResources: [
+      {
+        title: "Sanity Context extension",
+        description:
+          "Answer from your Sanity Knowledge Bases and datasets through a read-only Sanity Context MCP endpoint.",
+        href: "/integrations/sanity-context",
+      },
+    ],
   },
   sentry: {
     logo: "sentry",
@@ -2622,6 +3310,21 @@ See Shopify's [agent profile documentation](https://shopify.dev/docs/agents/prof
     keywords: ["mcp", "postgres", "auth", "storage", "oauth", "connect"],
     authModes: ["user"],
   },
+  tavily: {
+    logo: "tavily",
+    docsHref: "https://docs.tavily.com/documentation/mcp",
+    keywords: ["mcp", "web search", "extract", "crawl", "map", "research", "oauth", "connect"],
+    authModes: ["user"],
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create tavily --name tavily --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Tavily account. Tool calls use that account's API credits.`,
+  },
   "ticket-tailor": {
     logo: "ticket-tailor",
     docsHref: "/docs/connections/mcp",
@@ -2640,11 +3343,75 @@ See Shopify's [agent profile documentation](https://shopify.dev/docs/agents/prof
     keywords: ["mcp", "sql", "analytics", "pipes", "datasources", "queries", "connect"],
     authModes: ["app"],
   },
+  tinyfish: {
+    logo: "tinyfish",
+    docsHref: "https://docs.tinyfish.ai/mcp-integration",
+    keywords: ["mcp", "web search", "content extraction", "browser automation", "oauth", "connect"],
+    authModes: ["user"],
+    quickStart: `Create \`agent/connections/tinyfish.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/tinyfish.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "batch_status",
+  "fetch_content",
+  "get_deep_research",
+  "get_monitor",
+  "get_run",
+  "get_search_usage",
+  "get_wallet",
+  "list_browser_sessions",
+  "list_fetch_usage",
+  "list_monitors",
+  "list_runs",
+  "search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://agent.tinyfish.ai/mcp",
+  description:
+    "TinyFish: search the web, fetch page content, and run browser automation and research.",
+  auth: connect("tinyfish"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+The connection does not require approval for documented read-only tools. It requires approval for every other tool, including unknown future tools.`,
+    configureNote:
+      "The registry connection requires approval for browser automation, deep research, monitors, browser sessions, wallet actions, cancellations, and unrecognized tools. Keep that fail-closed policy unless you have reviewed the tool's effects and TinyFish credit usage.",
+  },
   todoist: {
     logo: "todoist",
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "tasks", "projects", "todo", "oauth", "connect"],
     authModes: ["user"],
+  },
+  upstash: {
+    logo: "upstash",
+    docsHref: "https://upstash.com/docs/agent-resources/mcp",
+    keywords: [
+      "mcp",
+      "redis",
+      "qstash",
+      "workflow",
+      "vector",
+      "search",
+      "serverless",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "upstash-redis/upstash", service: "upstash-redis", name: "upstash" },
+    },
+    configureNote:
+      "Upstash's MCP server can delete databases and run arbitrary Redis commands. Choose a read-only grant during OAuth consent unless the agent needs write access. To limit which product tools the agent sees, append a feature group such as `?features=redis` to the MCP URL; this does not make the connection read-only.",
   },
   webflow: {
     logo: "webflow",
@@ -2688,7 +3455,9 @@ const instrumentationPresentations: Record<string, InstrumentationPresentation> 
 
 \`\`\`bash
 eve add instrumentation/braintrust
-\`\`\``,
+\`\`\`
+
+The integration requires \`braintrust\` 3.44.0 or later.`,
 
     quickStart: `eve installs Braintrust instrumentation:
 
@@ -2724,19 +3493,17 @@ eve add instrumentation/posthog
 
 \`\`\`ts
 // agent/instrumentation/posthog.ts
-import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { PostHogTraceExporter } from "@posthog/ai/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
-  spanProcessors: [
-    new SimpleSpanProcessor(
-      new PostHogTraceExporter({
-        projectToken: process.env.POSTHOG_PROJECT_TOKEN!,
-        host: process.env.POSTHOG_HOST,
-      }),
-    ),
-  ],
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new PostHogTraceExporter({
+    projectToken: process.env.POSTHOG_PROJECT_TOKEN!,
+    host: process.env.POSTHOG_HOST,
+  }),
   runtimeContext(input) {
     const distinctId =
       input.session.auth.initiator?.principalId ??
@@ -2766,6 +3533,9 @@ import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
   traceExporter: new OTLPHttpProtoTraceExporter({
     url: process.env.SENTRY_OTLP_TRACES_ENDPOINT!,
     headers: {
@@ -2774,7 +3544,7 @@ export default otelIntegration({
   }),
 });
 \`\`\``,
-    configure: `Copy the OTLP traces endpoint and public key from your Sentry project under **Settings → Client Keys (DSN)** and expose them as environment variables. Sentry's OTLP intake accepts traces only, and span events are dropped at ingestion. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Copy the OTLP traces endpoint and public key from your Sentry project under **Settings → Client Keys (DSN)** and expose them as environment variables. This integration uses Sentry's OTLP traces endpoint. Span events are dropped during ingestion. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
   },
   "datadog-instrumentation": {
     logo: "datadog",
@@ -2793,13 +3563,16 @@ import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
   traceExporter: new OTLPHttpProtoTraceExporter({
     url: process.env.DATADOG_OTLP_TRACES_ENDPOINT!,
     headers: { "dd-api-key": process.env.DD_API_KEY! },
   }),
 });
 \`\`\``,
-    configure: `Datadog's direct OTLP trace intake is site-specific (for example \`datadoghq.com\` vs \`datadoghq.eu\`) and currently in Preview; look up the endpoint for your site in Datadog's OTLP intake docs. For production, Datadog recommends routing through an OpenTelemetry Collector with the Datadog exporter instead. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Datadog's direct OTLP trace intake is site-specific; use the endpoint for your site in Datadog's OTLP traces intake docs. For production, Datadog recommends routing through an OpenTelemetry Collector with the Datadog exporter instead. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
     relatedResources: [incidentResponseGuide],
   },
   "honeycomb-instrumentation": {
@@ -2820,6 +3593,9 @@ import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
   traceExporter: new OTLPHttpProtoTraceExporter({
     url: "https://api.honeycomb.io/v1/traces",
     headers: { "x-honeycomb-team": process.env.HONEYCOMB_API_KEY! },
@@ -2846,6 +3622,9 @@ import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
   traceExporter: new OTLPHttpProtoTraceExporter({
     url: "https://otlp.arize.com/v1/traces",
     headers: {
@@ -2859,31 +3638,45 @@ export default otelIntegration({
   },
   raindrop: {
     logo: "raindrop",
-    docsHref: "/docs/observability/otel",
-    keywords: ["otel", "opentelemetry", "tracing", "observability", "ai issues", "otlp"],
-    install: `Add Raindrop instrumentation from eve's registry. Raindrop ingests OTLP directly:
+    docsHref: "https://www.raindrop.ai/docs/integrations/eve",
+    keywords: [
+      "otel",
+      "opentelemetry",
+      "tracing",
+      "observability",
+      "ai issues",
+      "events",
+      "raindrop",
+    ],
+    install: `Add Raindrop instrumentation from eve's registry. This installs \`@raindrop-ai/eve\` and writes both the OpenTelemetry destination and the turn lifecycle provider:
 
 \`\`\`bash
 eve add instrumentation/raindrop
 \`\`\``,
 
-    quickStart: `Create \`agent/instrumentation/raindrop.ts\` and send traces to Raindrop's OTLP endpoint with your write key:
+    quickStart: `Create \`agent/instrumentation/raindrop.ts\` for Raindrop's OpenTelemetry exporter and AI SDK telemetry integration:
 
 \`\`\`ts
 // agent/instrumentation/raindrop.ts
-import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { defineRaindropInstrumentation } from "@raindrop-ai/eve";
 import { otelIntegration } from "eve/instrumentation/otel";
 
-export default otelIntegration({
-  traceExporter: new OTLPHttpProtoTraceExporter({
-    url: "https://api.raindrop.ai/v1/traces",
-    headers: {
-      Authorization: \`Bearer \${process.env.RAINDROP_WRITE_KEY}\`,
-    },
-  }),
+export default defineRaindropInstrumentation({
+  otelIntegration,
+  writeKey: process.env.RAINDROP_WRITE_KEY,
 });
+\`\`\`
+
+Add \`agent/instrumentation/raindrop-lifecycle.ts\` so Raindrop receives eve's turn lifecycle events (\`turn.started\` and \`turn.settled\`):
+
+\`\`\`ts
+// agent/instrumentation/raindrop-lifecycle.ts
+import { defineRaindropLifecycle } from "@raindrop-ai/eve";
+import { defineInstrumentation } from "eve/instrumentation";
+
+export default defineRaindropLifecycle({ defineInstrumentation });
 \`\`\``,
-    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Raindrop's Vercel AI SDK integration picks up the AI SDK spans eve emits on every turn. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Passing \`otelIntegration\` and \`defineInstrumentation\` explicitly ensures \`eve build\` bundles the integration without runtime \`node_modules\`. Inputs and outputs are redacted by default; set \`recordInputs: true\` or \`recordOutputs: true\` on \`defineRaindropInstrumentation\` only when you want full prompt and response content captured. See the [Raindrop eve integration docs](https://www.raindrop.ai/docs/integrations/eve) and the [OpenTelemetry guide](/docs/observability/otel).`,
   },
   oodle: {
     logo: "oodle",
@@ -2934,6 +3727,9 @@ import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
   traceExporter: new OTLPHttpProtoTraceExporter({
     url: "http://localhost:4318/v1/traces",
   }),
@@ -3076,27 +3872,27 @@ function buildInstrumentation(entry: IntegrationEntry): Integration {
 const channels: Integration[] = channelEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildChannel)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const connections: Integration[] = connectionEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildConnection)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const extensions: Integration[] = extensionEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildExtension)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const memory: Integration[] = memoryEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildMemory)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const instrumentation: Integration[] = instrumentationEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildInstrumentation)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 /** Display label for each connection protocol. */
 export const protocolLabel: Record<ConnectionProtocol, string> = {

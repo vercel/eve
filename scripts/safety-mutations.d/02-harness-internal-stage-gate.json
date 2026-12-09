@@ -1,0 +1,9 @@
+{
+  "id": "02-harness-internal-stage-gate",
+  "invariant": "A public defineHarness() layer cannot declare the internal call or intake stages that eve reserves for its own layers.",
+  "file": "packages/eve/src/shared/harness-definition.ts",
+  "find": "check(entry, internal ? INTERNAL_STAGES : PUBLIC_STAGES)",
+  "replace": "check(entry, INTERNAL_STAGES)",
+  "test": "src/definitions/harness/stack.test.ts",
+  "filter": "accepts only the public stages, extends: false, and stage values of the right type"
+}

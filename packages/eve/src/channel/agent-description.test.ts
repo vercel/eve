@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   createAgentDescriptionRouteArgs,
-  describeCompiledAgent,
+  describeResolvedAgent,
   loadDescribedAgent,
 } from "#channel/agent-description.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
@@ -12,41 +12,38 @@ import {
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
 } from "#runtime/sessions/runtime-session.js";
+import { toInputSchema, toOutputSchema } from "#tools/schema.js";
 
 it("describes only the tools invokeTool can run, sorted by name", () => {
-  const tool = (name: string, extra: Record<string, unknown> = {}) => ({
+  const tool = (
+    name: string,
+    owner: { readonly kind: string; readonly feature?: string },
+    extra: Record<string, unknown> = {},
+  ) => ({
     description: `${name} description`,
-    hasExecute: true,
-    inputSchema: { type: "object" },
+    execute: async () => null,
+    inputSchema: toInputSchema({ type: "object" }),
     name,
-    requiresApproval: false,
+    owner,
     sourceId: `source:${name}`,
     ...extra,
   });
-  const manifest = {
-    bindings: {
-      "source:deploy": { owner: { kind: "application" } },
-      "source:lookup": { owner: { kind: "extension" } },
-      "source:web_fetch": { owner: { feature: "eve:defaults", kind: "framework" } },
-      "source:plan": { owner: { kind: "application" } },
-      "source:remote": { owner: { kind: "application" } },
-    },
+  const agent = {
     config: { description: "Runs the kennel.", name: "kennel" },
     skills: [
       { description: "Second.", files: [], name: "b" },
       { description: "First.", name: "a" },
     ],
     tools: [
-      tool("lookup", { outputSchema: { type: "object" } }),
-      tool("deploy", { requiresApproval: true }),
-      tool("web_fetch"),
-      tool("plan", { behavior: { handling: { kind: "workflow-tool" } } }),
-      tool("remote", { hasExecute: false }),
+      tool("lookup", { kind: "extension" }, { outputSchema: toOutputSchema({ type: "object" }) }),
+      tool("deploy", { kind: "application" }, { approval: {} }),
+      tool("web_fetch", { feature: "eve:defaults", kind: "framework" }),
+      tool("plan", { kind: "application" }, { behavior: { handling: { kind: "workflow-tool" } } }),
+      tool("remote", { kind: "application" }, { execute: undefined }),
     ],
   };
 
-  // Skills carry their name and description only; files come from `listSkillFiles`.
-  expect(describeCompiledAgent(manifest as never)).toEqual({
+  expect(describeResolvedAgent(agent as never)).toEqual({
     description: "Runs the kennel.",
     name: "kennel",
     tools: [
@@ -74,7 +71,7 @@ it("describes only the tools invokeTool can run, sorted by name", () => {
 describe("loadDescribedAgent", () => {
   const source = createBundledRuntimeCompiledArtifactsSource();
   const compile = async (name: string, skills: readonly string[] = []) => {
-    const { manifest, moduleMap } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       agentRoot: "/tmp/app/agent",
       appRoot: "/tmp/app",
       model: "openai/gpt-5.4",
@@ -85,20 +82,13 @@ describe("loadDescribedAgent", () => {
         name: skill,
       })),
     });
-    return {
-      manifest: {
-        ...manifest,
-        skills: manifest.skills.map(({ files: _files, ...skill }) => skill),
-      },
-      moduleMap,
-    };
+    return { graph, hostMetadata };
   };
 
   it("describes without touching skill files, and lists them only on request", async () => {
     const compiled = await compile("kennel", ["handbook"]);
     await withBundledCompiledArtifacts(compiled, async () => {
       const { args } = createAgentDescriptionRouteArgs(() => source);
-      // A bundled build without `eve build`'s skill assets has no skill storage.
       await expect(args.describe()).resolves.toMatchObject({
         name: "kennel",
         skills: [{ description: "About handbook.", name: "handbook" }],
@@ -127,7 +117,6 @@ describe("loadDescribedAgent", () => {
       });
       expect(await loadDescribedAgent(source)).toBe(described);
 
-      // Replace the snapshot inside this scoped session, as a redeploy would.
       setRuntimeSessionCompiledArtifacts(getActiveRuntimeSession(), third);
       expect((await loadDescribedAgent(source)).description.name).toBe("third");
     });

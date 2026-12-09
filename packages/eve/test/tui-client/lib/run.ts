@@ -1,69 +1,121 @@
-import {
-  createLocalTestEnvironment,
-  type LocalTestEnvironment,
-  type LocalTestTargetRequest,
-  type TestTarget,
-} from "../target.ts";
-import { startAgentServer } from "./server.ts";
-import { printErrorChain } from "./stream.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { type AgentServerHandle, startAgentServer } from "./server.ts";
 import { theme } from "./theme.ts";
 
-export type RunOptions = LocalTestTargetRequest;
-
-/** Smoke test body invoked once a target is ready. */
-export type RunCallback = (target: TestTarget) => Promise<void>;
-
-/** Cleanup hook for local helpers started by a smoke entrypoint. */
 export type RunCleanup = () => Promise<void> | void;
 
-/** Local smoke environment plus a shared cleanup stack. */
-export interface RunEnvironmentContext {
-  readonly environment: LocalTestEnvironment;
+export interface RunTargetRequest {
+  readonly app: string;
+  readonly port?: number;
+  readonly startEnv?: NodeJS.ProcessEnv;
+}
 
-  target(input: LocalTestTargetRequest): Promise<TestTarget>;
+export interface RunEnvironmentContext {
+  target(input: RunTargetRequest): Promise<AgentServerHandle>;
   cleanup(cleanup: RunCleanup): void;
 }
 
-/**
- * Orchestrates one smoke test:
- *
- * 1. Resolves the named agent as a local smoke-test target.
- * 2. The local target waits for `/eve/v1/health` and verifies `/eve/v1/info`
- *    identifies the requested app.
- * 3. Invokes `fn` with the resolved target.
- * 4. Tears the server down whether `fn` resolved or threw.
- * 5. Prints any error chain (including upstream `responseBody`s) and
- *    sets `process.exitCode = 1` on failure.
- *
- * Smoke tests should call `run(...)` at the top level of the module.
- */
-export function run(opts: RunOptions, fn: RunCallback): void {
-  runEnvironment("smoke test", async ({ target }) => {
-    await fn(await target(opts));
+function portIsFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.unref();
+    probe.once("error", () => resolve(false));
+    probe.listen({ host: "127.0.0.1", port }, () => {
+      probe.close(() => resolve(true));
+    });
   });
 }
 
-/**
- * Orchestrates one smoke entrypoint that needs local helpers or more than one
- * local target. Helpers should register cleanup before starting targets.
- */
+function printErrorChain(error: unknown): void {
+  let current: unknown = error;
+  let depth = 0;
+  while (current != null && depth < 5) {
+    const e = current as {
+      name?: string;
+      message?: string;
+      statusCode?: number;
+      url?: string;
+      responseBody?: unknown;
+      data?: unknown;
+      cause?: unknown;
+    };
+    console.error(theme.danger(`[error depth=${depth}]`), {
+      data: e.data,
+      message: e.message,
+      name: e.name,
+      responseBody: e.responseBody,
+      statusCode: e.statusCode,
+      url: e.url,
+    });
+    current = e.cause;
+    depth += 1;
+  }
+}
+
 export function runEnvironment(
   name: string,
   fn: (context: RunEnvironmentContext) => Promise<void>,
 ): void {
   void (async () => {
-    const environment = createLocalTestEnvironment({ startServer: startAgentServer });
     const cleanups: RunCleanup[] = [];
+    const shutdown = new AbortController();
+    let nextPort = Number(process.env.PORT ?? 3000);
     let stopPromise: Promise<void> | undefined;
+
+    const resolveTarget = async (input: RunTargetRequest): Promise<AgentServerHandle> => {
+      shutdown.signal.throwIfAborted();
+      let port = input.port;
+      if (port === undefined) {
+        while (!(await portIsFree(nextPort))) {
+          nextPort += 1;
+        }
+        port = nextPort;
+        nextPort += 1;
+      }
+
+      const startEnv: NodeJS.ProcessEnv = { ...(input.startEnv ?? process.env) };
+      let workflowDataDir: string | undefined;
+      if (startEnv.WORKFLOW_LOCAL_DATA_DIR === undefined) {
+        workflowDataDir = await mkdtemp(join(tmpdir(), "eve-e2e-workflow-"));
+        startEnv.WORKFLOW_LOCAL_DATA_DIR = workflowDataDir;
+      }
+      if (startEnv.EVE_DEV_STATE_DIR === undefined) {
+        startEnv.EVE_DEV_STATE_DIR = join(startEnv.WORKFLOW_LOCAL_DATA_DIR, "eve-state");
+      }
+
+      let activeServer: AgentServerHandle | undefined;
+      let startPromise: Promise<AgentServerHandle> | undefined;
+      cleanups.push(async () => {
+        try {
+          await startPromise?.catch(() => undefined);
+          await activeServer?.stop();
+        } finally {
+          if (workflowDataDir !== undefined) {
+            await rm(workflowDataDir, { force: true, recursive: true });
+          }
+        }
+      });
+
+      startPromise = startAgentServer({
+        appName: input.app,
+        port,
+        signal: shutdown.signal,
+        startEnv,
+      });
+      activeServer = await startPromise;
+      return activeServer;
+    };
 
     const stopAll = async () => {
       if (stopPromise !== undefined) return stopPromise;
 
       stopPromise = (async () => {
-        const results = await Promise.allSettled([
-          environment.stop(),
-          ...cleanups.toReversed().map((cleanup) => cleanup()),
-        ]);
+        shutdown.abort();
+        const results = await Promise.allSettled(cleanups.toReversed().map((cleanup) => cleanup()));
         const errors = results
           .filter((result): result is PromiseRejectedResult => result.status === "rejected")
           .map((result) => result.reason);
@@ -92,9 +144,8 @@ export function runEnvironment(
     let runError: unknown;
     try {
       await fn({
-        environment,
-        target: (input) => environment.target(input),
         cleanup: (cleanup) => cleanups.push(cleanup),
+        target: resolveTarget,
       });
     } catch (error) {
       runError = error;

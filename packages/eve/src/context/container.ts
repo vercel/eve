@@ -1,37 +1,15 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
 import { LocalDevRequestKey, type LocalDevRequestProvenance } from "#context/keys.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import { nodeBuiltin } from "#shared/node-runtime.js";
 
-const EVE_CONTEXT_STORAGE_KEY = Symbol.for("eve.context-storage");
-
-/**
- * Keyed value container that backs one eve execution scope.
- *
- * Durable values are serialized across workflow steps and turns. Virtual
- * values are rebuilt each step by context providers and are never
- * serialized.
- *
- * Extends {@link ContextAccessor} with the `entries()` iterator used by
- * the serialization layer.
- */
 export interface AlsContext extends ContextAccessor {
-  /** Verified originating-client metadata, inherited only for the dev-TUI hint. */
   readonly localDevRequest?: LocalDevRequestProvenance;
-  /** Removes a durable or step-local value from the context. */
   delete<T>(key: ContextKey<T>): boolean;
-  /**
-   * Iterates all durable key/value pairs currently stored in the context.
-   * Used by the serialization layer to persist context at step boundaries.
-   */
   entries(): Iterable<readonly [ContextKey<unknown>, unknown]>;
-  /** Stores a step-local value that shadows the durable value and is never serialized. */
   setVirtualContext<T>(key: ContextKey<T>, value: T): void;
 }
 
-/**
- * Default mutable implementation of {@link AlsContext}.
- */
 export class ContextContainer implements AlsContext {
   private readonly _durableValues = new Map<string, unknown>();
   private readonly _virtualValues = new Map<string, unknown>();
@@ -90,22 +68,10 @@ export class ContextContainer implements AlsContext {
     return deletedDurable || deletedVirtual;
   }
 
-  /**
-   * Clears all step-local provider values from the context.
-   *
-   * The runtime calls this before rebuilding context providers for a new
-   * step.
-   */
   clearVirtualContext(): void {
     this._virtualValues.clear();
   }
 
-  /**
-   * Stores a step-local provider value for one key.
-   *
-   * Virtual values shadow durable values for the lifetime of the current
-   * step and are excluded from serialization.
-   */
   setVirtualContext<T>(key: ContextKey<T>, value: T): void {
     this._virtualValues.set(key.name, value);
   }
@@ -125,37 +91,98 @@ interface ContextScope {
   readonly values?: ReadonlyMap<symbol, unknown>;
 }
 
-type AlsContextStorageGlobal = typeof globalThis & {
-  [EVE_CONTEXT_STORAGE_KEY]?: AsyncLocalStorage<ContextScope>;
-};
-
-const globalContextStorage = globalThis as AlsContextStorageGlobal;
-
-if (globalContextStorage[EVE_CONTEXT_STORAGE_KEY] === undefined) {
-  globalContextStorage[EVE_CONTEXT_STORAGE_KEY] = new AsyncLocalStorage<ContextScope>();
+interface ScopeStorage<T> {
+  getStore(): T | undefined;
+  run<R>(store: T, fn: () => R): R;
 }
 
-/**
- * Process-wide AsyncLocalStorage used by every eve module copy in the current
- * runtime.
- *
- * Nitro step bundles can inline parts of eve while authored modules still
- * import `eve/*` from disk. Backing the storage with a global
- * symbol keeps those copies on the same ALS instance so authored tools,
- * model callbacks, and step code observe one unified eve context.
- */
-const storage = globalContextStorage[EVE_CONTEXT_STORAGE_KEY];
+interface AsyncContextGlobals {
+  readonly AsyncLocalStorage?: new <T>() => ScopeStorage<T>;
+  readonly AsyncContext?: {
+    readonly Variable: new <T>() => { get(): T | undefined; run<R>(value: T, fn: () => R): R };
+  };
+}
+
+function scopesConflict(incoming: unknown, active: unknown): boolean {
+  const a = incoming as {
+    readonly context?: unknown;
+    readonly values?: ReadonlyMap<symbol, unknown>;
+  };
+  const b = active as {
+    readonly context?: unknown;
+    readonly values?: ReadonlyMap<symbol, unknown>;
+  };
+  if (a?.context !== undefined && b?.context !== undefined && a.context !== b.context) {
+    return true;
+  }
+  if (a?.values !== undefined && b?.values !== undefined) {
+    for (const [key, value] of a.values) {
+      if (b.values.has(key) && b.values.get(key) !== value) return true;
+    }
+  }
+  return false;
+}
+
+export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
+  const stack: { readonly id: number; readonly store: T; pending: boolean }[] = [];
+  let nextId = 0;
+  return {
+    getStore: () => stack.at(-1)?.store,
+    run(store, fn) {
+      if (stack.some((entry) => entry.pending && scopesConflict(store, entry.store))) {
+        throw new Error(
+          "Concurrent async context scopes require native AsyncLocalStorage or TC39 AsyncContext.",
+        );
+      }
+      const frame = { id: (nextId += 1), pending: false, store };
+      stack.push(frame);
+      const pop = () => {
+        const index = stack.lastIndexOf(frame);
+        if (index !== -1) stack.splice(index, 1);
+      };
+      try {
+        const result = fn();
+        frame.pending = result instanceof Promise;
+        return frame.pending
+          ? ((result as Promise<unknown>).finally(pop) as typeof result)
+          : result;
+      } finally {
+        if (!frame.pending) pop();
+      }
+    },
+  };
+}
+
+export const hasNativeAsyncContext: boolean = (() => {
+  const globals = globalThis as AsyncContextGlobals;
+  return (
+    (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==
+      undefined || globals.AsyncContext !== undefined
+  );
+})();
+
+function createScopeStorage<T>(): ScopeStorage<T> {
+  const globals = globalThis as AsyncContextGlobals;
+  const NativeStorage =
+    globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+  if (NativeStorage !== undefined) return new NativeStorage<T>();
+  if (globals.AsyncContext !== undefined) {
+    const variable = new globals.AsyncContext.Variable<T>();
+    return { getStore: () => variable.get(), run: (store, fn) => variable.run(store, fn) };
+  }
+  return createFallbackScopeStorage<T>();
+}
+
+const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());
 export const contextStorage = {
   getStore: (): AlsContext | undefined => storage.getStore()?.context,
   run: <T>(context: AlsContext, fn: () => T): T => storage.run({ context }, fn),
 };
 
-/** Reads branch-local metadata without changing the identity of the active context. */
 export function contextScopeValue<T>(key: symbol): T | undefined {
   return storage.getStore()?.values?.get(key) as T | undefined;
 }
 
-/** Runs one async branch with metadata on the existing context storage, not another ALS. */
 export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => T): T {
   const parent = storage.getStore();
   const values = new Map(parent?.values);
@@ -163,15 +190,12 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
   return storage.run({ context: parent?.context, values }, fn);
 }
 
-/**
- * Returns the active context, throwing when called outside a managed scope.
- */
 export function loadContext(): AlsContext {
   const ctx = contextStorage.getStore();
   if (ctx === undefined) {
     throw new Error(
       "No active eve context. " +
-        "Call this function only from authored runtime code such as tools, steps, and model callbacks.",
+        "Call this function only from code eve runs, such as tools, hooks, channel handlers, and model callbacks.",
     );
   }
   return ctx;

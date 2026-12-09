@@ -40,12 +40,19 @@ export {
   type SlackShortcutContext,
   type SlackShortcutMessage,
   type SlackMentionResult,
+  type SlackModalView,
   type SlackReceiveTarget,
   type SlackSessionTarget,
   type SlackRespondOptions,
   type SlackSendOptions,
   type SlackSessionOperations,
   type SlackThread,
+  type SlackViewCloseEvent,
+  type SlackViewContext,
+  type SlackViewEvent,
+  type SlackViewEventFields,
+  type SlackViewResponse,
+  type SlackViewSubmitEvent,
   type SlackWebhookVerifier,
   type SlackWorkspaceHandle,
 } from "#public/channels/slack/slackChannel.js";
@@ -57,6 +64,7 @@ export type {
   SlackEventEnvelope,
   SlackInboundContext,
   SlackMessage,
+  SlackMessageEdit,
 } from "#public/channels/slack/inbound.js";
 
 export {
@@ -117,13 +125,6 @@ export {
   type SlackHitlRoute,
 } from "#public/channels/slack/hitl.js";
 
-/**
- * Card builders and eve-owned element types. The vendored factories remain an
- * implementation detail. These are pure data factories. They return plain typed
- * objects that the channel passes to {@link cardToBlocks} at post time.
- * The chat SDK runtime (`Chat`, `Thread`, `Adapter`, etc.) is not
- * imported and not reachable through this entry point.
- */
 export {
   Actions,
   Button,

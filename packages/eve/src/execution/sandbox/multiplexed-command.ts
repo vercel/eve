@@ -1,3 +1,5 @@
+import { Writable } from "node:stream";
+
 import type { SandboxProcess } from "#shared/sandbox-session.js";
 
 type OutputName = "stderr" | "stdout";
@@ -47,16 +49,26 @@ function createOutputChannel(): OutputChannel {
   };
 }
 
+function createChannelWritable(channel: OutputChannel): Writable {
+  const writable = new Writable({
+    write(chunk: Buffer | Uint8Array | string, encoding, callback) {
+      const bytes =
+        typeof chunk === "string"
+          ? Buffer.from(chunk, encoding as BufferEncoding)
+          : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      channel.enqueue(bytes);
+      callback();
+    },
+  });
+  writable.on("error", () => undefined);
+  return writable;
+}
+
 interface StdinCommand {
   closeStdin(options: { readonly abortSignal?: AbortSignal }): PromiseLike<void>;
   writeStdin(data: Uint8Array, options: { readonly abortSignal?: AbortSignal }): PromiseLike<void>;
 }
 
-/**
- * Writes go to the command in order. Aborting the writer or any of `signals`
- * cancels the pending write, so a stalled request cannot outlive the process.
- * Aborting the writer still closes stdin, so EOF-driven commands can finish.
- */
 function createStdinStream(
   command: StdinCommand,
   signals: readonly AbortSignal[],
@@ -79,12 +91,102 @@ function createStdinStream(
   });
 }
 
-/**
- * Adapts a detached command with one tagged log iterator to a sandbox process
- * with independent stdout and stderr streams. Aborting `abortSignal` kills the
- * command and rejects `wait()` and both streams. `stdin`, when given, backs
- * the process's writable `stdin` stream.
- */
+export interface StreamingCommandHandle {
+  kill?(): PromiseLike<void>;
+}
+
+export interface StreamingCommandFinished extends StreamingCommandHandle {
+  readonly exitCode: number;
+}
+
+export async function adaptStreamingCommandToSandboxProcess(input: {
+  readonly abortSignal?: AbortSignal;
+  readonly onRelease?: () => void;
+  readonly start: (streams: {
+    readonly onStart: (command: StreamingCommandHandle) => void;
+    readonly stderr: Writable;
+    readonly stdout: Writable;
+  }) => PromiseLike<StreamingCommandFinished>;
+}): Promise<SandboxProcess> {
+  const { abortSignal: signal, onRelease } = input;
+  const stdout = createOutputChannel();
+  const stderr = createOutputChannel();
+  const started = Promise.withResolvers<StreamingCommandHandle>();
+
+  let done = false;
+  let released = false;
+  let killPromise: Promise<void> | undefined;
+  let startedCommand: StreamingCommandHandle | undefined;
+
+  const releaseOnce = () => {
+    if (released) return;
+    released = true;
+    onRelease?.();
+  };
+
+  const kill = () =>
+    (killPromise ??= Promise.resolve().then(async () => {
+      await startedCommand?.kill?.();
+      releaseOnce();
+    }));
+
+  const killOnAbort = () => {
+    if (!done && startedCommand !== undefined) {
+      void kill().catch(() => undefined);
+    }
+  };
+  const disarmKill = () => signal?.removeEventListener("abort", killOnAbort);
+  signal?.addEventListener("abort", killOnAbort, { once: true });
+
+  const runPromise = Promise.resolve().then(() =>
+    input.start({
+      onStart(command) {
+        startedCommand = command;
+        started.resolve(command);
+        if (signal?.aborted) killOnAbort();
+      },
+      stderr: createChannelWritable(stderr),
+      stdout: createChannelWritable(stdout),
+    }),
+  );
+
+  const settled = runPromise.then(
+    (finished) => {
+      startedCommand ??= finished;
+      started.resolve(finished);
+      done = true;
+      disarmKill();
+      releaseOnce();
+      stdout.close();
+      stderr.close();
+      return { exitCode: finished.exitCode };
+    },
+    (error: unknown) => {
+      if (signal?.aborted && startedCommand !== undefined) {
+        void kill().catch(() => undefined);
+      }
+      started.reject(error);
+      done = true;
+      disarmKill();
+      releaseOnce();
+      const cause = signal?.aborted ? signal.reason : error;
+      stdout.error(cause);
+      stderr.error(cause);
+      throw cause;
+    },
+  );
+  settled.catch(() => undefined);
+
+  await started.promise;
+
+  return {
+    stderr: stderr.stream,
+    stdout: stdout.stream,
+    wait: () => settled,
+    kill,
+  };
+}
+
 export function adaptMultiplexedCommandToSandboxProcess<
   Log extends { readonly data: string },
 >(input: {
@@ -107,7 +209,6 @@ export function adaptMultiplexedCommandToSandboxProcess<
       stdout.close();
       stderr.close();
     } catch (error) {
-      // The SDK aborts its log request without the caller's abort reason.
       const cause = signal?.aborted ? signal.reason : error;
       stdout.error(cause);
       stderr.error(cause);
@@ -123,15 +224,10 @@ export function adaptMultiplexedCommandToSandboxProcess<
     return (killPromise ??= Promise.resolve().then(() => command.kill()));
   };
 
-  // A detached command outlives the signal that started it. The kill is
-  // best-effort: the command may already be gone.
   const killOnAbort = () => void kill().catch(() => undefined);
   const disarmKill = () => signal?.removeEventListener("abort", killOnAbort);
   if (signal?.aborted) killOnAbort();
   signal?.addEventListener("abort", killOnAbort, { once: true });
-  // Logs end when the command exits. A failed log stream says nothing about
-  // the command, so the kill stays armed. The streams surface log failures
-  // immediately; retain the rejection for wait().
   void logsDone.then(disarmKill, () => undefined);
 
   return {

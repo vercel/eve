@@ -1,6 +1,10 @@
 ---
 title: "Running Evals"
 description: "The eve eval CLI: flags, filters, exit codes, artifacts, and how to wire evals into CI."
+related:
+  - /docs/evals/targets
+  - /docs/evals/reporters
+  - /docs/reference/cli
 ---
 
 `eve eval` runs every `.eval.ts` file under `evals/` concurrently and prints a per-eval summary. It boots a local dev server, or targets a remote one with `--url`.
@@ -84,9 +88,3 @@ Evals run against a live model, so the CI environment must provide the model-pro
 ```bash
 eve eval --strict --url "$DEPLOY_URL" --junit .eve/junit.xml
 ```
-
-## What to read next
-
-- [Targets](./targets): what `--url` interacts with
-- [Reporters](./reporters): Braintrust and JUnit output
-- [CLI reference](../reference/cli): the rest of the `eve` CLI

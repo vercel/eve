@@ -4,18 +4,22 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { Delivery } from "#shared/delivery.js";
+import type { MessageContent } from "#shared/message-content.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { commandDelivery } from "#channel/delivery.js";
 import type {
   DispatchContinuationInput,
   RunInput,
   Runtime,
+  SessionAuthContext,
   SessionCommand,
   SessionCommandResult,
 } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
+import { createLogger, logError } from "#internal/logging.js";
+import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
 import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
@@ -23,7 +27,9 @@ import type {
 } from "#public/definitions/schedule.js";
 import type {
   DynamicSchedulesDefinition,
+  DynamicSchedulesRunArgs,
   ScheduleOccurrenceIdentity,
+  SchedulePrincipalReference,
 } from "#public/schedules/subscription.js";
 import {
   parseSchedulePayload,
@@ -34,60 +40,30 @@ import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 
-/**
- * Durable adapter kind used when a schedule fires without targeting a
- * channel — the markdown form, and the synthesized run the dispatcher
- * builds for it.
- *
- * Framework-owned — authored code never constructs a schedule adapter
- * directly. Registered in `FRAMEWORK_ADAPTERS`.
- */
+const log = createLogger("schedule.dispatch");
+
 export const SCHEDULE_ADAPTER_KIND = "schedule";
 
 export const SCHEDULE_ADAPTER: ChannelAdapter = {
   kind: SCHEDULE_ADAPTER_KIND,
 };
-/**
- * Loaded shape of one schedule for the dispatcher. Either `run` is
- * defined (authored handler) or `markdown` is defined (fire-and-forget).
- */
 export interface ScheduleDispatchInput {
   readonly scheduleId: string;
   readonly run?: ScheduleRunHandler;
   readonly markdown?: string;
 }
-/** Sessions started by dispatch and background work registered by the handler. */
 export interface ScheduleDispatchResult {
   readonly sessions: readonly Delivery[];
-  readonly waitUntilTasks: readonly Promise<unknown>[];
 }
 export interface ScheduleCollectionDispatchInput {
   readonly collectionId: string;
   readonly definition: DynamicSchedulesDefinition<any, any, any>;
   readonly payload: ScheduleCollectionPayload<unknown>;
   readonly occurrence: ScheduleOccurrenceIdentity;
+  readonly schedule: DynamicSchedulesRunArgs<unknown>["schedule"];
   readonly verifyDelivery?: () => Promise<void>;
 }
 
-/**
- * Dispatches scheduled task execution.
- *
- * For handler schedules: builds {@link ScheduleHandlerArgs} against the
- * request-scoped channel bundle and invokes the author's `run`. The
- * author owns control flow — `args.to(channel, target).send(…)` hands work off
- * to a channel; `args.waitUntil(promise)` extends the task lifetime
- * so the dispatcher awaits in-flight work before settling.
- *
- * For markdown schedules: synthesizes a channel-less run that starts a
- * session with {@link SCHEDULE_ADAPTER} and the markdown body as the
- * message.
- *
- * Returns a {@link ScheduleDispatchResult} carrying any sessions the
- * handler started (for telemetry / task-result observability) and the
- * `waitUntil` promises the handler registered. Subscription callbacks resolve
- * creator auth and await their registered work before returning; their channel
- * sends start fresh, unattended sessions rather than resume a conversation.
- */
 export class ScheduleDispatcher {
   private readonly runtime: Runtime;
   private readonly channels: readonly ResolvedChannelDefinition[];
@@ -102,7 +78,14 @@ export class ScheduleDispatcher {
   async trigger(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
     const scope = new ContextContainer();
     scope.set(ScheduleIdKey, input.scheduleId);
-    return await contextStorage.run(scope, () => this.triggerInScope(input));
+    return await contextStorage.run(scope, async () => {
+      if (input.run) return await this.runHandler(input.scheduleId, this.runtime, input.run);
+      if (input.markdown !== undefined)
+        return { sessions: [await this.runMarkdown(input.markdown)] };
+      throw new Error(
+        `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
+      );
+    });
   }
 
   async triggerCollection(input: ScheduleCollectionDispatchInput): Promise<ScheduleDispatchResult> {
@@ -121,41 +104,48 @@ export class ScheduleDispatcher {
         ? await validateSchedulePayload(definition.inputSchema, envelope.payload)
         : envelope.payload;
     await input.verifyDelivery?.();
-    const resolvedAuth = await definition.auth({
-      principal: envelope.principal,
-      payload,
-      occurrence,
-    });
-    if (resolvedAuth === null) throw new Error("Scheduled execution is no longer authorized.");
-    if (
-      resolvedAuth.principalId !== envelope.principal.principalId ||
-      resolvedAuth.principalType !== envelope.principal.type ||
-      resolvedAuth.authenticator !== envelope.principal.authenticator ||
-      resolvedAuth.issuer !== envelope.principal.issuer ||
-      resolvedAuth.subject !== envelope.principal.subject
-    )
-      throw new Error("Scheduled execution auth must resolve the schedule creator.");
-    const auth = resolvedAuth;
+    const auth = resolveCreatorAuth(
+      await definition.auth({
+        principal: envelope.principal,
+        payload,
+        occurrence,
+        schedule: input.schedule,
+      }),
+      envelope.principal,
+    );
     const scope = new ContextContainer();
     scope.set(ScheduleIdKey, input.collectionId);
     scope.set(AuthKey, auth);
     scope.set(OccurrenceIdKey, occurrence.executionId);
     scope.set(ScheduleInstanceKey, occurrence.name);
-    // A scheduled send must not steer a conversation it didn't start, so it never reaches the
-    // channel's address. A keyed send gets an address of its own, scoped to this schedule, so a
-    // retried callback reaches the session its first attempt started.
-    const scheduledToken = (channelToken: string | undefined, key: string | undefined) =>
-      key === undefined
-        ? `eve-scheduled-send:${randomUUID()}`
-        : `eve-scheduled-send:${createHash("sha256")
-            .update(JSON.stringify([occurrence.scheduleId, channelToken, key]))
-            .digest("hex")}`;
+    const scheduledToken = (run: RunInput) =>
+      `${run.channelName ? `${run.channelName}:` : ""}eve-scheduled-send:${
+        run.idempotencyKey === undefined
+          ? randomUUID()
+          : createHash("sha256")
+              .update(
+                JSON.stringify([occurrence.scheduleId, run.continuationToken, run.idempotencyKey]),
+              )
+              .digest("hex")
+      }`;
+    const repeats = new Map<unknown, Map<string, number>>();
+    const occurrenceKey = (channel: unknown, target: unknown, message: MessageContent): string => {
+      const digest = messageDigest(message);
+      const sent = repeats.get(channel) ?? new Map<string, number>();
+      repeats.set(channel, sent);
+      const slot = JSON.stringify([target, digest]);
+      const repeat = sent.get(slot) ?? 0;
+      sent.set(slot, repeat + 1);
+      return `eve-occurrence:${createHash("sha256")
+        .update(JSON.stringify([occurrence.executionId, digest, repeat]))
+        .digest("hex")}`;
+    };
     const freshRun = (run: RunInput): RunInput => ({
       ...run,
       auth,
       initiatorAuth: auth,
       capabilities: { requestInput: false },
-      continuationToken: scheduledToken(run.continuationToken, run.idempotencyKey),
+      continuationToken: scheduledToken(run),
       continuationConflictCommand:
         run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,
     });
@@ -166,77 +156,87 @@ export class ScheduleDispatcher {
         dispatchContinuation: async <TCommand extends SessionCommand>(
           delivery: DispatchContinuationInput<TCommand>,
         ) => {
-          const { command } = delivery;
-          if (command.kind !== "send")
+          if (delivery.command.kind !== "send")
             throw new Error("Scheduled channel receive can only start a fresh session.");
-          if (command.idempotencyKey === undefined)
-            return { status: "session_not_active" } as SessionCommandResult<TCommand>;
-          return await this.runtime.dispatchContinuation({
-            command,
-            continuationToken: scheduledToken(delivery.continuationToken, command.idempotencyKey),
-            successor: delivery.successor && freshRun(delivery.successor),
-          });
+          return { status: "session_not_active" } as SessionCommandResult<TCommand>;
         },
         createSession: async (run) => await this.runtime.createSession(freshRun(run)),
       };
-      const { args, sessions, waitUntilTasks } = this.createHandlerContext(runtime);
-      await definition.run({
-        payload,
-        occurrence,
-        auth,
-        to: (channel, target) => ({
-          send: (message, options) => args.to(channel, target).send(message, { ...options, auth }),
+      return await this.runHandler(input.collectionId, runtime, (args) =>
+        definition.run({
+          payload,
+          occurrence,
+          auth,
+          schedule: input.schedule,
+          to: (channel, target) => ({
+            send: (message, options) =>
+              args.to(channel, target).send(message, {
+                ...options,
+                idempotencyKey: options?.idempotencyKey ?? occurrenceKey(channel, target, message),
+                auth,
+              }),
+          }),
+          waitUntil: args.waitUntil,
         }),
-        waitUntil: args.waitUntil,
-      });
-      await Promise.all(waitUntilTasks);
-      return { sessions, waitUntilTasks };
+      );
     });
   }
 
-  private async triggerInScope(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
-    const { args, sessions, waitUntilTasks } = this.createHandlerContext();
-    if (input.run) await input.run(args);
-    else if (input.markdown !== undefined) sessions.push(await this.runMarkdown(input.markdown));
-    else
-      throw new Error(
-        `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
-      );
-    return { sessions, waitUntilTasks };
-  }
-
-  private createHandlerContext(runtime = this.runtime): {
-    args: ScheduleHandlerArgs;
-    sessions: Delivery[];
-    waitUntilTasks: Promise<unknown>[];
-  } {
+  private async runHandler(
+    scheduleId: string,
+    runtime: Runtime,
+    run: ScheduleRunHandler,
+  ): Promise<ScheduleDispatchResult> {
     const sessions: Delivery[] = [];
-    const waitUntilTasks: Promise<unknown>[] = [];
-    // On Vercel, the deployment serving the schedule accepts its sends, so a
-    // session they continue hands off to it like one a route reaches.
+    const pending: Promise<void>[] = [];
+    const rejections: unknown[] = [];
+    let settled = false;
     const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels), {
       acceptedDeploymentId: process.env.VERCEL_DEPLOYMENT_ID?.trim() || undefined,
     });
-    return {
-      args: {
-        appAuth: SCHEDULE_APP_AUTH,
-        to(channel, target) {
-          const destination = toChannel(channel, target);
-          return {
-            async send(message, options) {
-              const session = await destination.send(message, options);
-              sessions.push(session);
-              return session;
-            },
-          };
-        },
-        waitUntil(task) {
-          waitUntilTasks.push(task);
-        },
+    const args: ScheduleHandlerArgs = {
+      appAuth: SCHEDULE_APP_AUTH,
+      to(channel, target) {
+        const destination = toChannel(channel, target);
+        return {
+          async send(message, options) {
+            const session = await destination.send(message, options);
+            sessions.push(session);
+            return session;
+          },
+        };
       },
-      sessions,
-      waitUntilTasks,
+      waitUntil(task) {
+        const tracked = Promise.resolve(task).then(
+          () => {},
+          (reason: unknown) => {
+            if (!settled) rejections.push(reason);
+            logError(log, "schedule background task failed", reason, { scheduleId });
+          },
+        );
+        if (settled) {
+          log.warn(
+            "schedule handler called waitUntil after dispatch finished; eve won't wait for it",
+            { scheduleId },
+          );
+          return;
+        }
+        pending.push(tracked);
+      },
     };
+    try {
+      await run(args);
+    } finally {
+      while (pending.length > 0) await Promise.all(pending.splice(0));
+      settled = true;
+    }
+    if (rejections.length === 1) throw rejections[0];
+    if (rejections.length > 1)
+      throw new AggregateError(
+        rejections,
+        `Schedule "${scheduleId}" had ${rejections.length} failed waitUntil tasks.`,
+      );
+    return { sessions };
   }
 
   private async runMarkdown(markdown: string): Promise<Delivery> {
@@ -258,11 +258,74 @@ export class ScheduleDispatcher {
   }
 }
 
-/**
- * Convenience: extract a `run` function from one loaded schedule module
- * value, or throw with the file path so misconfigured modules fail
- * obviously instead of crashing deep inside the dispatcher.
- */
+function messageDigest(message: MessageContent): string {
+  const hash = createHash("sha256");
+  const field = (value: string | Uint8Array) => {
+    hash.update(`${typeof value === "string" ? Buffer.byteLength(value) : value.byteLength}:`);
+    hash.update(value);
+  };
+  for (const part of typeof message === "string"
+    ? [{ type: "text", text: message } as const]
+    : message) {
+    field(part.type);
+    if (part.type === "text") {
+      field(part.text);
+      continue;
+    }
+    field(part.mediaType);
+    field(part.filename ?? "");
+    const { data } = part;
+    if (typeof data === "string") {
+      field("encoded");
+      field(data);
+    } else if (data instanceof URL) {
+      field("url");
+      field(data.href);
+    } else {
+      field("bytes");
+      field(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+    }
+  }
+  return hash.digest("hex");
+}
+
+function resolveCreatorAuth(
+  resolved: Awaited<ReturnType<DynamicSchedulesDefinition["auth"]>>,
+  principal: SchedulePrincipalReference,
+): SessionAuthContext {
+  if (resolved === null)
+    throw new PermanentScheduleMessageError(
+      'Scheduled execution is no longer authorized: "auth" returned null for the schedule creator.',
+    );
+  if (typeof resolved === "object" && "principalId" in resolved) {
+    if (
+      resolved.principalId !== principal.principalId ||
+      resolved.principalType !== principal.type ||
+      resolved.authenticator !== principal.authenticator ||
+      resolved.issuer !== principal.issuer ||
+      resolved.subject !== principal.subject
+    )
+      throw new PermanentScheduleMessageError(
+        "Scheduled execution auth must resolve the schedule creator.",
+      );
+    return resolved;
+  }
+  const attributes = (resolved as { readonly attributes?: unknown } | undefined)?.attributes;
+  if (typeof attributes !== "object" || attributes === null)
+    throw new PermanentScheduleMessageError(
+      'Scheduled execution "auth" must return { attributes }, a SessionAuthContext for the schedule creator, or null.',
+    );
+  const auth: { -readonly [K in keyof SessionAuthContext]: SessionAuthContext[K] } = {
+    attributes: attributes as SessionAuthContext["attributes"],
+    authenticator: principal.authenticator,
+    principalId: principal.principalId,
+    principalType: principal.type,
+  };
+  if (principal.issuer !== undefined) auth.issuer = principal.issuer;
+  if (principal.subject !== undefined) auth.subject = principal.subject;
+  return auth;
+}
+
 export function expectScheduleRun(
   value: unknown,
   logicalPath: string,

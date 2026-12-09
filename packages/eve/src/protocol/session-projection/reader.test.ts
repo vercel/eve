@@ -2,15 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
-import { activeTurn, activity } from "#protocol/session-projection/selectors.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
+import { activity } from "#protocol/session-projection/ui-selectors.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import {
   callLabel,
   callState,
   callOutputSource,
-  openInteractions,
   waiting,
-} from "#protocol/session-projection/selectors.js";
-import { callPlace, interaction, runPlace } from "#protocol/session-projection/reader.js";
+} from "#protocol/session-projection/ui-selectors.js";
+import { callPlace, interaction, runPlace } from "#protocol/session-projection/ui-selectors.js";
 
 const at = "2026-10-10T00:00:00.000Z";
 
@@ -379,7 +380,6 @@ describe("activity", () => {
     ]);
     expect(activity(requested)).toEqual({ kind: "thinking" });
 
-    // The run stays open while the call it made runs in its step.
     const running = viewOf(
       started,
       [turn("turn_0"), run("run_0", "turn_0"), call("c_1", "run_0")],
@@ -393,5 +393,86 @@ describe("activity", () => {
       [approval("i_1", "c_1")],
     );
     expect(activity(asked)).toMatchObject({ kind: "waiting-on-interaction" });
+  });
+
+  it("keeps waiting on session for an open task-owned relayed response, but ignores orphaned responses on settled interactions", () => {
+    const openRelayed = viewOf(
+      started,
+      [
+        turn("turn_0"),
+        run("run_0", "turn_0"),
+        call("c_task", "run_0"),
+        runSettled("run_0", "turn_0"),
+      ],
+      [
+        { data: { callId: "c_task" }, scope: { turnId: "turn_0" }, type: "call.started" },
+        {
+          data: { startedBy: { callId: "c_task" }, taskId: "task_1" },
+          scope: { turnId: "turn_0" },
+          type: "task.started",
+        },
+        {
+          data: {
+            interactionId: "i_relayed",
+            origin: { interactionId: "i_relayed", sessionId: "child_1" },
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { callId: "c_task" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+        { data: { deliveryId: "d_ans" }, type: "delivery.admitted" },
+        {
+          data: {
+            deliveryId: "d_ans",
+            interactionId: "i_relayed",
+            responseId: "r_1",
+            value: { optionId: "approve" },
+          },
+          type: "response.submitted",
+        },
+      ],
+    );
+    expect(waiting(openRelayed, "turn_0")).toEqual({ on: "session" });
+
+    const orphaned = viewOf(
+      started,
+      [
+        turn("turn_0"),
+        run("run_0", "turn_0"),
+        call("c_task", "run_0"),
+        runSettled("run_0", "turn_0"),
+      ],
+      [
+        { data: { callId: "c_task" }, scope: { turnId: "turn_0" }, type: "call.started" },
+        {
+          data: { startedBy: { callId: "c_task" }, taskId: "task_1" },
+          scope: { turnId: "turn_0" },
+          type: "task.started",
+        },
+        {
+          data: {
+            interactionId: "i_relayed",
+            origin: { interactionId: "i_relayed", sessionId: "child_1" },
+            request: { kind: "approval", prompt: "Approve?" },
+            subject: { callId: "c_task" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+        { data: { deliveryId: "d_ans" }, type: "delivery.admitted" },
+        {
+          data: {
+            deliveryId: "d_ans",
+            interactionId: "i_relayed",
+            responseId: "r_1",
+            value: { optionId: "approve" },
+          },
+          type: "response.submitted",
+        },
+        { data: { interactionId: "i_relayed", outcome: "withdrawn" }, type: "interaction.settled" },
+      ],
+    );
+    expect(waiting(orphaned, "turn_0")).toMatchObject({ on: "work" });
   });
 });

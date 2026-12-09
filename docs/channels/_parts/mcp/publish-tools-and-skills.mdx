@@ -1,0 +1,165 @@
+## Publish the agent's tools
+
+Set `tools: true` to also publish every tool the agent can run outside a conversation. Set `agent: false` to stop serving the `agent_*` tools:
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(),
+  tools: true, // omit to serve only the agent_* tools
+});
+```
+
+`tools/list` returns the `agent_*` tools first, then the agent's tools in name order with their input and output JSON schemas. eve doesn't publish these tools:
+
+- framework tools, workflow tools, and provider tools;
+- tools without `execute`;
+- tools from dynamic resolvers or subagents; and
+- while `agent` is on, an agent tool named like an `agent_*` tool. eve logs a warning.
+
+With `agent: false`, the channel sends no `agent_*` instructions.
+
+The `content` of a tool's result is what the model would see: text parts stay `text` blocks, an image part becomes an `image` block, and any other file part becomes an embedded `resource` or a `resource_link`. `toModelOutput` shapes `content` only: an offloaded result stays out of it, but a field it removes is still in `structuredContent`, which carries the tool's full output whenever the tool has an output schema or returns a JSON object.
+
+Each `tools/call` checks the arguments against the tool's input schema. It then runs the tool as the authenticated caller, or a [forwarded user](#forwarded-principals), with no model, turn, or workflow run. Every caller that the channel's `auth` accepts can call these tools, outside the agent's instructions, so review what becomes callable.
+
+Unless the call joins a [tool session](#tool-sessions), it gets its own session:
+
+- Authored state starts from its initial value, and updates aren't kept.
+- A sandbox the tool opens is deleted when the call ends.
+- Calls may run in parallel, and a call retried after a lost response runs again.
+
+A tool that can't finish over MCP returns an error result with `isError: true` and a `structuredContent.error.code`:
+
+| Code                     | When                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `invalid_input`          | The tool rejected its input.                                                                     |
+| `denied`                 | The tool's approval policy denied the call, or an anonymous caller sent a tool session key.      |
+| `approval_required`      | The approval policy asks a person. The tool did not run; call it from a conversation instead.    |
+| `authorization_required` | The tool needs a sign-in to a connection first. Sign in from a conversation, then call it again. |
+| `internal`               | The tool failed. The message carries an error id that matches the server logs.                   |
+
+### Trace context
+
+MCP clients send W3C trace context in each request's `params._meta`. A valid `_meta.traceparent` becomes the parent of everything the request runs, including a published tool's `execute_tool` span. It takes precedence over a parent from the HTTP headers. A missing, malformed, or all-zero `traceparent` leaves the header parent in place. eve keeps `_meta.tracestate` only with a valid `traceparent`, and only up to 512 characters.
+
+eve ignores `_meta.baggage`, so callers can't set trace audience, session lineage, or content capture. Those come from the channel and your `tracePolicy`. The `execute_tool` span records arguments and result only when that policy allows content capture, and never records exception text.
+
+### Forwarded principals
+
+A router can call the channel on behalf of its own users, such as another eve agent's [`forwardPrincipal` connection](/docs/connections/mcp#forward-the-caller-to-an-eve-agent). It names the user in the `eve-forwarded-principal` header: unpadded base64url of UTF-8 JSON `{ current, initiator? }`, at most 16 KiB. eve accepts the header only when `trustedForwarders` is set, and only from an authenticated router that the predicate accepts:
+
+```ts title="agent/channels/mcp.ts"
+import { vercelOidc, vercelSubject } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: [vercelOidc()],
+  tools: true,
+  // Only the router deployment may name the user a tool runs as.
+  trustedForwarders: (forwarder) =>
+    forwarder.subject === vercelSubject({ teamSlug: "acme", projectName: "router" }),
+});
+```
+
+The predicate receives the verified router and the users it names, as in the [eve channel](/docs/channels/eve)'s `trustedForwarders`. Match the router precisely; see [Accepting forwarded identity](/docs/guides/auth-and-route-protection#accepting-forwarded-identity-from-another-deployment).
+
+A published tool called with an accepted header runs as the forwarded user:
+
+- `ctx.session.auth.current` is that user.
+- `ctx.session.auth.initiator` is the named initiator, or that user.
+- Both carry the router's `principalId` in the `eve:forwarded-by` attribute.
+
+The `agent_*` tools act as the authenticated caller, not the forwarded user.
+
+| Request                                                | Response                         |
+| ------------------------------------------------------ | -------------------------------- |
+| No header                                              | Runs as the authenticated caller |
+| Malformed or over 16 KiB                               | `400`                            |
+| The predicate refuses the router or the users it names | `403`                            |
+| The router is anonymous (`none()`)                     | `403`                            |
+| The channel has no `trustedForwarders`                 | `403`                            |
+| The predicate throws                                   | `500`                            |
+
+### Tool sessions
+
+A tool session lets several `tools/call` requests share one sandbox, so a file one call writes is there for the next. With `tools: true`, `server/discover` advertises the `dev.eve/tool-sessions` extension in `capabilities.extensions`. To join a session, a client declares the extension in the request's `io.modelcontextprotocol/clientCapabilities`. It also sends a 1–512 character key in `_meta["dev.eve/tool-session"]`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "write_note",
+    "arguments": { "text": "Feed Biscuit at 18:00." },
+    "_meta": {
+      "dev.eve/tool-session": "alice-front-desk",
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": { "name": "front-desk", "version": "1.0.0" },
+      "io.modelcontextprotocol/clientCapabilities": {
+        "extensions": { "dev.eve/tool-sessions": {} }
+      }
+    }
+  }
+}
+```
+
+Calls share a session only when they have the same key and run as the same caller. That caller is the authenticated caller, or a [forwarded user](#forwarded-principals) together with the router that the channel's `auth` verified. Two forwarded users with one key, or one user forwarded by two routers, get separate sessions. eve ignores a key from a client that didn't declare the extension. Clients on the 2025-11-25 protocol send no per-request capabilities, so each call gets its own session.
+
+Tool sessions need an authenticated caller. With `auth: none()`, the key alone would name the session, so anyone who knew it could read another client's sandbox. eve denies a keyed anonymous call with the `denied` code before anything runs. Unkeyed anonymous calls get a one-off session.
+
+In a tool session:
+
+- The sandbox opens on the first `ctx.getSandbox()`, and eve keeps it for later calls with the key. Concurrent first calls share one sandbox.
+- A deploy that changes the sandbox definition (template, snapshot, open options in `sandbox.ts`, or resources) keeps the existing sandbox. The new definition applies only to a new sandbox, such as after expiry.
+- Deployments that share a sandbox namespace, such as preview and production of one Vercel project, share the sandbox for the same caller and key.
+- `ctx.session.id` is the same for every call with the key.
+- Traces show each call as its own run, with a fresh `agent.run.id` and `gen_ai.conversation.id`, so traces don't link calls that share a key.
+- Authored state starts from its initial value on every call, and updates aren't kept. Keep data that must outlive a call in the sandbox.
+- Calls may run in parallel, in any order.
+
+Tool sessions need Vercel Sandbox, just-bash, or a [custom provider](/docs/sandbox/custom-providers#keep-sandboxes-for-keyed-tool-calls) that sets `toolSessions: true`. On another provider, a keyed call fails with `Sandbox provider "<name>" cannot keep a sandbox between invokeTool calls` when the tool opens its sandbox. Tools that never open one still run.
+
+On Vercel Sandbox, a tool-session sandbox's saved filesystem expires a day after its last use, whatever `snapshotExpiration` `sandbox.ts` sets. The next call with the key then gets a fresh, empty sandbox. If two calls find the expired filesystem at once, both can replace the sandbox, and the first one's files can be lost. Conversation sessions keep the authored `snapshotExpiration`.
+
+just-bash keeps tool-session sandboxes on the local disk and never removes them. On Vercel Functions, a just-bash tool session lasts only as long as the function instance.
+
+## Publish the agent's skills
+
+Set `skills: true` to serve the agent's skills as [SEP-2640](https://modelcontextprotocol.io/seps/2640) skills under `skill://`. A client can then read the workflow knowledge behind the agent's tools:
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(),
+  skills: true,
+  tools: true,
+});
+```
+
+The channel declares the `io.modelcontextprotocol/skills` extension and serves the methods below. Every caller that the channel's `auth` accepts can read every served skill.
+
+| Method                      | Returns                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `skills/list`, `skills/get` | Each skill's entry, `skill://<name>/SKILL.md`, with `resources` listing every file's `size` in bytes and `sha256:` digest |
+| `resources/list`            | One resource per skill, its `SKILL.md`                                                                                    |
+| `resources/directory/read`  | Every directory of a skill, including empty ones                                                                          |
+| `resources/templates/list`  | Always empty                                                                                                              |
+| `resources/read`            | UTF-8 text as `text`, anything else, such as images or Latin-1 files, as a base64 `blob`                                  |
+
+Every skill and resource method carries the same private, 5-minute cache hint as `tools/list`. The `resources` capability declares `listChanged: false`, so clients re-read after the hint expires. A file removed after eve indexed the skill is an unknown resource (`-32602`).
+
+eve serves a skill whole or not at all. It leaves out a skill, and logs a warning with the reason, when:
+
+- Its `SKILL.md` frontmatter doesn't meet the Agent Skills format. The `name` must be up to 64 lowercase letters, digits, and single hyphens, and the `description` 1 to 1024 characters.
+- It has more than 512 files or more than 16 MiB in total.
+- Any of its files is over 512 KiB, unreadable, or has a path that can't be a `skill://` URI.
+
+A `SKILL.md` whose frontmatter names the skill and has a `description` is served as written. Otherwise, eve serves it with generated frontmatter that carries the name and description, as for flat `.md` and module skills. The digest covers the served document. eve doesn't serve skills from dynamic resolvers or subagents.
+
+Production builds embed skill files in the server bundle, so they count toward the deployed function's size.

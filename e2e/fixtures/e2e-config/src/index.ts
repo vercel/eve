@@ -1,7 +1,17 @@
 import type { AgentDefinition, AgentStaticModelDefinition } from "eve";
+import type { EveSessionAccess } from "eve/channels/eve";
 import { mockModel, type MockModelResponder } from "eve/evals";
 
 export { e2eJudgeModel } from "./judge.js";
+
+/**
+ * `sessionAccess` for fixtures whose evals watch sessions another channel or a schedule started.
+ * On a Vercel deployment, `eve eval --url` authenticates with the project's development OIDC
+ * token, which `vercelOidc()` verifies as a same-project `service` principal rather than the
+ * deployment's own `runtime` one, so it is a member only of the sessions it creates.
+ */
+export const e2eEvalDriverAccess: EveSessionAccess = (caller) =>
+  caller.authenticator === "oidc" && caller.principalType === "service";
 
 /**
  * Sentinel value for `EVE_E2E_MODEL` that makes fixtures author a

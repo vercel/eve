@@ -1,4 +1,6 @@
 import { createGateway, type LanguageModel } from "ai";
+import { registerSemanticErrorRules } from "#execution/model-port/semantic-errors/index.js";
+import { GATEWAY_RULES } from "#execution/model-port/semantic-errors/rules/gateway.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { resolveModelApiKey } from "./api-key.js";
 import {
@@ -8,6 +10,8 @@ import {
 import { resolveGatewayModelCredential } from "./gateway-credential.js";
 import { VERCEL_TEAM_HEADER } from "./vercel.js";
 import { MODEL_CONNECTION_ENV } from "#shared/model-helper.js";
+
+registerSemanticErrorRules(GATEWAY_RULES);
 
 export { MODEL_CONNECTION_ENV } from "#shared/model-helper.js";
 export { resolveModelApiKey } from "./api-key.js";
@@ -27,6 +31,7 @@ export function createDirectModelFetch(provider: "openai" | "anthropic"): typeof
 
 function createLocalGateway(): ReturnType<typeof createGateway> | undefined {
   if (!isEveDevEnvironment()) return undefined;
+  if (Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER") != null) return undefined;
   const selected = process.env[MODEL_CONNECTION_ENV];
   if (
     !developmentModelBrokerAvailable() &&
@@ -64,12 +69,10 @@ function createLocalGateway(): ReturnType<typeof createGateway> | undefined {
   });
 }
 
-/** Resolve the connection for every request, including models constructed before /login. */
 export function localGatewayModel(id: string): LanguageModel | undefined {
   return createLocalGateway()?.languageModel(id);
 }
 
-/** Resolve a decision model through the same local Gateway connection used by language models. */
 export function localGatewayDecisionModel(
   id: string,
 ): ReturnType<ReturnType<typeof createGateway>["decisionModel"]> | undefined {

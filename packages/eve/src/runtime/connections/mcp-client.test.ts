@@ -11,12 +11,13 @@ import type { SessionContext } from "#context/session-context.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
 import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
+import { passesToolFilter } from "#runtime/connections/tool-filter.js";
 import { ConnectionAuthorizationTokensKey } from "#runtime/connections/authorization-tokens.js";
 import {
   isMcpAuthChallengeResult,
   isMcpAuthRequiredError,
+  MCP_RESPONSE_PARSE_ERROR_MESSAGE,
   McpConnectionClient,
-  passesToolFilter,
   resolveHeaders,
 } from "#runtime/connections/mcp-client.js";
 
@@ -231,7 +232,6 @@ describe("McpConnectionClient", () => {
     });
     const sent = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
     try {
-      // Approved calls in one step run in parallel, in one context.
       await contextStorage.run(ctxWithAuth(userAuth("alice")), async () => {
         await new McpConnectionClient(connection).connect();
         const fetch: typeof globalThis.fetch = createMCPClient.mock.calls[0]![0].transport.fetch;
@@ -337,6 +337,32 @@ describe("McpConnectionClient", () => {
     });
   });
 
+  it("preserves the HTTP failure when the SSE fallback is unsupported", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): unsupported protocol version",
+    );
+    const sseError = new Error("MCP SSE Transport Error: 405 Method Not Allowed");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(httpError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates a non-transport SSE fallback failure", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): bad request",
+    );
+    const sseError = new Error("MCP SSE Transport Error: Connection closed unexpectedly");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(sseError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to SSE when HTTP transport reports method not allowed", async () => {
     const client = {
       close: vi.fn(),
@@ -406,6 +432,37 @@ describe("McpConnectionClient", () => {
         url: "https://mcp.example.com",
       },
     });
+  });
+
+  it("closes a late-resolving MCP client if close() ran while connect() was in flight", async () => {
+    const client = {
+      close: vi.fn(async () => {}),
+      listTools: vi.fn(),
+      toolsFromDefinitions: vi.fn(),
+    };
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let resolveClient!: (value: typeof client) => void;
+    createMCPClient.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClient = resolve;
+          markStarted();
+        }),
+    );
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const connecting1 = mcpClient.connect();
+    const connecting2 = mcpClient.connect();
+    await started;
+    await mcpClient.close();
+    resolveClient(client);
+
+    await expect(connecting1).rejects.toThrow(/closed while connecting/);
+    await expect(connecting2).rejects.toThrow(/closed while connecting/);
+    expect(client.close).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -489,6 +546,138 @@ describe("McpConnectionClient authorization recovery", () => {
     expect(err).toBe(forbidden);
   });
 
+  it("stops being reusable after a failure other than authorization, until closed", async () => {
+    const client = {
+      close: vi.fn(),
+      listTools: vi.fn().mockRejectedValue(new Error("HTTP 404 session not found")),
+      toolsFromDefinitions: vi.fn(),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    expect(mcpClient.reusable).toBe(true);
+    await mcpClient.getToolMetadata().catch(() => undefined);
+    expect(mcpClient.reusable).toBe(false);
+
+    await mcpClient.close();
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  function mcpClientError(message: string, code?: number) {
+    return Object.assign(new Error(message), { code, name: "MCPClientError" });
+  }
+
+  function clientWhoseToolFails(error: Error) {
+    return {
+      close: vi.fn(),
+      listTools: vi.fn().mockResolvedValue({
+        tools: [{ name: "do_thing", description: "", inputSchema: {} }],
+      }),
+      toolsFromDefinitions: vi.fn().mockReturnValue({
+        do_thing: { execute: vi.fn().mockRejectedValue(error) },
+      }),
+    };
+  }
+
+  it("stops being reusable when its transport drops without an HTTP status", async () => {
+    createMCPClient.mockResolvedValue(
+      clientWhoseToolFails(mcpClientError("MCP SSE Transport Error: Not connected")),
+    );
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(false);
+  });
+
+  it("matches the parse-error message the vendored @ai-sdk/mcp bundle throws", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const bundlePath = new URL(
+      "../../../.generated/compiled/@ai-sdk/mcp/index.js",
+      import.meta.url,
+    );
+    const bundle = await readFile(bundlePath, "utf8");
+
+    expect(bundle).toContain(MCP_RESPONSE_PARSE_ERROR_MESSAGE);
+  });
+
+  it("reports the connection name and origin without leaking credentials in path or query", async () => {
+    const parseError = new Error(MCP_RESPONSE_PARSE_ERROR_MESSAGE, {
+      cause: new Error("Invalid input: expected array, received undefined"),
+    });
+    createMCPClient.mockResolvedValue(clientWhoseToolFails(parseError));
+
+    const mcpClient = new McpConnectionClient(
+      makeConnection({
+        url: "https://user:pass@mcp.example.com/secret-path-token/v1?api_key=sk_secret#frag",
+      }),
+    );
+    const err = await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch((e) => e);
+
+    expect(err).toEqual(
+      new Error(
+        'Couldn\'t parse the response from MCP connection "test" (https://mcp.example.com). Check the MCP server response and try again.',
+        { cause: parseError },
+      ),
+    );
+    expect(String(err)).not.toContain("secret-path-token");
+    expect(String(err)).not.toContain("sk_secret");
+    expect(String(err)).not.toContain("pass");
+  });
+
+  it("stays reusable when the server answers with a JSON-RPC error", async () => {
+    createMCPClient.mockResolvedValue(
+      clientWhoseToolFails(mcpClientError("Invalid params", -32602)),
+    );
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  it("stays reusable when the caller aborts the tool call", async () => {
+    createMCPClient.mockResolvedValue(clientWhoseToolFails(mcpClientError("Request was aborted")));
+    const abort = new AbortController();
+    abort.abort();
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient
+      .executeTool("do_thing", {}, { abortSignal: abort.signal, callId: "call-1" })
+      .catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  it("stays reusable when the model names a tool the server does not have", async () => {
+    const client = {
+      close: vi.fn(),
+      listTools: vi.fn().mockResolvedValue({ tools: [] }),
+      toolsFromDefinitions: vi.fn().mockReturnValue({}),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.executeTool("missing", {}, { callId: "call-1" }).catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  it("stays reusable after an authorization failure, which already resets it", async () => {
+    const client = {
+      close: vi.fn(),
+      listTools: vi.fn().mockRejectedValue(unauthorized()),
+      toolsFromDefinitions: vi.fn(),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.getToolMetadata().catch(() => undefined);
+
+    expect(client.close).toHaveBeenCalled();
+    expect(mcpClient.reusable).toBe(true);
+  });
+
   it("maps a 401 from executeTool into ConnectionAuthorizationRequiredError", async () => {
     const client = {
       close: vi.fn(),
@@ -524,8 +713,6 @@ describe("McpConnectionClient authorization recovery", () => {
     await contextStorage.run(ctx, async () => {
       const err = await mcpClient.getToolMetadata().catch((e) => e);
       expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
-      // The bearer was cached during connect() and must be evicted on 401
-      // so the re-authorization retry does not reuse the dead token.
       expect(ctx.get(ConnectionAuthorizationTokensKey)?.test).toEqual({});
     });
   });
@@ -542,7 +729,6 @@ describe("McpConnectionClient without a token yet", () => {
     });
   }
 
-  /** An authorization that has no token until `signIn()` is called. */
   function pendingSignIn() {
     let token: string | undefined;
     const evict = vi.fn();
@@ -620,7 +806,6 @@ describe("McpConnectionClient without a token yet", () => {
     expect(err.message).toBe(
       'Connection "test" requires authorization (the server requires sign-in).',
     );
-    // There was no bearer to evict.
     expect(auth.evict).not.toHaveBeenCalled();
   });
 
@@ -690,7 +875,6 @@ describe("McpConnectionClient without a token yet", () => {
       }),
     );
 
-    // Eviction needs a runtime scope.
     const err = await contextStorage.run(ctxWithAuth(null), () =>
       client.executeTool("protected_tool", {}, { callId: "c1" }).catch((e) => e),
     );
@@ -705,6 +889,145 @@ describe("McpConnectionClient without a token yet", () => {
       (e) => e,
     );
     expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
+  });
+});
+
+describe("McpConnectionClient tools/list pagination", () => {
+  beforeEach(() => {
+    createMCPClient.mockReset();
+  });
+
+  function mockPaginatedClient(
+    listToolsImpl: (options?: { params?: { cursor?: string } }) => Promise<{
+      nextCursor?: string;
+      tools: {
+        description?: string;
+        inputSchema: Record<string, unknown>;
+        name: string;
+      }[];
+    }>,
+  ) {
+    const listTools = vi.fn(listToolsImpl);
+    createMCPClient.mockResolvedValue({
+      close: vi.fn(),
+      listTools,
+      toolsFromDefinitions: vi.fn(() => ({})),
+    });
+    return listTools;
+  }
+
+  it("aggregates pages until nextCursor is empty, deduplicates repeated names, and caches the catalog", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      if (options?.params?.cursor === undefined) {
+        return {
+          nextCursor: "page-2",
+          tools: [
+            { description: "Create issue", inputSchema: { type: "object" }, name: "createIssue" },
+            { description: "Old read", inputSchema: { type: "object" }, name: "getJiraIssue" },
+          ],
+        };
+      }
+      if (options.params.cursor === "page-2") {
+        return {
+          nextCursor: "",
+          tools: [
+            { description: "Latest read", inputSchema: { type: "object" }, name: "getJiraIssue" },
+            {
+              description: "Search issues",
+              inputSchema: { type: "object" },
+              name: "searchJiraIssuesUsingJql",
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected cursor: ${options.params.cursor}`);
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const metadata = await mcpClient.getToolMetadata();
+    expect(metadata.map((tool) => [tool.name, tool.description])).toEqual([
+      ["createIssue", "Create issue"],
+      ["getJiraIssue", "Latest read"],
+      ["searchJiraIssuesUsingJql", "Search issues"],
+    ]);
+    await expect(mcpClient.getToolMetadata()).resolves.toEqual(metadata);
+
+    expect(listTools).toHaveBeenCalledTimes(2);
+    expect(listTools).toHaveBeenNthCalledWith(1);
+    expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "page-2" } });
+  });
+
+  it("does not cache a partial catalog when a later tools/list page fails", async () => {
+    let failSecondPage = true;
+    const listTools = mockPaginatedClient(async (options) => {
+      if (options?.params?.cursor === undefined) {
+        return {
+          nextCursor: "page-2",
+          tools: [{ inputSchema: { type: "object" }, name: "writeTool_1" }],
+        };
+      }
+      if (failSecondPage) {
+        throw new Error("HTTP 503 temporary failure");
+      }
+      return {
+        tools: [{ inputSchema: { type: "object" }, name: "getJiraIssue" }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow("HTTP 503 temporary failure");
+
+    failSecondPage = false;
+    const metadata = await mcpClient.getToolMetadata();
+    expect(metadata.map((tool) => tool.name)).toEqual(["writeTool_1", "getJiraIssue"]);
+    expect(listTools).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects repeated tools/list pagination cursors without caching partial results", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      const cursor = options?.params?.cursor;
+      if (cursor === undefined) {
+        return {
+          nextCursor: "cursor-a",
+          tools: [{ inputSchema: { type: "object" }, name: "tool_1" }],
+        };
+      }
+      if (cursor === "cursor-a") {
+        return {
+          nextCursor: "cursor-b",
+          tools: [{ inputSchema: { type: "object" }, name: "tool_2" }],
+        };
+      }
+      return {
+        nextCursor: "cursor-a",
+        tools: [{ inputSchema: { type: "object" }, name: "tool_3" }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/repeated.*cursor/i);
+    expect(listTools).toHaveBeenCalledTimes(3);
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/repeated.*cursor/i);
+    expect(listTools).toHaveBeenCalledTimes(6);
+  });
+
+  it("stops tools/list pagination when a server exceeds the page limit", async () => {
+    let page = 0;
+    const listTools = mockPaginatedClient(async () => {
+      page += 1;
+      return {
+        nextCursor: `page-${page + 1}`,
+        tools: [{ inputSchema: { type: "object" }, name: `tool_${page}` }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/100-page.*pagination limit/i);
+    expect(listTools).toHaveBeenCalledTimes(100);
   });
 });
 
@@ -1001,8 +1324,6 @@ describe("resolveHeaders with an active context (principal resolution + cache)",
   });
 
   it("throws ConnectionAuthorizationFailedError (principal_required) for user-typed connections without any active context", async () => {
-    // No contextStorage.run wrapper here — this mirrors ad-hoc CLI /
-    // unit-test use where the session plumbing has not been set up.
     const connection = makeConnection({
       authorization: {
         getToken: async () => ({ token: "never-read" }),

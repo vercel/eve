@@ -1,14 +1,31 @@
+import { copyView, emptySessionView as emptyTables, type ReceivedEvent } from "./fold.js";
+import { foldEvents as foldTables } from "./fold-events.js";
 import {
-  copyView,
-  emptySessionView as emptyTables,
-  foldEvents as foldTables,
-  type ReceivedEvent,
-} from "./fold.js";
-import * as selectors from "./selectors.js";
+  activeTurn as selectActiveTurn,
+  callRun as selectCallRun,
+  callTurn as selectCallTurn,
+  openInteractions as selectOpenInteractions,
+  runTurn as selectRunTurn,
+} from "./selectors.js";
+import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import {
+  activity as selectActivity,
+  callLabel as selectCallLabel,
+  callOutputSource as selectCallOutputSource,
+  callState as selectCallState,
+  callTask as selectCallTask,
+  conversation as selectConversation,
+  failure as selectFailure,
+  idle as selectIdle,
   interaction as showInteraction,
+  partTurn as selectPartTurn,
+  queue as selectQueue,
+  reply as selectReply,
+  tasks as selectTasks,
+  waiting as selectWaiting,
+  type CallState,
   type Interaction,
-} from "#protocol/session-projection/reader.js";
+} from "./ui-selectors.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
 import type { InteractionSubject } from "#protocol/session-events/families/interaction.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
@@ -32,8 +49,30 @@ import type {
 export type { SessionView } from "./session-view.js";
 export type * from "./observations.js";
 export type { ReceivedEvent } from "./fold.js";
-export type { CallState } from "./selectors.js";
+export type { CallState } from "./ui-selectors.js";
+export { showsActivity } from "./ui-selectors.js";
 export type { RequestStatus } from "./request-status.js";
+
+const selectors = {
+  activeTurn: selectActiveTurn,
+  activity: selectActivity,
+  callLabel: selectCallLabel,
+  callOutputSource: selectCallOutputSource,
+  callRun: selectCallRun,
+  callState: selectCallState,
+  callTask: selectCallTask,
+  callTurn: selectCallTurn,
+  conversation: selectConversation,
+  failure: selectFailure,
+  idle: selectIdle,
+  openInteractions: selectOpenInteractions,
+  partTurn: selectPartTurn,
+  queue: selectQueue,
+  reply: selectReply,
+  runTurn: selectRunTurn,
+  tasks: selectTasks,
+  waiting: selectWaiting,
+};
 
 function frozen<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -70,12 +109,14 @@ export function position(view: SessionView): number {
   return sessionTables(view).position;
 }
 
+/** The session's lifecycle status, outcome, runtime identity, and parent. */
 export function session(view: SessionView): SessionObservation {
   const { status, outcome, error, runtime, parent, startedAt, endedAt } =
     sessionTables(view).session;
   return frozen({ status, outcome, error, runtime, parent, startedAt, endedAt });
 }
 
+/** One turn by id, or `undefined` when the view does not hold it. */
 export function turn(view: SessionView, turnId: string): TurnObservation | undefined {
   const row = sessionTables(view).turns[turnId];
   if (row === undefined) return undefined;
@@ -88,17 +129,22 @@ export function turns(view: SessionView): readonly TurnObservation[] {
   return frozen(Object.keys(sessionTables(view).turns).flatMap((id) => turn(view, id) ?? []));
 }
 
+/**
+ * The latest turn while it is still running, or `undefined` when none is or the session has ended.
+ */
 export function activeTurn(view: SessionView): TurnObservation | undefined {
   const row = selectors.activeTurn(sessionTables(view));
   return row === undefined ? undefined : turn(view, row.turnId);
 }
 
+/** Turns on the selected conversation branch, oldest first. */
 export function conversation(view: SessionView): readonly TurnObservation[] {
   return frozen(
     selectors.conversation(sessionTables(view)).flatMap((row) => turn(view, row.turnId) ?? []),
   );
 }
 
+/** One call by id with its display state, label, owner, and committed input and output. */
 export function call(view: SessionView, callId: string): CallObservation | undefined {
   const tables = sessionTables(view);
   const row = tables.calls[callId];
@@ -110,6 +156,8 @@ export function call(view: SessionView, callId: string): CallObservation | undef
     name: row.capability.name,
     kind: row.capability.kind,
     label: selectors.callLabel(row, snapshotState(view).previews.calls[callId]),
+    ...(row.capability.hidden === true && { hidden: true as const }),
+    ...("callId" in row.owner && { parentCallId: row.owner.callId }),
     runId: selectors.callRun(tables, row),
     turnId: selectors.callTurn(tables, row),
     taskId: selectors.callTask(tables, row),
@@ -132,6 +180,7 @@ export function call(view: SessionView, callId: string): CallObservation | undef
   );
 }
 
+/** Calls matching a {@link CallFilter}, or every call when no filter is given. */
 export function calls(view: SessionView, filter: CallFilter = {}): readonly CallObservation[] {
   return frozen(
     Object.keys(sessionTables(view).calls).flatMap((id) => {
@@ -148,7 +197,8 @@ export function calls(view: SessionView, filter: CallFilter = {}): readonly Call
   );
 }
 
-export function callState(view: SessionView, callId: string): selectors.CallState | undefined {
+/** Where a call stands, for a display; `undefined` when the view does not hold it. */
+export function callState(view: SessionView, callId: string): CallState | undefined {
   return selectors.callState(sessionTables(view), callId);
 }
 
@@ -166,21 +216,31 @@ export function callLabel(
   return "capability" in value ? selectors.callLabel(value, preview) : value.label;
 }
 
+/**
+ * The call that holds a call's output: the call itself, or the call it took its output from when
+ * it completed with another call's output.
+ */
 export function callOutputSource(view: SessionView, callId: string): CallObservation | undefined {
   const source = selectors.callOutputSource(sessionTables(view), callId);
   return source === undefined ? undefined : call(view, source.callId);
 }
 
+/** One interaction, such as an approval or question, by id. */
 export function interaction(view: SessionView, interactionId: string): Interaction | undefined {
   return frozen(showInteraction(sessionTables(view), interactionId));
 }
 
+/** Every interaction in the session, open or settled. */
 export function interactions(view: SessionView): readonly Interaction[] {
   return frozen(
     Object.keys(sessionTables(view).interactions).flatMap((id) => interaction(view, id) ?? []),
   );
 }
 
+/**
+ * Interactions still awaiting an answer, oldest first, optionally narrowed by request kind or by
+ * the call, task, turn, or other subject they concern. Empty once the session has ended.
+ */
 export function openInteractions(
   view: SessionView,
   filter: { readonly kind?: string; readonly about?: InteractionSubject } = {},
@@ -192,10 +252,22 @@ export function openInteractions(
   );
 }
 
+/**
+ * The open request a typed reply answers now: a budget prompt first, then the oldest request with
+ * no answer waiting. A channel that can only show text shows this one alone, so a reply answers
+ * the request the person sees.
+ */
+export function nextPrompt(view: SessionView): Interaction | undefined {
+  const row = promptQueueHead(sessionTables(view));
+  return row === undefined ? undefined : interaction(view, row.interactionId);
+}
+
+/** One delivered message by id. */
 export function delivery(view: SessionView, deliveryId: string): DeliveryObservation | undefined {
   const row = sessionTables(view).deliveries[deliveryId];
   if (row === undefined) return undefined;
-  const { status, turnId, outcome, reason, source, principal, parts, startedAt, endedAt } = row;
+  const { status, turnId, outcome, reason, source, principal, parts, reply, startedAt, endedAt } =
+    row;
   return frozen({
     deliveryId,
     status,
@@ -205,11 +277,13 @@ export function delivery(view: SessionView, deliveryId: string): DeliveryObserva
     source,
     principal,
     parts,
+    reply,
     startedAt,
     endedAt,
   });
 }
 
+/** Delivered messages, optionally only those consumed by one turn. */
 export function deliveries(
   view: SessionView,
   filter: { readonly turnId?: string } = {},
@@ -224,12 +298,16 @@ export function deliveries(
   );
 }
 
+/**
+ * Admitted messages that no turn has consumed yet, oldest first. Empty once the session has ended.
+ */
 export function queue(view: SessionView): readonly DeliveryObservation[] {
   return frozen(
     selectors.queue(sessionTables(view)).flatMap((row) => delivery(view, row.deliveryId) ?? []),
   );
 }
 
+/** One background task by id. */
 export function task(view: SessionView, taskId: string): TaskObservation | undefined {
   const row = sessionTables(view).tasks[taskId];
   if (row === undefined) return undefined;
@@ -248,6 +326,10 @@ export function task(view: SessionView, taskId: string): TaskObservation | undef
   });
 }
 
+/**
+ * Background tasks, optionally by status: `working` while a call inside them runs, `idle` while
+ * running with no call in flight, or `ended`.
+ */
 export function tasks(
   view: SessionView,
   filter: { readonly status?: "working" | "idle" | "ended" } = {},
@@ -257,6 +339,7 @@ export function tasks(
   );
 }
 
+/** Model runs, optionally only those of one turn. */
 export function runs(
   view: SessionView,
   filter: { readonly turnId?: string } = {},
@@ -275,14 +358,18 @@ export function runs(
   );
 }
 
+/** One committed content part by id. */
 export function part(view: SessionView, partId: string): ContentObservation | undefined {
-  const row = sessionTables(view).parts[partId];
+  const tables = sessionTables(view);
+  const row = tables.parts[partId];
   if (row === undefined) return undefined;
   const { runId, kind, phase, value, valueRef, interrupted, mediaType, fallbackText, startedAt } =
     row;
+  const turnId = selectors.partTurn(tables, row);
   return frozen({
     partId,
-    runId,
+    ...(runId !== undefined && { runId }),
+    ...(turnId !== undefined && { turnId }),
     kind,
     phase,
     value,
@@ -294,6 +381,7 @@ export function part(view: SessionView, partId: string): ContentObservation | un
   });
 }
 
+/** Committed content parts, optionally narrowed by model run, turn, or kind. */
 export function parts(
   view: SessionView,
   filter: { readonly runId?: string; readonly turnId?: string; readonly kind?: string } = {},
@@ -302,7 +390,7 @@ export function parts(
   return frozen(
     Object.values(tables.parts).flatMap((row) => {
       if (filter.runId !== undefined && row.runId !== filter.runId) return [];
-      if (filter.turnId !== undefined && selectors.runTurn(tables, row.runId) !== filter.turnId)
+      if (filter.turnId !== undefined && selectors.partTurn(tables, row) !== filter.turnId)
         return [];
       if (filter.kind !== undefined && row.kind !== filter.kind) return [];
       return part(view, row.partId) ?? [];
@@ -310,12 +398,14 @@ export function parts(
   );
 }
 
+/** The content parts that make up a turn's reply, in order. */
 export function reply(view: SessionView, turnId: string): readonly ContentObservation[] {
   return frozen(
     selectors.reply(sessionTables(view), turnId).flatMap((row) => part(view, row.partId) ?? []),
   );
 }
 
+/** Child agent sessions linked to this session, with the call that started each when known. */
 export function children(view: SessionView): readonly ChildObservation[] {
   const tables = sessionTables(view);
   return frozen(
@@ -328,19 +418,32 @@ export function children(view: SessionView): readonly ChildObservation[] {
   );
 }
 
+/** Token usage accumulated across the session. */
 export function usage(view: SessionView): SessionUsage {
   const { total, byKind } = sessionTables(view).usage;
   return frozen({ total, byKind });
 }
 
+/**
+ * The error that failed the given turn, or else the session's failure; `undefined` when neither
+ * failed.
+ */
 export function failure(view: SessionView, turnId?: string): ErrorInfo | undefined {
   return frozen(selectors.failure(sessionTables(view), turnId));
 }
 
+/**
+ * Whether the session has nothing in progress: no turn working, queued message, running change,
+ * or working task. A turn waiting only on an interaction counts as idle.
+ */
 export function idle(view: SessionView): boolean {
   return selectors.idle(sessionTables(view));
 }
 
+/**
+ * What an unsettled turn is waiting on; `undefined` when the turn has settled or the session has
+ * ended.
+ */
 export function waiting(view: SessionView, turnId: string): Waiting | undefined {
   const found = selectors.waiting(sessionTables(view), turnId);
   if (found === undefined) return undefined;
@@ -357,6 +460,7 @@ export function waiting(view: SessionView, turnId: string): Waiting | undefined 
   });
 }
 
+/** What the agent is doing now, for the active turn or the given one. */
 export function activity(view: SessionView, filter: { readonly turnId?: string } = {}): Activity {
   const found = selectors.activity(sessionTables(view), filter);
   if (found.kind === "waiting-on-interaction")
@@ -369,6 +473,7 @@ export function activity(view: SessionView, filter: { readonly turnId?: string }
   return frozen(found);
 }
 
+/** Uncommitted streaming input and progress for a call, while it is still being produced. */
 export function callPreview(view: SessionView, callId: string): CallPreviewObservation | undefined {
   const preview = snapshotState(view).previews.calls[callId];
   if (preview === undefined) return undefined;
@@ -376,6 +481,7 @@ export function callPreview(view: SessionView, callId: string): CallPreviewObser
   return frozen({ callId, input, output, label });
 }
 
+/** Uncommitted text streaming into content parts, optionally only for one model run. */
 export function contentPreviews(
   view: SessionView,
   filter: { readonly runId?: string } = {},

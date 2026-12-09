@@ -1,33 +1,27 @@
+import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import { type ToolSet, tool } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import { resolveWebSearchBackend, resolveWebSearchProviderTool } from "#harness/provider-tools.js";
+import { resolvedCoreHost } from "#execution/core-host.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
 import { type ApprovalMemory, evaluateApproval } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { toModelSchema } from "#tools/schema.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
+import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import { createLogger } from "#internal/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
-import { executeWithToolStub } from "#tool-stubs/execute.js";
+import type { JsonObject } from "#shared/json.js";
+import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("harness.tools");
 
-/**
- * Describes harness tools to the AI SDK, each as `describe` words it. The SDK only calls the
- * model, so it gets no `execute`: eve runs every call itself (`#harness/call-executor.js`).
- *
- * Entries listed in `disabledProviderTools` are skipped entirely. Used
- * by the harness recovery path when a gateway fallback provider has
- * rejected a provider-specific tool — the tool is dropped for the
- * retry call so the request can proceed without it.
- */
 export function buildToolSet(input: {
   readonly describe: (definition: HarnessToolDefinition) => string;
   readonly disabledProviderTools?: ReadonlySet<string>;
@@ -51,7 +45,6 @@ export function buildToolSet(input: {
   return tools as ToolSet;
 }
 
-/** A tool eve runs inside the step, rather than the runtime or the provider. */
 export type RunnableTool = HarnessToolDefinition & {
   readonly execute: NonNullable<HarnessToolDefinition["execute"]>;
 };
@@ -62,20 +55,17 @@ export function isRunnableTool(
   return definition?.execute !== undefined;
 }
 
-/**
- * Runs a tool's `execute` for one call, through its stub when an eval stubs it, as the caller who
- * approved the call. Outputs are normalized to JSON, except an {@link AuthorizationSignal}, which
- * the executor turns into a sign-in.
- */
 export function invokeTool(
   definition: RunnableTool,
   input: unknown,
   options: ToolExecuteOptions,
+  clearance: Clearance,
 ): Promise<unknown> | AsyncIterable<unknown> {
   const { execute } = definition;
   let output: unknown;
   try {
-    output = executeWithToolStub(definition.name, input, options, () => execute(input, options));
+    requireClearance(clearance, options.toolCallId);
+    output = execute(input, options);
   } catch (error) {
     return Promise.reject(error);
   }
@@ -95,16 +85,30 @@ async function* normalizeToolExecuteIterable(
   options: ToolExecuteOptions,
 ): AsyncIterable<unknown> {
   for await (const value of output) {
-    yield normalizeToolExecuteOutput(value, toolName, options);
+    yield await normalizeToolExecuteOutput(value, toolName, options);
   }
 }
 
-function normalizeToolExecuteOutput(
+async function normalizeToolExecuteOutput(
   output: unknown,
   toolName: string,
   options: ToolExecuteOptions,
-): unknown {
+): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
+  if (isTaskPromotion(output)) {
+    try {
+      const handoff = normalizeToolJsonOutput({
+        boundary: "execute",
+        output: output.handoff,
+        toolCallId: options.toolCallId,
+        toolName,
+      }) as JsonObject;
+      return { ...output, handoff };
+    } catch (error) {
+      await Promise.resolve(readTaskPromotionCancel(output)?.()).catch(() => {});
+      throw error;
+    }
+  }
   return normalizeToolJsonOutput({
     boundary: "execute",
     output,
@@ -113,25 +117,6 @@ function normalizeToolExecuteOutput(
   });
 }
 
-/**
- * Builds the AI SDK ToolSet for one harness step.
- *
- * Most tools have local executors and are assembled by {@link buildToolSet}.
- * Provider-managed tools (e.g. web_search) have no local `execute` — the
- * execution layer intentionally omits it. This function detects the gap and
- * injects the real AI SDK provider tool in their place.
- * If the current model cannot supply that provider tool, the framework
- * sentinel is removed instead of being exposed as an unexecutable tool.
- *
- * When a user overrides a provider-managed tool via `defineTool()`, their
- * tool has a real executor and flows through the normal path — no
- * replacement occurs.
- *
- * Tool names listed in `disabledProviderTools` are skipped entirely —
- * both the framework definition and the injected provider tool are
- * omitted from the returned set. Used by the harness recovery path when
- * a gateway fallback provider has rejected a provider-specific tool.
- */
 export async function buildToolSetWithProviderTools(input: {
   readonly describe: (definition: HarnessToolDefinition) => string;
   readonly disabledProviderTools?: ReadonlySet<string>;
@@ -148,7 +133,8 @@ export async function buildToolSetWithProviderTools(input: {
       definition.execute === undefined &&
       !disabled?.has(definition.name)
     ) {
-      const backend = resolveWebSearchBackend(input.profile, handling);
+      const { webSearchProvider } = resolvedCoreHost();
+      const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {
           gateway: input.profile.gateway,
@@ -158,7 +144,7 @@ export async function buildToolSetWithProviderTools(input: {
         });
         delete tools[definition.name];
       } else {
-        tools[definition.name] = await resolveWebSearchProviderTool(backend);
+        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(backend);
       }
     }
   }
@@ -174,21 +160,32 @@ interface ApprovalCall {
   readonly recheck?: boolean;
 }
 
-/** Decides whether a call runs, needs a person's approval, or is denied. */
+export interface GateDecision extends ApprovalDecision {
+  readonly clearance?: Clearance;
+}
+
 export async function decideApproval(
   definition: HarnessToolDefinition,
   call: ApprovalCall,
-): Promise<ApprovalDecision> {
-  if (definition.approval === undefined) return { denied: false };
-  return await evaluateApproval(
-    resolveApprovalPolicy(definition.approval),
-    {
-      ...buildCallbackContext(),
-      abortSignal: call.abortSignal ?? new AbortController().signal,
-      callId: call.callId,
-      toolInput: isObject(call.input) ? call.input : undefined,
-      toolName: definition.name,
-    },
-    { memory: call.approvalMemory, recheck: call.recheck },
-  );
+): Promise<GateDecision> {
+  const decision: ApprovalDecision =
+    definition.approval === undefined
+      ? { denied: false }
+      : await evaluateApproval(
+          resolveApprovalPolicy(definition.approval),
+          {
+            ...buildCallbackContext(),
+            abortSignal: call.abortSignal ?? new AbortController().signal,
+            callId: call.callId,
+            toolInput: isObject(call.input)
+              ? call.recheck === true || Object.isFrozen(call.input)
+                ? snapshotValue(call.input)
+                : call.input
+              : undefined,
+            toolName: definition.name,
+          },
+          { memory: call.approvalMemory, recheck: call.recheck },
+        );
+  if (decision.denied || decision.awaitsPerson === true) return decision;
+  return { ...decision, clearance: mintClearance(call.callId, decision.clearedBy) };
 }
