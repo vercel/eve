@@ -28,7 +28,6 @@ export type {
   Occurrence,
   SessionFrame,
 } from "#dynamic/definition.js";
-export type { Harness } from "#shared/harness-definition.js";
 export {
   type RemoteAgentDefinition,
   type RemoteAgentDefinitionInput,
