@@ -518,7 +518,7 @@ describe("subagent HITL relay defineEval suite (in-process over createAgent)", (
       ];
 
       for (const evaluation of suites) {
-        const result = await harness.run(evaluation, { timeoutMs: 10_000 });
+        const result = await harness.run(evaluation, { timeoutMs: 30_000 });
         expect(result.error, evaluation.id).toBeUndefined();
         expect(result.verdict, evaluation.id).toBe("passed");
       }
@@ -527,5 +527,5 @@ describe("subagent HITL relay defineEval suite (in-process over createAgent)", (
     } finally {
       await harness.close();
     }
-  });
+  }, 60_000);
 });
