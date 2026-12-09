@@ -48,8 +48,7 @@ migration unit for world-suite coverage: script the fixture's mock responder
 until the eval passes under `EVE_E2E_MODEL=mock`, then remove the tag. Prefer
 untagging over new `real-model` tags — deterministic evals make every world
 suite stronger, and an untagged eval runs with the mock everywhere.
-A fixture whose evals pick real models themselves, such as
-`agent-dynamic-model-session`, sets `"e2e": { "modelSuiteEvals": "all" }` to run
+A fixture whose evals pick real models themselves sets `"e2e": { "modelSuiteEvals": "all" }` to run
 every eval on real models in the model suite. Discovery reads the tag from the eval file, so
 write it as a literal: `tags: ["real-model"]`.
 
@@ -146,7 +145,7 @@ alias env (local matrix, plain `eve eval --strict`) the eval skips.
 
 Most fixture agents resolve `EVE_E2E_MODEL`
 through `@eve-e2e/config`, defaulting to `openai/gpt-6.1-sol` for local runs.
-Fixture eval configs use the shared `e2eJudgeModel()` helper, which returns an OpenAI decision-model instance for `openai/gpt-5.6-luna` until CI has access to Jev. The adapter uses Gateway's Responses endpoint and `AI_GATEWAY_API_KEY`, independently of the agent matrix. A bare Luna string targets Gateway's native decision API and is not supported. Deterministic judge coverage in `agent-decide` passes a fixture decision model explicitly.
+Fixture eval configs use the shared `e2eJudgeModel()` helper, which returns an OpenAI decision-model instance for `openai/gpt-5.6-luna` until CI has access to Jev. The adapter uses Gateway's Responses endpoint and `AI_GATEWAY_API_KEY`, independently of the agent matrix. A bare Luna string targets Gateway's native decision API and is not supported. Deterministic judge coverage in `packages/eve/src/models/decide-evals.integration.test.ts` passes a fixture decision model explicitly.
 
 `agent-workflow-stress` uses eve's `mockModel` fixture helper so its 100-turn
 runs stay fast and deterministic. Its concurrent and sequential evals cover
@@ -252,7 +251,7 @@ matrices from the registry:
   weight because they build and deploy more than once.
 
 The short model name identifies the leg in logs; the full ID selects the
-provider model. Numbered job names, such as `e2e-local (shard 03/10)`, identify
+provider model. Numbered job names, such as `e2e-local (shard 03/08)`, identify
 shards by position. Vercel jobs with one fixture use the fixture name.
 The stable aggregate checks, `e2e-local` and `e2e-vercel`, fail if any required
 shard fails. The Postgres world suite reports through `Vercel CI`. Require the
