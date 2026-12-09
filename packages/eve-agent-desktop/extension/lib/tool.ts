@@ -36,7 +36,7 @@ export function desktopTool<TSchema extends z.ZodObject, TOutput = unknown>(
     async execute(input, ctx) {
       if (spec.headed && !extension.config.headed) {
         throw new Error(
-          "This tool sends physical input, takes focus, or writes the clipboard, and needs the extension mounted with headed: true. In headless mode, use the ref tools such as click and scroll_to.",
+          "This action requires mounting the extension with headed: true. Tell the user it needs headed mode instead of retrying.",
         );
       }
       const argv = spec.argv(input);

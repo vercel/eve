@@ -98,6 +98,7 @@ test("ships the expected tools and defers the advanced ones", () => {
     "mouse_click",
     "scroll",
     "clipboard_get",
+    "focus_window",
     "resize_window",
     "status",
   ]) {
@@ -265,7 +266,11 @@ test("physical-input, focus, and clipboard-write tools refuse before any sandbox
     ["clipboard_set", { text: "x" }],
     ["clipboard_clear", {}],
   ]) {
-    await assert.rejects(() => tools[name].execute(input, ctx(sandbox)), /headed: true/, name);
+    await assert.rejects(
+      () => tools[name].execute(input, ctx(sandbox)),
+      /headed: true.*Tell the user/i,
+      name,
+    );
   }
   assert.deepEqual(sandbox.commands, []);
 });

@@ -82,9 +82,9 @@ With `inlineScreenshots` on, a capture's file is deleted once its pixels are in 
 
 ## Tools
 
-Listed every turn: `snapshot`, `find`, `get`, `is`, `screenshot`, `click`, `right_click`, `type`, `set_value`, `clear`, `select`, `toggle`, `check`, `uncheck`, `expand`, `collapse`, `scroll_to`, `press`, `launch`, `close_app`, `list_apps`, `list_windows`, `focus_window`, `wait`.
+Listed every turn: `snapshot`, `find`, `get`, `is`, `screenshot`, `click`, `right_click`, `type`, `set_value`, `clear`, `select`, `toggle`, `check`, `uncheck`, `expand`, `collapse`, `scroll_to`, `press`, `launch`, `close_app`, `list_apps`, `list_windows`, `wait`.
 
-Deferred (found with `eve__search`): `scroll`, `focus`, `double_click`, `triple_click`, `hover`, `drag`, `mouse_click`, `mouse_move`, `mouse_wheel`, `resize_window`, `move_window`, `minimize`, `maximize`, `restore`, `list_surfaces`, `list_displays`, `clipboard_get`, `clipboard_set`, `clipboard_clear`, `status`.
+Deferred (found with `eve__search`): `scroll`, `focus`, `double_click`, `triple_click`, `hover`, `drag`, `mouse_click`, `mouse_move`, `mouse_wheel`, `focus_window`, `resize_window`, `move_window`, `minimize`, `maximize`, `restore`, `list_surfaces`, `list_displays`, `clipboard_get`, `clipboard_set`, `clipboard_clear`, `status`.
 
 Every coordinate input is one `"x,y"` string.
 

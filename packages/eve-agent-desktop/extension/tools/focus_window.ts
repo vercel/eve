@@ -17,5 +17,6 @@ export default desktopTool({
     ...flag("app", input.app),
     ...flag("title", input.title),
   ],
+  deferred: true,
   headed: true,
 });
