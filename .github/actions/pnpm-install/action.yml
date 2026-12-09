@@ -28,10 +28,8 @@ runs:
       shell: bash
       run: echo "path=$(pnpm store path --silent)" >>"$GITHUB_OUTPUT"
 
-    # Restore the pnpm store and lockfile verification verdict in a single cache
-    # request to halve GitHub Actions cache API traffic across matrix jobs. The
-    # fallback prefix keeps existing `pnpm-store-` caches warm until `main`
-    # saves the v2 combined entry.
+    # Restore the pnpm store and lockfile verification verdict in one request.
+    # The combined cache starts cold until main saves a v2 entry for the job.
     - name: Restore this job's pnpm store and lockfile verdict
       id: store-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -39,10 +37,9 @@ runs:
         path: |
           ${{ steps.store.outputs.path }}
           ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-        key: pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
-        restore-keys: |
-          pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-
-          pnpm-store-${{ runner.os }}-${{ inputs.cache-key }}-
+        # Only reuse earlier lockfiles' archives with the same registry and policy config.
+        key: pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-workspace.yaml', '.npmrc') }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-workspace.yaml', '.npmrc') }}-
 
     - name: Install dependencies
       shell: bash
