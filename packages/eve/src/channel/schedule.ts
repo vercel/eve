@@ -144,7 +144,6 @@ export class ScheduleDispatcher {
       ...run,
       auth,
       initiatorAuth: auth,
-      capabilities: { requestInput: false },
       continuationToken: scheduledToken(run),
       continuationConflictCommand:
         run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,

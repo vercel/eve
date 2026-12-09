@@ -127,6 +127,7 @@ async function withChainRun(
   options: {
     readonly firstApproval?: Approval;
     readonly message?: string;
+    readonly scheduleInstance?: string;
     readonly stubs?: readonly ToolStub[];
     readonly model?: MockLanguageModelV4;
     readonly hooks?: Readonly<Record<string, unknown>>;
@@ -185,6 +186,10 @@ async function withChainRun(
             ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
             "eve.capabilities": { requestInput: true },
           };
+          if (options.scheduleInstance !== undefined) {
+            context["eve.scheduleId"] = "workflows";
+            context["eve.scheduleInstance"] = options.scheduleInstance;
+          }
           if (options.stubs !== undefined) {
             context[STUB_CONTEXT_KEY] = { token: `${name}-stubs`, rules: options.stubs };
           }
@@ -297,6 +302,38 @@ function outputsOf(stages: readonly Stage[], callId: string) {
 }
 
 describe("approval caller", () => {
+  it("asks a person who continues a schedule-started session for approval", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          const last = JSON.stringify(prompt.findLast((message) => message.role === "user"));
+          const ran = prompt.some((message) => message.role === "tool");
+          return last.includes("deploy_change") && !ran
+            ? toolCallStreamResult({
+                input: "{}",
+                toolCallId: "call-deploy_change",
+                toolName: "deploy_change",
+              })
+            : textStreamResult("All done.");
+        },
+        modelId: "scripted-model",
+        provider: "eve-test",
+      }),
+    );
+
+    const { approvedBy, seen } = await withChainRun(
+      "approval-caller-schedule-continued",
+      async (run) => {
+        await run.send(BOB, "Use deploy_change.");
+        await run.approve(BOB);
+      },
+      { message: "Summarize the day.", model, scheduleInstance: "daily-summary" },
+    );
+
+    expect(seen).toEqual([{ tool: "deploy_change", caller: "bob" }]);
+    expect(approvedBy).toEqual([{ tool: "deploy_change", responder: "bob" }]);
+  });
+
   it.each([false, true])(
     "runs a call another person approves as its requester (unmatched stub: %s)",
     async (withStub) => {
