@@ -11,7 +11,7 @@ import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("HITL approval, once-grant, continuation, and budget matrix (in-process over createAgent)", () => {
-  it("reuses once() session grants, cancels superseded approvals cleanly, and handles budget continue/stop/cancel", async () => {
+  it("reuses once() session grants and cancels superseded approvals cleanly on follow-up turns", async () => {
     let changeAExecutions = 0;
     let changeBExecutions = 0;
     let echoExecutions = 0;
@@ -304,6 +304,31 @@ describe("HITL approval, once-grant, continuation, and budget matrix (in-process
       });
       expect(stopRes.error).toBeUndefined();
       expect(stopRes.verdict).toBe("passed");
+
+      const cancelRes = await harness.run({
+        ...defineEval({
+          description:
+            "Cancelling the session withdraws the open budget question and cancels the turn.",
+          async test(t) {
+            const first = (await t.send("Spend budget.")).expectOk();
+            const held = await first.session.send("Check status after limit.");
+            const req = held.session.requireInteraction({ kind: "budget" });
+            const live = t.target
+              .attach(held.session.id!, { startIndex: held.session.state!.streamIndex })
+              .watch();
+            await held.session.cancel();
+            const cancelled = await live.result();
+            cancelled.event("interaction.settled", {
+              count: 1,
+              data: { interactionId: req.interactionId, outcome: "interrupted" },
+            });
+            cancelled.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+          },
+        }),
+        id: "hitl-matrix/budget-cancel",
+      });
+      expect(cancelRes.error).toBeUndefined();
+      expect(cancelRes.verdict).toBe("passed");
     } finally {
       await harness.close();
     }
