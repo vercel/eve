@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFrameworkUserMessage } from "#harness/messages.js";
+import { compactionContext, type StrategyRun } from "#execution/compaction/strategy.js";
+import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
   type CompactionCallRequest,
@@ -221,5 +222,81 @@ describe("textCompaction()", () => {
         createFrameworkUserMessage("context.compaction", COMPACTION_PROMPT_ENVELOPE.prompt),
       ]),
     );
+  });
+});
+
+describe("textCompaction() with a measured token ratio", () => {
+  const RATIO = 1.4;
+  const THRESHOLD = 60_000;
+  const earlier = [
+    user("Earlier request."),
+    answer(filler.repeat(20)),
+    user("Next."),
+    answer(filler.repeat(20)),
+  ];
+
+  function step(summary: string) {
+    const call = vi.fn(async () => ({
+      finishReason: "stop",
+      messages: [answer(summary)],
+      text: summary,
+    }));
+    const run = (recompacting: boolean): StrategyRun => ({
+      abortSignal: new AbortController().signal,
+      call,
+      estimateRatio: RATIO,
+      fixedTokens: 0,
+      identity: () => Promise.resolve({ modelId: "claude-sonnet-4.5", provider: "anthropic" }),
+      model: { contextWindowTokens: 200_000 },
+      overflow: false,
+      recompacting,
+      requested: false,
+      sessionId: "session",
+      summaryRatio: RATIO,
+    });
+    const next = async (history: readonly StoredHistoryMessage[], recompacting: boolean) => {
+      const ctx = await compactionContext(run(recompacting), {
+        history: history as HarnessModelMessage[],
+        tokens: Math.ceil(estimateTokens(history) * RATIO),
+      });
+      return await textCompaction({ threshold: THRESHOLD / 200_000 })(ctx);
+    };
+    return { call, next };
+  }
+
+  it("keeps a large single-document current turn that fits once the ratio is applied, and the next step leaves it alone", async () => {
+    const doc = user(`DOC_HEAD ${"clause text ".repeat(11_700)} DOC_TAIL`);
+    const summary = "s".repeat(60_000);
+    expect(estimateTokens([doc]) * RATIO).toBeLessThan(
+      THRESHOLD - COMPACTION_PROMPT_OVERHEAD_TOKENS,
+    );
+    expect(estimateTokens([...checkpointHead(summary), doc])).toBeLessThan(THRESHOLD);
+    expect(estimateTokens([...checkpointHead(summary), doc]) * RATIO).toBeGreaterThan(THRESHOLD);
+    const { call, next } = step(summary);
+
+    const kept = (await next([...earlier, doc], false))!;
+
+    expect(kept.at(-1)).toEqual(doc);
+    expect(call).toHaveBeenCalledOnce();
+    expect(
+      Math.ceil(estimateTokens(kept) * RATIO) + COMPACTION_PROMPT_OVERHEAD_TOKENS,
+    ).toBeLessThanOrEqual(THRESHOLD);
+    expect(await next(kept, true)).toBeUndefined();
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it("does not keep a current turn that fits only before the ratio is applied", async () => {
+    const doc = user(`DOC_HEAD ${"clause text ".repeat(16_300)} DOC_TAIL`);
+    expect(estimateTokens([...checkpointHead(""), doc])).toBeLessThan(THRESHOLD);
+    expect(estimateTokens([doc]) * RATIO).toBeGreaterThan(THRESHOLD);
+    const { call, next } = step("Earlier turns summarized.");
+
+    const kept = (await next([...earlier, doc], false))!;
+
+    expect(
+      Math.ceil(estimateTokens(kept) * RATIO) + COMPACTION_PROMPT_OVERHEAD_TOKENS,
+    ).toBeLessThanOrEqual(THRESHOLD);
+    expect(await next(kept, true)).toBeUndefined();
+    expect(call).toHaveBeenCalledOnce();
   });
 });
