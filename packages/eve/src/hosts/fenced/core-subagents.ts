@@ -45,7 +45,7 @@ import {
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { parkSession, type SessionStore, type StepRuntime } from "#execution/step-session.js";
-import { resolveAssistantStepText } from "#harness/messages.js";
+import { resolveAssistantStepText, type HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
@@ -63,14 +63,14 @@ const log = createLogger("execution.core-subagents");
 
 const CANCELLED = "The subagent call was cancelled before it finished.";
 const FAILED = "Subagent failed.";
-const SUBAGENT_SESSION_MARKER = "::sub::";
-const childIdOf = (parentId: string, callId: string) =>
+export const SUBAGENT_SESSION_MARKER = "::sub::";
+export const childIdOf = (parentId: string, callId: string) =>
   `${parentId}${SUBAGENT_SESSION_MARKER}${callId}`;
 const rootSessionIdOf = (sessionId: string): string | undefined => {
   const index = sessionId.indexOf(SUBAGENT_SESSION_MARKER);
   return index > 0 ? sessionId.slice(0, index) : undefined;
 };
-const positiveUsageOf = (record: SessionRecord | undefined): TokenUsage | undefined => {
+export const positiveUsageOf = (record: SessionRecord | undefined): TokenUsage | undefined => {
   const u = record?.state ? storedProjection(record.state).view.usage.total : undefined;
   return u && Object.values(u).some((n) => typeof n === "number" && n > 0) ? u : undefined;
 };
@@ -152,7 +152,7 @@ export interface CoreSubagentDriver extends ContinuationDriver {
   subagent(target: string): CoreActorRuntime | undefined;
 }
 
-interface CoreTask {
+export interface CoreTask {
   readonly chargedUsage?: TokenUsage;
   readonly childSessionId?: string;
   readonly deliveryId?: string;
@@ -161,6 +161,30 @@ interface CoreTask {
   readonly route?: readonly string[];
   readonly target: string;
   readonly collected?: true;
+}
+
+export interface SubagentHost {
+  readonly now?: () => number;
+  readTasks(sessionId: string): Promise<Readonly<Record<string, CoreTask>>>;
+  writeTask(sessionId: string, id: string, task: CoreTask): Promise<void>;
+  parentRecord(sessionId: string): Promise<SessionRecord | undefined>;
+  childDriveOptions?(
+    parentSessionId: string,
+    abortSignal: AbortSignal | undefined,
+  ): { readonly abortSignal?: AbortSignal };
+  history(
+    child: CoreActorRuntime,
+    childSessionId: string,
+    record: SessionRecord,
+  ): Promise<readonly HarnessModelMessage[]>;
+  child(target: string, definition: CoreAgentInput, route: readonly string[]): CoreActorRuntime;
+}
+
+export interface SubagentTaskRef {
+  readonly child: CoreActorRuntime;
+  readonly childSessionId: string;
+  readonly ownerId: string;
+  readonly taskId: string;
 }
 
 interface SubagentCallState {
@@ -254,9 +278,7 @@ const isRecordEnded = (record: SessionRecord | undefined) =>
   record !== undefined && storedProjection(record.state).view.session.status === "ended";
 
 const isRecordDue = (record: SessionRecord | undefined, at: number) =>
-  record !== undefined &&
-  storedProjection(record.state).view.session.status !== "ended" &&
-  isSessionDue(record, at);
+  record !== undefined && !isRecordEnded(record) && isSessionDue(record, at);
 
 async function backgroundRootOf(
   storage: SessionStorage,
@@ -334,7 +356,7 @@ const untilSettledOrAborted = (work: Promise<unknown>, signal: AbortSignal | und
   });
 
 async function childOutputOf(
-  storage: SessionStorage,
+  history: (record: SessionRecord) => Promise<readonly HarnessModelMessage[]>,
   delivered: ActorDeliverResult,
   record: SessionRecord | undefined,
   view: ReturnType<typeof storedProjection>["view"] | undefined,
@@ -351,12 +373,7 @@ async function childOutputOf(
   const latest = view?.session.latestTurnId ? view.turns[view.session.latestTurnId] : undefined;
   if (latest?.outcome === "failed") return err(latest.error?.message ?? FAILED);
   if (latest?.outcome === "cancelled") return err(CANCELLED);
-  return text(
-    resolveAssistantStepText(
-      record ? await loadHistoryChunks(storage, record.historyChunkIds) : [],
-      "",
-    ) ?? "",
-  );
+  return text(resolveAssistantStepText(record ? [...(await history(record))] : [], "") ?? "");
 }
 
 const driverOptionsOf = (options: CoreSubagentDriverOptions): CoreSubagentDriverOptions => ({
@@ -369,77 +386,18 @@ const driverOptionsOf = (options: CoreSubagentDriverOptions): CoreSubagentDriver
   storage: options.storage,
 });
 
-export function createCoreActorRuntime(
-  agent: CoreAgentInput,
-  options: CoreSubagentDriverOptions & {
-    readonly continuations?: readonly ContinuationDriver[];
-    readonly subagentRuntime?: true;
+export function withSubagentTasks<R extends FencedActorRuntime>(
+  base: R,
+  options: {
+    readonly now?: () => number;
+    readonly rootOf: (sessionId: string) => Promise<string | undefined>;
+    readonly subagent?: (target: string) => CoreActorRuntime | undefined;
+    readonly subagentRuntime?: boolean;
+    readonly tasksOf: (sessionId: string) => Promise<readonly SubagentTaskRef[]>;
   },
-): CoreActorRuntime {
-  const core = createCoreAgent(agent);
-  const continuations = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(agent.tools);
-  if (Object.keys(durable).length > 0) {
-    continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
-  }
-  const subagentOpts = driverOptionsOf(options);
-  const baseRoute = childRouteOf.get(options) ?? [];
-  childRouteOf.set(subagentOpts, baseRoute);
-  const subagents =
-    agent.subagents && Object.keys(agent.subagents).length > 0
-      ? createCoreSubagentDriver(agent.subagents, subagentOpts)
-      : undefined;
-  if (subagents) continuations.push(subagents);
-  const fenced = createFencedActorRuntime({
-    ...options,
-    agent: core.agent,
-    continuations,
-    ...(subagents !== undefined && {
-      externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
-    }),
-    resolveModel: core.resolveModel,
-    rootSessionIdOf,
-    tools: core.tools,
-  });
+): R & CoreActorRuntime {
   const now = options.now ?? (() => Date.now());
-  const resolveByRoute = (route: readonly string[]): CoreActorRuntime | undefined => {
-    let cur: CoreActorRuntime | undefined = self;
-    for (const step of route) cur = cur?.subagent?.(step);
-    return cur;
-  };
-  const tasksOf = async (sessionId: string) => {
-    const directPrefix = tasksKey(sessionId);
-    const nestedPrefix = `${directPrefix}${SUBAGENT_SESSION_MARKER}`;
-    const keys = (await options.storage.list(directPrefix)).filter(
-      (key) => key === directPrefix || key.startsWith(nestedPrefix),
-    );
-    const found: {
-      readonly child: CoreActorRuntime;
-      readonly childSessionId: string;
-      readonly ownerId: string;
-      readonly taskId: string;
-    }[] = [];
-    for (const key of keys) {
-      const ownerId = key.slice("tasks:".length);
-      const { tasks } = await readTasks(options.storage, ownerId);
-      for (const [id, task] of Object.entries(tasks)) {
-        const relativeRoute =
-          task.route !== undefined && task.route.length > baseRoute.length
-            ? task.route.slice(baseRoute.length)
-            : [task.target];
-        const child = resolveByRoute(relativeRoute);
-        if (child) {
-          found.push({
-            child,
-            childSessionId: task.childSessionId ?? childIdOf(ownerId, id),
-            ownerId,
-            taskId: id,
-          });
-        }
-      }
-    }
-    return found;
-  };
+  const { tasksOf } = options;
   const stopIfEnded = async <T extends ActorDeliverResult | undefined>(
     sessionId: string,
     result: T,
@@ -447,13 +405,17 @@ export function createCoreActorRuntime(
     if (result?.exit?.kind === "ended") await self.stopTasks(sessionId);
     return result;
   };
-  const self: CoreActorRuntime = {
-    ...fenced,
-    deliver: async (sessionId, input, deliverOptions) =>
-      await stopIfEnded(sessionId, await fenced.deliver(sessionId, input, deliverOptions)),
-    subagent: (target) => subagents?.subagent(target),
+  const deliver = (async (sessionId, input, deliverOptions) =>
+    await stopIfEnded(
+      sessionId,
+      await base.deliver(sessionId, input, deliverOptions),
+    )) as R["deliver"];
+  const self: R & CoreActorRuntime = {
+    ...base,
+    deliver,
+    subagent: (target) => options.subagent?.(target),
     async pending(sessionId) {
-      const record = await fenced.getRecord(sessionId);
+      const record = await base.getRecord(sessionId);
       const own = record ? openRequests(storedProjection(record.state).view) : [];
       const adopted = new Set<string>();
       const seen = new Set<string>();
@@ -505,11 +467,10 @@ export function createCoreActorRuntime(
     },
     async scanDueAlarms(at?: number) {
       const due = new Set<string>();
-      for (const id of await fenced.scanDueAlarms(at)) {
-        const root = await backgroundRootOf(options.storage, id);
+      for (const id of await base.scanDueAlarms(at)) {
+        const root = await options.rootOf(id);
         if (root === undefined || due.has(root)) continue;
-        if (root === id || !isRecordEnded(await readRecordDirect(options.storage, root)))
-          due.add(root);
+        if (root === id || !isRecordEnded(await base.getRecord(root))) due.add(root);
       }
       return [...due];
     },
@@ -528,14 +489,14 @@ export function createCoreActorRuntime(
         );
       }
       const wokeChild = await self.wakeTasks(sessionId, wakeOptions);
-      if (wokeChild !== undefined && !isRecordDue(await fenced.getRecord(sessionId), now())) {
+      if (wokeChild !== undefined && !isRecordDue(await base.getRecord(sessionId), now())) {
         return wokeChild;
       }
-      return await stopIfEnded(sessionId, (await fenced.wake(sessionId, wakeOptions)) ?? wokeChild);
+      return await stopIfEnded(sessionId, (await base.wake(sessionId, wakeOptions)) ?? wokeChild);
     },
     async wakeTasks(sessionId, wakeOptions) {
       const tasks = await tasksOf(sessionId);
-      if (tasks.length > 0 && isRecordEnded(await fenced.getRecord(sessionId))) {
+      if (tasks.length > 0 && isRecordEnded(await base.getRecord(sessionId))) {
         for (const { child, childSessionId } of tasks) await stopChild(child, childSessionId);
         return undefined;
       }
@@ -553,31 +514,126 @@ export function createCoreActorRuntime(
   return self;
 }
 
+export function createCoreActorRuntime(
+  agent: CoreAgentInput,
+  options: CoreSubagentDriverOptions & {
+    readonly continuations?: readonly ContinuationDriver[];
+    readonly subagentRuntime?: true;
+  },
+): CoreActorRuntime {
+  const core = createCoreAgent(agent);
+  const continuations = [...(options.continuations ?? [])];
+  const durable = extractBuiltinDurableBodies(agent.tools);
+  if (Object.keys(durable).length > 0) {
+    continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
+  }
+  const subagentOpts = driverOptionsOf(options);
+  const baseRoute = childRouteOf.get(options) ?? [];
+  childRouteOf.set(subagentOpts, baseRoute);
+  const subagents =
+    agent.subagents && Object.keys(agent.subagents).length > 0
+      ? createCoreSubagentDriver(agent.subagents, subagentOpts)
+      : undefined;
+  if (subagents) continuations.push(subagents);
+  const fenced = createFencedActorRuntime({
+    ...options,
+    agent: core.agent,
+    continuations,
+    ...(subagents !== undefined && {
+      externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
+    }),
+    resolveModel: core.resolveModel,
+    rootSessionIdOf,
+    tools: core.tools,
+  });
+  const resolveByRoute = (route: readonly string[]): CoreActorRuntime | undefined => {
+    let cur: CoreActorRuntime | undefined = self;
+    for (const step of route) cur = cur?.subagent?.(step);
+    return cur;
+  };
+  const tasksOf = async (sessionId: string) => {
+    const directPrefix = tasksKey(sessionId);
+    const nestedPrefix = `${directPrefix}${SUBAGENT_SESSION_MARKER}`;
+    const keys = (await options.storage.list(directPrefix)).filter(
+      (key) => key === directPrefix || key.startsWith(nestedPrefix),
+    );
+    const found: SubagentTaskRef[] = [];
+    for (const key of keys) {
+      const ownerId = key.slice("tasks:".length);
+      const { tasks } = await readTasks(options.storage, ownerId);
+      for (const [id, task] of Object.entries(tasks)) {
+        const relativeRoute =
+          task.route !== undefined && task.route.length > baseRoute.length
+            ? task.route.slice(baseRoute.length)
+            : [task.target];
+        const child = resolveByRoute(relativeRoute);
+        if (child) {
+          found.push({
+            child,
+            childSessionId: task.childSessionId ?? childIdOf(ownerId, id),
+            ownerId,
+            taskId: id,
+          });
+        }
+      }
+    }
+    return found;
+  };
+  const self: CoreActorRuntime = withSubagentTasks(fenced, {
+    now: options.now,
+    rootOf: (id) => backgroundRootOf(options.storage, id),
+    subagent: (target) => subagents?.subagent(target),
+    subagentRuntime: options.subagentRuntime === true,
+    tasksOf,
+  });
+  return self;
+}
+
 export function createCoreSubagentDriver(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   options: CoreSubagentDriverOptions,
 ): CoreSubagentDriver {
-  const runtimes = new Map<string, CoreActorRuntime>();
-  const running = new Map<string, Promise<unknown>>();
-  const now = options.now ?? (() => Date.now());
   const childOptions = {
     ...driverOptionsOf(options),
     subagentRuntime: true as const,
   };
+  return createSubagentDriver(
+    subagents,
+    {
+      child(_target, definition, route) {
+        const optsForChild: CoreSubagentDriverOptions = { ...childOptions };
+        childRouteOf.set(optsForChild, route);
+        return createCoreActorRuntime(definition, optsForChild);
+      },
+      history: (_child, _childSessionId, record) =>
+        loadHistoryChunks(options.storage, record.historyChunkIds),
+      now: options.now,
+      parentRecord: (sessionId) => readRecordDirect(options.storage, sessionId),
+      readTasks: async (sessionId) => (await readTasks(options.storage, sessionId)).tasks,
+      writeTask: (sessionId, id, task) => writeTask(options.storage, sessionId, id, task),
+    },
+    childRouteOf.get(options) ?? [],
+  );
+}
 
-  const baseRoute = childRouteOf.get(options) ?? [];
+export function createSubagentDriver(
+  subagents: Readonly<Record<string, CoreSubagentDefinition>>,
+  host: SubagentHost,
+  baseRoute: readonly string[],
+): CoreSubagentDriver {
+  const runtimes = new Map<string, CoreActorRuntime>();
+  const running = new Map<string, Promise<unknown>>();
+  const now = host.now ?? (() => Date.now());
 
   function runtimeFor(target: string): CoreActorRuntime | undefined {
     if (!Object.hasOwn(subagents, target)) return undefined;
     let child = runtimes.get(target);
     if (!child) {
       const def = subagents[target]!;
-      const optsForChild: CoreSubagentDriverOptions = { ...childOptions };
-      childRouteOf.set(optsForChild, [...baseRoute, target]);
-      child = createCoreActorRuntime(
-        { ...def, id: def.id ?? target, name: def.name ?? target },
-        optsForChild,
-      );
+      child = host.child(target, { ...def, id: def.id ?? target, name: def.name ?? target }, [
+        ...baseRoute,
+        target,
+      ]);
       runtimes.set(target, child);
     }
     return child;
@@ -638,7 +694,7 @@ export function createCoreSubagentDriver(
       let task: CoreTask | undefined;
       if (state.op !== undefined) {
         taskId = state.taskId;
-        task = (await readTasks(options.storage, parentId)).tasks[taskId];
+        task = (await host.readTasks(parentId))[taskId];
         if (!task) return await done(err(`Unknown task "${taskId}".`));
       } else {
         task = { prompt: state.prompt, target: state.target };
@@ -676,7 +732,7 @@ export function createCoreSubagentDriver(
         const childTotal = positiveUsageOf(await child.getRecord(childSessionId));
         const delta = subtractUsage(childTotal, task.chargedUsage);
         if (childTotal !== undefined) {
-          await writeTask(options.storage, parentId, taskId, {
+          await host.writeTask(parentId, taskId, {
             ...task,
             chargedUsage: childTotal,
             collected: true,
@@ -687,7 +743,7 @@ export function createCoreSubagentDriver(
       if (state.op === undefined && state.background === true) {
         const isParentStopped = async () => {
           if (runtime.config.abortSignal?.aborted === true) return true;
-          const parentRec = await readRecordDirect(options.storage, parentId);
+          const parentRec = await host.parentRecord(parentId);
           return (
             parentRec !== undefined &&
             (parentRec.cancelRequested === true ||
@@ -695,7 +751,7 @@ export function createCoreSubagentDriver(
           );
         };
         if (await isParentStopped()) return await done(err(CANCELLED));
-        const earlier = (await readTasks(options.storage, parentId)).tasks[taskId];
+        const earlier = (await host.readTasks(parentId))[taskId];
         if (
           (earlier !== undefined && earlier.deliveryId !== promptDeliveryId) ||
           childSessionId !== childIdOf(parentId, taskId)
@@ -710,7 +766,7 @@ export function createCoreSubagentDriver(
           route: [...baseRoute, task.target],
           target: task.target,
         };
-        await writeTask(options.storage, parentId, taskId, storedTask);
+        await host.writeTask(parentId, taskId, storedTask);
         if (await isParentStopped()) {
           await stopChild(child, childSessionId);
           return await done(err(CANCELLED));
@@ -720,8 +776,8 @@ export function createCoreSubagentDriver(
           const recordFailure = async (error: unknown) => {
             log.error("a background subagent task failed", { ...fields, error });
             try {
-              const latest = (await readTasks(options.storage, parentId)).tasks[taskId];
-              await writeTask(options.storage, parentId, taskId, {
+              const latest = (await host.readTasks(parentId))[taskId];
+              await host.writeTask(parentId, taskId, {
                 ...(latest ?? storedTask),
                 error: error instanceof Error ? error.message : String(error),
               });
@@ -751,16 +807,13 @@ export function createCoreSubagentDriver(
       }
 
       const abortSignal = runtime.config.abortSignal;
-      const opts = { abortSignal };
+      const opts = host.childDriveOptions?.(parentId, abortSignal) ?? { abortSignal };
       await untilSettledOrAborted(running.get(childSessionId) ?? Promise.resolve(), abortSignal);
       throwIfTurnAborted(abortSignal);
-      const failed =
-        state.op === "wait"
-          ? (await readTasks(options.storage, parentId)).tasks[taskId]
-          : undefined;
+      const failed = state.op === "wait" ? (await host.readTasks(parentId))[taskId] : undefined;
       if (failed?.error !== undefined) {
         const childTotal = positiveUsageOf(await child.getRecord(childSessionId));
-        await writeTask(options.storage, parentId, taskId, {
+        await host.writeTask(parentId, taskId, {
           ...failed,
           ...(childTotal !== undefined && { chargedUsage: childTotal }),
           collected: true,
@@ -867,15 +920,23 @@ export function createCoreSubagentDriver(
       const childTotal = positiveUsageOf(record);
       const usage = state.op === "wait" ? subtractUsage(childTotal, task.chargedUsage) : childTotal;
       if (state.op === "wait" && childTotal !== undefined) {
-        await writeTask(options.storage, parentId, taskId, {
+        await host.writeTask(parentId, taskId, {
           ...task,
           chargedUsage: childTotal,
           collected: true,
         });
       } else if (state.op === "wait" && task.collected !== true) {
-        await writeTask(options.storage, parentId, taskId, { ...task, collected: true });
+        await host.writeTask(parentId, taskId, { ...task, collected: true });
       }
-      return await done(await childOutputOf(options.storage, delivered, record, view), usage);
+      return await done(
+        await childOutputOf(
+          (settled) => host.history(child, childSessionId, settled),
+          delivered,
+          record,
+          view,
+        ),
+        usage,
+      );
     },
 
     start(input) {

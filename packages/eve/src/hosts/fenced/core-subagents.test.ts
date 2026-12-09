@@ -1804,4 +1804,64 @@ describe("durable core subagents", () => {
     expect(cancelled?.status).toBe("running");
     releaseChild();
   });
+
+  it("stops a parked background task the moment its parent ends on limits.sessionUsage and never wakes it again", async () => {
+    let clock = 1_000;
+    const worker = createScriptedModel([
+      {
+        toolCall: { id: "nap-1", input: { ms: 60_000 }, name: "sleep" },
+        usage: { inputTokens: 80, outputTokens: 40 },
+      },
+      "Rested.",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-nap",
+          input: { background: true, prompt: "Nap for a minute", target: "napper" },
+          name: "agent",
+        },
+      },
+      "Napping in the background.",
+      "Should not run after the budget ended the session.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          napper: {
+            description: "Naps durably.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+            tools: { sleep: createDurableSleepTool().tool },
+          },
+        },
+      },
+      capabilities: { requestInput: false },
+      now: () => clock,
+      sessionId: "ended-parent",
+      storage: memory(),
+    });
+    const childId = "ended-parent::sub::bg-nap";
+    await session.send("Start the nap");
+    for (let i = 0; i < 40; i += 1) {
+      if ((await session.runtime.getRecord(childId))?.wakeAt !== undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect((await session.runtime.getRecord(childId))?.wakeAt).toBe(61_000);
+
+    const blocked = await session.send("Keep going");
+    expect(blocked.exit?.kind).toBe("ended");
+    expect(parent.callCount()).toBe(2);
+    expect(await latestOutcome(session, childId)).toBe("cancelled");
+
+    clock = 61_000;
+    expect(await session.scanDueAlarms()).toEqual([]);
+    const woken = await session.wake();
+    expect(woken?.settledTurn).toBeUndefined();
+    expect(worker.callCount()).toBe(1);
+    expect(await latestOutcome(session, childId)).toBe("cancelled");
+  });
 });

@@ -1,0 +1,21 @@
+{
+  "name": "world-actor-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "smoke": "node smoke.mjs",
+    "start": "node server.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ai-sdk/provider": "catalog:",
+    "@workflow/world-local": "5.6.2",
+    "ai": "^7.0.172",
+    "eve": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

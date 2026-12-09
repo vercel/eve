@@ -6,7 +6,7 @@ import type { SessionStorage } from "./storage.js";
 export const SESSION_RECORD_SCHEMA_VERSION = 1;
 export const SESSION_KEY_PREFIX = "session:";
 const HISTORY_CHUNK_PREFIX = "chunk:";
-const CHUNK_SIZE = 16;
+export const HISTORY_CHUNK_SIZE = 16;
 
 export type SessionActorStatus = "idle" | "running" | "parked";
 
@@ -119,8 +119,8 @@ export async function saveHistoryChunks(
   const known = new Map(knownChunkIds.map((chunkId) => [chunkDigestOf(chunkId), chunkId]));
   const writeId = crypto.randomUUID();
   const chunkIds: string[] = [];
-  for (let start = 0; start < history.length; start += CHUNK_SIZE) {
-    const slice = history.slice(start, start + CHUNK_SIZE);
+  for (let start = 0; start < history.length; start += HISTORY_CHUNK_SIZE) {
+    const slice = history.slice(start, start + HISTORY_CHUNK_SIZE);
     const payload = JSON.stringify(slice);
     const digest = (await sha256HexAsync(`${sessionId}\n${payload}`)).slice(0, 32);
     let chunkId = known.get(digest);
@@ -174,8 +174,9 @@ export async function loadHistoryChunks(
 export async function hydrateHarnessSession(
   storage: SessionStorage,
   record: SessionRecord,
+  tail: readonly HarnessModelMessage[] = [],
 ): Promise<HarnessSession> {
-  const history = await loadHistoryChunks(storage, record.historyChunkIds);
+  const history = [...(await loadHistoryChunks(storage, record.historyChunkIds)), ...tail];
   return {
     compaction: record.compaction,
     continuationToken: record.continuationToken,

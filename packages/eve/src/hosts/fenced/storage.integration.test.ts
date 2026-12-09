@@ -1,12 +1,41 @@
-import { describe, expect, it } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, describe, expect, it } from "vitest";
 
+import { createPostgresStorage } from "#hosts/world/postgres-storage.js";
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { createPglitePool } from "#testing/pglite-pool.js";
+
+const pglite = await PGlite.create();
+const pool = createPglitePool(pglite);
+let tables = 0;
+afterAll(async () => {
+  await pool.end();
+  await pglite.close();
+});
 
 describe.each([
   ["memory", createMemoryStorage],
   ["SQLite", () => createSqliteStorage(":memory:")],
+  ["Postgres (PGlite)", () => createPostgresStorage(pglite, { table: `kv_${(tables += 1)}` })],
+  ["Postgres (pg.Pool)", () => createPostgresStorage(pool, { table: `kv_${(tables += 1)}` })],
 ] as const)("%s session storage", (_name, createStorage) => {
+  it("compare-and-swaps on the exact version and refuses stale or duplicate writes", async () => {
+    const storage = createStorage();
+    try {
+      expect(await storage.cas("k", null, "v1")).toEqual({ ok: true, version: "1" });
+      expect(await storage.cas("k", null, "again")).toEqual({ ok: false });
+      expect(await storage.cas("k", "1", "v2")).toEqual({ ok: true, version: "2" });
+      expect(await storage.cas("k", "1", "stale")).toEqual({ ok: false });
+      expect(await storage.cas("missing", "1", "x")).toEqual({ ok: false });
+      expect(await storage.get("k")).toEqual({ value: "v2", version: "2" });
+      await storage.delete("k");
+      expect(await storage.get("k")).toBeUndefined();
+    } finally {
+      storage.close?.();
+    }
+  });
+
   it.each([
     ["literal", "Session:%_\\/", ["Session:xx/row", "session:%_\\/row"]],
     ["below the surrogate range", "S\uD7FF", ["S\uE000row"]],

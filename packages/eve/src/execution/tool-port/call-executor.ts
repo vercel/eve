@@ -90,6 +90,10 @@ export function withToolStartCheckpoint<T>(checkpoint: () => Promise<void>, run:
   return withContextScopeValue(TOOL_START_CHECKPOINT, checkpoint, run);
 }
 
+export function runningStepCheckpoint(): (() => Promise<void>) | undefined {
+  return contextScopeValue<() => Promise<void>>(TOOL_START_CHECKPOINT);
+}
+
 async function checkpointToolStart(): Promise<void> {
   const checkpoint = contextScopeValue<() => Promise<void>>(TOOL_START_CHECKPOINT);
   try {

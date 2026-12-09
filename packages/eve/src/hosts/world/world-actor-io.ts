@@ -1,0 +1,941 @@
+import type { HarnessModelMessage } from "#harness/messages.js";
+import type { HarnessStepInput } from "#harness/types.js";
+import type { StoredLine } from "#protocol/session-events/envelope.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import {
+  resolveWorldCipher,
+  resolveWorldEncryption,
+  type WorldCipher,
+  type WorldEncryption,
+} from "./encryption.js";
+import { applyRecordDelta, diffRecord, type RecordDelta } from "./record-delta.js";
+import type {
+  WorldEvent,
+  WorldPort,
+  WorldQueueOptions,
+  WorldQueueResult,
+  WorldRun,
+} from "./world-port.js";
+import {
+  createInitialSessionRecord,
+  deliveryIdOf,
+  type SessionRecord,
+} from "#hosts/fenced/session-record.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
+
+export const WORKFLOW_NAME = "eve/session";
+export const TOKEN_PREFIX = "eve:session:";
+export const SUBAGENT_MARKER = "::sub::";
+export const DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES = 256 * 1024;
+export const DEFAULT_QUEUE_NAMESPACE = "eve";
+const CHECKPOINT_STEP = "eve.checkpoint";
+const DELTA_STEP = "eve.delta";
+const CHUNK_STEP = "eve.chunk";
+const MAX_CAS_RETRIES = 16;
+const MAX_DELTA_CHAIN = 16;
+const FIRST_PAGE = MAX_DELTA_CHAIN + 8;
+const WARM_RUNS = 256;
+const WARM_CHUNKS = 1024;
+const NEXT_PAGE = 100;
+const STREAM_PAGE = 1000;
+const BLOB_CHUNK_BYTES = 64 * 1024;
+const BLOB_TAG = 0;
+const STREAM_WRITE_ATTEMPTS = 3;
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const utf8 = new TextEncoder();
+const text = new TextDecoder();
+
+export type MailboxEntry =
+  | { readonly kind: "input"; readonly input: HarnessStepInput }
+  | { readonly kind: "cancel" };
+
+export interface WorldSessionRecord extends Omit<
+  SessionRecord,
+  "pendingLines" | "retiredChunkIds"
+> {
+  readonly agentKey?: string;
+  readonly consecutiveCutoffs?: number;
+  readonly linesDirty?: true;
+  readonly historyTail?: readonly HarnessModelMessage[];
+  readonly stagedLines?: readonly { readonly seq: number; readonly line: StoredLine }[];
+}
+
+interface Checkpoint {
+  readonly v: 1;
+  readonly record: WorldSessionRecord;
+  readonly inputsThrough: number;
+}
+
+interface Delta {
+  readonly v: 1;
+  readonly delta: RecordDelta;
+  readonly inputsThrough: number;
+}
+
+export interface BlobRef {
+  readonly id: string;
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+export interface BlobMeta {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly context: string;
+}
+
+export interface BlobCipher {
+  seal(bytes: Uint8Array): Promise<Uint8Array>;
+  open(bytes: Uint8Array): Promise<Uint8Array>;
+}
+
+export interface BlobStore {
+  put(bytes: Uint8Array, meta: BlobMeta): Promise<BlobRef>;
+  get(ref: BlobRef, meta: BlobMeta): Promise<Uint8Array>;
+  delete?(id: string, meta?: BlobMeta): Promise<void>;
+}
+
+export interface RunHandle {
+  readonly runId: string;
+  readonly hookId: string;
+  readonly token: string;
+  readonly sessionId: string;
+  readonly cipher: WorldCipher;
+  readonly streamName: string;
+  readonly chunks: SessionStorage;
+}
+
+export interface Cursor {
+  readonly seqInBand: number;
+  readonly knownSeq: number;
+  readonly stored?: WorldSessionRecord;
+  readonly chain: number;
+}
+
+export interface View {
+  readonly cursor: Cursor;
+  readonly record: WorldSessionRecord | undefined;
+}
+
+export type Plan<T> =
+  | { readonly kind: "done"; readonly result: T }
+  | { readonly kind: "write"; readonly record: WorldSessionRecord; readonly result: T };
+
+export type StreamEntry =
+  | { readonly kind: "line"; readonly seq: number; readonly epoch: number; readonly json: string }
+  | { readonly kind: "skip"; readonly seq: number; readonly epoch: number }
+  | { readonly kind: "mark"; readonly epoch: number; readonly nonce: string };
+
+export interface WakeInput {
+  readonly eve: 1;
+  readonly sessionId: string;
+  readonly reason: "alarm" | "backstop" | "handover" | "drive";
+  readonly agentKey?: string;
+  readonly route?: readonly string[];
+  readonly wakeAt?: number;
+}
+
+export interface WorldIoConfig {
+  readonly world: WorldPort;
+  readonly blobStore?: BlobStore;
+  readonly encryption?: WorldEncryption;
+  readonly getEncryptionKeyForRun?: (runId: string) => Promise<Uint8Array | undefined>;
+  readonly requireEncryption?: boolean;
+  readonly bindRunId?: boolean;
+  readonly deploymentId?: string;
+  readonly inlinePayloadLimitBytes?: number;
+  readonly queueNamespace?: string;
+}
+
+export interface LineWriter {
+  put(seq: number, json: string | undefined): void;
+  flush(): Promise<void>;
+  confirmed(): number;
+  stop(): void;
+}
+
+export function ulid(): string {
+  let time = Date.now();
+  let out = "";
+  for (let i = 0; i < 10; i += 1) {
+    out = CROCKFORD[time % 32]! + out;
+    time = Math.floor(time / 32);
+  }
+  for (const byte of crypto.getRandomValues(new Uint8Array(16))) out += CROCKFORD[byte % 32];
+  return out;
+}
+
+const slotOf = (event: Pick<WorldEvent, "eventId">) => Number(event.eventId.slice("evnt_".length));
+
+export const errorNamed = (error: unknown, name: string): boolean =>
+  error instanceof Error && error.name === name;
+
+export const isSuperseded = (error: unknown) => errorNamed(error, "InBandSupersededError");
+
+export function parentSessionOf(sessionId: string): string | undefined {
+  const split = sessionId.lastIndexOf(SUBAGENT_MARKER);
+  return split === -1 ? undefined : sessionId.slice(0, split);
+}
+
+export function absorb(
+  record: WorldSessionRecord,
+  entries: readonly MailboxEntry[],
+): WorldSessionRecord {
+  let { pendingInputs, cancelRequested } = record;
+  for (const entry of entries) {
+    if (entry.kind === "cancel") {
+      cancelRequested = true;
+      continue;
+    }
+    const id = deliveryIdOf(entry.input);
+    if (
+      id !== undefined &&
+      (record.deliveredIds?.includes(id) === true ||
+        pendingInputs.some((pending) => deliveryIdOf(pending) === id))
+    ) {
+      continue;
+    }
+    pendingInputs = [...pendingInputs, entry.input];
+  }
+  return pendingInputs === record.pendingInputs && cancelRequested === record.cancelRequested
+    ? record
+    : { ...record, cancelRequested, pendingInputs };
+}
+
+const WORLD_UPGRADE =
+  "Upgrade to a Workflow Spec 9 World (@workflow/world >= 5.4.2, such as @workflow/world-local >= 5.6.2, @workflow/world-postgres >= 5.5.3, or @workflow/world-vercel >= 5.9.0), or run the session on createCoreSession with a SessionStorage instead.";
+
+export function requireFencedWorld(world: WorldPort): number {
+  if (world.capabilities?.inBandFence !== true) {
+    throw new Error(
+      `WorldActor requires a World that declares capabilities.inBandFence === true, so two drivers can never double-commit a session; this World declares ${JSON.stringify(world.capabilities?.inBandFence ?? null)}. ${WORLD_UPGRADE}`,
+    );
+  }
+  const spec = world.specVersion;
+  if (spec === undefined || spec < 9) {
+    throw new Error(
+      `WorldActor requires World.specVersion >= 9 (single-orchestrator runs with in-band fencing), got ${String(spec)}. ${WORLD_UPGRADE}`,
+    );
+  }
+  return spec;
+}
+
+export function createLineFilter(sessionId: string) {
+  let next = 0;
+  let epoch = -1;
+  return {
+    get next() {
+      return next;
+    },
+    accept(entry: StreamEntry): boolean {
+      if (entry.epoch < epoch) return false;
+      epoch = entry.epoch;
+      if (entry.kind === "mark") return false;
+      if (entry.seq < next) return false;
+      if (entry.seq > next) {
+        throw new Error(`Session "${sessionId}" stream skipped from line ${next} to ${entry.seq}.`);
+      }
+      next += 1;
+      return entry.kind === "line";
+    },
+  };
+}
+
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function concat(parts: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function writeChunks(world: WorldPort, runId: string, name: string, chunks: Uint8Array[]) {
+  if (world.streams.writeMulti !== undefined) {
+    for (let at = 0; at < chunks.length; at += STREAM_PAGE) {
+      await world.streams.writeMulti(runId, name, chunks.slice(at, at + STREAM_PAGE));
+    }
+  } else {
+    for (const chunk of chunks) await world.streams.write(runId, name, chunk);
+  }
+}
+
+async function readAll(world: WorldPort, runId: string, name: string): Promise<Uint8Array[]> {
+  const out: Uint8Array[] = [];
+  let cursor: string | undefined;
+  while (true) {
+    const page = await world.streams.getChunks(runId, name, { cursor, limit: STREAM_PAGE });
+    for (const chunk of page.data) out.push(chunk.data);
+    if (!page.hasMore || page.cursor === null) return out;
+    cursor = page.cursor;
+  }
+}
+
+export async function verifyBlob(
+  ref: BlobRef,
+  bytes: Uint8Array,
+  where: string,
+): Promise<Uint8Array> {
+  if (bytes.byteLength !== ref.bytes || (await sha256Hex(bytes)) !== ref.sha256) {
+    throw new Error(
+      `Offloaded payload "${ref.id}" ${where} does not match its sha256 pointer (${bytes.byteLength}/${ref.bytes} bytes); refusing a truncated or tampered blob.`,
+    );
+  }
+  return bytes;
+}
+
+export function worldStreamBlobs(world: WorldPort, cipher?: BlobCipher): BlobStore {
+  return {
+    async get(ref, meta) {
+      const stored = concat(await readAll(world, meta.runId, ref.id));
+      const bytes = cipher === undefined ? stored : await cipher.open(stored);
+      return verifyBlob(ref, bytes, `on run "${meta.runId}"`);
+    },
+    async put(bytes, meta) {
+      const id = `eve-blob-${ulid().toLowerCase()}`;
+      const stored = cipher === undefined ? bytes : await cipher.seal(bytes);
+      const parts: Uint8Array[] = [];
+      for (let at = 0; at < stored.byteLength; at += BLOB_CHUNK_BYTES) {
+        parts.push(stored.subarray(at, at + BLOB_CHUNK_BYTES));
+      }
+      await writeChunks(world, meta.runId, id, parts);
+      await world.streams.close(meta.runId, id);
+      return { bytes: bytes.byteLength, id, sha256: await sha256Hex(bytes) };
+    },
+  };
+}
+
+function remember<V>(map: Map<string, V>, key: string, value: V, limit = WARM_RUNS): V {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value!);
+  return value;
+}
+
+export function createRunIo(config: WorldIoConfig, specVersion: number) {
+  const { world } = config;
+  const handles = new Map<string, Promise<RunHandle | undefined>>();
+  const views = new Map<string, View>();
+  const confirmed = new Map<string, { readonly epoch: number; readonly next: number }>();
+  const chunkValues = new Map<string, string>();
+  const inlineLimit = config.inlinePayloadLimitBytes ?? DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES;
+  const topic = `__${config.queueNamespace ?? DEFAULT_QUEUE_NAMESPACE}_wkf_workflow_session`;
+  const encryption = resolveWorldEncryption(config, world);
+  const blobs = config.blobStore ?? worldStreamBlobs(world);
+
+  const seal = async (handle: RunHandle, value: unknown, context: string): Promise<Uint8Array> => {
+    const sealed = await handle.cipher.seal(utf8.encode(JSON.stringify(value)), context);
+    if (sealed.byteLength <= inlineLimit) return sealed;
+    const meta: BlobMeta = { context, runId: handle.runId, sessionId: handle.sessionId };
+    const stored = await blobs.put(sealed, meta);
+    const ref: BlobRef = {
+      bytes: sealed.byteLength,
+      id: stored.id,
+      sha256: await sha256Hex(sealed),
+    };
+    if (stored.sha256 !== ref.sha256 || stored.bytes !== ref.bytes) {
+      throw new Error(
+        `The blob store returned a reference for "${stored.id}" whose sha256 or size does not match the bytes eve stored; refusing to commit a pointer to the wrong blob.`,
+      );
+    }
+    return handle.cipher.seal(
+      concat([new Uint8Array([BLOB_TAG]), utf8.encode(JSON.stringify(ref))]),
+      context,
+    );
+  };
+
+  const open = async <T>(handle: RunHandle, payload: unknown, context: string): Promise<T> => {
+    if (!(payload instanceof Uint8Array)) {
+      throw new Error("Workflow event payload is not a binary eve envelope.");
+    }
+    const plain = await handle.cipher.open(payload, context);
+    if (plain[0] !== BLOB_TAG) return JSON.parse(text.decode(plain)) as T;
+    const ref = JSON.parse(text.decode(plain.subarray(1))) as BlobRef;
+    const meta: BlobMeta = { context, runId: handle.runId, sessionId: handle.sessionId };
+    const sealed = await verifyBlob(ref, await blobs.get(ref, meta), `on run "${handle.runId}"`);
+    return JSON.parse(text.decode(await handle.cipher.open(sealed, context))) as T;
+  };
+
+  const chunkStore = (handleRef: () => RunHandle): SessionStorage => {
+    const stepIdOf = async (key: string) => `step_eve_${await handleRef().cipher.name(key)}`;
+    return {
+      async cas(key, _expected, value) {
+        const handle = handleRef();
+        try {
+          await world.events.create(
+            handle.runId,
+            {
+              correlationId: await stepIdOf(key),
+              eventData: {
+                attempt: 1,
+                inline: true,
+                input: await seal(handle, value, key),
+                stepName: CHUNK_STEP,
+              },
+              eventType: "step_started",
+              specVersion,
+            },
+            { inBand: false },
+          );
+          remember(chunkValues, `${handle.runId}\n${key}`, value, WARM_CHUNKS);
+          return { ok: true, version: "1" };
+        } catch (error) {
+          if (errorNamed(error, "EntityConflictError")) return { ok: false };
+          throw error;
+        }
+      },
+      async delete() {},
+      async get(key) {
+        const handle = handleRef();
+        const cacheKey = `${handle.runId}\n${key}`;
+        const known = chunkValues.get(cacheKey);
+        if (known !== undefined) return { value: known, version: "1" };
+        const step = await world.steps.get(handle.runId, await stepIdOf(key));
+        if (!(step.input instanceof Uint8Array)) return undefined;
+        const value = await open<string>(handle, step.input, key);
+        return { value: remember(chunkValues, cacheKey, value, WARM_CHUNKS), version: "1" };
+      },
+      list: async () => [],
+    };
+  };
+
+  const encryptedParent = async (sessionId: string): Promise<boolean> => {
+    const parentId = parentSessionOf(sessionId);
+    if (parentId === undefined) return false;
+    const parent = await openHandle(parentId, false);
+    return parent?.cipher.encrypted === true;
+  };
+
+  const handleFor = async (
+    sessionId: string,
+    runId: string,
+    run: Pick<WorldRun, "encryptionPublicKey" | "executionContext"> | undefined,
+  ): Promise<RunHandle> => {
+    const key = await encryption.keyOf?.(runId);
+    const cipher = await resolveWorldCipher({
+      bindRunId: config.bindRunId,
+      key,
+      required:
+        encryption.required ||
+        run?.encryptionPublicKey !== undefined ||
+        run?.executionContext?.eveEncryption === "aes-256-gcm" ||
+        (await encryptedParent(sessionId)),
+      runId,
+    });
+    const handle: RunHandle = {
+      chunks: chunkStore(() => handle),
+      cipher,
+      hookId: `hook_${runId.slice("wrun_".length)}`,
+      runId,
+      sessionId,
+      streamName: `strm_${runId.slice("wrun_".length)}_eve`,
+      token: `${TOKEN_PREFIX}${sessionId}`,
+    };
+    return handle;
+  };
+
+  const resolve = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+    const token = `${TOKEN_PREFIX}${sessionId}`;
+    const hook = await world.hooks.getByToken(token).catch((error: unknown) => {
+      if (errorNamed(error, "HookNotFoundError")) return undefined;
+      throw error;
+    });
+    let runId = hook?.runId;
+    if (runId === undefined) {
+      if (!create) return undefined;
+      runId = `wrun_${ulid()}`;
+      const handle = await handleFor(sessionId, runId, undefined);
+      try {
+        await world.events.create(runId, {
+          eventData: {
+            deploymentId: config.deploymentId ?? "eve",
+            executionContext: { eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none" },
+            input: await handle.cipher.seal(utf8.encode(JSON.stringify({ v: 1 }))),
+            startHook: { token },
+            workflowName: WORKFLOW_NAME,
+          },
+          eventType: "run_created",
+          specVersion,
+        });
+        return handle;
+      } catch (error) {
+        const winner = (error as { conflictingRunId?: unknown }).conflictingRunId;
+        if (!errorNamed(error, "HookConflictError") || typeof winner !== "string") throw error;
+        runId = winner;
+      }
+    }
+    return handleFor(sessionId, runId, await world.runs.get(runId, { resolveData: "none" }));
+  };
+
+  const cache = (sessionId: string, pending: Promise<RunHandle | undefined>) => {
+    const tracked = pending.then(
+      (handle) => {
+        if (handle === undefined && handles.get(sessionId) === tracked) handles.delete(sessionId);
+        return handle;
+      },
+      (error: unknown) => {
+        if (handles.get(sessionId) === tracked) handles.delete(sessionId);
+        throw error;
+      },
+    );
+    handles.set(sessionId, tracked);
+    return tracked;
+  };
+
+  const openHandle = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+    const cached = await handles.get(sessionId);
+    if (cached !== undefined || !create)
+      return cached ?? cache(sessionId, resolve(sessionId, false));
+    return cache(sessionId, resolve(sessionId, true));
+  };
+
+  const adopt = (sessionId: string, run: WorldRun) =>
+    handles.get(sessionId) ?? cache(sessionId, handleFor(sessionId, run.runId, run));
+
+  const mailboxOf = async (
+    handle: RunHandle,
+    event: WorldEvent,
+  ): Promise<MailboxEntry | undefined> => {
+    if (event.eventType !== "hook_received" || event.correlationId !== handle.hookId) {
+      return undefined;
+    }
+    return open<MailboxEntry>(handle, event.eventData?.payload, "mailbox");
+  };
+
+  const load = async (handle: RunHandle): Promise<View> => {
+    const mail: { readonly slot: number; readonly entry: MailboxEntry }[] = [];
+    const deltas: Delta[] = [];
+    let checkpoint: Checkpoint | undefined;
+    let inputsThrough: number | undefined;
+    let snapshot: { readonly seq: number; readonly seqInBand: number } | undefined;
+    let knownSeq = 0;
+    let cursor: string | undefined;
+    scan: for (let limit = FIRST_PAGE; ; limit = NEXT_PAGE) {
+      const page = await world.events.list({
+        pagination: { cursor, limit, sortOrder: "desc" },
+        resolveData: "all",
+        runId: handle.runId,
+      });
+      snapshot ??= page.snapshot;
+      for (const event of page.data) {
+        const slot = slotOf(event);
+        knownSeq = Math.max(knownSeq, slot);
+        if (checkpoint !== undefined && slot <= checkpoint.inputsThrough) break scan;
+        const entry = await mailboxOf(handle, event);
+        if (entry !== undefined) mail.push({ entry, slot });
+        else if (checkpoint === undefined && event.eventType === "step_started") {
+          const { input, stepName } = event.eventData ?? {};
+          if (stepName === DELTA_STEP) {
+            const delta = await open<Delta>(handle, input, "delta");
+            inputsThrough ??= delta.inputsThrough;
+            deltas.push(delta);
+          } else if (stepName === CHECKPOINT_STEP) {
+            checkpoint = await open<Checkpoint>(handle, input, "checkpoint");
+            inputsThrough ??= checkpoint.inputsThrough;
+          }
+        }
+      }
+      if (!page.hasMore || page.cursor === null) break;
+      cursor = page.cursor;
+    }
+    if (snapshot === undefined) {
+      throw new Error(
+        `World returned no in-band snapshot for run "${handle.runId}"; WorldActor needs a Spec 9+ inBandFence World.`,
+      );
+    }
+    if (checkpoint === undefined && deltas.length > 0) {
+      throw new Error(
+        `Run "${handle.runId}" has ${deltas.length} WorldActor record deltas but no base checkpoint; refusing to rebuild session "${handle.sessionId}" from a partial log.`,
+      );
+    }
+    const stored = deltas.reduceRight<WorldSessionRecord | undefined>(
+      (record, { delta }) => applyRecordDelta(record!, delta),
+      checkpoint?.record,
+    );
+    const foreign = mail
+      .filter(({ slot }) => inputsThrough === undefined || slot > inputsThrough)
+      .reverse()
+      .map(({ entry }) => entry);
+    const base =
+      stored ??
+      (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
+    return remember(views, handle.runId, {
+      cursor: {
+        chain: deltas.length,
+        knownSeq: Math.max(knownSeq, snapshot.seq),
+        seqInBand: snapshot.seqInBand,
+        stored,
+      },
+      record: base === undefined ? undefined : absorb(base, foreign),
+    });
+  };
+
+  const eventsBetween = async (handle: RunHandle, after: number, before: number) => {
+    const found: WorldEvent[] = [];
+    let cursor: string | undefined;
+    while (true) {
+      const page = await world.events.list({
+        pagination: { cursor, limit: NEXT_PAGE, sortOrder: "desc" },
+        resolveData: "all",
+        runId: handle.runId,
+      });
+      for (const event of page.data) {
+        const slot = slotOf(event);
+        if (slot <= after) return found.reverse();
+        if (slot < before) found.push(event);
+      }
+      if (!page.hasMore || page.cursor === null) return found.reverse();
+      cursor = page.cursor;
+    }
+  };
+
+  const write = async (
+    handle: RunHandle,
+    cursor: Cursor,
+    record: WorldSessionRecord,
+  ): Promise<{ readonly cursor: Cursor; readonly foreign: readonly MailboxEntry[] }> => {
+    const inputsThrough = cursor.knownSeq;
+    const delta =
+      cursor.stored === undefined || cursor.chain >= MAX_DELTA_CHAIN
+        ? undefined
+        : diffRecord(cursor.stored, record);
+    const full =
+      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
+    const result = await world.events.create(
+      handle.runId,
+      {
+        correlationId: `step_${ulid()}`,
+        eventData: {
+          attempt: 1,
+          inline: true,
+          input: full
+            ? await seal(handle, { inputsThrough, record, v: 1 } satisfies Checkpoint, "checkpoint")
+            : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+          stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
+        },
+        eventType: "step_started",
+        specVersion,
+      },
+      { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
+    );
+    const slot = slotOf(result.event!);
+    const between: WorldEvent[] =
+      result.hasMore === true || (result.events?.length ?? 0) < slot - cursor.knownSeq - 1
+        ? await eventsBetween(handle, cursor.knownSeq, slot)
+        : [...(result.events ?? [])];
+    const foreign: MailboxEntry[] = [];
+    for (const event of between) {
+      const entry = await mailboxOf(handle, event);
+      if (entry !== undefined) foreign.push(entry);
+    }
+    const next: Cursor = {
+      chain: full ? 0 : cursor.chain + 1,
+      knownSeq: slot,
+      seqInBand: cursor.seqInBand + 1,
+      stored: record,
+    };
+    remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+    return { cursor: next, foreign };
+  };
+
+  const post = async (handle: RunHandle, entry: MailboxEntry, resumeId?: string) => {
+    await world.events.create(
+      handle.runId,
+      {
+        correlationId: handle.hookId,
+        eventData: { payload: await seal(handle, entry, "mailbox"), token: handle.token },
+        eventType: "hook_received",
+        specVersion,
+      },
+      { inBand: false, ...(resumeId !== undefined && { resumeId }) },
+    );
+  };
+
+  const cas = async <T>(
+    handle: RunHandle,
+    plan: (current: WorldSessionRecord | undefined, view: View) => Plan<T> | Promise<Plan<T>>,
+  ): Promise<{
+    readonly result: T;
+    readonly written?: { cursor: Cursor; record: WorldSessionRecord };
+  }> => {
+    const warm = views.get(handle.runId);
+    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+      const cached = attempt === 0 ? warm : undefined;
+      const view = cached ?? (await load(handle));
+      const step = await plan(view.record, view);
+      if (step.kind === "done") {
+        if (cached !== undefined) continue;
+        return { result: step.result };
+      }
+      try {
+        const written = await write(handle, view.cursor, step.record);
+        return {
+          result: step.result,
+          written: { cursor: written.cursor, record: absorb(step.record, written.foreign) },
+        };
+      } catch (error) {
+        if (!isSuperseded(error)) throw error;
+      }
+    }
+    throw new Error(
+      `Failed to commit WorldActor state for session "${handle.sessionId}" after ${MAX_CAS_RETRIES} in-band fence retries.`,
+    );
+  };
+
+  const encodeEntry = (entry: StreamEntry): string =>
+    entry.kind === "mark"
+      ? `M ${entry.epoch} ${entry.nonce}`
+      : entry.kind === "skip"
+        ? `S ${entry.seq} ${entry.epoch}`
+        : `${entry.seq} ${entry.epoch} ${entry.json}`;
+
+  const decodeEntry = async (handle: RunHandle, chunk: Uint8Array): Promise<StreamEntry> => {
+    const raw = text.decode(await handle.cipher.open(chunk, handle.streamName));
+    const first = raw.indexOf(" ");
+    const second = raw.indexOf(" ", first + 1);
+    const head = raw.slice(0, first);
+    if (head === "M") {
+      return {
+        epoch: Number(raw.slice(first + 1, second)),
+        kind: "mark",
+        nonce: raw.slice(second + 1),
+      };
+    }
+    if (head === "S") {
+      return {
+        epoch: Number(raw.slice(second + 1)),
+        kind: "skip",
+        seq: Number(raw.slice(first + 1, second)),
+      };
+    }
+    return {
+      epoch: Number(raw.slice(first + 1, second)),
+      json: raw.slice(second + 1),
+      kind: "line",
+      seq: Number(head),
+    };
+  };
+
+  const sealEntry = (handle: RunHandle, entry: StreamEntry) =>
+    handle.cipher.seal(utf8.encode(encodeEntry(entry)), handle.streamName);
+
+  const fenceStream = async (handle: RunHandle, epoch: number): Promise<number> => {
+    const nonce = ulid();
+    await writeChunks(world, handle.runId, handle.streamName, [
+      await sealEntry(handle, { epoch, kind: "mark", nonce }),
+    ]);
+    const filter = createLineFilter(handle.sessionId);
+    for (const chunk of await readAll(world, handle.runId, handle.streamName)) {
+      const entry = await decodeEntry(handle, chunk);
+      if (entry.kind === "mark" && entry.nonce === nonce) return filter.next;
+      filter.accept(entry);
+    }
+    throw new Error(
+      `Session "${handle.sessionId}" stream lost its takeover marker at epoch ${epoch}; refusing to write lines that could interleave with a superseded worker.`,
+    );
+  };
+
+  const createLineWriter = (
+    handle: RunHandle,
+    epoch: number,
+    start: number,
+    flushMs = 0,
+  ): LineWriter => {
+    const queued = new Map<number, string | undefined>();
+    let next = start;
+    let chain: Promise<void> = Promise.resolve();
+    let scheduled = false;
+    let failure: unknown;
+    let stopped = false;
+    const pump = async () => {
+      scheduled = false;
+      while (!stopped && failure === undefined && queued.has(next)) {
+        const batch: StreamEntry[] = [];
+        while (queued.has(next + batch.length)) {
+          const seq = next + batch.length;
+          const json = queued.get(seq);
+          batch.push(
+            json === undefined ? { epoch, kind: "skip", seq } : { epoch, json, kind: "line", seq },
+          );
+        }
+        const chunks = await Promise.all(batch.map((entry) => sealEntry(handle, entry)));
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            await writeChunks(world, handle.runId, handle.streamName, chunks);
+            break;
+          } catch (error) {
+            if (attempt >= STREAM_WRITE_ATTEMPTS || stopped) {
+              failure = error;
+              return;
+            }
+            await pause(attempt * 5);
+          }
+        }
+        for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
+        next += batch.length;
+        if ((confirmed.get(handle.runId)?.epoch ?? -1) <= epoch) {
+          remember(confirmed, handle.runId, { epoch, next });
+        }
+      }
+    };
+    const kick = () => {
+      if (scheduled || stopped) return;
+      scheduled = true;
+      chain = chain.then(() => (flushMs > 0 ? pause(flushMs) : undefined)).then(pump);
+    };
+    return {
+      confirmed: () => next,
+      async flush() {
+        kick();
+        await chain;
+        if (failure !== undefined) throw failure;
+        if (queued.size > 0 && !stopped) {
+          throw new Error(
+            `Session "${handle.sessionId}" stream has unwritten lines after ${next}; a commit owning them never landed.`,
+          );
+        }
+      },
+      put(seq, json) {
+        if (seq < next || stopped) return;
+        queued.set(seq, json);
+        if (queued.has(next)) kick();
+      },
+      stop() {
+        stopped = true;
+      },
+    };
+  };
+
+  async function* readStream(
+    handle: RunHandle,
+    options: { readonly follow: boolean; readonly signal?: AbortSignal },
+  ): AsyncGenerator<StreamEntry> {
+    const { follow, signal } = options;
+    if (!follow) {
+      const info = await world.streams
+        .getInfo(handle.runId, handle.streamName)
+        .catch(() => undefined);
+      if (info === undefined || info.tailIndex < 0) return;
+      let cursor: string | undefined;
+      let read = 0;
+      while (true) {
+        const page = await world.streams.getChunks(handle.runId, handle.streamName, {
+          cursor,
+          limit: STREAM_PAGE,
+        });
+        for (const chunk of page.data) {
+          if (read > info.tailIndex || signal?.aborted) return;
+          read += 1;
+          yield await decodeEntry(handle, chunk.data);
+        }
+        if (!page.hasMore || page.cursor === null) return;
+        cursor = page.cursor;
+      }
+    }
+    const readable = await world.streams.get(handle.runId, handle.streamName, 0);
+    const reader = readable.getReader();
+    const cancel = () => void reader.cancel(signal?.reason).catch(() => undefined);
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      while (!signal?.aborted) {
+        const { done, value } = await reader.read();
+        if (done || signal?.aborted) return;
+        yield await decodeEntry(handle, value);
+      }
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
+  const enqueue = (
+    handle: RunHandle,
+    input: WakeInput,
+    options: WorldQueueOptions = {},
+  ): Promise<WorldQueueResult> =>
+    world.queue(
+      topic,
+      { input, runId: handle.runId, runSpecVersion: specVersion },
+      { specVersion, ...options },
+    );
+
+  const confirmedLines = (handle: RunHandle, epoch: number): number | undefined => {
+    const mark = confirmed.get(handle.runId);
+    return mark?.epoch === epoch ? mark.next : undefined;
+  };
+
+  return {
+    adopt,
+    cas,
+    confirmedLines,
+    createLineWriter,
+    enqueue,
+    fenceStream,
+    load,
+    open: openHandle,
+    post,
+    readStream,
+    topic,
+    write,
+  };
+}
+
+export type RunIo = ReturnType<typeof createRunIo>;
+
+export type QueueMessageHandler = (
+  message: unknown,
+  meta: { readonly invocationStartedAt?: number; readonly deliveryCount?: number },
+) => Promise<unknown>;
+
+export const queuePrefixOf = (topic: string) => topic.slice(0, topic.length - "session".length);
+
+export function httpQueueHandler(
+  world: WorldPort,
+  prefix: string,
+  handler: QueueMessageHandler,
+): (request: Request) => Promise<Response> {
+  if (typeof world.createQueueHandler !== "function") {
+    throw new Error(
+      "WorldActor handleQueue() needs a World that implements createQueueHandler(prefix, handler) from the @workflow/world >= 5.4.2 Queue interface, and this World does not. Receive queue deliveries yourself and pass each message to handleQueueMessage(message, meta) instead.",
+    );
+  }
+  return world.createQueueHandler(prefix, handler);
+}
+
+const queueSlots = () =>
+  eveGlobal(
+    "eve.world-queue-handlers",
+    () => new WeakMap<object, Map<string, { current: QueueMessageHandler }>>(),
+  );
+
+export function registerWorldQueueHandler(
+  world: WorldPort,
+  prefix: string,
+  handler: QueueMessageHandler,
+): boolean {
+  if (world.registerHandler === undefined) return false;
+  const slots = queueSlots();
+  let byPrefix = slots.get(world);
+  if (byPrefix === undefined) slots.set(world, (byPrefix = new Map()));
+  const slot = byPrefix.get(prefix);
+  if (slot !== undefined) {
+    slot.current = handler;
+    return true;
+  }
+  const fresh = { current: handler };
+  byPrefix.set(prefix, fresh);
+  world.registerHandler(
+    prefix,
+    httpQueueHandler(world, prefix, (message, meta) => fresh.current(message, meta)),
+  );
+  return true;
+}
