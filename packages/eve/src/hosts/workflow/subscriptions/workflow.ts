@@ -148,20 +148,26 @@ export async function subscriptionKeyWorkflow(input: {
   const members = new Set([input.first]);
   await indexKeyStep(token);
   await acknowledgeJoinStep(input.ackId);
-  while (members.size > 0) {
-    const message = await hook;
-    if (message.kind === "join") {
-      members.add(message.bindingId);
-      await acknowledgeJoinStep(message.ackId);
-    } else if (message.kind === "leave") members.delete(message.bindingId);
-    else if (message.kind === "retire") {
-      await retireOwnersStep({ bindingIds: [...members] });
-      members.clear();
-    } else
-      for (const gone of await fanOutEventStep({ bindingIds: [...members], event: message.event }))
-        members.delete(gone);
+  try {
+    while (members.size > 0) {
+      const message = await hook;
+      if (message.kind === "join") {
+        members.add(message.bindingId);
+        await acknowledgeJoinStep(message.ackId);
+      } else if (message.kind === "leave") members.delete(message.bindingId);
+      else if (message.kind === "retire") {
+        await retireOwnersStep({ bindingIds: [...members] });
+        members.clear();
+      } else
+        for (const gone of await fanOutEventStep({
+          bindingIds: [...members],
+          event: message.event,
+        }))
+          members.delete(gone);
+    }
+  } finally {
+    await unindexKeyStep(token);
   }
-  await unindexKeyStep(token);
   await disposeHook(hook);
 }
 

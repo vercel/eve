@@ -80,9 +80,10 @@ export function createInProcessSubscriptionOwners(): {
       await deliverToEntry(entry, occurrence, source);
       return true;
     },
-    async emit(channelName, key, occurrence, source) {
-      const ids = byChannelKey.get(channelKey(channelName, key));
-      if (ids === undefined || ids.size === 0) return false;
+    async emit(channelName, keys, occurrence, source) {
+      const ids = new Set(
+        keys.flatMap((key) => [...(byChannelKey.get(channelKey(channelName, key)) ?? [])]),
+      );
       const matched = [...ids]
         .map((id) => entries.get(id))
         .filter((e): e is ActiveEntry => e !== undefined);

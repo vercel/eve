@@ -32,27 +32,16 @@ export function getSubscriptionKeyIndex(): SubscriptionKeyIndex | undefined {
   return installed().index;
 }
 
-export interface ActiveKeys {
-  readonly index: SubscriptionKeyIndex;
-  readonly tokens: readonly string[];
-}
-
 export async function indexedActiveKeys(
   candidates: readonly string[],
-): Promise<ActiveKeys | undefined> {
+): Promise<readonly string[] | undefined> {
   const index = getSubscriptionKeyIndex();
   if (index === undefined) return undefined;
   try {
     if (!(await index.isReady())) return undefined;
-    return { index, tokens: await index.filterActive(candidates) };
+    return await index.filterActive(candidates);
   } catch (error) {
     logError(log, "The subscription key index failed; looking each key up in Workflow", error);
     return undefined;
   }
-}
-
-export function forgetStaleKey(index: SubscriptionKeyIndex, token: string): void {
-  index.remove(token).catch((error: unknown) => {
-    logError(log, "The subscription key index could not drop a stale key", error);
-  });
 }

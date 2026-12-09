@@ -540,6 +540,19 @@ it("indexes its key before acknowledging the first join, and drops it while the 
   expect(world.owners.has(keyToken)).toBe(false);
 });
 
+it("drops its key from the index when it fails while holding it", async () => {
+  world.fanOut.mockRejectedValueOnce(new Error("fan-out broke"));
+  const run = keyRun("a", "ack-a");
+  const failed = expect(run).rejects.toThrow("fan-out broke");
+  await watching(keyToken);
+  await vi.waitFor(() => expect(world.acknowledge).toHaveBeenCalledWith("ack-a"));
+
+  world.resume(keyToken, { kind: "emit", event: event("e1") });
+  await failed;
+
+  expect(world.unindex).toHaveBeenCalledExactlyOnceWith(keyToken);
+});
+
 it("does not index the key of a join it forwards to the run that holds it", async () => {
   const first = keyRun("a", "ack-a");
   await watching(keyToken);

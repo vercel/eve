@@ -182,20 +182,20 @@ const origin = { deploymentId: "dpl_current", compiledArtifactsSource: artifacts
 it("hands an event to the run holding the key, and reports a key nobody holds", async () => {
   const source = { kind: "channel", name: "github" } as const;
   const occurrence = { id: "e1", data: { ok: true } };
-  expect(await emitSubscriptionEvent(source.name, "vercel/eve#7", occurrence, artifacts)).toBe(
+  expect(await emitSubscriptionEvent(source.name, ["vercel/eve#7"], occurrence, artifacts)).toBe(
     false,
   );
 
   const keyToken = subscriptionKeyHookToken(source, "vercel/eve#7");
   hooks.set(keyToken, { runId: "key-run", metadata: undefined });
-  expect(await emitSubscriptionEvent(source.name, "vercel/eve#7", occurrence, artifacts)).toBe(
+  expect(await emitSubscriptionEvent(source.name, ["vercel/eve#7"], occurrence, artifacts)).toBe(
     true,
   );
   expect(resumed).toHaveBeenCalledExactlyOnceWith(keyToken, {
     kind: "emit",
     event: { ...occurrence, origin },
   });
-  expect(await emitSubscriptionEvent(source.name, "vercel/eve#8", occurrence, artifacts)).toBe(
+  expect(await emitSubscriptionEvent(source.name, ["vercel/eve#8"], occurrence, artifacts)).toBe(
     false,
   );
 });
@@ -237,7 +237,7 @@ it("stamps the emitting deployment and bundle on the event, whatever the occurre
     },
   };
 
-  await emitSubscriptionEvent(source.name, "vercel/eve#7", forged, artifacts);
+  await emitSubscriptionEvent(source.name, ["vercel/eve#7"], forged, artifacts);
 
   expect(resumed).toHaveBeenCalledExactlyOnceWith(keyToken, {
     kind: "emit",
@@ -267,7 +267,7 @@ describe("with a subscription key index", () => {
   it("answers an event for a key nobody holds with no hook lookup and no deployment lookup", async () => {
     const index = indexOf([]);
 
-    expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
       false,
     );
 
@@ -282,13 +282,15 @@ describe("with a subscription key index", () => {
     indexOf([], {
       filterActive: async (tokens) => tokens.filter((token) => active.has(token)),
     });
-    expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
       false,
     );
 
     active.add(keyToken);
     hooks.set(keyToken, { runId: "key-run", metadata: undefined });
-    expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(true);
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
+      true,
+    );
     expect(resumed).toHaveBeenCalledExactlyOnceWith(keyToken, {
       kind: "emit",
       event: { ...occurrence, origin },
@@ -299,7 +301,9 @@ describe("with a subscription key index", () => {
     indexOf([keyToken]);
     hooks.set(keyToken, { runId: "key-run", metadata: undefined });
 
-    expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(true);
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
+      true,
+    );
 
     expect(lookedUp).toHaveBeenCalledExactlyOnceWith(keyToken);
     expect(resumeTargets).toEqual([expect.objectContaining({ token: keyToken, runId: "key-run" })]);
@@ -308,39 +312,84 @@ describe("with a subscription key index", () => {
   it("resumes a matched event with one hook lookup when no index is configured", async () => {
     hooks.set(keyToken, { runId: "key-run", metadata: undefined });
 
-    expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(true);
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
+      true,
+    );
 
     expect(lookedUp).toHaveBeenCalledExactlyOnceWith(keyToken);
     expect(resumeTargets).toEqual([expect.objectContaining({ token: keyToken })]);
   });
 
-  it("drops a key from the index when the index lists it but its hook is gone", async () => {
+  it("drops the event for a key the index lists but whose hook is gone, without touching the index", async () => {
     const index = indexOf([keyToken]);
 
-    expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
       false,
     );
 
     expect(lookedUp).toHaveBeenCalledExactlyOnceWith(keyToken);
-    expect(index.remove).toHaveBeenCalledExactlyOnceWith(keyToken);
+    expect(index.remove).not.toHaveBeenCalled();
     expect(deploymentLookups).not.toHaveBeenCalled();
   });
 
-  it("does not fail the event when dropping a stale key fails", async () => {
-    const logging = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      indexOf([keyToken], {
-        remove: async () => {
-          throw new Error("redis down");
-        },
-      });
-      expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(
-        false,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    } finally {
-      logging.mockRestore();
-    }
+  it("keeps a key that a new run adds while an event for the old run's key is still being dropped", async () => {
+    const active = new Set([keyToken]);
+    indexOf([], {
+      filterActive: async (tokens) => tokens.filter((token) => active.has(token)),
+      remove: async (token) => {
+        active.delete(token);
+      },
+    });
+    lookedUp.mockImplementationOnce(() => active.add(keyToken));
+
+    expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
+      false,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(active.has(keyToken)).toBe(true);
+  });
+
+  it("asks the index about every key of an emit at once and looks up only the live ones", async () => {
+    const other = subscriptionKeyHookToken(channel, "vercel/eve");
+    const third = subscriptionKeyHookToken(channel, "vercel");
+    const index = indexOf([keyToken]);
+    hooks.set(keyToken, { runId: "key-run", metadata: undefined });
+
+    expect(
+      await emitSubscriptionEvent(
+        "github",
+        ["vercel/eve#7", "vercel/eve", "vercel"],
+        occurrence,
+        artifacts,
+      ),
+    ).toBe(true);
+
+    expect(index.filterActive).toHaveBeenCalledExactlyOnceWith([keyToken, other, third]);
+    expect(lookedUp).toHaveBeenCalledExactlyOnceWith(keyToken);
+    expect(deploymentLookups).toHaveBeenCalledOnce();
+  });
+
+  it("looks up every key of an emit when no index is configured, and builds the event once", async () => {
+    setSubscriptionKeyIndex(undefined);
+    hooks.set(keyToken, { runId: "key-run", metadata: undefined });
+    hooks.set(subscriptionKeyHookToken(channel, "vercel/eve"), {
+      runId: "other-run",
+      metadata: undefined,
+    });
+
+    expect(
+      await emitSubscriptionEvent(
+        "github",
+        ["vercel/eve#7", "vercel/eve", "vercel"],
+        occurrence,
+        artifacts,
+      ),
+    ).toBe(true);
+
+    expect(lookedUp).toHaveBeenCalledTimes(3);
+    expect(resumed).toHaveBeenCalledTimes(2);
+    expect(deploymentLookups).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -369,10 +418,10 @@ describe("with a subscription key index", () => {
       indexOf([], overrides);
       hooks.set(keyToken, { runId: "key-run", metadata: undefined });
 
-      expect(await emitSubscriptionEvent("github", "vercel/eve#7", occurrence, artifacts)).toBe(
+      expect(await emitSubscriptionEvent("github", ["vercel/eve#7"], occurrence, artifacts)).toBe(
         true,
       );
-      expect(await emitSubscriptionEvent("github", "vercel/eve#8", occurrence, artifacts)).toBe(
+      expect(await emitSubscriptionEvent("github", ["vercel/eve#8"], occurrence, artifacts)).toBe(
         false,
       );
 

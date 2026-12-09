@@ -79,8 +79,8 @@ export const workflowHost: DurableHost = {
     start: (binding, bundle, signal) => startSubscriptionOwner(binding, bundle, signal),
     find: (bindingId) => findSubscriptionOwner(bindingId),
     retire: (bindingId) => retireSubscriptionOwner(bindingId),
-    emit: (channelName, key, occurrence, source) =>
-      emitSubscriptionEvent(channelName, key, occurrence, source),
+    emit: (channelName, keys, occurrence, source) =>
+      emitSubscriptionEvent(channelName, keys, occurrence, source),
     deliver: (bindingId, from, occurrence, source) =>
       deliverSubscriptionEvent(bindingId, from, occurrence, source),
   },

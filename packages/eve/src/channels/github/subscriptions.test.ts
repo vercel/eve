@@ -132,7 +132,7 @@ const commentPayload = (body: string, pull = true) =>
   });
 
 const scopesOf = (emit: ReturnType<typeof vi.fn<EmitChannelEventFn>>) =>
-  emit.mock.calls.map(([name, scope]) => [name, scope]);
+  emit.mock.calls.flatMap(([name, scopes]) => [scopes].flat().map((scope) => [name, scope]));
 
 describe("GitHub channel subscriptions", () => {
   it("makes nothing subscribable and emits nothing without onEvent", async () => {
@@ -233,7 +233,7 @@ describe("GitHub channel subscriptions", () => {
           declaredEvents: [definition],
           emit,
         });
-        const scopes = emit.mock.calls.map(([, emitted]) => emitted);
+        const scopes = emit.mock.calls.flatMap(([, emitted]) => [emitted].flat());
         const widest = scopes.at(-1);
         const offered = Object.keys(jsonSchemaOf(definition).properties);
         expect(Object.keys(widest ?? {}), definition.name).toEqual(offered);
@@ -343,7 +343,13 @@ describe("GitHub channel subscriptions", () => {
       sender: "octocat",
       payload: { check_suite: { conclusion: "failure" } },
     });
-    for (const call of emit.mock.calls) expect(call[2]).toEqual(occurrence);
+  });
+
+  it("hands every scope of a webhook to one emit call, so a batching host looks all its subscription keys up together", async () => {
+    const emit = await deliver({ event: "check_suite", body: checkSuite("failure", [7, 9]) });
+
+    expect(emit).toHaveBeenCalledOnce();
+    expect(emit.mock.calls[0]![1]).toHaveLength(4);
   });
 
   it.each([

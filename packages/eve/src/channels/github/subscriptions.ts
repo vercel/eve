@@ -249,11 +249,7 @@ export async function emitGitHubWebhook(input: {
   const scopes = input.requireRepo
     ? occurrence.scopes.filter((scope) => scope.repo !== undefined)
     : occurrence.scopes;
-  await Promise.all(
-    scopes.map((scope) =>
-      input.emit(occurrence.name, scope, { id: occurrence.id, data: occurrence.data }),
-    ),
-  );
+  await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
 }
 
 async function isOwnApp(
