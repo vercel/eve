@@ -5,6 +5,7 @@ import {
   type SkillFileSource,
   SkillReadError,
 } from "#channel/skill-files.js";
+import { setLogRecordSubscriber, type LogRecord } from "#internal/logging.js";
 import { createMcpSkillsFeature, type McpSkillSource } from "#internal/mcp/skills.js";
 import { createMcpStreamableHttpServer } from "#internal/mcp/streamable-http-server.js";
 
@@ -360,7 +361,152 @@ describe("MCP skills catalog", () => {
     expect((await read("x.__proto__"))?.mimeType).toBe("application/octet-stream");
     expect((await read("y.hasOwnProperty"))?.mimeType).toBe("text/plain");
   });
+
+  it("serves extension-namespaced skills under a hyphenated SEP-2640 name", async () => {
+    const warnings = await captureWarnings(async () => {
+      const { calls, source } = skillSource({
+        "graph__company-graph": {
+          ...doc("company-graph", "Query the company knowledge graph."),
+          "references/schema.md": "schema\n",
+        },
+      });
+      const call = handler({}, source);
+      expect(await surfaces(call, ["graph-company-graph", "graph__company-graph"])).toEqual({
+        "graph-company-graph": every,
+        "graph__company-graph": none,
+      });
+
+      const servedDoc =
+        '---\nname: "graph-company-graph"\ndescription: "Query the company knowledge graph."\n---\nBody\n';
+      const get = await call("skills/get", { uri: "skill://graph-company-graph/SKILL.md" });
+      expect(get.result?.skill).toEqual({
+        uri: "skill://graph-company-graph/SKILL.md",
+        frontmatter: {
+          name: "graph-company-graph",
+          description: "Query the company knowledge graph.",
+        },
+        resources: [
+          {
+            uri: "skill://graph-company-graph/SKILL.md",
+            digest: `sha256:${await sha256(servedDoc)}`,
+            size: servedDoc.length,
+          },
+          {
+            uri: "skill://graph-company-graph/notes.md",
+            digest: `sha256:${await sha256("notes\n")}`,
+            size: 6,
+          },
+          {
+            uri: "skill://graph-company-graph/references/schema.md",
+            digest: `sha256:${await sha256("schema\n")}`,
+            size: 7,
+          },
+        ],
+      });
+      expect((await call("resources/list")).result?.resources).toEqual([
+        {
+          uri: "skill://graph-company-graph/SKILL.md",
+          name: "graph-company-graph",
+          description: "Query the company knowledge graph.",
+          mimeType: "text/markdown",
+          size: servedDoc.length,
+        },
+      ]);
+      expect(
+        (await call("resources/read", { uri: "skill://graph-company-graph/references/schema.md" }))
+          .result?.contents,
+      ).toEqual([
+        {
+          uri: "skill://graph-company-graph/references/schema.md",
+          mimeType: "text/markdown",
+          text: "schema\n",
+        },
+      ]);
+      expect(
+        (await call("resources/directory/read", { uri: "skill://graph-company-graph" })).result
+          ?.resources,
+      ).toEqual([
+        {
+          uri: "skill://graph-company-graph/SKILL.md",
+          name: "SKILL.md",
+          mimeType: "text/markdown",
+        },
+        {
+          uri: "skill://graph-company-graph/notes.md",
+          name: "notes.md",
+          mimeType: "text/markdown",
+        },
+        {
+          uri: "skill://graph-company-graph/references",
+          name: "references",
+          mimeType: "inode/directory",
+        },
+      ]);
+      expect(calls.read.get("graph__company-graph/references/schema.md")).toBe(2);
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  it("handles collisions when mapped extension names match another skill", async () => {
+    const warnings = await captureWarnings(async () => {
+      const call = handler({
+        alpha__beta: doc("beta", "From extension."),
+        "alpha-beta": doc("alpha-beta", "Exact skill."),
+        "one-two__three": doc("three", "First mapped."),
+        "one__two-three": doc("two-three", "Second mapped."),
+      });
+      expect(await surfaces(call, ["alpha-beta", "one-two-three"])).toEqual({
+        "alpha-beta": every,
+        "one-two-three": none,
+      });
+      const get = await call("skills/get", { uri: "skill://alpha-beta/SKILL.md" });
+      expect(get.result?.skill.frontmatter).toEqual({
+        name: "alpha-beta",
+        description: "Exact skill.",
+      });
+    });
+    expect(warnings).toEqual([
+      'mcpChannel does not serve the skill "alpha__beta": its MCP name "alpha-beta" conflicts with "alpha-beta".',
+      'mcpChannel does not serve the skill "one-two__three": its MCP name "one-two-three" conflicts with "one__two-three".',
+      'mcpChannel does not serve the skill "one__two-three": its MCP name "one-two-three" conflicts with "one-two__three".',
+    ]);
+  });
+
+  it("warns about the invalid skill name instead of SKILL.md frontmatter", async () => {
+    const tooLong = `${"a".repeat(32)}__${"b".repeat(32)}`;
+    const { calls, source } = skillSource({
+      Bad_Name: doc("bad-name", "Valid frontmatter, invalid runtime name."),
+      ext__bad_name: doc("bad-name", "Underscore inside extension skill."),
+      ext___triple: doc("triple", "Triple underscore."),
+      [tooLong]: doc("short", "Combined served name exceeds 64 chars."),
+    });
+    const warnings = await captureWarnings(async () => {
+      const call = handler({}, source);
+      expect((await call("skills/list")).result?.skills).toEqual([]);
+    });
+    expect(calls.list.size).toBe(0);
+    expect(calls.read.size).toBe(0);
+    expect(warnings).toEqual([
+      'mcpChannel does not serve the skill "Bad_Name": its name does not meet the Agent Skills format (1 to 64 lowercase letters, digits, and single hyphens).',
+      `mcpChannel does not serve the skill "${tooLong}": its name does not meet the Agent Skills format (1 to 64 lowercase letters, digits, and single hyphens).`,
+      'mcpChannel does not serve the skill "ext___triple": its name does not meet the Agent Skills format (1 to 64 lowercase letters, digits, and single hyphens).',
+      'mcpChannel does not serve the skill "ext__bad_name": its name does not meet the Agent Skills format (1 to 64 lowercase letters, digits, and single hyphens).',
+    ]);
+  });
 });
+
+async function captureWarnings(run: () => Promise<void>): Promise<string[]> {
+  const records: LogRecord[] = [];
+  setLogRecordSubscriber((record) => {
+    if (record.namespace === "mcp.skills" && record.level === "warn") records.push(record);
+  });
+  try {
+    await run();
+  } finally {
+    setLogRecordSubscriber(undefined);
+  }
+  return records.map((record) => record.message);
+}
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
