@@ -75,6 +75,7 @@ import type { Cause, ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { endSession } from "#harness/session-machine/deliveries.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
+import { sessionStreamDrainOf } from "#execution/session-stream-drain.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
@@ -609,7 +610,7 @@ function createSessionEventDispatcher(input: {
 
 function openSessionEventWriter(sessionWritable: WritableStream<Uint8Array>): StreamWriter {
   const streamWriter = sessionWritable.getWriter();
-  const drain: unknown = Reflect.get(sessionWritable, Symbol.for("WORKFLOW_STREAM_DRAIN"));
+  const drain = sessionStreamDrainOf(sessionWritable);
 
   let released = false;
   const release = (): void => {
@@ -624,8 +625,9 @@ function openSessionEventWriter(sessionWritable: WritableStream<Uint8Array>): St
       });
     },
     async stored() {
-      if (typeof drain !== "function") return;
-      await Promise.resolve(drain.call(sessionWritable)).catch((error: unknown) => {
+      if (drain === undefined)
+        throw new Error("The session stream cannot confirm that its writes are stored.");
+      await drain().catch((error: unknown) => {
         throw new SessionStreamWriteError(error);
       });
     },
