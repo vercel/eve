@@ -18,15 +18,17 @@ export {
   defineAgent,
   defineDynamic,
 } from "#public/definitions/agent.js";
-export type {
-  DynamicContext,
-  DynamicKey,
-  DynamicModelContext,
-  DynamicSentinel,
-  DynamicTurn,
-  Memo,
-  Occurrence,
-  SessionFrame,
+export {
+  type DynamicContext,
+  type DynamicKey,
+  type DynamicModelContext,
+  type DynamicSentinel,
+  type DynamicTurn,
+  type Memo,
+  type Namespace,
+  type Occurrence,
+  type SessionFrame,
+  defineNamespace,
 } from "#dynamic/definition.js";
 export type { Harness } from "#shared/harness-definition.js";
 export {

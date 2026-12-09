@@ -7,7 +7,14 @@ import { defineAgent, defineDynamic as defineDynamicAgent } from "#public/defini
 import { defineHook } from "#public/definitions/hook.js";
 import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
-import { assertDynamicSentinelKeys, dynamicEvaluate, isDynamicSentinel } from "./definition.js";
+import {
+  assertDynamicSentinelKeys,
+  defineNamespace,
+  dynamicEvaluate,
+  isDynamicSentinel,
+  isNamespace,
+  namespaceName,
+} from "./definition.js";
 
 const tool = defineTool({ description: "Echo.", execute: async () => null, inputSchema: {} });
 
@@ -81,5 +88,18 @@ describe("defineHook", () => {
       // @ts-expect-error: a hook acts from an event handler.
       defineHook({ events: {}, select: () => null }),
     ).toThrow("defineHook() takes only events handlers; unknown key(s): select.");
+  });
+});
+
+describe("defineNamespace", () => {
+  it("validates name and reserved prefixes and preserves identity", () => {
+    const workspace = defineNamespace("workspace");
+    expect(isNamespace(workspace)).toBe(true);
+    expect(namespaceName(workspace)).toBe("workspace");
+    expect(isNamespace({ name: "workspace" })).toBe(false);
+
+    expect(() => defineNamespace("")).toThrow("non-empty string name");
+    expect(() => defineNamespace("eve.internal")).toThrow('reserved "eve." prefix');
+    expect(() => defineNamespace("eve:mount")).toThrow('reserved "eve:" prefix');
   });
 });

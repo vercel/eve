@@ -33,6 +33,10 @@ export type DynamicKey = unknown;
  * latest successful evaluation used stay kept, and a deployment change discards them: a key used
  * again after either runs `fn` again.
  *
+ * Pass a {@link Namespace} created with {@link defineNamespace} as the key (`ctx.memo(ns, fn)`) or
+ * as the first element of a tuple key (`ctx.memo([ns, tenantId], fn)`) to share the cached result
+ * across separate dynamic files and hooks in the same session and coalesce concurrent calls.
+ *
  * Code outside a memo runs again at every evaluation, which is every model call. Put every
  * network request, database query, API call, and sandbox read inside a memo. The key sets how
  * long the result stays fixed: `ctx.turn?.id ?? null` for once per turn, `ctx.session.id` for once
@@ -42,6 +46,60 @@ export type Memo = <T>(
   key: DynamicKey,
   fn: (occurrence: Occurrence) => T | Promise<T>,
 ) => Promise<T>;
+
+const NAMESPACE_SENTINEL: unique symbol = Symbol.for("eve.namespace");
+const RESERVED_NAMESPACE_PREFIXES = ["eve.", "eve:"] as const;
+
+/**
+ * An opaque shared namespace created by {@link defineNamespace}. Pass it as a memo key
+ * (`ctx.memo(ns, fn)`) or as the first element of a tuple key (`ctx.memo([ns, tenantId], fn)`) to
+ * share memoized results across separate dynamic files and hooks in the same session.
+ */
+export interface Namespace {
+  readonly [NAMESPACE_SENTINEL]: string;
+}
+
+/**
+ * Defines a named, session-shared namespace token that can be imported across dynamic files and
+ * hooks.
+ *
+ * Pass the namespace as the key (`ctx.memo(ns, fn)`) or as the first element of a tuple key
+ * (`ctx.memo([ns, tenantId], fn)`). Unlike plain keys (which are isolated per mounted file),
+ * namespaced keys share one cached JSON entry across definitions in the session and coalesce
+ * concurrent in-flight calls into a single execution of `fn`.
+ *
+ * Names starting with `"eve."` or `"eve:"` are reserved for framework internals.
+ *
+ * ```ts
+ * import { defineNamespace, type DynamicModelContext } from "eve";
+ *
+ * export const workspace = defineNamespace("workspace");
+ *
+ * export function getWorkspace(ctx: DynamicModelContext, tenantId: string) {
+ *   return ctx.memo([workspace, tenantId], () => db.getWorkspace(tenantId));
+ * }
+ * ```
+ */
+export function defineNamespace(name: string): Namespace {
+  if (typeof name !== "string" || name.length === 0) {
+    throw new Error("defineNamespace() requires a non-empty string name.");
+  }
+  const reserved = RESERVED_NAMESPACE_PREFIXES.find((prefix) => name.startsWith(prefix));
+  if (reserved !== undefined) {
+    throw new Error(
+      `defineNamespace() name "${name}" uses the reserved "${reserved}" prefix. Use an application-owned namespace instead.`,
+    );
+  }
+  return { [NAMESPACE_SENTINEL]: name };
+}
+
+export function isNamespace(value: unknown): value is Namespace {
+  return typeof value === "object" && value !== null && NAMESPACE_SENTINEL in value;
+}
+
+export function namespaceName(ns: Namespace): string {
+  return ns[NAMESPACE_SENTINEL];
+}
 
 /** What a dynamic agent `model` reads. The model isn't chosen yet, so there's no `ctx.model`. */
 export interface DynamicModelContext extends SessionFrame {

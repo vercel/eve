@@ -29,6 +29,7 @@
   "EveLanguageModel",
   "Harness",
   "Memo",
+  "Namespace",
   "Occurrence",
   "RemoteAgentDefinition",
   "RemoteAgentDefinitionInput",
@@ -38,5 +39,6 @@
   "TokenUsage",
   "defineAgent",
   "defineDynamic",
+  "defineNamespace",
   "defineRemoteAgent"
 ]

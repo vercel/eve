@@ -74,7 +74,7 @@ The key sets a lifetime, not a dependency list. A change in context that the cal
 
 - Keys compare as canonical JSON. A top-level `undefined` key means `null`; `undefined` inside a key is rejected. Use `tenantId ?? null` to represent a missing value explicitly. A key is at most 64 KB and a result at most 1 MB. Save plain JSON, not clients, functions, dates, or schemas.
 - Each definition or hook retains at most 4 MB of memo JSON, including keys. Memoize a collection rather than each row, and keep IDs instead of whole records.
-- Identity includes the session and mounted definition. Separate files do not share memo results.
+- Identity for plain `ctx.memo(key, fn)` keys includes the session and mounted definition, so separate files do not share plain memo results. Use `defineNamespace(name)` as the key or tuple head to share a memo across files and hooks.
 - Give multiple memos distinct keys, usually tuples such as `["tables", tenantId]` and `["flags", ctx.turn?.id ?? null]`. Reusing a key in one run of the function throws.
 - eve keeps only the keys that the latest successful run used. A skipped branch loses its saved results; returning to it runs the callback again.
 - A failing memo keeps no result. Successful memos survive a later error in the definition if they fit alongside its earlier memo results. If they don't fit within 4 MB, eve keeps the earlier results, and the new memos run again next time.
@@ -84,6 +84,35 @@ The key sets a lifetime, not a dependency list. A change in context that the cal
 - Key a dynamic tool's memos on the turn or the session. If a key changes within a turn, such as a key on a call ID, eve can refuse an approved call to the tool after a restart, and the model has to request the call again.
 
 A memo callback receives `{ idempotencyKey, abortSignal }`. Pass `idempotencyKey` to an external service that supports idempotency, because an interrupted step can run again before eve saves its result. The key is stable per session, definition, and memo key. It repeats when a deployment change or skipped branch runs the memo again, so send your own key when a run needs a fresh response. Perform side effects in [hooks](/docs/guides/hooks) or tool execution, not while computing a definition.
+
+### Share a memo across files
+
+When multiple dynamic files or hooks need the same lookup, define a shared namespace with `defineNamespace(name)` from `eve` and pass it as the key (`ctx.memo(ns, fn)`) or as the first element of a tuple key (`ctx.memo([ns, tenantId], fn)`):
+
+```ts title="agent/lib/workspace.ts"
+import { defineNamespace, type DynamicModelContext } from "eve";
+import { db } from "./db";
+
+export const workspace = defineNamespace("workspace");
+
+export function getWorkspace(ctx: DynamicModelContext, tenantId: string) {
+  return ctx.memo([workspace, tenantId], () => db.getWorkspace(tenantId));
+}
+```
+
+```ts title="agent/tools/crm.ts"
+import { defineDynamic } from "eve/tools";
+import { getWorkspace } from "../lib/workspace";
+
+export default defineDynamic(async (ctx) => {
+  const tenantId = ctx.session.auth.current?.attributes.tenantId;
+  if (!tenantId) return null;
+  const ws = await getWorkspace(ctx, tenantId);
+  return {/* build tools from ws */};
+});
+```
+
+Every dynamic file and hook that calls `ctx.memo([workspace, tenantId], fn)` in the same session shares one cached JSON entry, and concurrent calls for the same key collapse into a single execution of `fn`. You can compose the same namespace with different lifetimes or subkeys, such as `[workspace, "flags", ctx.turn?.id]`. Shared keys stay kept while at least one consumer still references them and are pruned once every consumer stops using them. Names starting with `eve.` or `eve:` are reserved.
 
 ### Read the sandbox
 

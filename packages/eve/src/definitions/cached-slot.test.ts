@@ -18,7 +18,7 @@ import type { ApprovalDecision } from "#approval/status.js";
 import { session as publicSession } from "#protocol/session-projection/public-view.js";
 import { once } from "#tools/approval/policies.js";
 import { z } from "#compiled/zod/index.js";
-import type { DynamicContext } from "#dynamic/definition.js";
+import { defineNamespace, type DynamicContext } from "#dynamic/definition.js";
 import {
   enterSessionProjection,
   enterSessionProjectionAt,
@@ -959,6 +959,201 @@ describe("runEffects", () => {
       await commit(ignored, { written: written(2) });
       expect(readDefinitionsState(ignored).sessionEnd).toBeUndefined();
       expect(takeTurnFailure(ignored)).toContain("boom");
+    });
+  });
+
+  describe("defineNamespace", () => {
+    it("shares one result across multiple dynamic files and coalesces concurrent calls", async () => {
+      let runs = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const workspace = defineNamespace("workspace");
+      const getWorkspace = (evalCtx: DynamicContext, tenantId: string) =>
+        evalCtx.memo([workspace, tenantId], async () => {
+          runs += 1;
+          await gate;
+          return { id: tenantId, plan: "enterprise" };
+        });
+
+      const seen: string[] = [];
+      const ctx = session(
+        async (evalCtx) => {
+          const [a, b] = await Promise.all([
+            getWorkspace(evalCtx, "acme"),
+            getWorkspace(evalCtx, "acme"),
+          ]);
+          seen.push(`tools:${a.id}:${b.plan}`);
+          return null;
+        },
+        [],
+        [
+          async (evalCtx) => {
+            const ws = await getWorkspace(evalCtx, "acme");
+            seen.push(`brief-0:${ws.id}`);
+            return defineInstructions({ content: `Tenant ${ws.id}` });
+          },
+          async (evalCtx) => {
+            const ws = await getWorkspace(evalCtx, "acme");
+            seen.push(`brief-1:${ws.plan}`);
+            return defineInstructions({ content: `Plan ${ws.plan}` });
+          },
+        ],
+      );
+
+      const evaluating = evaluateValues(ctx, { conversation: [] });
+      release();
+      await evaluating;
+
+      expect(runs).toBe(1);
+      expect(seen).toEqual(["tools:acme:enterprise", "brief-0:acme", "brief-1:enterprise"]);
+
+      const state = readDefinitionsState(ctx);
+      expect(Object.keys(state.memos ?? {})).toEqual(["memo:workspace"]);
+      expect(Object.keys(state.sharedMemoRefs ?? {})).toHaveLength(3);
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(1);
+    });
+
+    it("supports bare namespaces and rejects namespaces nested outside the tuple head", async () => {
+      let bareRuns = 0;
+      const config = defineNamespace("config");
+      const ctx = session(
+        async (evalCtx) => {
+          await evalCtx.memo(config, () => {
+            bareRuns += 1;
+            return { region: "us-east" };
+          });
+          return null;
+        },
+        [],
+        [
+          async (evalCtx) => {
+            const c = await evalCtx.memo(config, () => {
+              bareRuns += 1;
+              return { region: "other" };
+            });
+            return defineInstructions({ content: `Region ${c.region}` });
+          },
+        ],
+      );
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(bareRuns).toBe(1);
+
+      const bad = session(async (evalCtx) => {
+        await evalCtx.memo(["prefix", config], () => null);
+        return null;
+      });
+      await expect(evaluateValues(bad, { conversation: [] })).rejects.toThrow(
+        "received a Namespace at $[1]",
+      );
+    });
+
+    it("prunes shared keys only when every consumer stops using them and discards on deployment change", async () => {
+      let runs = 0;
+      let tenant = "t1";
+      let secondUsesShared = true;
+      const lookup = defineNamespace("lookup");
+
+      const ctx = session(
+        async (evalCtx) => {
+          await evalCtx.memo([lookup, tenant], () => {
+            runs += 1;
+            return { id: tenant, run: runs };
+          });
+          return null;
+        },
+        [],
+        [
+          async (evalCtx) => {
+            if (!secondUsesShared) return null;
+            const value = await evalCtx.memo([lookup, "t1"], () => {
+              runs += 1;
+              return { id: "t1", run: runs };
+            });
+            return defineInstructions({ content: `v:${value.id}` });
+          },
+        ],
+      );
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(1);
+      expect(Object.keys(readDefinitionsState(ctx).memos?.["memo:lookup"] ?? {})).toHaveLength(1);
+
+      tenant = "t2";
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(2);
+      expect(Object.keys(readDefinitionsState(ctx).memos?.["memo:lookup"] ?? {})).toHaveLength(2);
+
+      secondUsesShared = false;
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(2);
+      expect(Object.keys(readDefinitionsState(ctx).memos?.["memo:lookup"] ?? {})).toHaveLength(1);
+
+      await restoreDefinitions(ctx, { revision: "rev-1" });
+      await restoreDefinitions(ctx, { revision: "rev-2" });
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(3);
+    });
+
+    it("shares namespaced memos between dynamic definitions and hooks", async () => {
+      let runs = 0;
+      let hookSaw = "";
+      const profile = defineNamespace("profile");
+
+      const ctx = session(
+        async (evalCtx) => {
+          await evalCtx.memo([profile, "u1"], () => {
+            runs += 1;
+            return { id: "u1", tier: "gold" };
+          });
+          return null;
+        },
+        [
+          {
+            events: {
+              "turn.started": async (_event: unknown, hookCtx: HookContext<"turn.started">) => {
+                const value = await hookCtx.memo([profile, "u1"], () => {
+                  runs += 1;
+                  return { id: "u1", tier: "silver" };
+                });
+                hookSaw = `${value.id}:${value.tier}`;
+              },
+            },
+            slug: "audit",
+          },
+        ],
+      );
+
+      await evaluateValues(ctx, { conversation: [] });
+      expect(runs).toBe(1);
+
+      await contextStorage.run(ctx, () => runEffects(ctx, { written: written(1) }));
+      expect(runs).toBe(1);
+      expect(hookSaw).toBe("u1:gold");
+    });
+
+    it("does not cache a shared memo result in the step cache when it exceeds the 4 MB cap", async () => {
+      const big = defineNamespace("big");
+      const chunk = "x".repeat(900 * 1024);
+      const ctx = session(async (evalCtx) => {
+        for (let i = 0; i < 6; i += 1) {
+          try {
+            await evalCtx.memo([big, i], () => ({ chunk, i }));
+          } catch {
+            await evalCtx.memo([big, i], () => ({ chunk, i }));
+          }
+        }
+        return null;
+      });
+
+      await expect(evaluateValues(ctx, { conversation: [] })).rejects.toThrow("at most 4 MB");
+      expect(memoBytes(readDefinitionsState(ctx).memos?.["memo:big"] ?? {})).toBeLessThanOrEqual(
+        MEMOS_CAP,
+      );
     });
   });
 });
