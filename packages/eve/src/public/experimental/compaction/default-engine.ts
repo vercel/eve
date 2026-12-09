@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
+import { turnAnchorOf } from "#shared/turn-anchor.js";
 import {
   clipMiddleUtf16Safe,
   COMPACTION_RESUMPTION_MESSAGE,
@@ -57,6 +58,18 @@ export async function compactMessages(
   ): ModelMessage[] => (resume ? resumeAfter(kept, replay, threshold, config.estimate) : kept);
 
   const budget = Math.min(KEPT_TAIL_TOKENS, Math.floor(config.threshold / 2));
+  if (resume && !forceSummary && config.lastStage === undefined) {
+    const kept = await keepCurrentTurn({
+      budget,
+      config,
+      conversation,
+      fits,
+      previousCheckpoint,
+      summarize,
+      transcriptBudgetTokens,
+    });
+    if (kept !== undefined) return { messages: kept, stage: "tail" };
+  }
   const recentConfig = forceSummary ? { ...config, recentWindowSize: 1 } : config;
   const start: CompactionStage =
     config.lastStage === undefined
@@ -133,27 +146,12 @@ export async function compactMessages(
   const noTail = withResumptionGuard(checkpointHead(summary), replay, config.threshold);
   if (fits(noTail)) return { messages: noTail, stage: "summary-only" };
 
-  const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
-    const build = (chars: number) =>
-      withResumptionGuard(
-        checkpointHead(
-          chars < MIN_CLIP_CHARS
-            ? sliceUtf16Safe(summary, chars)
-            : clipMiddleUtf16Safe(summary, chars),
-        ),
-        request,
-        config.threshold,
-      );
-    if (!fits(build(0))) return undefined;
-    let low = 0;
-    let high = summary.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (fits(build(mid))) low = mid;
-      else high = mid - 1;
-    }
-    return build(low);
-  };
+  const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined =>
+    clipSummaryToFit(
+      summary,
+      (summaryText) => withResumptionGuard(checkpointHead(summaryText), request, config.threshold),
+      fits,
+    );
 
   const clipped = withClippedSummary(replay);
   if (clipped !== undefined) return { messages: clipped, stage: "summary-only" };
@@ -169,6 +167,91 @@ export async function compactMessages(
     messages: withClippedSummary(request) ?? withClippedSummary(floorRequest) ?? floor,
     stage: "summary-only",
   };
+}
+
+async function keepCurrentTurn(input: {
+  readonly budget: number;
+  readonly config: CompactionBudget;
+  readonly conversation: readonly ModelMessage[];
+  readonly fits: (candidate: readonly ModelMessage[]) => boolean;
+  readonly previousCheckpoint: string | undefined;
+  readonly summarize: CompactionSummarizer;
+  readonly transcriptBudgetTokens: number | undefined;
+}): Promise<ModelMessage[] | undefined> {
+  const { config, conversation, fits } = input;
+  const currentIndex = findLastRealUserIndex(conversation);
+  if (currentIndex <= 0) return undefined;
+
+  const turnStart = currentTurnStart(conversation, currentIndex);
+  const earlier = conversation.slice(0, turnStart);
+  if (earlier.every(isFrameworkMessage)) return undefined;
+
+  const currentTurn = conversation.slice(turnStart);
+  if (currentIndex === conversation.length - 1 && config.estimate(currentTurn) <= input.budget) {
+    return undefined;
+  }
+
+  const build = (summaryText: string) =>
+    resumeAfter(
+      [...checkpointHead(summaryText), ...currentTurn],
+      undefined,
+      config.threshold,
+      config.estimate,
+    );
+  if (!fits(build(""))) return undefined;
+
+  const summaryPrompt = createCompactionPrompt({
+    estimate: config.estimate,
+    messages: capToolResults(earlier),
+    previousCheckpoint: input.previousCheckpoint,
+    transcriptBudgetTokens: input.transcriptBudgetTokens ?? config.threshold,
+  });
+  const summary = await input.summarize({
+    messages: [frameworkMessage("context.compaction", summaryPrompt.prompt)],
+    system: summaryPrompt.system,
+  });
+
+  const kept = build(summary);
+  return fits(kept) ? kept : (clipSummaryToFit(summary, build, fits) ?? build(""));
+}
+
+function currentTurnStart(conversation: readonly ModelMessage[], currentIndex: number): number {
+  const current = conversation[currentIndex];
+  const turnId = current === undefined ? undefined : turnAnchorOf(current);
+  if (turnId === undefined) return currentIndex;
+  let start = currentIndex;
+  while (start > 0) {
+    const previous = conversation[start - 1];
+    if (
+      previous === undefined ||
+      !isFrameworkMessage(previous) ||
+      turnAnchorOf(previous) !== turnId
+    ) {
+      break;
+    }
+    start -= 1;
+  }
+  return start;
+}
+
+function clipSummaryToFit(
+  summary: string,
+  build: (summaryText: string) => ModelMessage[],
+  fits: (candidate: readonly ModelMessage[]) => boolean,
+): ModelMessage[] | undefined {
+  const render = (chars: number) =>
+    build(
+      chars < MIN_CLIP_CHARS ? sliceUtf16Safe(summary, chars) : clipMiddleUtf16Safe(summary, chars),
+    );
+  if (!fits(render(0))) return undefined;
+  let low = 0;
+  let high = summary.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(render(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return render(low);
 }
 
 function capToolResults(messages: readonly ModelMessage[]): ModelMessage[] {
