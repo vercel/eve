@@ -1135,5 +1135,25 @@ describe("runEffects", () => {
       expect(runs).toBe(1);
       expect(hookSaw).toBe("u1:gold");
     });
+
+    it("does not cache a shared memo result in the step cache when it exceeds the 4 MB cap", async () => {
+      const big = defineNamespace("big");
+      const chunk = "x".repeat(900 * 1024);
+      const ctx = session(async (evalCtx) => {
+        for (let i = 0; i < 6; i += 1) {
+          try {
+            await evalCtx.memo([big, i], () => ({ chunk, i }));
+          } catch {
+            await evalCtx.memo([big, i], () => ({ chunk, i }));
+          }
+        }
+        return null;
+      });
+
+      await expect(evaluateValues(ctx, { conversation: [] })).rejects.toThrow("at most 4 MB");
+      expect(memoBytes(readDefinitionsState(ctx).memos?.["memo:big"] ?? {})).toBeLessThanOrEqual(
+        MEMOS_CAP,
+      );
+    });
   });
 });

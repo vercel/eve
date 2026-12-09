@@ -143,13 +143,14 @@ export function openMemos(input: {
           `"${input.label}": ctx.memo("${name}", key ${digest}) returned ${Math.ceil(resultSize / 1024)} KB of JSON; a memo result is at most 1 MB. Keep IDs or summaries rather than whole records.`,
         );
       }
+      const afterDeployment = input.shared?.afterDeployment?.(scope) === true;
       input.shared?.write(scope, digest, result);
       log.debug("Ran a shared memo", {
         durationMs: Date.now() - started,
         file: input.label,
         key: digest,
         namespace: name,
-        reason: input.shared?.afterDeployment?.(scope) === true ? "deployment change" : "new key",
+        reason: afterDeployment ? "deployment change" : "new key",
       });
       return result;
     })();

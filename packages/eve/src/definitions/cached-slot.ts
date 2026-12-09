@@ -183,7 +183,6 @@ export function sharedMemoStoreOf(ctx: AlsContext & Reader, where?: StepWhere): 
     },
     write: (scope, digest, value) => {
       const ref = sharedMemoRef(scope, digest);
-      resolved?.set(ref, value);
       const state = readDefinitionsState(ctx);
       const merged = { ...state.memos?.[scope], [digest]: value };
       const size = memoBytes(merged);
@@ -193,6 +192,7 @@ export function sharedMemoStoreOf(ctx: AlsContext & Reader, where?: StepWhere): 
           `Shared memo "${name}" (key ${digest}) brought its cached memos to ${Math.ceil(size / 1024)} KB of JSON; a shared memo keeps at most 4 MB, and every step of the session carries it. Memo once per collection rather than once per row or user-supplied value, and keep IDs rather than whole records.`,
         );
       }
+      resolved?.set(ref, value);
       const discarded = state.discarded?.filter((id) => id !== scope);
       const { discarded: _old, ...base } = state;
       writeDefinitionsState(ctx, {
