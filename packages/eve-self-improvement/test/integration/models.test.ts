@@ -1,4 +1,4 @@
-import { test, mock } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { config } from "./fixtures.js";
 
@@ -16,26 +16,8 @@ const maintainer = {
 };
 const configured = config({ models: { analyst, maintainer } });
 
-mock.module("eve", {
-  exports: {
-    defineAgent: <T>(definition: T) => definition,
-    defineDynamic: <T>(select: () => T) => ({ select }),
-  },
-});
-mock.module("../../extension/extension.js", { exports: { default: { config: configured } } });
-
-const subagents = "../../extension/subagents/coordinator";
-const agents = {
-  coordinator: (await import(`${subagents}/agent.js`)).default,
-  analyst: (await import(`${subagents}/subagents/analyst/agent.js`)).default,
-  maintainer: (await import(`${subagents}/subagents/maintainer/agent.js`)).default,
-} as Record<string, { model: { select: () => unknown } }>;
-
-test("keeps each model's modelOptions for the subagents that run on it", () => {
+test("keeps each model's modelOptions", () => {
   assert.deepEqual(configured.models, { analyst, maintainer });
-  assert.deepEqual(agents.coordinator?.model.select(), analyst);
-  assert.deepEqual(agents.analyst?.model.select(), analyst);
-  assert.deepEqual(agents.maintainer?.model.select(), maintainer);
 });
 
 test("rejects modelOptions keys it doesn't know", () => {

@@ -103,7 +103,7 @@ describe("agent-level modelOptions beside a dynamic model", () => {
     expect(calls.map((call) => call.providerOptions)).toEqual(calls.map(() => merged));
   });
 
-  it("reach a declared subagent's calls when its dynamic model returns them", async () => {
+  it("merge beneath a declared subagent's selections on its calls", async () => {
     const root = recordingModel((prompt) =>
       prompt.includes('"role":"tool"')
         ? textStreamResult("The analyst finished.")
@@ -131,8 +131,9 @@ describe("agent-level modelOptions beside a dynamic model", () => {
             model: defineDynamic(() => ({
               model: analyst.model,
               modelContextWindowTokens: 200_000,
-              modelOptions: agentModelOptions,
+              modelOptions: selectionModelOptions,
             })),
+            modelOptions: agentModelOptions,
           },
         },
       },
@@ -146,7 +147,7 @@ describe("agent-level modelOptions beside a dynamic model", () => {
 
     expect(analyst.calls.length).toBeGreaterThan(0);
     expect(analyst.calls.map((call) => call.providerOptions)).toEqual(
-      analyst.calls.map(() => agentModelOptions.providerOptions),
+      analyst.calls.map(() => merged),
     );
   });
 

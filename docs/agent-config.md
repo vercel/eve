@@ -176,7 +176,8 @@ The function returns a Gateway model ID, a model instance such as an AI SDK lang
   each selection's `modelOptions` over them path by path, so the selection wins where both set the
   same option and both apply otherwise. Turn calls, `agent` tool copies on the dynamic model, and
   compaction summaries on the turn model get the merged options; `compaction.model` gets the
-  sibling `providerOptions`.
+  sibling `providerOptions`. `auto()`'s decision call takes only `auto({ modelOptions })`, and a
+  copy on a model from `agent({ models })` takes only that entry's `modelOptions`.
 
 ```ts title="agent/agent.ts"
 export default defineAgent({
@@ -184,7 +185,7 @@ export default defineAgent({
     model: "anthropic/claude-sonnet-5",
     modelOptions: { providerOptions: { gateway: { user: ctx.session.id } } },
   })),
-  // Every call sends gateway: { user, zeroDataRetention: true }.
+  // Turn and compaction calls send gateway: { user, zeroDataRetention: true }.
   modelOptions: { providerOptions: { gateway: { zeroDataRetention: true } } },
 });
 ```

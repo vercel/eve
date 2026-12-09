@@ -14,6 +14,7 @@ import {
   resolveRuntimeModelReference,
   resolveRuntimeModelSelection,
 } from "#runtime/agent/resolve-model.js";
+import type { JsonObject } from "#shared/json.js";
 
 const DYNAMIC_MODEL_SOURCE = {
   logicalPath: "agent.ts",
@@ -99,11 +100,19 @@ describe("dynamic runtime model resolution", () => {
   });
 
   it.each([
-    { from: "the selection", agent: undefined, selection: { promptCache: { anthropic: {} } } },
-    { from: "the agent", agent: { promptCache: { anthropic: {} } }, selection: undefined },
+    {
+      agent: undefined,
+      from: "The dynamic model's selection",
+      selection: { promptCache: { anthropic: {} } },
+    },
+    {
+      agent: { promptCache: { anthropic: {} } },
+      from: "The agent's modelOptions",
+      selection: undefined,
+    },
   ])(
     "rejects prompt cache options from $from on a non-Anthropic AI Gateway selection",
-    async ({ agent, selection }) => {
+    async ({ agent, from, selection }) => {
       const modelMetadata = metadataSource();
       await expect(
         resolveRuntimeModelSelection({
@@ -115,8 +124,33 @@ describe("dynamic runtime model resolution", () => {
           },
           durability: "durable",
         }),
-      ).rejects.toThrow('selected "openai/gpt-5.5" with modelOptions.promptCache');
+      ).rejects.toThrow(`${from} sets modelOptions.promptCache for "openai/gpt-5.5"`);
       expect(modelMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { selection: { gateway: { order: ["anthropic"] } }, merged: { order: ["anthropic"] } },
+    { selection: undefined, merged: {} },
+    { selection: { gateway: undefined }, merged: {} },
+  ])(
+    "merges the agent's provider options beneath the selection's $selection",
+    async ({ selection, merged }) => {
+      const result = await resolveRuntimeModelSelection({
+        agentModelOptions: {
+          providerOptions: { gateway: { order: ["bedrock"], zeroDataRetention: true } },
+        },
+        selection: {
+          model: "openai/gpt-5.5",
+          modelContextWindowTokens: 200_000,
+          modelOptions: { providerOptions: selection as Record<string, JsonObject> },
+        },
+        durability: "durable",
+        modelMetadata: metadataSource(),
+      });
+      expect(result.reference.providerOptions).toEqual({
+        gateway: { order: ["bedrock"], zeroDataRetention: true, ...merged },
+      });
     },
   );
 

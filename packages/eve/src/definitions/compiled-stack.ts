@@ -45,13 +45,12 @@ import { authoredStaticToolsLayer, staticToolsLayer } from "./tools.js";
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
   bundle: CompiledBundle,
-  options: {
-    readonly agentModelOptions?: AgentModelOptionsDefinition;
-    readonly defaults?: RuntimeModelSelectionDefaults;
-  } = {},
+  defaults?: RuntimeModelSelectionDefaults,
+  agentModelOptions?: AgentModelOptionsDefinition,
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({
-    ...options,
+    ...(agentModelOptions !== undefined && { agentModelOptions }),
+    defaults,
     durability: "live",
     modelMetadata: bundle.modelMetadata,
     selection: result,
@@ -130,11 +129,9 @@ async function resolveParentModelResolver(
           result as PublicAgentDynamicModelResult,
           bundle,
           {
-            defaults: {
-              contextWindowTokens: reference.contextWindowTokens,
-              id: reference.id,
-              reasoning: reference.reasoning,
-            },
+            contextWindowTokens: reference.contextWindowTokens,
+            id: reference.id,
+            reasoning: reference.reasoning,
           },
         );
         return {
@@ -203,7 +200,8 @@ export async function loadDynamicModelLayer(
         const { choice, live } = await resolveEveDynamicModel(
           result as PublicAgentDynamicModelResult,
           bundle,
-          { agentModelOptions: loaded.modelOptions },
+          undefined,
+          loaded.modelOptions,
         );
         return {
           ...(live !== undefined && { live }),
