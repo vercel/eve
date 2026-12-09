@@ -7,7 +7,10 @@ export interface Storage {
   put(key: string, value: unknown, days?: number): Promise<void>;
   observe(observation: Observation): Promise<void>;
   list<T>(prefix: string, limit?: number): Promise<T[]>;
-  observations(from: number, to: number): Promise<{ values: Observation[]; complete: boolean }>;
+  observations(
+    from: number,
+    to: number,
+  ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }>;
   acquire(owner: string, leaseMs?: number): Promise<Active | null>;
   save(lease: Lease, experiment: Experiment | null): Promise<void>;
   renew(lease: Lease, leaseMs?: number): Promise<void>;
