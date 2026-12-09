@@ -17,7 +17,7 @@ import {
   bundleAuthoredModuleForGeneration,
   loadAuthoredModuleNamespace,
 } from "#internal/authored-module-loader.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 describe("loadAuthoredModuleNamespace", () => {
   const createAppRoot = useTemporaryAppRoots();

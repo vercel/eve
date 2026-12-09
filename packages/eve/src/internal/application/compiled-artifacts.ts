@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
+import type { AuthoredWorkflowModules } from "#hosts/workflow/build.js";
 import { createAgentEntryData } from "#compiler/agent-entry.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
 import {
@@ -21,7 +21,7 @@ import {
   type PreparedAuthoredRuntimeModules,
 } from "#internal/authored-runtime-modules.js";
 import { type InstrumentationLayout } from "#internal/instrumentation-layout.js";
-import { resolveWorkflowWorldImport } from "#internal/workflow/world-target.js";
+import { resolveWorkflowWorldImport } from "#hosts/workflow/world-target.js";
 import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "#internal/nitro/host/build-deployment-id.js";
 
 export type BuiltInWorkflowWorldTarget = "local" | "vercel";
@@ -164,7 +164,7 @@ function createCompiledArtifactsBootstrapSource(input: {
     `import data from ${stringifyNitroDataImportSpecifier("text", input.dataPath)};`,
     `import { createAgentEntry } from ${stringifyEsmImportSpecifier(input.agentEntryImportPath)};`,
     `import { installBundledCompiledArtifacts } from ${stringifyEsmImportSpecifier(input.installModulePath)};`,
-    `import { installEveWorkflowQueueNamespace } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/internal/workflow/queue-namespace.ts"))};`,
+    `import { installEveWorkflowQueueNamespace } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/hosts/workflow/queue.ts"))};`,
     "",
     "const { agentEntryData, ...artifacts } = JSON.parse(data);",
     "const agentEntry = createAgentEntry(agentEntryData);",
@@ -175,7 +175,7 @@ function createCompiledArtifactsBootstrapSource(input: {
 }
 
 function resolveInstallWorldImportSpecifier(): string {
-  return resolvePackageSourceFilePath("src/execution/install-workflow-world.ts");
+  return resolvePackageSourceFilePath("src/hosts/workflow/world-install.ts");
 }
 
 interface WorkflowWorldWiring {
@@ -187,13 +187,13 @@ interface WorkflowWorldWiring {
 function resolveWorkflowWorldWiring(packageName: string): WorkflowWorldWiring {
   if (packageName === "@workflow/world-local") {
     const dataDirectoryImportSpecifier = stringifyEsmImportSpecifier(
-      resolvePackageSourceFilePath("src/internal/workflow/local-world-data-directory.ts"),
+      resolvePackageSourceFilePath("src/hosts/workflow/world-dir.ts"),
     );
     const deliveryTimeoutsImportSpecifier = stringifyEsmImportSpecifier(
-      resolvePackageSourceFilePath("src/internal/workflow/local-world-delivery-timeouts.ts"),
+      resolvePackageSourceFilePath("src/hosts/workflow/runtime/local-world-delivery-timeouts.ts"),
     );
     const queueAuthImportSpecifier = stringifyEsmImportSpecifier(
-      resolvePackageSourceFilePath("src/internal/workflow/local-world-queue-auth.ts"),
+      resolvePackageSourceFilePath("src/hosts/workflow/runtime/local-world-queue-auth.ts"),
     );
     const moduleImportSpecifier = resolvePackageCompiledFilePath(
       `src/compiled/${packageName}/index.js`,
@@ -257,7 +257,7 @@ export function createWorkflowWorldPluginSource(input: {
     `import * as workflowWorldModule from ${stringifyEsmImportSpecifier(wiring.moduleImportSpecifier)};`,
     ...wiring.extraImportLines,
     `import { installWorkflowWorld } from ${stringifyEsmImportSpecifier(resolveInstallWorldImportSpecifier())};`,
-    `import { installWorkflowDeploymentId } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/execution/install-workflow-deployment-id.ts"))};`,
+    `import { installWorkflowDeploymentId } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/hosts/workflow/deployment-id.ts"))};`,
     "",
     `installWorkflowDeploymentId(${JSON.stringify(BUILD_DEPLOYMENT_ID_PLACEHOLDER)});`,
     wiring.createWorldSource,

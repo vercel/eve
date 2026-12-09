@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
-import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
-import type { ActorDeliverResult } from "#execution/core-actors/fenced-actor.js";
+import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import type { ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
 import { eventsOf } from "#harness/publication.js";
-import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
-import { createScriptedModel, type ScriptedTurn } from "#internal/testing/scripted-model.js";
+import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";

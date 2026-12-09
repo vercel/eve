@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPromptCommandOutput } from "#setup/cli/index.js";
 import { captureVercel, type VercelCaptureResult } from "#setup/primitives/index.js";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { readProjectLink } from "./project-resolution.js";
 import { resolveVercelHostFrameworkPreset } from "./scaffold/index.js";
 import {

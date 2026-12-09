@@ -4,8 +4,8 @@ import { z } from "#compiled/zod/index.js";
 import {
   createBuiltinDurableDriver,
   defineBuiltinDurableTool,
-} from "#execution/core-actors/durable-tools.js";
-import { runCoreTurn } from "#internal/testing/scripted-model.js";
+} from "#hosts/fenced/durable-tools.js";
+import { runCoreTurn } from "#testing/scripted-model.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 

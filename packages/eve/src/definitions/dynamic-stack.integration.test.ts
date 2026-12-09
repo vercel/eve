@@ -14,15 +14,12 @@ import { defineDynamic as defineDynamicModel } from "#public/definitions/model.j
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { attachClientContext } from "#internal/client-context.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import {
-  startTestSession,
-  type TestSessionHostKind,
-} from "#internal/testing/test-session-hosts.js";
+import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineInstructions } from "#public/definitions/instructions.js";

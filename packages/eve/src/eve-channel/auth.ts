@@ -1,4 +1,4 @@
-import { vercelOidc, withAuthChallenges, type VercelOidcOptions } from "#public/channels/auth.js";
+import { vercelOidc, withAuthChallenges, type VercelOidcOptions } from "#channels/auth.js";
 import { areTokenClaimMatchersSatisfied } from "#channel/auth/token-claims.js";
 import type { EveAuthFn } from "#eve-channel/types.js";
 

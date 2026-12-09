@@ -4,7 +4,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { buildChannelInstrumentationProjection } from "#channel/instrumentation.js";
 import { resolveAudience } from "#channel/audience.js";
 import type { AudienceContext } from "#shared/conversation-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const audienceInput: AudienceContext<Record<string, unknown>> = {
   caller: { type: "anonymous" },

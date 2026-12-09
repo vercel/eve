@@ -30,7 +30,7 @@ vi.mock("#evals/cli/eval-state-directory.js", () => ({
   createEvalStateDirectory: vi.fn(async () => "/app/.eve/eval-servers/run_1"),
   removeEvalStateDirectory: vi.fn(async () => {}),
 }));
-vi.mock("#execution/sandbox/active-connections.js", () => ({
+vi.mock("#sandbox/runtime/active-connections.js", () => ({
   shutdownActiveSandboxConnections: vi.fn(async () => {}),
 }));
 

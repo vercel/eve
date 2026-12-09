@@ -8,8 +8,8 @@ import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
-import { withInterruptedSession } from "#internal/testing/interrupted-session.js";
+} from "#testing/approval-resume.js";
+import { withInterruptedSession } from "#testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
 import { waiting } from "#protocol/session-projection/ui-selectors.js";

@@ -8,9 +8,9 @@ import {
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { encodeTaskId } from "#internal/a2a/ids.js";
-import { requiredRecord, requiredString } from "#internal/testing/scenario-values.js";
-import { a2aChannel } from "#public/channels/a2a.js";
-import { withAuthChallenges } from "#public/channels/auth.js";
+import { requiredRecord, requiredString } from "#testing/scenario-values.js";
+import { a2aChannel } from "#channels/a2a.js";
+import { withAuthChallenges } from "#channels/auth.js";
 import { askQuestion } from "#public/tools/ask-question.js";
 import { defineTool } from "#public/tools/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

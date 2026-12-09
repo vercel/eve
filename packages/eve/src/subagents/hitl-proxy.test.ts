@@ -5,7 +5,7 @@ import type { HarnessSession } from "#harness/types.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { routeAnswer } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { withPublished, withRelays } from "#internal/testing/session-machine.js";
+import { withPublished, withRelays } from "#testing/session-machine.js";
 import { hasDeliverableParentContent } from "#kernel/relay.js";
 import { routeDeliverPayload } from "#subagents/hitl-proxy.js";
 

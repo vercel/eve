@@ -5,7 +5,8 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { buildAgentStack } from "#definitions/compiled-stack.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { agentContentsOf, fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
 import { defaultEveHarness } from "#execution/default-harness.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import {
@@ -33,7 +34,7 @@ import {
   inlineTool,
   nativeCatalog,
   toolMap,
-} from "#internal/testing/catalog-fixtures.js";
+} from "#testing/catalog-fixtures.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
@@ -553,17 +554,30 @@ describe("fromPublicTools", () => {
       const bundle = catalogBundle({
         connections: [linear.definition, github.definition],
       });
-      const withHarness = {
-        ...bundle,
-        resolvedAgent: {
-          ...bundle.resolvedAgent,
-          config: {
-            ...bundle.resolvedAgent.config!,
-            experimental: { harness },
-          },
-        },
-      };
-      ctx.set(SessionAgentKey, fromCompiledBundle(withHarness));
+      const baseAgent = fromCompiledBundle(bundle);
+      const customStack = stackOf([
+        { harness, label: "agent.ts" },
+        { harness: defaultEveHarness, label: "eve" },
+      ]);
+      ctx.set(
+        SessionAgentKey,
+        createSessionAgent({
+          adapters: bundle.adapterRegistry,
+          compiled: bundle,
+          connections: baseAgent.connections,
+          delegates: baseAgent.delegates,
+          harness: async () =>
+            buildAgentStack({ ...(await agentContentsOf(bundle)), harness: customStack }),
+          id: () => baseAgent.id,
+          name: () => baseAgent.name,
+          nodeId: () => baseAgent.nodeId,
+          reference: () => baseAgent.reference,
+          revision: () => baseAgent.revision(),
+          roster: baseAgent.roster,
+          sandbox: () => baseAgent.sandbox(),
+          settings: () => baseAgent.settings,
+        }),
+      );
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));
       enterSessionProjection(ctx, undefined);
       const catalog = await nativeCatalog({

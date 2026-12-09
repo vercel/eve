@@ -26,9 +26,9 @@ import {
   EVE_NAMESPACE_NAMES,
   EVE_NAMESPACE_RESERVATION,
   NAMES_OUTSIDE_EVE_NAMESPACE,
-} from "#internal/testing/catalog-fixtures.js";
+} from "#testing/catalog-fixtures.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { labelCallbacks } from "#internal/testing/tool-labels.js";
+import { labelCallbacks } from "#testing/tool-labels.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { defineTool, disableTool } from "#tools/definition.js";
 import { defineMemory } from "#public/memory/index.js";

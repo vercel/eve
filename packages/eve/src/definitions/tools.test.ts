@@ -7,11 +7,11 @@ import {
   dynamicTools,
   evaluationError,
   definitionSession,
-} from "#internal/testing/definition-session.js";
+} from "#testing/definition-session.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { defineAgent } from "#public/definitions/agent.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { toolResultFrom, type ToolResultSource } from "#public/tools/result.js";
@@ -21,7 +21,7 @@ import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
 import { bash } from "#tools/provided/bash.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { nativeCatalog } from "#internal/testing/catalog-fixtures.js";
+import { nativeCatalog } from "#testing/catalog-fixtures.js";
 
 const tool = (description = "Search issues.") =>
   defineTool({ description, execute: async () => null, inputSchema: {} });

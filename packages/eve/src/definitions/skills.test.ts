@@ -5,7 +5,7 @@ import {
   callSkills,
   evaluationError,
   definitionSession,
-} from "#internal/testing/definition-session.js";
+} from "#testing/definition-session.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";

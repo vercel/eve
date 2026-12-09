@@ -5,19 +5,19 @@ import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
 import { createAgent } from "#embed/create-agent.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
-import { createLocalRuntime } from "#execution/local/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { resetTestRealm } from "#internal/testing/reset-test-realm.js";
+import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
 
 const prewarmWorkflowSessionMock = vi.fn();
 const getWorldMock = vi.fn();
 
-vi.mock("#execution/session-prewarm.js", () => ({
+vi.mock("#hosts/workflow/runtime/session-prewarm.js", () => ({
   prewarmWorkflowSession: (...args: unknown[]) => prewarmWorkflowSessionMock(...args),
 }));
-vi.mock("#internal/workflow/runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   cancelRun: vi.fn(),
   getHookByToken: vi.fn(),
   getRun: vi.fn(),
@@ -217,7 +217,7 @@ describe("eve/server in a standalone Workflow deployment", () => {
   });
 
   it("reports missing history without first loading the Workflow runtime", async () => {
-    const { getRun } = await import("#internal/workflow/runtime.js");
+    const { getRun } = await import("#hosts/workflow/runtime/runtime.js");
     const { WorkflowRunNotFoundError } = await import("#compiled/@workflow/errors/index.js");
     const missing = new WorkflowRunNotFoundError("wrun_missing");
     vi.mocked(getRun).mockImplementationOnce(() => {
@@ -230,7 +230,7 @@ describe("eve/server in a standalone Workflow deployment", () => {
   });
 
   it("reports an inactive session without first loading the Workflow runtime", async () => {
-    const { resumeHook } = await import("#internal/workflow/runtime.js");
+    const { resumeHook } = await import("#hosts/workflow/runtime/runtime.js");
     const { WorkflowRunNotFoundError } = await import("#compiled/@workflow/errors/index.js");
     getWorldMock.mockResolvedValue({});
     vi.mocked(resumeHook).mockRejectedValueOnce(new WorkflowRunNotFoundError("wrun_missing"));
@@ -274,7 +274,7 @@ describe("eve/server in a standalone Workflow deployment", () => {
   });
 
   it("exposes prewarmSession on createWorkflowRuntime() directly", async () => {
-    const { createWorkflowRuntime } = await import("#execution/workflow-runtime.js");
+    const { createWorkflowRuntime } = await import("#hosts/workflow/runtime/workflow-runtime.js");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_direct");
     prewarmWorkflowSessionMock.mockResolvedValue({ status: "ready" });
     const runtime = createWorkflowRuntime();

@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createChannelOperations } from "#channel/channel-operations.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { getRun, getWorld } from "#internal/workflow/runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 

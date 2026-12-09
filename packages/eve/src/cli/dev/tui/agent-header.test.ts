@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentInfoResult } from "#client/index.js";
 import { stripAnsi } from "#cli/ui/terminal-text.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
 
 import { buildAgentHeader } from "./agent-header.js";
 import { createTheme } from "./theme.js";

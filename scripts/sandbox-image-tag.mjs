@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 const dockerfilePath = fileURLToPath(new URL("../packages/eve/Dockerfile", import.meta.url));
 const gitDockerfilePath = fileURLToPath(new URL("../packages/eve/Dockerfile.git", import.meta.url));
 const pinnedTagPath = fileURLToPath(
-  new URL("../packages/eve/src/execution/sandbox/bindings/eve-image.ts", import.meta.url),
+  new URL("../packages/eve/src/sandbox/runtime/bindings/eve-image.ts", import.meta.url),
 );
 
 const dockerfile = await readDockerfile(dockerfilePath, "packages/eve/Dockerfile");
