@@ -10,6 +10,7 @@ import createTool from "../../../tools/create_contentful_entry";
 import type { JsonValue } from "../../json";
 import { isObject } from "../../values";
 import { configurationKey } from "../config";
+import { contentfulCreateInputSchema, MAX_NEW_ASSETS } from "../input-schemas";
 import { UPLOAD_HOST } from "../model";
 import { contentType, createCmaFake, link } from "../testing/cma";
 import type { CmaFake, CmaRequest, CmaResource } from "../testing/cma";
@@ -154,8 +155,14 @@ const containsBytes = <T>(value: T): boolean =>
     Object.values(value).some(containsBytes));
 
 /* A just-bash session sandbox holding the staged attachment, read through the tool's real reader. */
-const stagedFileContext = (callId: string, bytes: Uint8Array = png) => {
-  const bash = new Bash({ files: { [fileAsset.sourcePath]: bytes } });
+const stagedFileContext = (
+  callId: string,
+  bytes: Uint8Array = png,
+  others: Record<string, Uint8Array> = {}
+) => {
+  const bash = new Bash({
+    files: { [fileAsset.sourcePath]: bytes, ...others },
+  });
   const sandbox: Pick<SandboxSession, "run" | "readFile"> = {
     readFile: async ({ path }) =>
       new ReadableStream<Uint8Array>({
@@ -640,6 +647,51 @@ describe("creating entries with binary attachments", () => {
     expect(result.assets.map((asset) => asset.stage)).toEqual([
       "published",
       "published",
+    ]);
+  });
+
+  it("reserves staged-file asset IDs within Contentful's 64-character limit up to the asset cap", async () => {
+    const f = cma();
+    const assets = Array.from({ length: MAX_NEW_ASSETS }, (_, index) => ({
+      ...fileAsset,
+      key: `image-${index}`,
+      sourcePath: `/workspace/.eve/attachments/image-${index}.png`,
+    }));
+    const files = Object.fromEntries(
+      assets.map(({ sourcePath }, index) => [
+        sourcePath,
+        Buffer.concat([png, Buffer.from([index])]),
+      ])
+    );
+    const result = await createTool.execute(
+      {
+        ...input,
+        assets,
+        fields: [
+          input.fields[0],
+          { fieldId: "image", value: { newAsset: "image-0" } },
+          {
+            fieldId: "gallery",
+            value: assets.slice(1).map(({ key }) => ({ newAsset: key })),
+          },
+        ],
+      },
+      stagedFileContext("call-1", png, files)
+    );
+    expect(result).toMatchObject({ complete: true, error: null });
+    const ids = f
+      .writes()
+      .filter(isAssetCreate)
+      .map(({ id }) => id ?? "");
+    expect(ids).toHaveLength(MAX_NEW_ASSETS);
+    expect(Math.max(...ids.map((id) => id.length))).toBe(64);
+    expect(
+      contentfulCreateInputSchema.safeParse({
+        ...input,
+        assets: [...assets, { ...fileAsset, key: "one-too-many" }],
+      }).error?.issues
+    ).toMatchObject([
+      { code: "too_big", maximum: MAX_NEW_ASSETS, path: ["assets"] },
     ]);
   });
 
@@ -1972,21 +2024,31 @@ describe("asset-backed creation recovery", () => {
     }
   );
 
-  it.each([
-    ["processed", isAssetPublish, 1, "created"],
-    ["published", isEntryCreate, 0, "created"],
-  ] as const)(
-    "resumes a saved creating asset that a lost attempt already %s",
-    async (_case, crashAt, assetPublishes, outcome) => {
+  const sources = [
+    ["URL", input, (callId: string) => ({ ...toolContext(), callId })],
+    ["staged-file", fileInput, (callId: string) => stagedFileContext(callId)],
+  ] as const;
+  const lostStages = [
+    ["unprocessed", (request: CmaRequest) => request.action === "process", 1],
+    ["processed", isAssetPublish, 1],
+    ["published", isEntryCreate, 0],
+  ] as const;
+  it.each(
+    sources.flatMap(([source, value, context]) =>
+      lostStages.map(
+        ([stage, crashAt, assetPublishes]) =>
+          [source, stage, value, context, crashAt, assetPublishes] as const
+      )
+    )
+  )(
+    "resumes a saved creating %s asset that a lost attempt already left %s",
+    async (_source, _stage, value, context, crashAt, assetPublishes) => {
       const f = cma();
       f.failWhen(crashAt, new Error("Process killed"), 1);
-      await createTool.execute(input, { ...toolContext(), callId: "call-1" });
+      await createTool.execute(value, context("call-1"));
       testState.reset();
       f.failWhen(isAssetCreate, new Error("Connection reset"), 1);
-      const interrupted = await createTool.execute(input, {
-        ...toolContext(),
-        callId: "call-2",
-      });
+      const interrupted = await createTool.execute(value, context("call-2"));
       expect(interrupted).toMatchObject({
         assets: [{ stage: "creating", version: null }],
         complete: false,
@@ -1995,16 +2057,16 @@ describe("asset-backed creation recovery", () => {
       f.fetch.mockClear();
       const resumed = await createTool.execute(
         {
-          ...input,
+          ...value,
           resumeFrom: "recoveryId" in interrupted ? interrupted.recoveryId : "",
         },
-        { ...toolContext(), callId: "call-3" }
+        context("call-3")
       );
       expect(resumed).toMatchObject({
         assets: [{ stage: "published", version: 3 }],
         complete: true,
         error: null,
-        outcome,
+        outcome: "created",
       });
       expect(f.writes().filter(isAssetPublish)).toHaveLength(assetPublishes);
       expect([f.assets.size, f.entries.size]).toEqual([1, 1]);

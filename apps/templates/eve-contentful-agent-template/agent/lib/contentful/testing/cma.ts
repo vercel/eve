@@ -128,6 +128,8 @@ const parse = (input: URL | string, init: RequestInit = {}): CmaRequest => {
   };
 };
 
+const RESOURCE_ID = /^[a-zA-Z0-9-_.]{1,64}$/u;
+
 const error = (status: number, id: string, message: string) =>
   Response.json({ message, sys: { id, type: "Error" } }, { status });
 
@@ -180,7 +182,8 @@ const save = (request: CmaRequest, raw: CmaResource) => {
  *
  * @remarks
  * Models GET by ID, `sys.id[in]` collection queries per collection with
- * `select`, entry creation by POST or by PUT with a reserved ID, saves and
+ * `select`, entry creation by POST or by PUT with a reserved ID (which must
+ * satisfy Contentful's 1 to 64 character resource ID rule), saves and
  * publication bound to `X-Contentful-Version` (409 on mismatch), required-field
  * and processed-file checks on publication (422), asset processing, and the
  * Upload API. Resources are stored by reference, so a test can mutate one to
@@ -311,6 +314,11 @@ export const createCmaFake = (options: CmaFakeOptions = {}) => {
     const { fields = {}, metadata } = (request.body ??
       {}) as Partial<CmaResource>;
     const contentTypeId = request.headers.get("x-contentful-content-type");
+    if (request.id !== null && !RESOURCE_ID.test(request.id)) {
+      return violation(
+        `resource ID ${request.id} (${request.id.length} characters) does not match ${RESOURCE_ID}`
+      );
+    }
     if (request.collection === "entries" && !contentTypeId) {
       return error(422, "InvalidEntry", "Missing content type.");
     }
