@@ -8,7 +8,7 @@ import {
   resolvedCoreHost,
   withCoreHost,
   type HostPorts,
-} from "#execution/core-host.js";
+} from "#context/core-host.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
