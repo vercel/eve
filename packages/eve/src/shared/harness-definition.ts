@@ -94,15 +94,6 @@ export type HarnessAction =
   | { readonly fail: string | { readonly message: string } }
   | { readonly wait: "tasks" };
 
-export const HarnessNextRetry = Symbol("eve.harness.next.retry");
-
-export type InternalHarnessNextContext = HarnessNextContext & {
-  readonly [HarnessNextRetry]?: {
-    readonly kind?: "length" | "missing_final_output";
-    readonly missingFinalOutputRetries: number;
-  };
-};
-
 /** Context passed to `next`. */
 export interface HarnessNextContext extends HarnessContext {
   /** Why `next` is being asked right now. */

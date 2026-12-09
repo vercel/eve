@@ -1,4 +1,7 @@
-import { DefaultModelRetryLayer } from "#execution/default-model-retry-layer.js";
+import {
+  DefaultModelRetryLayer,
+  type ModelRetryDefinition,
+} from "#execution/default-model-retry-layer.js";
 import { defaultRecoveryLayers } from "#execution/model-port/default-policies.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { staleAnswersPolicy, textAnswersPolicy } from "#harness/hitl/index.js";
@@ -6,9 +9,8 @@ import { defaultCompaction } from "#public/experimental/compaction/default.js";
 import { defaultCompactionOptionsOf } from "#shared/compaction-strategy.js";
 import {
   defineHarness,
-  HarnessNextRetry,
   type Harness,
-  type InternalHarnessNextContext,
+  type HarnessNextContext,
 } from "#shared/harness-definition.js";
 
 const compactionPolicy = defineHarness({
@@ -20,13 +22,27 @@ const MAX_LENGTH_CONTINUATIONS = 3;
 const MAX_MISSING_FINAL_OUTPUT_RETRIES = 2;
 const LENGTH_CONTINUATION_PROMPT =
   "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
-const modelRetryLayer = { [DefaultModelRetryLayer]: true };
-const lengthContinuation = defineHarness({
-  ...modelRetryLayer,
-  name: "eve/length-continuation",
-  async next(ctx: InternalHarnessNextContext, below) {
-    const action = await below();
-    if (ctx[HarnessNextRetry]?.kind !== "length" || !("settle" in action)) return action;
+
+function defineModelRetryLayer(
+  name: string,
+  retry: NonNullable<ModelRetryDefinition[typeof DefaultModelRetryLayer]>,
+  shouldRetry: (ctx: HarnessNextContext) => boolean,
+): Harness {
+  const layer: ModelRetryDefinition = {
+    [DefaultModelRetryLayer]: retry,
+    name,
+    async next(ctx, below) {
+      const action = await below();
+      return "settle" in action && shouldRetry(ctx) ? { model: { message: retry.notice } } : action;
+    },
+  };
+  return defineHarness(layer);
+}
+
+const lengthContinuation = defineModelRetryLayer(
+  "eve/length-continuation",
+  { reason: "length", notice: LENGTH_CONTINUATION_PROMPT },
+  (ctx) => {
     let count = 0;
     for (let index = ctx.history.length - 1; index >= 0; index -= 1) {
       const message = ctx.history[index];
@@ -34,27 +50,15 @@ const lengthContinuation = defineHarness({
       if (message?.role !== "user" || message.content !== LENGTH_CONTINUATION_PROMPT) break;
       count += 1;
     }
-    return count < MAX_LENGTH_CONTINUATIONS
-      ? { model: { message: LENGTH_CONTINUATION_PROMPT } }
-      : action;
+    return count < MAX_LENGTH_CONTINUATIONS;
   },
-});
+);
 
-const missingFinalOutput = defineHarness({
-  ...modelRetryLayer,
-  name: "eve/missing-final-output",
-  async next(ctx: InternalHarnessNextContext, below) {
-    const action = await below();
-    const retry = ctx[HarnessNextRetry];
-    if (
-      retry?.kind !== "missing_final_output" ||
-      retry.missingFinalOutputRetries >= MAX_MISSING_FINAL_OUTPUT_RETRIES ||
-      !("settle" in action)
-    )
-      return action;
-    return { model: { message: FINAL_OUTPUT_MISSING } };
-  },
-});
+const missingFinalOutput = defineModelRetryLayer(
+  "eve/missing-final-output",
+  { reason: "missing_final_output", notice: FINAL_OUTPUT_MISSING, anchorNotice: true },
+  (ctx) => ctx.continuations < MAX_MISSING_FINAL_OUTPUT_RETRIES,
+);
 
 /**
  * eve's default harness: model-call resilience (`eve/compact-on-overflow`, `eve/degrade-images`,

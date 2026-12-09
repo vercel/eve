@@ -158,7 +158,20 @@ describe("runNextStage default policies", () => {
     ["length", 3, "reached the output length limit"],
     ["missing_final_output", 2, FINAL_OUTPUT_MISSING],
   ] as const)("applies and caps the %s next policy", async (modelRetry, max, notice) => {
-    const { runtime, store } = setupHarnessTurn(defineHarness({}));
+    let rewriteRetry = modelRetry === "missing_final_output";
+    const { runtime, store } = setupHarnessTurn(
+      defineHarness({
+        async next(_ctx, below) {
+          const action = await below();
+          if (!("model" in action) || action.model === true) return action;
+          if (rewriteRetry) {
+            rewriteRetry = false;
+            return { model: true };
+          }
+          return structuredClone(action);
+        },
+      }),
+    );
     const request = () =>
       runNextStage(runtime, store, {
         defaultAction: () => ({ settle: {} }),
@@ -166,6 +179,10 @@ describe("runNextStage default policies", () => {
         reason: "model",
         settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
       });
+    if (rewriteRetry) {
+      expect((await request()).outcome.kind).toBe("continue");
+      expect(store.session().history).toEqual([]);
+    }
     for (let index = 0; index < max; index += 1)
       expect((await request()).outcome.kind).toBe("continue");
     expect((await request()).outcome.kind).not.toBe("continue");
@@ -175,12 +192,6 @@ describe("runNextStage default policies", () => {
         (message) => typeof message.content === "string" && message.content.includes(notice),
       ),
     ).toHaveLength(max);
-    if (modelRetry === "missing_final_output") {
-      expect(readTurnState(store.session().state).missingFinalOutputRetries).toEqual({
-        count: max,
-        turnId: "turn_0",
-      });
-    }
   });
 });
 

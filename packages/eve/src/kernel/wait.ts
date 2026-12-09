@@ -9,7 +9,7 @@ import type { SessionView as SessionTables } from "#protocol/session-projection/
 export interface WaitFacts {
   readonly activeTurnId: string | undefined;
   readonly hasQueuedTurnInput: boolean;
-  readonly hasSignIns: boolean;
+  readonly hasOtherPersonWait: boolean;
   readonly ownOpenRequestIds: ReadonlySet<string>;
   readonly taskCallIds: readonly string[];
   readonly tables: SessionTables;
@@ -50,7 +50,7 @@ export function sessionWait(
   if (continuation !== undefined) return { kind: "runnable", continuation };
   const reasons: WaitReason[] = [];
   if (due.length > 0) reasons.push("continuation");
-  if (facts.ownOpenRequestIds.size > 0 || facts.hasSignIns) reasons.push("person");
+  if (facts.ownOpenRequestIds.size > 0 || facts.hasOtherPersonWait) reasons.push("person");
   if (facts.taskCallIds.length > 0) reasons.push("tasks");
   const steers =
     facts.hasQueuedTurnInput &&

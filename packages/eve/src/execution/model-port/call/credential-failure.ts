@@ -1,9 +1,7 @@
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import { stopForSignIn } from "#execution/hitl/intake.js";
 import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
-import type { SessionView } from "#harness/session-machine/view.js";
-import { failTurn, type SessionStore, type StepRuntime } from "#execution/step-session.js";
-import type { StepResult } from "#harness/types.js";
+import type { AuthorizationSignal } from "#harness/authorization.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import { displayProperName } from "#protocol/session-projection/display-name.js";
 import {
   handleAuthorizationError,
@@ -12,58 +10,29 @@ import {
 } from "#runtime/connections/scoped-authorization.js";
 import { supportsInteractiveAuthorization } from "#shared/connection-types.js";
 import { credentialFailureCode } from "./credential.js";
-import { type ModelCredentialFailureCode, rejectsCredential } from "./errors.js";
+import { ModelCredentialFailure, rejectsCredential } from "./errors.js";
 
-export async function pauseForModelSignIn(
-  runtime: StepRuntime,
-  store: SessionStore,
+export async function prepareModelSignIn(
   required: ScopedAuthorizationRequiredError,
-  beforePause?: () => Promise<void>,
-): Promise<StepResult> {
+): Promise<AuthorizationSignal> {
   if (!supportsInteractiveAuthorization(required.scoped.authorization)) {
-    return await failModelCredential(
-      runtime,
-      store,
-      "MODEL_AUTHORIZATION_FAILED",
-      required.cause,
-      required.scoped,
-    );
+    throw new ModelCredentialFailure("MODEL_AUTHORIZATION_FAILED", required.scoped, required.cause);
   }
-  let signIn: Awaited<ReturnType<typeof handleAuthorizationError>>;
   try {
-    signIn = await handleAuthorizationError(required, { evictToken: false });
+    return await handleAuthorizationError(required, { evictToken: false });
   } catch (error) {
-    return await failModelCredential(
-      runtime,
-      store,
-      credentialFailureCode(error),
-      error,
-      required.scoped,
-    );
+    throw new ModelCredentialFailure(credentialFailureCode(error), required.scoped, error);
   }
-  await beforePause?.();
-  return await stopForSignIn(runtime, store, signIn);
 }
 
-export async function failModelCredential(
-  runtime: StepRuntime,
-  store: SessionStore,
-  code: ModelCredentialFailureCode,
-  error: unknown,
-  scoped: ScopedAuthorization,
-): Promise<StepResult> {
-  const name = providerName(store.view(), scoped);
-  return await failTurn(runtime, store, error, code, credentialFailureMessage(code, name, error));
-}
-
-function credentialFailureMessage(
-  code: ModelCredentialFailureCode,
-  name: string,
-  error: unknown,
+export function credentialFailureMessage(
+  { code, cause, scoped }: ModelCredentialFailure,
+  view: SessionView,
 ): string {
+  const name = providerName(view, scoped);
   switch (code) {
     case "MODEL_AUTHORIZATION_FAILED":
-      return signInFailureMessage(name, error);
+      return signInFailureMessage(name, cause);
     case "MODEL_CREATE_FAILED":
       return `eve couldn't build the model from the ${name} credential.`;
     case "MODEL_CREDENTIAL_FAILED":
@@ -96,9 +65,7 @@ function signInFailureMessage(name: string, error: unknown): string {
 }
 
 function providerName(view: SessionView, signIn: ScopedAuthorization): string {
-  const cards = Object.values(view.projection.view.interactions).flatMap(
-    (row) => row.request.signIn ?? [],
-  );
+  const cards = Object.values(view.interactions).flatMap((row) => row.request.signIn ?? []);
   const card = cards.findLast((asked) => asked.name === signIn.scope);
   return signIn.authorization.displayName ?? card?.displayName ?? displayProperName(signIn.scope);
 }

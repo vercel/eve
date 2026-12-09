@@ -8,7 +8,10 @@ import {
   stepCatalog,
   stepDraft,
 } from "#definitions/harness/stack.js";
-import { DefaultModelRetryLayer } from "#execution/default-model-retry-layer.js";
+import {
+  DefaultModelRetryLayer,
+  type ModelRetryDefinition,
+} from "#execution/default-model-retry-layer.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
@@ -33,25 +36,20 @@ import {
   type HarnessModelMessage,
 } from "#harness/messages.js";
 import { requestCalls } from "#harness/session-machine/calls.js";
-import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { completeParts } from "#harness/session-machine/content.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import {
-  recordMissingFinalOutputRetry,
-  setNextState,
-} from "#harness/session-machine/transitions.js";
+import { setNextState } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import type { AfterModelRetry } from "#kernel/after-model.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import {
-  HarnessNextRetry,
   type HarnessAction,
   type HarnessContext,
   type HarnessLastStep,
   type HarnessNextCall,
-  type InternalHarnessNextContext,
+  type HarnessNextContext,
 } from "#shared/harness-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
@@ -82,12 +80,19 @@ export async function runNextStage(
   input: RunNextInput,
 ): Promise<StepResult> {
   const stack = await sessionHarness(runtime.ctx);
-  const nextLayers = stack.layers.flatMap((layer, index) =>
-    typeof layer.definition?.next === "function" &&
-    (input.modelRetry !== undefined || !(DefaultModelRetryLayer in layer.definition))
-      ? [{ fn: layer.definition.next, key: `${layer.label}:${index}` }]
-      : [],
-  );
+  const nextLayers = stack.layers.flatMap((layer, index) => {
+    const definition: ModelRetryDefinition | undefined = layer.definition;
+    if (typeof definition?.next !== "function") return [];
+    const retry = definition[DefaultModelRetryLayer];
+    if (retry !== undefined && retry.reason !== input.modelRetry) return [];
+    return [
+      {
+        fn: definition.next,
+        key: (retry === undefined ? undefined : definition.name) ?? `${layer.label}:${index}`,
+        retry,
+      },
+    ];
+  });
   const workingTasks = runtime.hostPorts.backgroundTasks.workingTaskIds(store.session());
   const currentState = store.view().turn.next ?? {
     continuations: {},
@@ -102,7 +107,6 @@ export async function runNextStage(
 
   const loadDraft = once(() => stepDraft(stepSourceOf(runtime, store)));
   const history = store.session().history;
-  const retryRecord = store.view().turn.missingFinalOutputRetries;
   let baseCtx: HarnessContext | undefined;
   const contextOf = () =>
     (baseCtx ??= harnessContext(runtime.ctx, {
@@ -121,13 +125,8 @@ export async function runNextStage(
       undefined,
       async (layer, _, below) => {
         let belowAction: HarnessAction | undefined;
-        const context: InternalHarnessNextContext = {
+        const context: HarnessNextContext = {
           ...contextOf(),
-          [HarnessNextRetry]: {
-            kind: input.modelRetry,
-            missingFinalOutputRetries:
-              retryRecord?.turnId === turnId ? (retryRecord?.count ?? 0) : 0,
-          },
           calls,
           continuations: currentState.continuations[layer.key] ?? 0,
           lastStep,
@@ -138,6 +137,7 @@ export async function runNextStage(
           await layer.fn(context, async () => (belowAction = await below())),
         );
         if (
+          layer.retry === undefined &&
           ("model" in chosen || "call" in chosen) &&
           !("model" in (belowAction ?? (await defaultAction())))
         ) {
@@ -233,14 +233,19 @@ export async function runNextStage(
 
   if ("model" in action) {
     const message = action.model === true ? undefined : action.model.message;
-    const finalOutputRetry =
-      input.modelRetry === "missing_final_output" &&
-      message === FINAL_OUTPUT_MISSING &&
-      turnId !== undefined;
-    if (finalOutputRetry) await store.apply(recordMissingFinalOutputRetry(store.view(), turnId));
-    const appended = finalOutputRetry
-      ? anchorToTurn(createFrameworkUserMessage("execution.retry", message), turnId)
-      : harnessMessage(message);
+    const retryLayer = nextLayers.find(
+      (layer) => layer.retry?.notice === message && layer.retry !== undefined,
+    );
+    if (retryLayer !== undefined) {
+      const { key } = retryLayer;
+      nextContinuations[key] = (nextContinuations[key] ?? 0) + 1;
+    }
+    const appended =
+      retryLayer?.retry?.anchorNotice === true &&
+      typeof message === "string" &&
+      turnId !== undefined
+        ? anchorToTurn(createFrameworkUserMessage("execution.retry", message), turnId)
+        : harnessMessage(message);
     if (
       nextLayers.length > 0 ||
       incremented.size > 0 ||

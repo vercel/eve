@@ -26,9 +26,9 @@ import {
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
-import { coreAttachments, coreHost } from "#execution/core-host.js";
+import { coreAttachments, coreHost, type ModelCredentialsPort } from "#execution/core-host.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
-import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
+import { enforceBudget, humanInputContext, stopForSignIn } from "#execution/hitl/intake.js";
 import {
   modelIdentity,
   type ModelProfile,
@@ -90,7 +90,7 @@ import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
-import { isScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
+import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import type { HarnessCallRequest, HarnessRequest } from "#shared/harness-definition.js";
@@ -523,16 +523,7 @@ export async function runModelStep(
       if (generation.interrupted) return await steered();
       const creds = coreHost().modelCredentials;
       if (creds === undefined) throw error;
-      if (credentialError instanceof ModelCredentialFailure) {
-        return await creds.failModelCredential(
-          runtime,
-          store,
-          credentialError.code,
-          credentialError.cause,
-          credentialError.scoped,
-        );
-      }
-      return await creds.pauseForModelSignIn(runtime, store, credentialError, async () => {
+      return await handleModelCredentialError(runtime, store, creds, credentialError, async () => {
         generation.end();
         store.setSession(changeHistory(store.session(), { extend: await discard("retried") }));
       });
@@ -1077,18 +1068,36 @@ async function resolveModel(
     if (credentialError === undefined) throw error;
     const creds = coreHost().modelCredentials;
     if (creds === undefined) throw credentialError;
-    return {
-      failed: isScopedAuthorizationRequiredError(credentialError)
-        ? await creds.pauseForModelSignIn(runtime, store, credentialError)
-        : await creds.failModelCredential(
-            runtime,
-            store,
-            credentialError.code,
-            credentialError.cause,
-            credentialError.scoped,
-          ),
-    };
+    return { failed: await handleModelCredentialError(runtime, store, creds, credentialError) };
   }
+}
+
+async function handleModelCredentialError(
+  runtime: StepRuntime,
+  store: SessionStore,
+  credentials: ModelCredentialsPort,
+  error: ModelCredentialFailure | ScopedAuthorizationRequiredError,
+  beforePark?: () => Promise<void>,
+): Promise<StepResult> {
+  const fail = (failure: ModelCredentialFailure) =>
+    failTurn(
+      runtime,
+      store,
+      failure.cause,
+      failure.code,
+      credentials.credentialFailureMessage(failure, store.view().projection.view),
+    );
+  if (error instanceof ModelCredentialFailure) return await fail(error);
+
+  let signIn: Awaited<ReturnType<ModelCredentialsPort["prepareModelSignIn"]>>;
+  try {
+    signIn = await credentials.prepareModelSignIn(error);
+  } catch (cause) {
+    if (!(cause instanceof ModelCredentialFailure)) throw cause;
+    return await fail(cause);
+  }
+  await beforePark?.();
+  return await stopForSignIn(runtime, store, signIn);
 }
 
 async function requestRun(
