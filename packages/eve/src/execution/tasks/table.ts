@@ -158,6 +158,30 @@ export function tasksAwaitingPerson(
   );
 }
 
+export interface RetiredTaskRun {
+  readonly run: TaskRunAddress;
+  readonly taskId: string;
+}
+
+export function hasIdleResumableTasks(table: TaskTable): boolean {
+  return table.tasks.some(isResumableTaskIdle);
+}
+
+export function retireIdleResumableTasks(table: TaskTable): {
+  readonly retired: readonly RetiredTaskRun[];
+  readonly table: TaskTable;
+} {
+  const retired: RetiredTaskRun[] = [];
+  const tasks = table.tasks.map((record) => {
+    if (!isResumableTaskIdle(record)) return record;
+    retired.push({ run: toRunAddress(record.run), taskId: record.id });
+    const { held: _held, ...rest } = record;
+    return { ...rest, cancelled: true, resumable: false };
+  });
+  if (retired.length === 0) return { retired, table };
+  return { retired, table: { ...table, tasks } };
+}
+
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter(isResumableTaskIdle).slice(-MAX_LISTED_IDLE_TASKS);
 }
@@ -421,7 +445,7 @@ function createTaskId(table: TaskTable, name: string): string {
   }
 }
 
-function isResumableTaskIdle(record: TaskRecord): boolean {
+function isResumableTaskIdle(record: TaskRecord): record is TaskRecord & { readonly run: TaskRun } {
   return (
     record.resumable && !record.cancelled && record.run !== undefined && !isTaskWorking(record)
   );

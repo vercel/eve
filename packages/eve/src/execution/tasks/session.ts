@@ -35,7 +35,7 @@ export function sessionTaskTable(cursor: SessionStateCursor): TaskTable {
 
 export async function cancelWorkingTasks(
   cursor: SessionStateCursor,
-  reason: Exclude<TaskCancelReason, "superseded-by-message" | "task-cancel">,
+  reason: Exclude<TaskCancelReason, "deployment-handoff" | "superseded-by-message" | "task-cancel">,
   options: { readonly turnCalls?: boolean } = {},
 ): Promise<void> {
   const taskIds = workingTasks(sessionTaskTable(cursor)).map((record) => record.id);

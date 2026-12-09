@@ -47,6 +47,7 @@ import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.j
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
+import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tasks/steps.js";
 
 const log = createLogger("execution.handoff");
 
@@ -353,7 +354,7 @@ export async function endRetiredTaskRunsStep(input: {
   });
   await stopRuns(
     input.runs.map((run) => ({ ends: true, run })),
-    { kind: "end", reason: "The session moved to a new deployment." },
+    { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
     { waitForEnd: false },
   );
 }

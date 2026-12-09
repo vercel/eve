@@ -30,7 +30,13 @@ import {
 } from "#hosts/workflow/session/handoff-steps.js";
 import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { preV27Projection, withProjection } from "#backcompat/v26/pre-v27-checkpoint.js";
-import type { TaskRunAddress } from "#execution/tasks/table.js";
+import { applySessionStateDelta } from "#execution/session/state-delta.js";
+import {
+  hasIdleResumableTasks,
+  readTaskTable,
+  type TaskRunAddress,
+} from "#execution/tasks/table.js";
+import { retireIdleTasksStep } from "#hosts/workflow/tasks/steps.js";
 import {
   claimHandoffHooks,
   claimHandoffLease,
@@ -139,6 +145,30 @@ async function placeImportedSession(
   return { ...prepared, checkpoint: withProjection(prepared.checkpoint, projection) };
 }
 
+async function retireIdleTasks(
+  sessionWritable: WritableStream<Uint8Array>,
+  prepared: PreparedSuccessor,
+): Promise<PreparedSuccessor> {
+  const { stateDelta } = await retireIdleTasksStep({
+    serializedContext: prepared.serializedContext,
+    sessionState: prepared.checkpoint.sessionState,
+    sessionWritable,
+  });
+  const next = applySessionStateDelta(
+    {
+      history: prepared.checkpoint.history,
+      serializedContext: prepared.serializedContext,
+      sessionState: prepared.checkpoint.sessionState,
+    },
+    stateDelta,
+  );
+  return {
+    ...prepared,
+    checkpoint: { ...prepared.checkpoint, sessionState: next.sessionState },
+    serializedContext: next.serializedContext,
+  };
+}
+
 async function signalFailedActivation(
   input: HandoffWorkflowEntryInput,
   error: unknown,
@@ -195,6 +225,13 @@ async function bootHandoffOwner(
   abandonHandoverIfRunEnds(inbox, { attemptKey, sourceRunId });
   if (prepared.retiredTaskRuns !== undefined && prepared.retiredTaskRuns.length > 0)
     await endRetiredTaskRunsStep({ runs: prepared.retiredTaskRuns, sessionId });
+  else if (
+    prepared.importedTurnCount === undefined &&
+    input.reason !== "compaction" &&
+    hasIdleResumableTasks(readTaskTable(prepared.checkpoint.sessionState.snapshot.session.state))
+  ) {
+    prepared = await retireIdleTasks(input.sessionWritable, prepared);
+  }
   return await startSuccessor(input, inbox, prepared);
 }
 

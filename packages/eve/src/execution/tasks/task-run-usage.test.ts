@@ -12,14 +12,23 @@ import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.
 import { sleep } from "#compiled/@workflow/core/index.js";
 import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { turnStep } from "#hosts/workflow/host/turn-step.js";
-import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
+import {
+  cancelTasksStep,
+  DEPLOYMENT_HANDOFF_TASK_END_REASON,
+  retireIdleTasksStep,
+} from "#hosts/workflow/tasks/steps.js";
 import {
   cancelTask,
   createTask,
+  findTask,
+  markTaskRunStarted,
   readTaskTable,
   recordTaskRun,
+  settleTaskCalls,
   writeTaskTable,
 } from "#execution/tasks/table.js";
+import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "#harness/session-machine/view.js";
+import { foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { WorkflowToolRunRef } from "#execution/tools/workflow/messages.js";
 import { sessionUsage } from "#harness/session-usage.js";
 import { checkSessionUsageLimit } from "#harness/hitl/budget.js";
@@ -36,13 +45,20 @@ const WORKFLOW_TURN_HOST: SessionTurnHost = {
 
 const publishedFacts = vi.hoisted((): SessionEvent[] => []);
 const sentCommands = vi.hoisted(() => vi.fn(async (_token: string, _message: unknown) => {}));
+const stopRunsMock = vi.hoisted(() =>
+  vi.fn(
+    async (
+      targets: readonly { readonly run: { readonly runId: string }; readonly ends: boolean }[],
+      _stop: unknown,
+      _options?: unknown,
+    ) => targets.filter((target) => target.ends).map((target) => target.run.runId),
+  ),
+);
 
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ resumeHook: sentCommands }));
 
 vi.mock("#execution/stop-runs.js", () => ({
-  stopRuns: async (
-    targets: readonly { readonly run: { readonly runId: string }; readonly ends: boolean }[],
-  ) => targets.filter((target) => target.ends).map((target) => target.run.runId),
+  stopRuns: stopRunsMock,
   waitedCallRuns: () => [],
 }));
 
@@ -318,5 +334,220 @@ describe("delegated agent usage", () => {
       code: "SESSION_USAGE_LIMIT_REACHED",
       details: { total: { inputTokens: 1_000 } },
     });
+  });
+
+  it("retires idle resumable tasks on deployment handoff, emits task.ended, counts late usage, and preserves unread results", async () => {
+    const base = createTestSessionState({ sessionId: "handoff-parent" });
+    let table = readTaskTable(undefined);
+    const idle = createTask(table, {
+      callId: "call_idle",
+      kind: "agent",
+      name: "researcher",
+      resumable: true,
+      turnId: "turn_1",
+    });
+    table = recordTaskRun(idle.table, idle.taskId, {
+      hookToken: "idle-run-control",
+      runId: "idle-run",
+    });
+    table = markTaskRunStarted(table, idle.taskId, "idle-run").table;
+    table = settleTaskCalls(table, {
+      callIds: ["call_idle"],
+      outcome: { output: "draft notes", status: "completed" },
+      taskId: idle.taskId,
+    }).table;
+
+    const withUsage = withSessionUsage(base.snapshot.session, usage(100));
+    const projection = storedProjection(withUsage.state);
+    const taskStarted: SessionEvent = {
+      data: {
+        kind: "agent",
+        name: "researcher",
+        startedBy: { callId: "call_idle" },
+        taskId: idle.taskId,
+      },
+      type: "task.started",
+    };
+    foldReceivedEvent(projection.view, { ...taskStarted, meta: { endOfLine: false } });
+    const sessionWithProjection = {
+      ...withUsage,
+      state: {
+        ...withUsage.state,
+        [SESSION_PROJECTION_STATE_KEY]: projection,
+      },
+    };
+    const snapshot = writeTaskTable(sessionWithProjection, table);
+    const inbox = {
+      claimSessionHooks: vi.fn(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      takeLeading: () => [],
+    } as Partial<SessionInbox> as SessionInbox;
+    const cursor = new SessionStateCursor({
+      history: [],
+      inbox,
+      serializedContext: {},
+      sessionState: { ...base, snapshot: { session: snapshot } },
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
+    const execution = new SessionExecution({
+      cursor,
+      host: WORKFLOW_TURN_HOST,
+      inbox,
+      queue: new SessionInputQueue([]),
+      sessionId: base.sessionId,
+    });
+
+    publishedFacts.length = 0;
+    sentCommands.mockClear();
+    stopRunsMock.mockReset();
+    stopRunsMock.mockResolvedValueOnce([]);
+
+    await cursor.advance((state) => retireIdleTasksStep(state));
+
+    expect(stopRunsMock).toHaveBeenCalledExactlyOnceWith(
+      [{ ends: true, run: { hookToken: "idle-run-control", runId: "idle-run" } }],
+      { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
+      { waitForEnd: false },
+    );
+    expect(publishedFacts).toEqual([
+      {
+        data: { outcome: "cancelled", reason: "deployment-handoff", taskId: idle.taskId },
+        type: "task.ended",
+      },
+    ]);
+    expect(storedProjection(committed(cursor).state).view.tasks[idle.taskId]).toMatchObject({
+      outcome: "cancelled",
+      reason: "deployment-handoff",
+      status: "ended",
+    });
+    const retired = findTask(readTaskTable(committed(cursor).state), idle.taskId)!;
+    expect(retired.cancelled).toBe(true);
+    expect(retired.resumable).toBe(false);
+    expect(retired.run?.runId).toBe("idle-run");
+    expect(retired.results).toHaveLength(1);
+
+    const from: WorkflowToolRunRef = {
+      callId: "call_idle",
+      input: {},
+      runId: "idle-run",
+      sequence: 1,
+      stepIndex: 0,
+      taskId: idle.taskId,
+      toolName: "researcher",
+      turnId: "turn_1",
+    };
+    await execution.handleWorkflowMessage({
+      callIds: ["call_stray"],
+      from,
+      kind: "reply",
+      output: "ignored stray reply",
+    });
+    expect(findTask(readTaskTable(committed(cursor).state), idle.taskId)?.results).toHaveLength(1);
+
+    await execution.handleWorkflowMessage({ from, kind: "usage", usage: usage(250, 0.2) });
+    expect(spent(cursor)).toEqual(usage(350, 0.2));
+
+    await execution.handleWorkflowMessage({
+      from,
+      kind: "outcome",
+      result: { status: "cancelled" },
+      usage: usage(400, 0.35),
+    });
+    expect(spent(cursor)).toEqual(usage(500, 0.35));
+    expect(publishedFacts.filter((event) => event.type === "task.ended")).toHaveLength(1);
+    const finished = findTask(readTaskTable(committed(cursor).state), idle.taskId)!;
+    expect(finished.run).toBeUndefined();
+    expect(finished.results).toHaveLength(1);
+  });
+
+  it("clears retired task runs immediately when stopRuns cancels an unstarted cancelled serve task outright", async () => {
+    const base = createTestSessionState({ sessionId: "handoff-outright-parent" });
+    let table = readTaskTable(undefined);
+    const serve = createTask(table, {
+      callId: "call_serve",
+      kind: "tool",
+      name: "watcher",
+      resumable: true,
+      turnId: "turn_1",
+    });
+    table = recordTaskRun(serve.table, serve.taskId, {
+      hookToken: "serve-run-control",
+      runId: "serve-run",
+    });
+    table = cancelTask(table, serve.taskId).table;
+
+    const working = createTask(table, {
+      callId: "call_working",
+      kind: "agent",
+      name: "worker",
+      resumable: true,
+      turnId: "turn_1",
+    });
+    table = recordTaskRun(working.table, working.taskId, {
+      hookToken: "working-run-control",
+      runId: "working-run",
+    });
+    table = markTaskRunStarted(table, working.taskId, "working-run").table;
+
+    const projection = storedProjection(base.snapshot.session.state);
+    for (const [taskId, callId, kind, name] of [
+      [serve.taskId, "call_serve", "tool", "watcher"],
+      [working.taskId, "call_working", "agent", "worker"],
+    ] as const) {
+      const started: SessionEvent = {
+        data: { kind, name, startedBy: { callId }, taskId },
+        type: "task.started",
+      };
+      foldReceivedEvent(projection.view, { ...started, meta: { endOfLine: false } });
+    }
+    const snapshot = writeTaskTable(
+      {
+        ...base.snapshot.session,
+        state: { ...base.snapshot.session.state, [SESSION_PROJECTION_STATE_KEY]: projection },
+      },
+      table,
+    );
+    const inbox = {
+      claimSessionHooks: vi.fn(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      takeLeading: () => [],
+    } as Partial<SessionInbox> as SessionInbox;
+    const cursor = new SessionStateCursor({
+      history: [],
+      inbox,
+      serializedContext: {},
+      sessionState: { ...base, snapshot: { session: snapshot } },
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
+
+    publishedFacts.length = 0;
+    stopRunsMock.mockReset();
+    stopRunsMock.mockResolvedValueOnce(["serve-run"]);
+
+    await cursor.advance((state) => retireIdleTasksStep(state));
+
+    expect(publishedFacts).toEqual([
+      {
+        data: { outcome: "cancelled", reason: "deployment-handoff", taskId: serve.taskId },
+        type: "task.ended",
+      },
+    ]);
+    const view = storedProjection(committed(cursor).state).view;
+    expect(view.tasks[serve.taskId]?.status).toBe("ended");
+    expect(view.tasks[working.taskId]?.status).toBe("running");
+
+    const nextTable = readTaskTable(committed(cursor).state);
+    const retiredServe = findTask(nextTable, serve.taskId)!;
+    expect(retiredServe.cancelled).toBe(true);
+    expect(retiredServe.resumable).toBe(false);
+    expect(retiredServe.held).toBeUndefined();
+    expect(retiredServe.run).toBeUndefined();
+
+    const keptWorking = findTask(nextTable, working.taskId)!;
+    expect(keptWorking.cancelled).toBeUndefined();
+    expect(keptWorking.resumable).toBe(true);
+    expect(keptWorking.run?.runId).toBe("working-run");
   });
 });
