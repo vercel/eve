@@ -1,11 +1,15 @@
+import { Buffer } from "node:buffer";
+
 import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import {
   DynamicSkillSandboxKey,
   SandboxKey,
+  SessionIdKey,
   type DurableDynamicSkillMetadata,
 } from "#context/keys.js";
+import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
 import { announcementDigest } from "#harness/announcements.js";
 import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
@@ -15,6 +19,7 @@ import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import { SKILL_NAME_PATTERN, SKILL_NAME_RULE } from "#shared/grammar.js";
 import { parseJsonValue } from "#shared/json.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { isBrandedSkillEntry, type SkillPackageDefinition } from "#shared/skill-definition.js";
 import {
   type MaterializableSkillPackage,
@@ -196,11 +201,13 @@ function ownedSkills(ctx: Pick<ContextReader, "get">): {
 }
 
 const DYNAMIC_SKILLS_OPEN_CHECK_KEY = "eve.dynamic-skills";
-const syncedSkillRevisions = new WeakMap<SandboxSession, Map<string, string>>();
+const MAX_SKILL_MANIFEST_BYTES = 1024 * 1024;
+const syncedSkillRevisions = new WeakMap<SandboxSession, Map<string, Map<string, string>>>();
 
 export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void> {
   const access = ctx.get(SandboxKey);
   if (access === undefined) return;
+  const sessionId = ctx.require(SessionIdKey);
   const kept = new Set<string>();
   const desired = new Map<string, string>();
   const packages = new Map<string, MaterializableSkillPackage>();
@@ -230,8 +237,7 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
     if (Object.keys(ctx.get(DynamicSkillSandboxKey) ?? {}).length === 0) return;
   } else {
     access.onOpen?.(DYNAMIC_SKILLS_OPEN_CHECK_KEY, async (sandbox) => {
-      if (isSyncedForSandbox(sandbox, desired)) return;
-      const written = ctx.get(DynamicSkillSandboxKey) ?? {};
+      if (isSynced(syncedRevisions(sandbox, sessionId), desired)) return;
       await applyDynamicSkillFiles({
         access,
         ctx,
@@ -239,8 +245,9 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
         packages,
         pending: [],
         sandbox,
+        sessionId,
         stale: [],
-        written,
+        written: ctx.get(DynamicSkillSandboxKey) ?? {},
       });
     });
   }
@@ -264,14 +271,14 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
       ctx.set(DynamicSkillSandboxKey, next);
       return;
     }
-    const sandbox = await open();
     await applyDynamicSkillFiles({
       access,
       ctx,
       desired,
       packages,
       pending,
-      sandbox,
+      sandbox: await open(),
+      sessionId,
       stale,
       written: next,
     });
@@ -285,12 +292,15 @@ async function applyDynamicSkillFiles(input: {
   readonly packages: ReadonlyMap<string, MaterializableSkillPackage>;
   readonly pending: readonly string[];
   readonly sandbox: SandboxSession;
+  readonly sessionId: string;
   readonly stale: readonly string[];
   readonly written: Readonly<Record<string, string>>;
 }): Promise<void> {
-  const { access, ctx, desired, packages, pending, sandbox, stale, written } = input;
-  const existingManifest = await readSkillManifest(sandbox);
-  const manifest: Record<string, string> = existingManifest === null ? {} : { ...existingManifest };
+  const { access, ctx, desired, packages, pending, sandbox, sessionId, stale, written } = input;
+  const manifestPath = await resolveSandboxSkillManifestPath({ sandbox, sessionId });
+  const existingManifest = await readSkillManifest(sandbox, manifestPath);
+  const manifest: Record<string, string> = { ...existingManifest };
+  const synced = syncedRevisions(sandbox, sessionId);
   const next: Record<string, string> = { ...written };
   const removable = stale.filter((name) => existingManifest === null || name in manifest);
   let manifestChanged = false;
@@ -300,7 +310,7 @@ async function applyDynamicSkillFiles(input: {
       delete manifest[name];
       manifestChanged = true;
     }
-    syncedSkillRevisions.get(sandbox)?.delete(name);
+    synced.delete(name);
     delete next[name];
   }
 
@@ -321,11 +331,10 @@ async function applyDynamicSkillFiles(input: {
   }
 
   if (manifestChanged || toInstall.length > 0) {
-    await writeSkillManifest(sandbox, manifest);
+    await sandbox.writeTextFile({ content: `${JSON.stringify(manifest)}\n`, path: manifestPath });
   }
 
   const current = sandboxIdentity(await access.captureState());
-  const synced = syncedForSandbox(sandbox);
   for (const [name, revision] of desired) {
     if (manifest[name] !== revision) continue;
     if (current !== null) {
@@ -340,50 +349,55 @@ async function applyDynamicSkillFiles(input: {
   if (nextChanged || toInstall.length > 0) ctx.set(DynamicSkillSandboxKey, next);
 }
 
-function syncedForSandbox(sandbox: SandboxSession): Map<string, string> {
-  let synced = syncedSkillRevisions.get(sandbox);
+function syncedRevisions(sandbox: SandboxSession, sessionId: string): Map<string, string> {
+  let bySession = syncedSkillRevisions.get(sandbox);
+  if (bySession === undefined) {
+    bySession = new Map();
+    syncedSkillRevisions.set(sandbox, bySession);
+  }
+  let synced = bySession.get(sessionId);
   if (synced === undefined) {
     synced = new Map();
-    syncedSkillRevisions.set(sandbox, synced);
+    bySession.set(sessionId, synced);
   }
   return synced;
 }
 
-function isSyncedForSandbox(
-  sandbox: SandboxSession,
+function isSynced(
+  synced: ReadonlyMap<string, string>,
   desired: ReadonlyMap<string, string>,
 ): boolean {
-  const synced = syncedSkillRevisions.get(sandbox);
-  if (synced === undefined) return false;
   for (const [name, revision] of desired) {
     if (synced.get(name) !== revision) return false;
   }
   return true;
 }
 
-async function readSkillManifest(sandbox: SandboxSession): Promise<Record<string, string> | null> {
-  const path = await resolveSandboxSkillManifestPath({ sandbox });
-  const raw = await sandbox.readTextFile({ path });
-  if (raw === null) return null;
+async function readSkillManifest(
+  sandbox: SandboxSession,
+  path: string,
+): Promise<Record<string, string> | null> {
+  const quoted = shellQuote(path);
+  const result = await runInternalCommand(sandbox, {
+    command: `test -f ${quoted} && head -c ${MAX_SKILL_MANIFEST_BYTES + 1} ${quoted}`,
+    maxOutputBytes: MAX_SKILL_MANIFEST_BYTES + 1,
+    readOnly: true,
+  });
+  if (result.exitCode !== 0 || Buffer.byteLength(result.stdout) > MAX_SKILL_MANIFEST_BYTES) {
+    return null;
+  }
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const entries: Record<string, string> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === "string") entries[key] = value;
-    }
-    return entries;
+    parsed = JSON.parse(result.stdout);
   } catch {
     return null;
   }
-}
-
-async function writeSkillManifest(
-  sandbox: SandboxSession,
-  manifest: Readonly<Record<string, string>>,
-): Promise<void> {
-  const path = await resolveSandboxSkillManifestPath({ sandbox });
-  await sandbox.writeTextFile({ content: `${JSON.stringify(manifest)}\n`, path });
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const entries: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === "string") entries[key] = value;
+  }
+  return entries;
 }
 
 const SKILL_REMOVAL_CONCURRENCY = 8;

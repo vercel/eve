@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -33,6 +35,7 @@ import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
+import type { SandboxWriteFilesOptions } from "#shared/sandbox-session.js";
 
 function sandbox(id: string) {
   const written: string[] = [];
@@ -47,11 +50,17 @@ function sandbox(id: string) {
     await gate;
     opened += 1;
     return {
-      readTextFile: async ({ path }: { readonly path: string }) => textFiles.get(path) ?? null,
       removePath: async ({ path }: { readonly path: string }) => {
         removed.push(path);
       },
-      run: async () => ({ exitCode: 0, stderr: "", stdout: "/home/user\n" }),
+      run: async ({ command }: { readonly command: string }) => {
+        const read = /^test -f '([^']*)' && head -c \d+ /.exec(command);
+        if (read === null) return { exitCode: 0, stderr: "", stdout: "/home/user\n" };
+        const content = textFiles.get(read[1]!);
+        return content === undefined
+          ? { exitCode: 1, stderr: "", stdout: "" }
+          : { exitCode: 0, stderr: "", stdout: content };
+      },
       writeFiles: async ({ files }: { readonly files: readonly { readonly path: string }[] }) => {
         if (failingWrites > 0) {
           failingWrites -= 1;
@@ -286,7 +295,6 @@ describe("dynamic skill files", () => {
         }
         events.push(`rm:done:${path}`);
       },
-      readTextFile: async () => null,
       run: async () => ({ exitCode: 0, stderr: "", stdout: "/home/user\n" }),
       writeFiles: async ({ files }: { readonly files: readonly { readonly path: string }[] }) => {
         events.push(`write:${files.length}`);
@@ -405,7 +413,6 @@ describe("dynamic skill files", () => {
           active -= 1;
         }
       },
-      readTextFile: async () => null,
       run: async () => ({ exitCode: 0, stderr: "", stdout: "/home/user\n" }),
       writeFiles: async () => {
         if (failWrite) throw new Error("block initial write");
@@ -653,9 +660,19 @@ function recreatableNamedSandbox() {
   const sandboxes: ReturnType<typeof mockSandbox>[] = [];
   const active = new Map<string, ReturnType<typeof mockSandbox>>();
   let resumes = 0;
+  const reads: string[] = [];
+  let beforeWriteFiles: ((paths: readonly string[]) => Promise<void>) | undefined;
   const connect = (sandbox: ReturnType<typeof mockSandbox>) => ({
     ...sandbox.connection,
     close: async () => {},
+    readFile: async (options: { readonly path: string }) => {
+      reads.push(options.path);
+      return await sandbox.connection.readFile(options);
+    },
+    writeFiles: async (options: SandboxWriteFilesOptions) => {
+      await beforeWriteFiles?.(options.files.map((file) => file.path));
+      await sandbox.connection.writeFiles(options);
+    },
   });
   const environment = defineSandboxProvider({
     name: "recreatable",
@@ -735,11 +752,102 @@ function recreatableNamedSandbox() {
       active.delete(`sandbox-${sessionId}`);
     },
     ownerRegistry,
+    reads,
     get resumes() {
       return resumes;
     },
     sandboxes,
+    set beforeWriteFiles(hook: ((paths: readonly string[]) => Promise<void>) | undefined) {
+      beforeWriteFiles = hook;
+    },
   };
+}
+
+function manifestsIn(box: ReturnType<typeof mockSandbox>): [string, string][] {
+  return [...box.files].filter(([path]) => posix.basename(path).startsWith(".eve-dynamic-skills"));
+}
+
+const guideSkill = (offered: () => boolean) => ({
+  evaluate: () =>
+    offered()
+      ? defineSkill({
+          description: "The worker guide.",
+          files: { "references/guide.md": "Guide reference.\n" },
+          content: "# Guide",
+        })
+      : null,
+  logicalPath: "skills/guide.ts",
+  slug: "guide",
+  sourceId: "skills/guide.ts",
+});
+
+async function installParentAndChildConcurrently(
+  harness: ReturnType<typeof recreatableNamedSandbox>,
+  offered: () => boolean,
+) {
+  const parent = session();
+  const child = session([guideSkill(offered)]);
+  const sandboxSessionId = parent.get(SessionIdKey)!;
+
+  const boot = await ensureSandboxAccess({
+    compiledArtifactsSource: harness.compiledArtifactsSource,
+    nodeId: "__root__",
+    registry: harness.ownerRegistry,
+    sessionId: sandboxSessionId,
+    state: null,
+  });
+  await boot.get();
+  const state = await boot.captureState();
+  await boot.release();
+  const box = harness.sandboxes[0]!;
+
+  const openParent = async () => {
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: harness.compiledArtifactsSource,
+      nodeId: "__root__",
+      registry: harness.ownerRegistry,
+      sessionId: sandboxSessionId,
+      state,
+    });
+    parent.setVirtualContext(SandboxKey, access);
+    return access;
+  };
+  const openChild = async () => {
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: harness.compiledArtifactsSource,
+      nodeId: "subagent:worker",
+      ownsSandbox: false,
+      registry: harness.childRegistry,
+      sessionId: sandboxSessionId,
+      state,
+    });
+    child.setVirtualContext(SandboxKey, access);
+    return access;
+  };
+
+  const parentRead = Promise.withResolvers<void>();
+  const childManifestWritten = Promise.withResolvers<void>();
+  harness.beforeWriteFiles = async (paths) => {
+    if (paths.some((path) => path.includes("/skills/policy/"))) {
+      parentRead.resolve();
+      await childManifestWritten.promise;
+    } else if (paths.some((path) => path.includes("/skills/guide/"))) {
+      await parentRead.promise;
+    } else if (paths.some((path) => posix.basename(path).startsWith(".eve-dynamic-skills"))) {
+      childManifestWritten.resolve();
+    }
+  };
+
+  const parentAccess = await openParent();
+  const childAccess = await openChild();
+  await Promise.all([
+    contextStorage.run(parent, () => evaluateValues(parent, { conversation: [] })),
+    contextStorage.run(child, () => evaluateValues(child, { conversation: [] })),
+  ]);
+  await Promise.all([parentAccess.settle(), childAccess.settle()]);
+  await Promise.all([parentAccess.release(), childAccess.release()]);
+  harness.beforeWriteFiles = undefined;
+  return { box, child, openChild };
 }
 
 describe("dynamic skill files across recreated shared sandboxes", () => {
@@ -879,6 +987,94 @@ describe("dynamic skill files across recreated shared sandboxes", () => {
       const resumed = await next.get();
       expect(await resumed!.readTextFile({ path: PACKAGE[1]! })).toBe("Policy reference.\n");
       await next.release();
+    });
+  });
+
+  it("treats an oversized manifest as untrusted without reading it whole, and reinstalls", async () => {
+    const harness = recreatableNamedSandbox();
+    await withBundledCompiledArtifacts(harness.artifacts, async () => {
+      const ctx = session();
+      const sessionId = ctx.get(SessionIdKey)!;
+      const openOwnerTurn = async (state: SandboxState | null) => {
+        const access = await ensureSandboxAccess({
+          compiledArtifactsSource: harness.compiledArtifactsSource,
+          nodeId: "__root__",
+          registry: harness.ownerRegistry,
+          sessionId,
+          state,
+        });
+        ctx.setVirtualContext(SandboxKey, access);
+        return access;
+      };
+
+      const first = await openOwnerTurn(null);
+      await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: [] }));
+      await first.settle();
+      const state = await first.captureState();
+      await first.release();
+
+      const box = harness.sandboxes[0]!;
+      const manifests = manifestsIn(box);
+      expect(manifests).toHaveLength(1);
+      const [manifestPath, content] = manifests[0]!;
+      const oversized = JSON.stringify({
+        ...JSON.parse(content),
+        padding: "x".repeat(2 * 1024 * 1024),
+      });
+      await box.session.writeTextFile({ content: oversized, path: manifestPath });
+      const writesBefore = box.writes.length;
+      harness.reads.length = 0;
+
+      const next = await openOwnerTurn(state);
+      await contextStorage.run(ctx, () => installDefinitions(ctx));
+      await next.settle();
+      await next.get();
+      await next.release();
+
+      expect.soft(harness.reads.filter((path) => path === manifestPath)).toEqual([]);
+      expect
+        .soft(box.commandLog.filter((command) => command.includes(manifestPath)).at(-1))
+        .toMatch(/&& head -c 1048577 /);
+      expect
+        .soft(box.writes.slice(writesBefore).map((write) => write.path))
+        .toEqual(expect.arrayContaining(PACKAGE));
+      expect(Object.keys(JSON.parse(manifestsIn(box)[0]![1]))).toEqual(["policy"]);
+    });
+  });
+
+  it("keeps a parent's and a defineParentSandbox() child's manifest entries when they install concurrently", async () => {
+    const harness = recreatableNamedSandbox();
+    await withBundledCompiledArtifacts(harness.artifacts, async () => {
+      const { box } = await installParentAndChildConcurrently(harness, () => true);
+
+      expect(box.files.get(PACKAGE[1]!)).toBe("Policy reference.\n");
+      expect(box.files.get("/home/user/.agents/skills/guide/references/guide.md")).toBe(
+        "Guide reference.\n",
+      );
+      const entries = manifestsIn(box).flatMap(([, content]) => Object.keys(JSON.parse(content)));
+      expect(entries.sort()).toEqual(["guide", "policy"]);
+    });
+  });
+
+  it("removes a defineParentSandbox() child's withdrawn skill after a concurrent install with its parent", async () => {
+    const harness = recreatableNamedSandbox();
+    await withBundledCompiledArtifacts(harness.artifacts, async () => {
+      let guideOffered = true;
+      const { box, child, openChild } = await installParentAndChildConcurrently(
+        harness,
+        () => guideOffered,
+      );
+
+      guideOffered = false;
+      const childLater = await openChild();
+      await contextStorage.run(child, () => evaluateValues(child, { conversation: [] }));
+      await childLater.settle();
+      await childLater.release();
+
+      expect(
+        [...box.files.keys()].filter((path) => path.startsWith("/home/user/.agents/skills/guide/")),
+      ).toEqual([]);
+      expect(box.files.get(PACKAGE[1]!)).toBe("Policy reference.\n");
     });
   });
 });

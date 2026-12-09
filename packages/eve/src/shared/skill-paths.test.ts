@@ -28,8 +28,10 @@ describe("skill path helpers", () => {
     await expect(resolveSandboxSkillRoot({ sandbox: sandbox.session })).resolves.toBe(
       "/home/agent/.agents/skills",
     );
-    await expect(resolveSandboxSkillManifestPath({ sandbox: sandbox.session })).resolves.toBe(
-      "/home/agent/.agents/.eve-dynamic-skills.json",
+    await expect(
+      resolveSandboxSkillManifestPath({ sandbox: sandbox.session, sessionId: "session-a" }),
+    ).resolves.toBe(
+      "/home/agent/.agents/.eve-dynamic-skills.fa57a52dbf08190218529730a3e99db6946c6c29220fb6e0551e21598b0b05db.json",
     );
     expect(sandbox.commandLog).toEqual([HOME_PROBE_COMMAND]);
   });
@@ -74,8 +76,10 @@ describe("skill path helpers", () => {
     const sandbox = { ...session, resolvePath: (path: string) => posix.resolve("/srv/app", path) };
 
     await expect(resolveSandboxSkillRoot({ sandbox })).resolves.toBe("/srv/app/skills");
-    await expect(resolveSandboxSkillManifestPath({ sandbox })).resolves.toBe(
-      "/srv/app/skills/.eve-dynamic-skills.json",
+    await expect(
+      resolveSandboxSkillManifestPath({ sandbox, sessionId: "session-a" }),
+    ).resolves.toBe(
+      "/srv/app/skills/.eve-dynamic-skills.fa57a52dbf08190218529730a3e99db6946c6c29220fb6e0551e21598b0b05db.json",
     );
     await expect(
       resolveSandboxModelPath({
@@ -110,8 +114,10 @@ describe("skill path helpers", () => {
     await expect(resolveSandboxSkillRoot({ sandbox: sandbox.session })).resolves.toBe(
       "/app/.eve/sandbox/host/skills",
     );
-    await expect(resolveSandboxSkillManifestPath({ sandbox: sandbox.session })).resolves.toBe(
-      "/app/.eve/sandbox/host/.eve-dynamic-skills.json",
+    await expect(
+      resolveSandboxSkillManifestPath({ sandbox: sandbox.session, sessionId: "session-a" }),
+    ).resolves.toBe(
+      "/app/.eve/sandbox/host/.eve-dynamic-skills.fa57a52dbf08190218529730a3e99db6946c6c29220fb6e0551e21598b0b05db.json",
     );
     await expect(
       resolveSandboxModelPath({

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 
 import { getSessionSkillsRoot, runInternalCommand } from "#execution/sandbox/internal-shell.js";
@@ -56,16 +57,16 @@ export async function resolveSandboxSkillWritePath(input: {
 
 export async function resolveSandboxSkillManifestPath(input: {
   readonly sandbox: SandboxSession;
+  readonly sessionId: string;
 }): Promise<string> {
   const skillsRoot = sessionSkillsRoot(input.sandbox);
   const root =
     skillsRoot ??
     (await resolveSandboxModelPath({ path: MODEL_SKILL_ROOT, sandbox: input.sandbox }));
-  if (skillsRoot !== undefined || root.endsWith("/.agents/skills")) {
-    const parent = posix.dirname(root);
-    return `${parent === "/" ? "" : parent}/.eve-dynamic-skills.json`;
-  }
-  return `${root === "/" ? "" : root}/.eve-dynamic-skills.json`;
+  const directory =
+    skillsRoot !== undefined || root.endsWith("/.agents/skills") ? posix.dirname(root) : root;
+  const session = createHash("sha256").update(input.sessionId).digest("hex");
+  return `${directory === "/" ? "" : directory}/.eve-dynamic-skills.${session}.json`;
 }
 
 function sessionSkillsRoot(sandbox: SandboxSession): string | undefined {
