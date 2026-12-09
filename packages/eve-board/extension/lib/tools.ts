@@ -206,25 +206,29 @@ export function gateBoardTool<T extends DynamicToolResult>(
   return defineDynamic(async (ctx): Promise<DynamicToolResult> => {
     const authorizeTool = settings().authorizeTool;
     if (authorizeTool !== undefined) {
-      try {
-        const allowed =
-          (await authorizeTool({
-            auth: ctx.session.auth.current ?? null,
-            channel: {
-              kind: ctx.channel.kind,
-              metadata: ctx.channel.metadata ?? {},
-            },
+      const check = async (): Promise<boolean> => {
+        try {
+          return (
+            (await authorizeTool({
+              auth: ctx.session.auth.current ?? null,
+              channel: {
+                kind: ctx.channel.kind,
+                metadata: ctx.channel.metadata ?? {},
+              },
+              tool,
+            })) === true
+          );
+        } catch (error) {
+          log.error("board tool authorization callback failed", {
+            error,
+            errorId: crypto.randomUUID(),
             tool,
-          })) === true;
-        if (!allowed) return null;
-      } catch (error) {
-        log.error("board tool authorization callback failed", {
-          error,
-          errorId: crypto.randomUUID(),
-          tool,
-        });
-        return null;
-      }
+          });
+          return false;
+        }
+      };
+      const allowed = await ctx.memo(["authorize-tool", ctx.turn?.id ?? null], check);
+      if (!allowed) return null;
     }
     return build(ctx);
   });

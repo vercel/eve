@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { BOARD_TOOL_NAMES } from "../extension/lib/authorize.ts";
 import extension from "../extension/extension.ts";
@@ -807,16 +809,9 @@ test("rare tools are deferred, and task tools are offered only while the session
   ]) {
     assert.equal(deferred(define(settings)), false, define.name);
   }
-  const evaluate = (sentinel: object, ctx: unknown) =>
-    (sentinel as Record<symbol, (input: unknown) => Promise<unknown>>)[Symbol.for("eve.dynamic")]!(
-      ctx,
-    );
-  const resolvedNoReply = await evaluate(noReplyTool, {
-    channel: { kind: "board", metadata: {} },
-    session: { auth: { current: null } },
-  });
-  assert.equal(deferred(resolvedNoReply), false);
-  assert.equal((resolvedNoReply as { endsTurn?: unknown }).endsTurn, true);
+  assert.equal(Symbol.for("eve.dynamic") in noReplyTool, false);
+  assert.equal(deferred(noReplyTool), false);
+  assert.equal((noReplyTool as { endsTurn?: unknown }).endsTurn, true);
 
   const approvalOf = (tool: unknown) => (tool as { approval?: (ctx: unknown) => unknown }).approval;
   assert.equal(approvalOf(defineBoardWatchTool(settings))?.({}), "user-approval");
@@ -875,7 +870,17 @@ test("the task tools accept only results, reasons, and hold kinds the board stor
   );
 });
 
-test("authorizeTool gates every board tool fail-closed by turn auth and channel", async () => {
+test("authorizeTool gates every board tool fail-closed and memoizes per turn", async () => {
+  const createMemo = () => {
+    const cache = new Map<string, unknown>();
+    return async <T>(key: unknown, fn: () => T | Promise<T>): Promise<T> => {
+      const k = JSON.stringify(key);
+      if (cache.has(k)) return cache.get(k) as T;
+      const value = await fn();
+      cache.set(k, value);
+      return value;
+    };
+  };
   const resolve = async (
     sentinel: unknown,
     auth: unknown,
@@ -883,12 +888,15 @@ test("authorizeTool gates every board tool fail-closed by turn auth and channel"
       kind: "github",
       metadata: {},
     },
+    options: { readonly memo?: ReturnType<typeof createMemo>; readonly turnId?: string } = {},
   ) =>
     await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
       Symbol.for("eve.dynamic")
     ]!({
       channel,
+      memo: options.memo ?? createMemo(),
       session: { auth: { current: auth } },
+      turn: options.turnId === undefined ? null : { id: options.turnId },
     });
 
   const dummy = defineBoardReadTool(settings);
@@ -914,12 +922,33 @@ test("authorizeTool gates every board tool fail-closed by turn auth and channel"
     }),
     () => dummy,
   );
-  assert.equal(await resolve(gated, { principalId: "u1", principalType: "user" }), null);
+  const memo = createMemo();
+  assert.equal(
+    await resolve(
+      gated,
+      { principalId: "u1", principalType: "user" },
+      { kind: "github", metadata: {} },
+      { memo, turnId: "turn-1" },
+    ),
+    null,
+  );
+  assert.equal(
+    await resolve(
+      gated,
+      { principalId: "u1", principalType: "user" },
+      { kind: "github", metadata: {} },
+      { memo, turnId: "turn-1" },
+    ),
+    null,
+  );
+  assert.equal(seen.length, 1);
+
   assert.equal(
     await resolve(
       gated,
       { principalId: "u1", principalType: "user" },
       { kind: "board", metadata: { boardChannel: "fixes" } },
+      { memo, turnId: "turn-2" },
     ),
     dummy,
   );
@@ -938,6 +967,13 @@ test("authorizeTool gates every board tool fail-closed by turn auth and channel"
     () => dummy,
   );
   assert.equal(await resolve(throwing, { principalId: "u1", principalType: "user" }), null);
+
+  const toolFiles = (await readdir(fileURLToPath(new URL("../extension/tools", import.meta.url))))
+    .filter((file) => file.endsWith(".ts"))
+    .map((file) => file.slice(0, -3))
+    .filter((name) => name !== "no_reply")
+    .sort();
+  assert.deepEqual(toolFiles, [...BOARD_TOOL_NAMES].sort());
 
   extension({
     authorizeTool: ({ tool, channel }) => channel.kind === "board" && tool !== "watch",
