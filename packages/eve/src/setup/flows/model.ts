@@ -12,13 +12,13 @@ interface CurrentAgentModel {
 async function readCurrentAgentModel(appRoot: string): Promise<CurrentAgentModel> {
   try {
     const { compiledState } = await inspectApplication(appRoot);
-    const config = compiledState?.manifest.config;
+    const config = compiledState?.graph.root.agent.config;
     const model = config?.model;
     const authored =
       model?.source === undefined ? undefined : await readAuthoredModelSelection(appRoot);
     const helper = authored === undefined ? undefined : parseModelHelper(authored)?.helper;
     return {
-      routing: model?.routing ?? null,
+      routing: config?.modelRouting ?? null,
       editable: model !== undefined && (model.source === undefined || helper !== undefined),
     };
   } catch {

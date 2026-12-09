@@ -7,7 +7,7 @@ import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import { forgetSessionLive } from "#definitions/state.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { defineDynamic, type DynamicModelContext } from "#dynamic/definition.js";
 import {
   sessionCommandHookToken,
@@ -15,16 +15,12 @@ import {
 } from "#execution/session-inbox/address.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import {
-  textStreamResult,
-  toolCallStreamResult,
-  usage,
-} from "#internal/testing/approval-resume.js";
-import { mockTool } from "#internal/testing/mocks/mock-tool.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, captureEvents } from "#internal/testing/entry-test-helpers.js";
-import { filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { mockTool } from "#testing/mocks/mock-tool.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
+import { filterEventsByType } from "#testing/events.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { type DefinedModel, defineModel } from "#models/definition.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { interactions } from "#protocol/session-projection/public-view.js";

@@ -11,17 +11,14 @@ import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import {
-  CallbackBaseUrlKey,
-  isAuthorizationSignal,
-  PendingAuthorizationResultKey,
-} from "#harness/authorization.js";
+import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 
-import { catalogBundle, nativeCatalog } from "#internal/testing/catalog-fixtures.js";
+import { catalogBundle, nativeCatalog } from "#testing/catalog-fixtures.js";
 import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
 import { runConnectionEventAction } from "./connection-entry.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";

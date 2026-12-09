@@ -16,8 +16,8 @@ import type {
 } from "#channel/types.js";
 import type { Session } from "#channel/session.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import { isV26Line } from "#protocol/v26-lines.js";
-import { v26LineStream } from "#execution/v26-history.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
+import { v26LineStream } from "#backcompat/v26/history.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
 import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
 import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
@@ -46,7 +46,7 @@ import {
   collectUploadPolicyViolations,
   formatUploadPolicyViolation,
   type UploadPolicy,
-} from "#public/channels/upload-policy.js";
+} from "#channel/upload-policy.js";
 import { isAnswer, type ValidatedAnswer } from "#shared/input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";

@@ -1,4 +1,4 @@
-import type { CallOutcome } from "./families/call.js";
+import type { CallOutcome } from "./families/call-types.js";
 import type { ContextOutcome } from "./families/context.js";
 import type { DeliveryOutcome } from "./families/delivery.js";
 import type { InteractionOutcome } from "./families/interaction.js";

@@ -10,3 +10,13 @@ export async function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSigna
     signal.removeEventListener("abort", onAbort);
   }
 }
+
+export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  const elapsed = Promise.withResolvers<void>();
+  const timer = setTimeout(elapsed.resolve, ms);
+  try {
+    await waitWithSignal(elapsed.promise, signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}

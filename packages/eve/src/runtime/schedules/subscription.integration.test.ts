@@ -6,7 +6,7 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 import {
   scheduleCollectionTools,
   scheduleScopesTools,
@@ -21,12 +21,12 @@ import {
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
-import { callableJsonSchema } from "#internal/testing/callable-schema.js";
-import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
-import { slackChannel } from "#public/channels/slack/index.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
+import { decodeSlackApiBody } from "#testing/slack-api-body.js";
+import { slackChannel } from "#channels/slack/index.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";
 import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";

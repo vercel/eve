@@ -14,8 +14,8 @@ import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
@@ -109,7 +109,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
         [
@@ -186,7 +186,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
         [
@@ -264,7 +264,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map(),
     });
@@ -355,7 +355,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
 
       const runStep = createTestKernel({
         agent: { model: { id: "m" } },
-        handleEvent: async (pub) => foldPublication(ctx, pub),
+        handleEvent: async (pub) => void foldPublication(ctx, pub),
         resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
         tools,
       });
@@ -373,7 +373,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
       if (guard === "pending sign-in") {
         expect(ctx.get(PendingAuthorizationResultKey)).toHaveLength(1);
       }
-      expect(step.settledTurn?.isError).not.toBe(true);
+      expect(step.outcome).not.toMatchObject({ kind: "settled", turn: { isError: true } });
     },
   );
 
@@ -386,7 +386,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
     const runStep = createTestKernel({
       abortSignal: abortController.signal,
       agent: { model: { id: "m" } },
-      handleEvent: async (pub) => foldPublication(ctx, pub),
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
       resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
       tools: new Map([
         [

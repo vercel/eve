@@ -3,9 +3,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
-import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
-import { resolvePackageSourceFilePath } from "#internal/application/package.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { prewarmAppSandboxes } from "#sandbox/runtime/prewarm.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 import { DEPLOYED_SELF_MODIFICATION_CONFIG_PATH } from "./setup.js";
@@ -37,7 +36,7 @@ describe("deployed self-modification prewarm", () => {
         ].join("\n"),
       },
     });
-    await compileAgentInWorkspace({
+    const compiled = await compileAgentInWorkspace({
       artifactLocations: {
         publishedRoot: join(appRoot, ".eve"),
         writeRoot: join(appRoot, ".eve"),
@@ -48,11 +47,8 @@ describe("deployed self-modification prewarm", () => {
 
     await prewarmAppSandboxes({
       appRoot,
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot, {
-        moduleMapLoaderPath: resolvePackageSourceFilePath(
-          "src/internal/authored-module-map-loader.ts",
-        ),
-      }),
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
+      loadAgentGraph: async () => compiled.compileResult.graph,
       dispatch: async ({ context, provider }) => {
         if (provider.providerName !== "vercel") return {};
         const artifact = await provider.implementation.prepare(context);

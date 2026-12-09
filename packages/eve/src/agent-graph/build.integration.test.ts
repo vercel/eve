@@ -7,14 +7,14 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import { Client } from "#client/client.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
-import { createSession } from "#embed/session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { defineExtension } from "#public/definitions/extension.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
@@ -113,7 +113,6 @@ describe("AgentGraph (module-free IR and buildAgentGraph)", () => {
     });
 
     expect(graph.compiledArtifactsSource.kind).toBe("memory");
-    expect(graph.moduleMap).toBeDefined();
 
     const agent = fromAgentGraph(graph);
     expect(agent.reference.kind).toBe("runtime");

@@ -1,13 +1,14 @@
 // @linux-only: non-turn step retry adoption
 import { expect, it, onTestFinished } from "vitest";
 import { registerHost, registerSessionLineStore } from "#execution/hosts.js";
-import { createMemoryLineStore } from "#execution/in-process/line-store.js";
-import { createStepAttempts } from "#execution/in-process/step-attempts.js";
+import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { createStepAttempts } from "#testing/workflow-emulator/step-attempts.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
-import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
+import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import {
   commitTwice,
   initialValues,
@@ -18,7 +19,7 @@ import {
   publishStart,
   settleTurn,
   type TestStepAttempt,
-} from "#internal/testing/nonturn-retry-steps.js";
+} from "#testing/nonturn-retry-steps.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineDynamic } from "#public/definitions/connections/dynamic.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
@@ -29,9 +30,9 @@ let nextSession = 0;
 
 function sessionSteps() {
   const sessionId = `session-nonturn-${++nextSession}`;
-  const lines = createMemoryLineStore();
+  const lines = createStoredLineStore(createMemoryStorage());
   const stream = lines.open(sessionId);
-  const attempts = createStepAttempts(undefined);
+  const attempts = createStepAttempts();
   const releases = [
     registerSessionLineStore(sessionId, lines),
     registerHost({

@@ -85,6 +85,10 @@
       "principalType": "anonymous"
     },
     "eve.conversationId": "wrun_<ulid0>",
+    "eve.harness.stackShape": {
+      "revision": "bundled",
+      "shape": "Tcb3s7OAVdW7ATr55vMfq1"
+    },
     "eve.historyState": {
       "announcements": {
         "eve.instructions:instructions/brief": "XDMXPTYCDRpXGjgnW-3Fg_",

@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 
 import { recordUsage } from "#harness/usage-sink.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import {
@@ -17,6 +17,7 @@ import {
   defineInstructions,
 } from "#public/definitions/instructions.js";
 import { defineDynamic } from "#public/definitions/model.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("usage a session's code records", () => {
@@ -34,6 +35,15 @@ describe("usage a session's code records", () => {
     const runtime = await createTestRuntime({
       agent: {
         definition: defineAgent({
+          experimental: {
+            harness: defineHarness({
+              on: {
+                async "call.settled"() {
+                  await recordUsage({ inputTokens: 4, outputTokens: 1 });
+                },
+              },
+            }),
+          },
           model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
         }),
         name: "usage-sink",
@@ -103,7 +113,7 @@ describe("usage a session's code records", () => {
         data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 5 }) },
       }),
     );
-    for (const inputTokens of [2, 3]) {
+    for (const inputTokens of [2, 3, 4]) {
       expect(auxiliary).toContainEqual(
         expect.objectContaining({
           data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },

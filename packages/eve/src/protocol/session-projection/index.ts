@@ -1,7 +1,9 @@
 export * from "./fold.js";
+export * from "./fold-events.js";
 export type { RequestStatus } from "./request-status.js";
+export { activeTurn, openInteractions } from "./selectors.js";
+export type * from "./tables.js";
 export {
-  activeTurn,
   activity,
   callLabel,
   callOutputSource,
@@ -9,7 +11,6 @@ export {
   conversation,
   failure,
   idle,
-  openInteractions,
   queue,
   reply,
   tasks,
@@ -17,5 +18,4 @@ export {
   type Activity,
   type CallState,
   type Waiting,
-} from "./selectors.js";
-export type * from "./tables.js";
+} from "./ui-selectors.js";

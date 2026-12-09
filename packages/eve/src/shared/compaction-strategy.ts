@@ -80,7 +80,8 @@ export interface CompactionContext {
 export type Below<T> = () => Promise<T>;
 
 /**
- * A compaction strategy, set on an agent as `experimental.compaction`. eve asks it once before
+ * A compaction strategy, set as a harness `compact` stage: `defineHarness({ compact })` from
+ * `eve/experimental/harness`, on `experimental.harness`. eve asks it once before
  * every model call (a retry after an empty response or a context-overflow error included) and
  * when a client calls `session.compact()`. It decides from `ctx` whether the history is due and
  * returns the history to keep, or `undefined` to keep it as it is. `below()` runs eve's built-in
@@ -96,13 +97,6 @@ export type CompactionStrategy = (
   | readonly StoredHistoryMessage[]
   | undefined;
 
-export function compactionStrategy(value: unknown, field: string): CompactionStrategy {
-  if (typeof value !== "function") {
-    throw new Error(`"${field}" must be a compaction strategy: a function.`);
-  }
-  return value as CompactionStrategy;
-}
-
 export interface NativeCompaction {
   compact(
     ctx: CompactionContext,
@@ -113,7 +107,13 @@ export interface NativeCompaction {
   ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined>;
 }
 
+interface CompactionDefaultOptions {
+  readonly model?: PublicAgentStaticModelDefinition;
+  readonly threshold?: number;
+}
+
 interface CompactionInternals {
+  readonly defaultOptions?: CompactionDefaultOptions;
   readonly estimateRatio: number;
   readonly nativeCompaction: NativeCompaction | undefined;
   readonly recompacting: boolean;
@@ -125,6 +125,7 @@ const INTERNALS = new WeakMap<CompactionContext, CompactionInternals>();
 export function withCompactionInternals(
   ctx: CompactionContext,
   internals: {
+    readonly defaultOptions?: CompactionDefaultOptions;
     readonly estimateRatio?: number;
     readonly nativeCompaction?: NativeCompaction;
     readonly recompacting: boolean;
@@ -133,12 +134,19 @@ export function withCompactionInternals(
 ): CompactionContext {
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
+    ...(internals.defaultOptions !== undefined && { defaultOptions: internals.defaultOptions }),
     estimateRatio,
     nativeCompaction: internals.nativeCompaction,
     recompacting: internals.recompacting,
     summaryRatio: internals.summaryRatio ?? estimateRatio,
   });
   return ctx;
+}
+
+export function defaultCompactionOptionsOf(
+  ctx: CompactionContext,
+): CompactionDefaultOptions | undefined {
+  return INTERNALS.get(ctx)?.defaultOptions;
 }
 
 export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {

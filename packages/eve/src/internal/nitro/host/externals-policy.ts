@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 
-import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
+import type { ExtensionMountMetadata, HostBuildMetadata } from "#compiler/host-metadata.js";
 import {
   canonicalizePath,
   EXTENSION_CHUNK_DIRECTORY,
@@ -26,34 +26,28 @@ export interface ExternalsPolicy {
 }
 
 export function createExternalsPolicy(input: {
-  readonly manifest: CompiledAgentManifest;
+  readonly hostMetadata: Pick<
+    HostBuildMetadata,
+    "extensionMounts" | "externalDependencies" | "nodes"
+  >;
   readonly preset: "vercel" | undefined;
 }): ExternalsPolicy {
-  const { manifest } = input;
-  const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
+  const { hostMetadata } = input;
   const backendNames = new Set(
-    nodes
-      .map((node) => node.sandbox?.providerName)
+    Object.values(hostMetadata.nodes)
+      .map((node) => node.sandboxProviderName)
       .filter((providerName): providerName is string => providerName !== undefined),
   );
   const untracedExternals = Object.entries(OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME)
     .filter(([backendName]) => !backendNames.has(backendName))
     .map(([, packageName]) => packageName);
-  const configuredExternals = [
-    ...(manifest.config.build?.externalDependencies ?? []),
-    ...manifest.subagents.flatMap((subagent) =>
-      subagent.configResolver === undefined
-        ? (subagent.agent.config.build?.externalDependencies ?? [])
-        : [],
-    ),
-  ];
 
   return {
-    checkedExternals: configuredExternals,
+    checkedExternals: hostMetadata.externalDependencies,
     pruneSandboxProviders:
       input.preset === "vercel" &&
       ![...backendNames].some((backendName) => LOCAL_SANDBOX_BACKEND_NAMES.has(backendName)),
-    traceDeps: collectHostTracedDependencies(manifest),
+    traceDeps: collectHostTracedDependencies(hostMetadata),
     untracedExternals,
   };
 }
@@ -64,7 +58,7 @@ function exactPackageSpecifierRegex(specifier: string): RegExp {
 
 export function createHostNoExternals(
   stepTargets: readonly string[],
-  extensionMounts: readonly CompiledExtensionMount[] = [],
+  extensionMounts: readonly ExtensionMountMetadata[] = [],
 ): (string | RegExp)[] {
   const seenSpecifiers = new Set<string>();
   const specifierPatterns: RegExp[] = [];

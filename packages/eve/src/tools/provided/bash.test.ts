@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#execution/sandbox/bash.js";
+import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#sandbox/runtime/bash.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   isTaskPromotion,

@@ -1,4 +1,4 @@
-import { workflowRunHost } from "#execution/tools/workflow/workflow-run-host.js";
+import { workflowRunHost } from "#hosts/workflow/tools/workflow-run-host.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeActionResultHookPayload } from "#channel/types.js";
@@ -6,7 +6,7 @@ import type { SessionAuth } from "#context/keys.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { createAgentSessions } from "#execution/agent-sessions/session.js";
 import { createRunUsageTally } from "#execution/agent-sessions/usage.js";
-import { WorkflowToolRunAsks, type WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
+import { WorkflowToolRunAsks, type WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type {
   WorkflowToolRunMessage,
   WorkflowToolRunRef,
@@ -74,7 +74,7 @@ vi.mock("#compiled/@workflow/core/index.js", () => ({ createHook: mocks.createHo
 vi.mock("#execution/agent-sessions/requests.js", () => ({
   forwardAgentSessionRequest: vi.fn(async () => {}),
 }));
-vi.mock("#execution/agent-sessions/steps.js", () => ({
+vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
   createRemoteReplyTokenStep: mocks.createRemoteReplyToken,
   cancelAgentSessionTurnStep: vi.fn(async () => {}),
   endAgentSessionsStep: vi.fn(async () => {}),
@@ -271,7 +271,7 @@ describe.each([
     await landNewestFirst();
     await resumed;
 
-    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
     expect(
       vi
         .mocked(sendAgentSessionMessageStep)
@@ -295,7 +295,7 @@ describe.each([
     await landNewestFirst();
     await Promise.all([otherIssuer, bobs, bobsFollowUp]);
 
-    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
     expect(
       vi
         .mocked(sendAgentSessionMessageStep)
@@ -318,7 +318,7 @@ describe.each([
     await landNewestFirst();
     await bobs;
 
-    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
     expect(
       vi.mocked(sendAgentSessionMessageStep).mock.calls.map(([input]) => input.context.schedule),
     ).toEqual([undefined]);
@@ -334,7 +334,7 @@ describe.each([
     await landNewestFirst();
     await Promise.all([alices, bobs]);
 
-    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
     expect(
       vi
         .mocked(sendAgentSessionMessageStep)
@@ -486,7 +486,7 @@ it("retires the reusable local hook when a concurrent send settles it so a later
 });
 
 it("retires the reusable local hook when delivery fails so a subsequent send does not hang", async () => {
-  const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+  const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
   const { sessions } = serveRun();
   const reviewer = sessions.open("reviewer");
 

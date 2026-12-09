@@ -1,9 +1,9 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { callOutputSource } from "#protocol/session-projection/selectors.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { ownerOf } from "#protocol/session-projection/tree.js";
-import { interaction, type Interaction } from "#protocol/session-projection/reader.js";
+import { interaction, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 import { isJsonObjectValue } from "#shared/json.js";
 import type {
   EveEvalDerivedFacts,

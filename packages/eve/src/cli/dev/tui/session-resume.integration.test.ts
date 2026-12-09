@@ -7,7 +7,7 @@ import { EveTUIRunner, type AgentTUIRenderer } from "#cli/dev/tui/runner.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
+import { textStreamResult } from "#testing/approval-resume.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
 async function runResumeScenario(input: {

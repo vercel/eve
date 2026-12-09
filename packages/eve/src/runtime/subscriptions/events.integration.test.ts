@@ -1,14 +1,13 @@
 // @linux-only: Connect event watches (subscription logic)
 import { createHash } from "node:crypto";
-import * as workflowRuntime from "#execution/workflow-runtime.js";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
-import { eventTracing } from "#internal/testing/event-tracing.js";
+import * as workflowRuntime from "#hosts/workflow/runtime/workflow-runtime.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { eventTracing } from "#testing/event-tracing.js";
 import { parseJsonValue } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
@@ -24,7 +23,7 @@ import {
   EVENT_STOP_ACTION,
   EVENT_SUBSCRIBE_ACTION,
 } from "#runtime/subscriptions/actions.js";
-import { startSubscriptionOwner } from "#runtime/subscriptions/owner.js";
+import { startSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import type {
   ConnectionBinding,
   OpenedSubscription,
@@ -35,7 +34,7 @@ import {
   dispatchSubscriptionStep,
   fanOutEventStep,
   openSubscriptionStep,
-} from "#runtime/subscriptions/steps.js";
+} from "#hosts/workflow/subscriptions/steps.js";
 import { isMcpAuthRequiredError } from "#runtime/connections/mcp-client.js";
 import { listToolMetadata } from "#execution/catalog/connection-auth.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
@@ -67,8 +66,8 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   getWorkflowMetadata: () => ({ workflowRunId: workflowRunId.current }),
   getWritable: () => new WritableStream(),
 }));
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#internal/workflow/runtime.js")>();
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>();
   return {
     ...actual,
     resumeHook: async (token: string, message: unknown) => {
@@ -89,8 +88,8 @@ vi.mock("#internal/workflow/runtime.js", async (importOriginal) => {
   };
 });
 vi.mock("#compiled/@ai-sdk/mcp/index.js", () => ({ createMCPClient: createClient }));
-vi.mock("#runtime/subscriptions/owner.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#runtime/subscriptions/owner.js")>();
+vi.mock("#hosts/workflow/subscriptions/owner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#hosts/workflow/subscriptions/owner.js")>();
   return {
     ...actual,
     startSubscriptionOwner: vi.fn(async (binding: ConnectionBinding, bundle: unknown) => {
@@ -118,7 +117,7 @@ vi.mock("#runtime/subscriptions/owner.js", async (importOriginal) => {
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: loadBundle,
 }));
-vi.mock("#execution/terminal-session-completion-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/terminal-session-completion-step.js", () => ({
   emitTerminalSessionCompletionStep: vi.fn(),
 }));
 installWorkflowHost();
@@ -195,7 +194,7 @@ beforeEach(async () => {
       },
     },
   };
-  const { manifest, moduleMap } = await compileFromMemory({
+  const { graph } = await compileFromMemory({
     model: "openai/gpt-5.4",
     connections: {
       issues: defineMcpClientConnection({
@@ -206,7 +205,6 @@ beforeEach(async () => {
       }),
     },
   });
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const root = graph.root;
   connection = root.agent.connections[0]!;
   const bundle: CompiledRuntimeAgentBundle = {
@@ -214,7 +212,6 @@ beforeEach(async () => {
     compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/events" },
     graph,
     modelMetadata: undefined as never,
-    moduleMap,
     resolvedAgent: root.agent,
     subagentRegistry: root.subagentRegistry,
     toolRegistry: root.toolRegistry,

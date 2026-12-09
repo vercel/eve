@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import agentDefault, { agent } from "#public/tools/agent.js";
-import { agentModelsServeWorkflow } from "#runtime/subagents/workflow.js";
+import agentDefault, { agent, type AgentToolModels } from "#public/tools/agent.js";
+import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { serializeInputSchema } from "#tools/schema.js";
 
@@ -45,6 +45,7 @@ describe("agent", () => {
       .model.description;
     expect(description).toContain('"openai/gpt-6-sol": Difficult reasoning');
     expect(description).toContain('"haiku": Cheap lookups');
+    expect(schema).not.toHaveProperty("properties.reasoning");
   });
 
   it("never offers a configured tool to subagents", () => {
@@ -62,7 +63,9 @@ describe("agent", () => {
       },
     });
 
-    expect([...(readAgentToolModels(tool)?.entries() ?? [])]).toEqual([
+    const models = readAgentToolModels(tool);
+    expect(models?.kind).toBe("static");
+    expect([...(models?.kind === "static" ? models.options.entries() : [])]).toEqual([
       [
         "openai/gpt-6-sol",
         {
@@ -83,8 +86,54 @@ describe("agent", () => {
     ]);
   });
 
+  it.each([
+    ["wildcard", "*" as AgentToolModels, "any" as const],
+    [
+      "resolver callback",
+      ((selection, ctx) => ({
+        model: selection.model,
+        modelOptions: { providerOptions: { gateway: { user: ctx.session.id } } },
+        reasoning: selection.reasoning,
+      })) as AgentToolModels,
+      "resolver" as const,
+    ],
+  ])(
+    "exposes open-ended model and reasoning inputs for %s",
+    (_label, modelsOption, expectedKind) => {
+      const tool = agent({ models: modelsOption });
+
+      expect(tool.serve).toBe(agentModelsServeWorkflow);
+      expect(tool.availableInSubagents).toBe(false);
+      const carrier = readAgentToolModels(tool);
+      expect(carrier?.kind).toBe(expectedKind);
+      if (carrier?.kind === "resolver") {
+        expect(carrier.resolve).toBe(modelsOption);
+      }
+
+      const schema = serializeInputSchema(tool.inputSchema);
+      expect(schema).toMatchObject({
+        additionalProperties: false,
+        properties: {
+          message: { type: "string" },
+          model: { type: "string" },
+          reasoning: {
+            enum: ["none", "minimal", "low", "medium", "high", "xhigh"],
+            type: "string",
+          },
+        },
+        required: ["message"],
+      });
+      expect(schema).not.toHaveProperty("properties.model.enum");
+    },
+  );
+
   it("rejects empty and malformed models and unknown options", () => {
     expect(() => agent({ models: {} })).toThrow("at least one model");
+    expect(() => agent({ models: "anthropic/claude-opus-5.5" as never })).toThrow(
+      "agent({ models })",
+    );
+    expect(() => agent({ models: null as never })).toThrow("agent({ models })");
+    expect(() => agent({ models: [] as never })).toThrow("agent({ models })");
     expect(() => agent({ models: { "openai/gpt-6-sol": "" } })).toThrow("agent({ models })");
     expect(() => agent({ models: { haiku: { model: haiku } as never } })).toThrow(
       "agent({ models })",

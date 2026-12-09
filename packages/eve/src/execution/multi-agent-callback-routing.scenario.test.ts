@@ -12,11 +12,11 @@ import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
 import {
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
-} from "#subagents/parent-notification.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization.js";
+import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization-attempts.js";
 import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,

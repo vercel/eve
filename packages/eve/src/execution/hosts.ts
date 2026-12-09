@@ -7,6 +7,7 @@ import {
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#execution/session-line-store.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
@@ -140,6 +141,20 @@ export function installedSubscriptionOwners(): SubscriptionOwners | undefined {
   return registry.subscriptions ?? registry.durable?.subscriptions;
 }
 
+export interface ActiveSessionRuntimeOptions {
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+  readonly createRuntime?: CreateRuntime;
+  readonly nodeId?: string;
+}
+
+export type DefaultSessionRuntimeFactory = (options?: ActiveSessionRuntimeOptions) => Runtime;
+
+let defaultSessionRuntimeFactory: DefaultSessionRuntimeFactory | undefined;
+
+export function registerDefaultSessionRuntimeFactory(factory: DefaultSessionRuntimeFactory): void {
+  defaultSessionRuntimeFactory = factory;
+}
+
 export function registerInProcessRuntime(runtime: Runtime): () => void {
   const registry = hosts();
   const previous = registry.inProcessRuntime;
@@ -153,6 +168,30 @@ export function registerInProcessRuntime(runtime: Runtime): () => void {
 
 export function installedInProcessRuntime(): Runtime | undefined {
   return hosts().inProcessRuntime;
+}
+
+export function activeSessionRuntime(options?: ActiveSessionRuntimeOptions): Runtime {
+  const inProcess = hosts().inProcessRuntime;
+  if (inProcess !== undefined) return inProcess;
+  if (options?.compiledArtifactsSource !== undefined) {
+    if (options.createRuntime !== undefined) {
+      return options.createRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      });
+    }
+    const durable = hosts().durable;
+    if (durable !== undefined) {
+      return durable.createRuntime({
+        compiledArtifactsSource: options.compiledArtifactsSource,
+        nodeId: options.nodeId,
+      });
+    }
+  }
+  if (defaultSessionRuntimeFactory !== undefined) {
+    return defaultSessionRuntimeFactory(options);
+  }
+  throw new Error("No active session runtime is configured in this process.");
 }
 
 export function sessionSignInCallbacks(sessionId: string): SignInCallbacks | undefined {
@@ -263,6 +302,10 @@ export function registerSessionLineStore(sessionId: string, store: SessionLineSt
   return () => {
     if (streams.get(sessionId) === store) streams.delete(sessionId);
   };
+}
+
+export function hasSessionLineStore(sessionId: string): boolean {
+  return hosts().streams.has(sessionId);
 }
 
 export function sessionLineStore(sessionId: string): SessionLineStore {

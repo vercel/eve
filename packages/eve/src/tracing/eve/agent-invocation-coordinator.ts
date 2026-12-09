@@ -6,7 +6,7 @@ import type { ConversationContext } from "#shared/conversation-context.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   readForwardedTraceAssertion,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 import {
   readActionTraceContext,
   readTurnTraceContext,

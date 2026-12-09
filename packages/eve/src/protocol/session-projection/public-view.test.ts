@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import * as events from "#public/events/index.js";
-import { stampTestEvents } from "#internal/testing/events.js";
+import { stampTestEvents } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 it("reads and folds snapshots produced by an independent module copy", async () => {

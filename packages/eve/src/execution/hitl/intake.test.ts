@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
+import { withCoreHost } from "#execution/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -12,7 +13,7 @@ import {
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { applyHumanDecisions } from "#execution/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
-import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
+import type { ApprovedCall, Batch } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
@@ -20,9 +21,19 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import { coreToolDefinition } from "#definitions/harness/context.js";
+import {
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  createBuiltinDurableDriver,
+} from "#hosts/fenced/durable-tools.js";
+import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
 
-const catalog = { tools: new Map<string, HarnessToolDefinition>() };
-const loadTools = async () => catalog.tools;
+const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
+
+vi.mock("#definitions/harness/stack.js", async (original) => ({
+  ...(await original<typeof import("#definitions/harness/stack.js")>()),
+  stepCatalog: async () => catalog.tools,
+}));
 
 function tool(name: string, execute: () => Promise<unknown>): HarnessToolDefinition {
   return {
@@ -69,12 +80,11 @@ function call(callId: string, attemptId?: string): ApprovedCall {
   };
 }
 
-function parked(stepIndex: number): SuspendedStep {
+function parked(stepIndex: number): Batch {
   return {
-    event: { sequence: 1, stepIndex, turnId: "turn-1" },
-    messages: [],
-    requests: [],
-    tasks: [],
+    assistant: [],
+    key: { sequence: 1, stepIndex, turnId: "turn-1" },
+    work: {},
   };
 }
 
@@ -92,7 +102,7 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
     relayedRequestIds: new Set(),
     responders: {},
     signIns: [],
-    turn: { remembered: {}, suspended: [] },
+    turn: { batches: [], remembered: {} },
   });
   const publish: SessionStore["publish"] = async (publication) => {
     const events = eventsOf(publication);
@@ -144,18 +154,13 @@ it("settles each asking step's sign-in while its call still holds", async () => 
   ]);
 
   const applied = contextStorage.run(runtime.ctx, () =>
-    applyHumanDecisions(
-      runtime,
-      store,
-      {
-        approved: [
-          { approval: call("call-a", "attempt-a"), step: parked(0) },
-          { approval: call("call-b", "attempt-b"), step: parked(1) },
-        ],
-        settledApprovals: false,
-      },
-      loadTools,
-    ),
+    applyHumanDecisions(runtime, store, {
+      approved: [
+        { approval: call("call-a", "attempt-a"), batch: parked(0) },
+        { approval: call("call-b", "attempt-b"), batch: parked(1) },
+      ],
+      settledApprovals: false,
+    }),
   );
   await vi.waitFor(() => expect(Object.keys(seenWhileHeld)).toHaveLength(2));
   release();
@@ -200,18 +205,13 @@ it("keeps the reporter for a step still running after another step's calls fail"
   ]);
 
   const applied = contextStorage.run(runtime.ctx, () =>
-    applyHumanDecisions(
-      runtime,
-      store,
-      {
-        approved: [
-          { approval: call("call-a"), step: parked(0) },
-          { approval: call("call-b", "attempt-b"), step: parked(1) },
-        ],
-        settledApprovals: false,
-      },
-      loadTools,
-    ),
+    applyHumanDecisions(runtime, store, {
+      approved: [
+        { approval: call("call-a"), batch: parked(0) },
+        { approval: call("call-b", "attempt-b"), batch: parked(1) },
+      ],
+      settledApprovals: false,
+    }),
   );
   const outcome = applied.then(
     () => undefined,
@@ -263,20 +263,25 @@ it("gives approval response policies an editable copy of frozen tool input", asy
     responders: { "resp-1": { expiresAt: 10_000, responder } },
     signIns: [],
     turn: {
-      remembered: {},
-      suspended: [
+      batches: [
         Object.freeze({
           ...parked(0),
-          requests: [
-            Object.freeze({
-              call: Object.freeze({ callId: "call-1", input: frozenInput, toolName: "sorter" }),
-              interactionId: "ask-1",
-              request: { kind: "approval" as const, prompt: "Approve?" },
+          work: Object.freeze({
+            "call-1": Object.freeze({
+              call: Object.freeze({ input: frozenInput, toolName: "sorter" }),
+              phase: Object.freeze({
+                approval: Object.freeze({
+                  interactionId: "ask-1",
+                  request: { kind: "approval" as const, prompt: "Approve?" },
+                  responseAuth: true as const,
+                }),
+                kind: "awaiting_approval" as const,
+              }),
             }),
-          ],
-          responseAuthRequiredRequestIds: ["ask-1"],
+          }),
         }),
       ],
+      remembered: {},
     },
   };
   const ctx = new ContextContainer();
@@ -295,5 +300,147 @@ it("gives approval response policies an editable copy of frozen tool input", asy
 
   expect(sorted).toEqual(["a", "b"]);
   expect(frozenInput).toEqual({ items: ["b", "a"] });
+  expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
+});
+
+it("starts the continuation of an approved durable tool instead of reporting it unavailable", async () => {
+  const durable = createDurableSleepTool();
+  const durableDef = coreToolDefinition("durable-sleep", durable.tool);
+  catalog.tools = new Map([["durable-sleep", durableDef]]);
+  const batch: Batch = {
+    assistant: [],
+    key: { sequence: 1, stepIndex: 0, turnId: "turn-1" },
+    work: {
+      "call-1": {
+        call: { input: { ms: 1_000 }, toolName: "durable-sleep", version: durableDef.version },
+        phase: { interactionId: "approval-call-1", kind: "ready" },
+      },
+    },
+  };
+  let turn: SessionView["turn"] = { batches: [batch], remembered: {} };
+  const published: SessionEvent[] = [];
+  const view = (): SessionView => ({
+    projection: initialSessionProjection(),
+    relayedRequestIds: new Set(),
+    responders: {},
+    signIns: [],
+    turn,
+  });
+  const runtime = {
+    config: {
+      abortSignal: undefined,
+      continuations: [createBuiltinDurableDriver({ "durable-sleep": durable.body })],
+    } as Partial<KernelConfig> as KernelConfig,
+    ctx: new ContextContainer(),
+    instrumentation: undefined,
+    isFrameworkTool: () => false,
+    setFrameworkTools: () => {},
+  } as Partial<StepRuntime> as StepRuntime;
+  const session = { history: [] } as Partial<HarnessSession> as HarnessSession;
+  const store = {
+    apply: async (transition: { readonly turn?: SessionView["turn"] }) => {
+      turn = transition.turn ?? turn;
+    },
+    publish: async (publication) => {
+      published.push(...eventsOf(publication));
+    },
+    session: () => session,
+    setSession: () => {},
+    view,
+  } as Partial<SessionStore> as SessionStore;
+
+  await contextStorage.run(runtime.ctx, () =>
+    applyHumanDecisions(runtime, store, {
+      approved: [
+        {
+          approval: {
+            call: {
+              callId: "call-1",
+              input: { ms: 1_000 },
+              toolName: "durable-sleep",
+              version: durableDef.version,
+            },
+            interactionId: "approval-call-1",
+          },
+          batch,
+        },
+      ],
+      settledApprovals: false,
+    }),
+  );
+
+  expect(published.filter((event) => event.type === "call.settled")).toEqual([]);
+  expect(turn.batches[0]?.work["call-1"]?.phase).toMatchObject({
+    driver: { kind: BUILTIN_DURABLE_CONTINUATION_KIND, state: { toolName: "durable-sleep" } },
+    kind: "running_driver",
+  });
+});
+
+it("lets a response policy approve on the responder's identity when no full eve host is registered", async () => {
+  const responder = {
+    attributes: {},
+    authenticator: "test",
+    principalId: "bob",
+    principalType: "user" as const,
+  };
+  const definition = {
+    approval: {
+      request: () => "user-approval",
+      response: ({ response }) =>
+        response.principal.principalId === "bob"
+          ? { status: "allowed" }
+          : { reason: "Only Bob approves.", status: "rejected" },
+    },
+    description: "deploy",
+    execute: async () => "done",
+    inputSchema: jsonSchema({ type: "object" }),
+    name: "deploy",
+  } as HarnessToolDefinition;
+  const tables = emptySessionView();
+  (tables.responses as Record<string, unknown>)["resp-1"] = {
+    interactionId: "ask-1",
+    introducedAt: 1,
+    responseId: "resp-1",
+    status: "submitted",
+    value: { optionId: "approve" },
+  };
+  const view: SessionView = {
+    projection: { ...initialSessionProjection(), view: tables },
+    relayedRequestIds: new Set(),
+    responders: { "resp-1": { expiresAt: 10_000, responder } },
+    signIns: [],
+    turn: {
+      batches: [
+        {
+          ...parked(0),
+          work: {
+            "call-1": {
+              call: { input: {}, toolName: "deploy" },
+              phase: {
+                approval: {
+                  interactionId: "ask-1",
+                  request: { kind: "approval", prompt: "Deploy?" },
+                  responseAuth: true,
+                },
+                kind: "awaiting_approval",
+              },
+            },
+          },
+        },
+      ],
+      remembered: {},
+    },
+  };
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: responder, initiator: responder },
+    sessionId: "session-1",
+    turn: { id: "turn-0", sequence: 0 },
+  });
+  const weighed = await withCoreHost({}, () =>
+    contextStorage.run(ctx, () =>
+      weighResponders(view, { now: 100, tools: async () => new Map([["deploy", definition]]) }),
+    ),
+  );
   expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
 });

@@ -1,6 +1,6 @@
 // @linux-only: approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -8,7 +8,7 @@ import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
+} from "#testing/approval-resume.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineDynamic } from "#public/definitions/model.js";
@@ -17,9 +17,9 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -27,10 +27,7 @@ import {
   type WorkflowExecuteToolDefinition,
   defineWorkflowTool,
 } from "#tools/workflow-definition.js";
-import {
-  reportCallerBody,
-  reportCallerWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
+import { reportCallerBody, reportCallerWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { STUB_CONTEXT_KEY, type ToolStub } from "#tool-stubs/types.js";
 
 const scriptedModel = markMockModel(

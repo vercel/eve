@@ -38,44 +38,46 @@ import {
   mergeMemos,
   readDefinitionsState,
   type DefinitionsState,
+  type LayerRegistryEntry,
   writeDefinitionsState,
-} from "#definitions/state.js";
-import type { CommitInput, Definition, Effect } from "./definition.js";
+} from "#definitions/cached-slot.js";
+import type { CommitInput, Effect, HarnessLayer } from "./harness/stack.js";
 
-export function hookDefinition(hook: ResolvedHookDefinition): Definition {
+const neverAborted = new AbortController().signal;
+
+export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
   const definition = { id: `hook:${hook.slug}`, label: hook.logicalPath };
   return {
     ...definition,
-    contribute: (ctx) => ({
-      effects: () =>
-        (ctx.commit?.written ?? []).flatMap(({ event: written, position, progress, view }) => {
-          const { meta, ...event } = written;
-          return (progress ? [event.type] : [event.type, "*"]).flatMap((key): Effect[] => {
-            const handler = hook.events[key];
-            if (handler === undefined) return [];
-            return [
-              {
-                id: definition.id,
-                run: () =>
-                  runHandler({
-                    at: meta?.at,
-                    commit: ctx.commit!,
-                    ctx: ctx.container as ContextContainer,
-                    event,
-                    handler: handler as (event: unknown, ctx: HookContext) => unknown,
-                    key,
-                    occurrence: `${position.line}.${position.index}`,
-                    position,
-                    definition,
-                    signal: ctx.signal,
-                    slug: hook.slug,
-                    view,
-                  }),
-              },
-            ];
-          });
-        }),
-    }),
+    resolveEffects: (ctx, commit, where) =>
+      commit.written.flatMap(({ event: written, position, progress, view }) => {
+        const { meta, ...event } = written;
+        return (progress ? [event.type] : [event.type, "*"]).flatMap((key): Effect[] => {
+          const handler = hook.events[key];
+          if (handler === undefined) return [];
+          return [
+            {
+              id: definition.id,
+              label: definition.label,
+              run: () =>
+                runHandler({
+                  at: meta?.at,
+                  commit,
+                  ctx,
+                  event,
+                  handler: handler as (event: unknown, ctx: HookContext) => unknown,
+                  key,
+                  occurrence: `${position.line}.${position.index}`,
+                  position,
+                  definition,
+                  signal: where.signal ?? neverAborted,
+                  slug: hook.slug,
+                  view,
+                }),
+            },
+          ];
+        });
+      }),
   };
 }
 
@@ -282,19 +284,19 @@ function hookDelivery(
 
 export function settleHookCommands(
   ctx: ContextContainer,
-  definitions: readonly Definition[],
+  layers: readonly LayerRegistryEntry[],
   input: {
     readonly written: readonly WrittenEvent[];
     readonly cancelTurn?: Parameters<typeof actOnCancels>[2];
   },
 ): void {
-  actOnCancels(ctx, definitions, input.cancelTurn);
+  actOnCancels(ctx, layers, input.cancelTurn);
   dropYieldedContinuations(ctx, input.written);
 }
 
 function actOnCancels(
   ctx: ContextContainer,
-  definitions: readonly Definition[],
+  layers: readonly LayerRegistryEntry[],
   cancelTurn: ((cancel: { readonly hook: string; readonly reason?: string }) => void) | undefined,
 ): void {
   const turnId = activeTurnIdOf(currentProjection(ctx));
@@ -306,7 +308,7 @@ function actOnCancels(
     (intent) => intent.type === "cancel",
   );
   if (first === undefined || cancelTurn === undefined) return;
-  const hook = definitions.find(({ id }) => id === first.reactionId)?.label ?? first.reactionId;
+  const hook = layers.find(({ id }) => id === first.reactionId)?.label ?? first.reactionId;
   takeIntents(ctx, (intent) => intent.type === "cancel");
   writeDefinitionsState(ctx, {
     ...readDefinitionsState(ctx),

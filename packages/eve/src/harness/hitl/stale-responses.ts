@@ -2,7 +2,7 @@ import { appendMessage, normalizeMessage } from "#harness/messages.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { isSessionLimitContinuationRequestId } from "#harness/hitl/budget-request.js";
 import type { HarnessStepInput } from "#harness/types.js";
-import { readClientContext } from "#internal/client-context.js";
+import { hasEphemeralClientContext } from "#internal/client-context.js";
 import { classifyRepeatedStaleAnswers } from "#kernel/admission.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
@@ -91,7 +91,7 @@ export function convertStaleResponsesToUserMessage(input: {
       retained.context === undefined &&
       retained.history === undefined &&
       retained.outputSchema === undefined &&
-      readClientContext(retained) === undefined
+      !hasEphemeralClientContext(retained)
     ) {
       return { ignoredDeliveryIds, kind: "unchanged", stepInput: undefined };
     }

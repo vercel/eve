@@ -51,7 +51,7 @@ import {
   writeForwardedAudienceBaggage,
   writeForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
-import { decisionToTraceContentCeiling } from "#shared/forwarded-trace-policy.js";
+import { decisionToTraceContentCeiling } from "#shared/trace-policy.js";
 import { writeConversationBaggage } from "#tracing/eve/conversation-context.js";
 import { agentDelegation } from "#tracing/eve/delegation.js";
 

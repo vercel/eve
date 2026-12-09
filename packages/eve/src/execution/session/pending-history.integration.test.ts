@@ -2,10 +2,10 @@
 import { describe, expect, it } from "vitest";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 

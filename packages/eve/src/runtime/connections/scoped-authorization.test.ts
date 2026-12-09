@@ -7,11 +7,11 @@ import {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import {
-  CallbackBaseUrlKey,
   isAuthorizationSignal,
   PendingAuthorizationResultKey,
   SignInCompletedKey,
 } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { readCachedToken } from "#runtime/connections/authorization-tokens.js";
 import {
   createAuthorizationExecution,

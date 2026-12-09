@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { createPromptCommandOutput } from "#setup/cli/index.js";
 import { captureVercel, runVercel } from "#setup/primitives/index.js";
 

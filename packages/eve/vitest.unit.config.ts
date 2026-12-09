@@ -13,10 +13,10 @@ function isolatedFiles(): string[] {
   const alwaysIsolated = new Set([
     "src/cli/commands/set.test.ts",
     "src/execution/hosts.test.ts",
-    "src/execution/workflow-runtime-host.test.ts",
-    "src/internal/workflow/builtins-host.test.ts",
+    "src/hosts/workflow/runtime/workflow-runtime-host.test.ts",
+    "src/hosts/workflow/runtime/builtins-host.test.ts",
     "src/public/memory/index.test.ts",
-    "src/runtime/attributes/emit.drift.test.ts",
+    "src/hosts/workflow/runtime/emit-attributes.drift.test.ts",
     "src/setup/package-manager.test.ts",
   ]);
 
@@ -76,8 +76,9 @@ const shared = {
   ],
   pool: "threads" as const,
   setupFiles: [
-    "./src/internal/testing/reset-test-realm.ts",
-    "./src/internal/testing/unit-guard.ts",
+    "./src/testing/reset-test-realm.ts",
+    "./src/testing/register-stream-checker.ts",
+    "./src/testing/unit-guard.ts",
     "./test/setup/mock-ai-gateway.ts",
   ],
   testTimeout: 5_000,

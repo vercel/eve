@@ -263,33 +263,6 @@ describe("tasksAwaitingPerson", () => {
     expect(tasksAwaitingPerson(view, workingTable()).map((task) => task.id)).toEqual(["task_b"]);
   });
 
-  it("excludes tasks whose open interaction was introduced at or after introducedBefore", () => {
-    const view = baseView({
-      interactions: {
-        int_older: {
-          interactionId: "int_older",
-          introducedAt: 4,
-          request: { kind: "approval", prompt: "Approve older?" },
-          startedAt: T0,
-          status: "open",
-          subject: { callId: "call_agent_a" },
-        },
-        int_newer: {
-          interactionId: "int_newer",
-          introducedAt: 7,
-          request: { kind: "approval", prompt: "Approve newer?" },
-          startedAt: T0,
-          status: "open",
-          subject: { callId: "call_agent_b" },
-        },
-      },
-    });
-    expect(
-      tasksAwaitingPerson(view, workingTable(), { introducedBefore: 7 }).map((task) => task.id),
-    ).toEqual(["task_a"]);
-    expect(tasksAwaitingPerson(view, workingTable(), { introducedBefore: 4 })).toEqual([]);
-  });
-
   it("selects a multi-approval task when one approval was answered earlier and another remains unanswered, unless answered in the current delivery", () => {
     const view = baseView({
       interactions: {
@@ -322,49 +295,8 @@ describe("tasksAwaitingPerson", () => {
       },
     });
     expect(
-      tasksAwaitingPerson(view, workingTable(), {
-        excludeDeliveryIds: new Set(["d_later"]),
-        introducedBefore: 6,
-      }).map((task) => task.id),
+      tasksAwaitingPerson(view, workingTable(), new Set(["d_later"])).map((task) => task.id),
     ).toEqual(["task_a"]);
-    expect(
-      tasksAwaitingPerson(view, workingTable(), {
-        excludeDeliveryIds: new Set(["d_first"]),
-        introducedBefore: 6,
-      }),
-    ).toEqual([]);
-  });
-
-  it("includes a partially superseded agent task whose interaction was withdrawn in the interrupted attempt", () => {
-    const view = baseView({
-      interactions: {
-        int_partial: {
-          closedAt: 10,
-          interactionId: "int_partial",
-          introducedAt: 4,
-          outcome: "withdrawn",
-          reason: "superseded-by-message",
-          request: { kind: "approval", prompt: "Approve?" },
-          startedAt: T0,
-          status: "settled",
-          subject: { callId: "call_agent_a" },
-        },
-        int_older_withdrawn: {
-          closedAt: 8,
-          interactionId: "int_older_withdrawn",
-          introducedAt: 4,
-          outcome: "withdrawn",
-          reason: "superseded-by-message",
-          request: { kind: "approval", prompt: "Older?" },
-          startedAt: T0,
-          status: "settled",
-          subject: { callId: "call_agent_b" },
-        },
-      },
-    });
-    expect(
-      tasksAwaitingPerson(view, workingTable(), { supersededSince: 9 }).map((task) => task.id),
-    ).toEqual(["task_a"]);
-    expect(tasksAwaitingPerson(view, workingTable())).toEqual([]);
+    expect(tasksAwaitingPerson(view, workingTable(), new Set(["d_first"]))).toEqual([]);
   });
 });

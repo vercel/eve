@@ -3,10 +3,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import {
-  type ScenarioAppDescriptor,
-  useScenarioApp,
-} from "../../src/internal/testing/scenario-app.js";
+import { type ScenarioAppDescriptor, useScenarioApp } from "../../src/testing/scenario-app.js";
 
 const runFile = promisify(execFile);
 const scenarioApp = useScenarioApp();

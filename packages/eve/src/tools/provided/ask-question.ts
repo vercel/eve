@@ -1,5 +1,5 @@
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
-import { executeAskQuestionTool } from "#tools/provided/ask-question-workflow.js";
+import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
 import {
   INTERRUPTED_OUTPUT_SCHEMA,
   toInterruptibleModelOutput,

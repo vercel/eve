@@ -1,27 +1,21 @@
-import { answerFromText } from "#channel/resolve-text.js";
 import type { DeliverHookPayload } from "#channel/types.js";
+import { pendingSessionEnd } from "#definitions/continuation.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
-import { readDurableSession } from "#execution/durable-session-read.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
 import { renderTaskCancelResult, renderUnknownCancelTaskError } from "#execution/tasks/render.js";
-import { cancelTasksStep, type TaskRunMessage } from "#execution/tasks/steps.js";
+import { cancelTasksStep, type TaskRunMessage } from "#hosts/workflow/tasks/steps.js";
 import {
   readTaskTable,
   taskCancelResult,
-  tasksAwaitingPerson,
-  unsettledResponseInteractionIds,
   workingTasks,
   type TaskCancelReason,
   type TaskRecord,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
-import { storedProjection } from "#harness/session-machine/view.js";
-import { readAnswerText } from "#internal/input-text.js";
 import { isSteeringDelivery, type SteeringTurn } from "#kernel/admission.js";
-import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import { TASK_CANCEL_TOOL_NAME, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 
@@ -57,40 +51,10 @@ export function canSupersedeWaitingTasks(
 ): boolean {
   if (!delivery.payloads.some((payload) => payload.message !== undefined)) return false;
   return (
+    pendingSessionEnd(serializedContext) === undefined &&
     !hasDelegatedSessionContext(serializedContext) &&
     !(delivery.deliveryMetadata ?? []).some((metadata) => metadata.hook !== undefined) &&
     isSteeringDelivery(delivery, turn, { heldOnPerson: true })
-  );
-}
-
-export function shouldSupersedeWaitingTasks(
-  cursor: SessionStateCursor,
-  delivery: DeliverHookPayload,
-  turn: SteeringTurn,
-  options: { readonly introducedBefore?: number } = {},
-): boolean {
-  if (!canSupersedeWaitingTasks(delivery, cursor.serializedContext, turn)) return false;
-  const session = readDurableSession(cursor.sessionState);
-  const view = storedProjection(session.state).view;
-  const responded = unsettledResponseInteractionIds(view);
-  const head = promptQueueHead(view, (id) => responded.has(id));
-  const hasNonMatchingMessage = delivery.payloads.some((payload) => {
-    if (payload.message === undefined) return false;
-    if ((payload.answers?.length ?? 0) === 0 && head !== undefined) {
-      const text = readAnswerText(payload);
-      if (text !== undefined && answerFromText(text, head) !== undefined) return false;
-    }
-    return true;
-  });
-  if (!hasNonMatchingMessage) return false;
-  const excludeDeliveryIds = new Set(
-    (delivery.deliveryMetadata ?? []).map((metadata) => metadata.deliveryId),
-  );
-  return (
-    tasksAwaitingPerson(view, readTaskTable(session.state), {
-      excludeDeliveryIds,
-      introducedBefore: options.introducedBefore,
-    }).length > 0
   );
 }
 

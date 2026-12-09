@@ -1,21 +1,59 @@
+import { join, resolve } from "node:path";
+
 import type { CompileMetadata } from "#compiler/artifact-contract.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createRuntimeSession,
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
   withRuntimeSession,
 } from "#runtime/sessions/runtime-session.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+
+export interface RuntimeCompilerArtifactPaths {
+  readonly agentEntryPath: string;
+  readonly appRoot: string;
+  readonly compileDirectoryPath: string;
+  readonly compileMetadataPath: string;
+  readonly diagnosticsPath: string;
+  readonly discoveryDirectoryPath: string;
+  readonly discoveryManifestPath: string;
+  readonly modelMetadataPath: string;
+  readonly sandboxPreparedArtifactsPath: string;
+}
+
+export function resolveRuntimeCompilerArtifactPaths(
+  appRoot: string,
+  artifactsRoot?: string,
+): RuntimeCompilerArtifactPaths {
+  const resolvedAppRoot = resolve(appRoot);
+  const eveRoot =
+    artifactsRoot === undefined ? join(resolvedAppRoot, ".eve") : resolve(artifactsRoot);
+  const discoveryDirectoryPath = join(eveRoot, "discovery");
+  const compileDirectoryPath = join(eveRoot, "compile");
+  return {
+    agentEntryPath: join(compileDirectoryPath, "agent-entry.mjs"),
+    appRoot: resolvedAppRoot,
+    compileDirectoryPath,
+    compileMetadataPath: join(compileDirectoryPath, "compile-metadata.json"),
+    diagnosticsPath: join(discoveryDirectoryPath, "diagnostics.json"),
+    discoveryDirectoryPath,
+    discoveryManifestPath: join(discoveryDirectoryPath, "agent-discovery-manifest.json"),
+    modelMetadataPath: join(compileDirectoryPath, "model-metadata.json"),
+    sandboxPreparedArtifactsPath: join(compileDirectoryPath, "sandbox-prepared-artifacts.json"),
+  };
+}
 
 export interface BundledCompiledArtifacts {
-  manifest: CompiledAgentManifest;
-  metadata?: CompileMetadata;
-  modelMetadata?: ModelMetadata;
-  moduleMap: CompiledModuleMap;
-  sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
+  readonly agentEntry?: BundledAgentEntry;
+  readonly graph?: ResolvedAgentGraphBundle;
+  readonly hostMetadata?: HostBuildMetadata;
+  readonly metadata?: CompileMetadata;
+  readonly modelMetadata?: ModelMetadata;
+  readonly sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
 }
 
 export interface WithBundledCompiledArtifactsInput extends BundledCompiledArtifacts {
@@ -24,10 +62,11 @@ export interface WithBundledCompiledArtifactsInput extends BundledCompiledArtifa
 
 export function installBundledCompiledArtifacts(input: BundledCompiledArtifacts): void {
   setRuntimeSessionCompiledArtifacts(getActiveRuntimeSession(), {
-    manifest: input.manifest,
+    agentEntry: input.agentEntry,
+    graph: input.graph,
+    hostMetadata: input.hostMetadata,
     metadata: input.metadata,
     modelMetadata: input.modelMetadata,
-    moduleMap: input.moduleMap,
     sandboxPreparedArtifacts: input.sandboxPreparedArtifacts,
   });
 }
@@ -37,7 +76,6 @@ export async function withBundledCompiledArtifacts<T>(
   fn: () => Promise<T> | T,
 ): Promise<T> {
   const session = createRuntimeSession(input.sessionId ?? "bundled-compiled-artifacts");
-
   return await withRuntimeSession(session, async () => {
     installBundledCompiledArtifacts(input);
     return await fn();
@@ -46,4 +84,89 @@ export async function withBundledCompiledArtifacts<T>(
 
 export function readBundledCompiledArtifacts(): BundledCompiledArtifacts | null {
   return getActiveRuntimeSession().compiledArtifacts;
+}
+
+export class LoadAgentEntryError extends Error {
+  readonly agentEntryPath?: string;
+
+  constructor(message: string, agentEntryPath?: string) {
+    super(message);
+    this.name = "LoadAgentEntryError";
+    if (agentEntryPath !== undefined) this.agentEntryPath = agentEntryPath;
+  }
+}
+
+export async function loadBundledAgentEntry(input: {
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly importAgentEntry?: (agentEntryPath: string) => Promise<Record<string, unknown>>;
+}): Promise<BundledAgentEntry> {
+  if (input.compiledArtifactsSource.kind === "disk") {
+    const agentEntryPath = resolveRuntimeCompilerArtifactPaths(
+      input.compiledArtifactsSource.appRoot,
+    ).agentEntryPath;
+    try {
+      const mod = (await (input.importAgentEntry?.(agentEntryPath) ??
+        import(createFileImportSpecifier(agentEntryPath)))) as {
+        agentEntry?: unknown;
+        default?: unknown;
+      };
+      return assertBundledAgentEntry(mod.agentEntry ?? mod.default, agentEntryPath);
+    } catch (error) {
+      if (error instanceof LoadAgentEntryError) throw error;
+      throw new LoadAgentEntryError(errorText(error), agentEntryPath);
+    }
+  }
+  const bundled = readBundledCompiledArtifacts();
+  if (bundled?.agentEntry !== undefined) {
+    return assertBundledAgentEntry(bundled.agentEntry, "bundled agent entry");
+  }
+  throw new LoadAgentEntryError(
+    "Compiled agent entry is unavailable without an app root or bundled compiled artifacts.",
+    "bundled agent entry",
+  );
+}
+
+export async function loadHostMetadata(input: {
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+}): Promise<HostBuildMetadata> {
+  if (input.compiledArtifactsSource.kind === "memory") {
+    return input.compiledArtifactsSource.hostMetadata;
+  }
+  if (input.compiledArtifactsSource.kind === "bundled") {
+    const bundled = readBundledCompiledArtifacts();
+    const meta = bundled?.hostMetadata ?? bundled?.agentEntry?.hostMetadata;
+    if (meta !== undefined) return meta;
+    throw new LoadAgentEntryError(
+      "Compiled host metadata is unavailable without bundled compiled artifacts.",
+      "bundled agent entry",
+    );
+  }
+  return (await loadBundledAgentEntry(input)).hostMetadata;
+}
+
+function assertBundledAgentEntry(value: unknown, path: string): BundledAgentEntry {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Partial<BundledAgentEntry>).agentName === "string" &&
+    typeof (value as Partial<BundledAgentEntry>).buildGraph === "function" &&
+    typeof (value as Partial<BundledAgentEntry>).hostMetadata === "object" &&
+    (value as Partial<BundledAgentEntry>).hostMetadata !== null
+  ) {
+    return value as BundledAgentEntry;
+  }
+  throw new LoadAgentEntryError(
+    `Expected "${path}" to export a valid compiled eve agent entry.`,
+    path,
+  );
+}
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : "Unknown compiled artifact load failure.";
+
+function createFileImportSpecifier(filePath: string): string {
+  const normalized = filePath.replaceAll("\\", "/");
+  if (/^[A-Za-z]:\//.test(normalized)) return `file:///${encodeURI(normalized)}`;
+  if (normalized.startsWith("/")) return `file://${encodeURI(normalized)}`;
+  return normalized;
 }
