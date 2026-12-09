@@ -26,6 +26,7 @@ import {
 } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { mergeObjects } from "#shared/objects.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import type { EveLanguageModel } from "#shared/agent-definition.js";
 import {
@@ -206,21 +207,25 @@ function isSourceBackedRuntimeModelReference(
   return reference.source !== undefined;
 }
 
-export async function loadDynamicRuntimeModelDefinition(input: {
+export type LoadedDynamicRuntimeModel = RuntimeDynamicModelReference & {
+  readonly definition: PublicAgentDynamicModelDefinition;
+};
+
+export async function loadDynamicRuntimeModel(input: {
   readonly dynamicModel: RuntimeDynamicModelReference;
   readonly scope?: RuntimeModelResolutionScope;
-}): Promise<PublicAgentDynamicModelDefinition> {
-  if (input.dynamicModel.definition !== undefined) {
-    return input.dynamicModel.definition;
+}): Promise<LoadedDynamicRuntimeModel> {
+  const own = input.dynamicModel;
+  if (own.definition !== undefined) {
+    return { ...own, definition: own.definition };
   }
   const targetNodeId = input.scope?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID;
-  const fromGraph =
-    input.scope?.graph?.nodesByNodeId.get(targetNodeId)?.agent.config?.dynamicModel?.definition;
-  if (fromGraph !== undefined) {
-    return fromGraph;
+  const fromGraph = input.scope?.graph?.nodesByNodeId.get(targetNodeId)?.agent.config?.dynamicModel;
+  if (fromGraph?.definition !== undefined) {
+    return { ...fromGraph, definition: fromGraph.definition };
   }
   throw new Error(
-    `Expected dynamic runtime model "${input.dynamicModel.logicalPath}" to carry a resolved definition.`,
+    `Expected dynamic runtime model "${own.logicalPath}" to carry a resolved definition.`,
   );
 }
 
@@ -231,6 +236,7 @@ export interface RuntimeModelSelectionDefaults {
 }
 
 export async function resolveRuntimeModelSelection(input: {
+  readonly agentModelOptions?: AgentModelOptionsDefinition;
   readonly defaults?: RuntimeModelSelectionDefaults;
   readonly durability: "durable" | "live";
   readonly modelMetadata: () => Promise<ModelMetadata>;
@@ -248,15 +254,16 @@ export async function resolveRuntimeModelSelection(input: {
   try {
     selection = normalizeDynamicModelSelection(input.selection);
     validateDynamicModelSelection(selection);
+    const modelOptions = withAgentModelOptions(input.agentModelOptions, selection.modelOptions);
     providerOptions =
-      selection.modelOptions?.providerOptions === undefined
+      modelOptions?.providerOptions === undefined
         ? undefined
-        : parseProviderOptionsRecord(selection.modelOptions.providerOptions);
+        : parseProviderOptionsRecord(modelOptions.providerOptions);
     promptCache =
-      selection.modelOptions?.promptCache === undefined
+      modelOptions?.promptCache === undefined
         ? undefined
         : normalizeAgentPromptCache(
-            selection.modelOptions.promptCache,
+            modelOptions.promptCache,
             "Dynamic model resolver returned an invalid selection.",
           );
   } catch (error) {
@@ -359,6 +366,14 @@ export async function resolveRuntimeModelSelection(input: {
   };
 }
 
+function withAgentModelOptions(
+  agent: AgentModelOptionsDefinition | undefined,
+  selection: AgentModelOptionsDefinition | undefined,
+): AgentModelOptionsDefinition | undefined {
+  if (agent === undefined) return selection;
+  return mergeObjects({ ...agent }, { ...selection }) as AgentModelOptionsDefinition;
+}
+
 function invalidSelectionError(error: unknown): InvalidRuntimeModelSelectionError {
   if (error instanceof InvalidRuntimeModelSelectionError) return error;
   return new InvalidRuntimeModelSelectionError(
@@ -373,7 +388,7 @@ function isAnthropicGatewayId(modelId: string): boolean {
 
 function gatewayPromptCacheError(modelId: string): Error {
   return new InvalidRuntimeModelSelectionError(
-    `Dynamic model resolver returned modelOptions.promptCache for "${modelId}", which routes through AI Gateway. promptCache applies to Anthropic models and to models eve calls directly; Gateway manages its own prompt caching for other models through providerOptions.gateway.caching.`,
+    `The dynamic model selected "${modelId}" with modelOptions.promptCache, from the selection or the agent's modelOptions, but "${modelId}" routes through AI Gateway. promptCache applies to Anthropic models and to models eve calls directly; Gateway manages its own prompt caching for other models through providerOptions.gateway.caching.`,
   );
 }
 

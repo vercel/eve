@@ -29,6 +29,14 @@ const staticModel = z.union([
     "Expected an AI Gateway model ID or eve language model",
   ),
 ]);
+const modelOptions = z.strictObject({
+  providerOptions: z.record(z.string(), z.record(z.string(), z.json())).optional(),
+  promptCache: z
+    .strictObject({
+      anthropic: z.strictObject({ ttl: z.enum(["5m", "1h"]).optional() }).optional(),
+    })
+    .optional(),
+});
 const model = z.union([
   staticModel,
   z.object({
@@ -37,6 +45,7 @@ const model = z.union([
     reasoning: z
       .enum(["provider-default", "none", "minimal", "low", "medium", "high", "xhigh"])
       .optional(),
+    modelOptions: modelOptions.optional(),
   }),
 ]);
 /** Validates the host configuration and refuses automatic shipping without independent proof and a trusted release service. */

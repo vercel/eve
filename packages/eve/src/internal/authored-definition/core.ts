@@ -71,12 +71,9 @@ export function normalizeAgentDefinition(
   const definition: Mutable<NormalizedAgentDefinition> = {
     model: normalizeAgentModel(record.model, message),
   };
-  if (
-    isDynamicSentinel(definition.model) &&
-    (record.modelContextWindowTokens !== undefined || record.modelOptions !== undefined)
-  ) {
+  if (isDynamicSentinel(definition.model) && record.modelContextWindowTokens !== undefined) {
     throw new Error(
-      `${message} A dynamic model returns its "modelContextWindowTokens" and "modelOptions" with the model they describe: return { model, modelContextWindowTokens, modelOptions } from its function.`,
+      `${message} A dynamic model returns its "modelContextWindowTokens" with the model it describes: return { model, modelContextWindowTokens } from its function.`,
     );
   }
 

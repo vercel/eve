@@ -2,6 +2,7 @@ import type { PreparedRuntimeTool } from "#runtime/sessions/turn.js";
 import type { ResolvedAgent, ResolvedAgentDefinition } from "#runtime/types.js";
 import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
 import type {
+  AgentModelOptionsDefinition,
   AgentReasoningDefinition,
   InternalAgentModelDefinition,
   PublicAgentDynamicModelDefinition,
@@ -21,6 +22,7 @@ export type RuntimeModelReference = Readonly<
 export type RuntimeDynamicModelReference = Readonly<
   ModuleSourceRef & {
     definition?: PublicAgentDynamicModelDefinition;
+    modelOptions?: AgentModelOptionsDefinition;
   }
 >;
 

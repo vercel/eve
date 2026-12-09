@@ -9,7 +9,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { agent } from "#public/tools/agent.js";
 import {
   InvalidRuntimeModelSelectionError,
-  loadDynamicRuntimeModelDefinition,
+  loadDynamicRuntimeModel,
   registerLiveRuntimeModel,
   resolveRuntimeModelReference,
   resolveRuntimeModelSelection,
@@ -98,20 +98,27 @@ describe("dynamic runtime model resolution", () => {
     expect(result.reference.promptCache).toEqual({ anthropic: { ttl: "1h" } });
   });
 
-  it("rejects prompt cache options on a non-Anthropic AI Gateway selection", async () => {
-    const modelMetadata = metadataSource();
-    await expect(
-      resolveRuntimeModelSelection({
-        modelMetadata,
-        selection: {
-          model: "openai/gpt-5.5",
-          modelOptions: { promptCache: { anthropic: {} } },
-        },
-        durability: "durable",
-      }),
-    ).rejects.toThrow('modelOptions.promptCache for "openai/gpt-5.5"');
-    expect(modelMetadata).not.toHaveBeenCalled();
-  });
+  it.each([
+    { from: "the selection", agent: undefined, selection: { promptCache: { anthropic: {} } } },
+    { from: "the agent", agent: { promptCache: { anthropic: {} } }, selection: undefined },
+  ])(
+    "rejects prompt cache options from $from on a non-Anthropic AI Gateway selection",
+    async ({ agent, selection }) => {
+      const modelMetadata = metadataSource();
+      await expect(
+        resolveRuntimeModelSelection({
+          ...(agent !== undefined && { agentModelOptions: agent }),
+          modelMetadata,
+          selection: {
+            model: "openai/gpt-5.5",
+            ...(selection !== undefined && { modelOptions: selection }),
+          },
+          durability: "durable",
+        }),
+      ).rejects.toThrow('selected "openai/gpt-5.5" with modelOptions.promptCache');
+      expect(modelMetadata).not.toHaveBeenCalled();
+    },
+  );
 
   it("carries prompt cache options on an Anthropic AI Gateway selection", async () => {
     const result = await resolveRuntimeModelSelection({
@@ -217,7 +224,7 @@ describe("dynamic runtime model resolution", () => {
       },
     }));
 
-    const definition = await loadDynamicRuntimeModelDefinition({
+    const { definition } = await loadDynamicRuntimeModel({
       dynamicModel: { ...DYNAMIC_MODEL_SOURCE, definition: dynamicModel as never },
       scope: { nodeId: undefined },
     });

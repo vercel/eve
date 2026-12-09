@@ -170,8 +170,24 @@ The function returns a Gateway model ID, a model instance such as an AI SDK lang
 - **Selection object.** `{ model, reasoning?, modelContextWindowTokens?, modelOptions? }`.
   Omit `modelContextWindowTokens` to read it from the AI Gateway model catalog that `eve build` or
   `eve dev` recorded, without a network request. A model that catalog doesn't list fails the turn. Set
-  `modelContextWindowTokens` for an unlisted, custom, or newly published model, or rebuild. Dynamic agents cannot set sibling `modelContextWindowTokens` or
-  `modelOptions` fields; return per-model values from the function.
+  `modelContextWindowTokens` for an unlisted, custom, or newly published model, or rebuild. Dynamic agents cannot set a sibling `modelContextWindowTokens`;
+  return it from the function.
+- **Agent-wide options.** A sibling `modelOptions` sets defaults for every selection. eve merges
+  each selection's `modelOptions` over them path by path, so the selection wins where both set the
+  same option and both apply otherwise. Turn calls, `agent` tool copies on the dynamic model, and
+  compaction summaries on the turn model get the merged options; `compaction.model` gets the
+  sibling `providerOptions`.
+
+```ts title="agent/agent.ts"
+export default defineAgent({
+  model: defineDynamic((ctx) => ({
+    model: "anthropic/claude-sonnet-5",
+    modelOptions: { providerOptions: { gateway: { user: ctx.session.id } } },
+  })),
+  // Every call sends gateway: { user, zeroDataRetention: true }.
+  modelOptions: { providerOptions: { gateway: { zeroDataRetention: true } } },
+});
+```
 
 The `session.started` runtime identity does not include a model ID for a dynamic agent. Each public
 `model.started` event reports the concrete model selected for that model call.

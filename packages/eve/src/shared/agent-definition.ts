@@ -451,11 +451,16 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
       }
     | {
         /**
-         * The model chosen per session. `render` returns the model with its context window,
-         * options, and reasoning, so those fields don't sit beside it.
+         * The model chosen per session. Its function returns the model with its context window,
+         * options, and reasoning, so `modelContextWindowTokens` doesn't sit beside it.
          */
         readonly model: PublicAgentDynamicModelDefinition;
         readonly modelContextWindowTokens?: never;
-        readonly modelOptions?: never;
+        /**
+         * Defaults for every model the function selects. eve merges each selection's
+         * `modelOptions` over these path by path, so the selection wins where both set the same
+         * option. `compaction.model` receives `providerOptions`.
+         */
+        readonly modelOptions?: AgentModelOptionsDefinition;
       }
   );

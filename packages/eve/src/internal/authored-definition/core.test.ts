@@ -48,7 +48,7 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow(/make the model field dynamic/);
   });
 
-  it("rejects model settings beside a dynamic model", () => {
+  it("rejects a context window beside a dynamic model", () => {
     expect(() =>
       normalizeAgentDefinition(
         {
@@ -57,7 +57,7 @@ describe("normalizeAgentDefinition", () => {
         },
         FAILURE_MESSAGE,
       ),
-    ).toThrow(/returns its "modelContextWindowTokens" and "modelOptions" with the model/);
+    ).toThrow(/returns its "modelContextWindowTokens" with the model/);
   });
 
   it("rejects keys beside a dynamic model's function", () => {

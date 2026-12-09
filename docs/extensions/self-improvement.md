@@ -60,6 +60,11 @@ only content-free aggregates such as statuses, error codes, finish reasons,
 step counts and token usage. Pass optional `signals(window)` to merge host findings
 (such as thumbs-down feedback or online eval drops) into ranking.
 
+Each `models` entry also takes `{ model, modelContextWindowTokens?, reasoning?, modelOptions? }`.
+`modelOptions` applies to every call of the agents on that model: the coordinator and analyst
+use `analyst`, and the maintainer uses `maintainer`. For example,
+`analyst: { model: "openai/gpt-6.1-sol-fast", modelOptions: { providerOptions: { gateway: { zeroDataRetention: true } } } }`.
+
 ## Choose who can run it
 
 By default, the configured `owner` can invoke `self-improvement__cycle` ad-hoc

@@ -103,6 +103,7 @@ import type {
 } from "#runtime/types.js";
 import {
   isDynamicModelDefinition,
+  type AgentModelOptionsDefinition,
   type AgentToolExposure,
   type AgentWorkflowDefinition,
   type InternalAgentModelDefinition,
@@ -1077,6 +1078,7 @@ export function resolveAgentConfig(
   let liveModelId: string | undefined;
   let compactionLiveModelId: string | undefined;
   let dynamicModelDef: PublicAgentDynamicModelDefinition | undefined;
+  let dynamicModelOptions: AgentModelOptionsDefinition | undefined;
   let limits: ResolvedAgentDefinition["limits"] =
     facts.limits === undefined ? undefined : { ...facts.limits };
 
@@ -1093,8 +1095,10 @@ export function resolveAgentConfig(
     if (facts.model?.source !== undefined) liveModelId = toLive(authored.model);
     if (facts.compaction.model?.source !== undefined)
       compactionLiveModelId = toLive(authored.compaction?.model);
-    if (facts.dynamicModel !== undefined && isDynamicModelDefinition(authored.model))
+    if (facts.dynamicModel !== undefined && isDynamicModelDefinition(authored.model)) {
       dynamicModelDef = authored.model;
+      dynamicModelOptions = authored.modelOptions;
+    }
     if (authored.limits !== undefined) limits = { ...authored.limits };
   }
 
@@ -1139,6 +1143,7 @@ export function resolveAgentConfig(
         dynamicModel: {
           ...sourceRefOf(facts.dynamicModel),
           ...(dynamicModelDef !== undefined && { definition: dynamicModelDef }),
+          ...(dynamicModelOptions !== undefined && { modelOptions: dynamicModelOptions }),
         },
       }
     : { ...base, model: withLive(facts.model!, liveModelId) };

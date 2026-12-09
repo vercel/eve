@@ -4,7 +4,7 @@ import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {
-  loadDynamicRuntimeModelDefinition,
+  loadDynamicRuntimeModel,
   resolveRuntimeModelSelection,
   shouldMockAuthoredRuntimeModels,
   type RuntimeModelSelectionDefaults,
@@ -12,6 +12,7 @@ import {
 import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
+  AgentModelOptionsDefinition,
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
   PublicAgentDynamicModelResult,
@@ -44,10 +45,13 @@ import { authoredStaticToolsLayer, staticToolsLayer } from "./tools.js";
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
   bundle: CompiledBundle,
-  defaults?: RuntimeModelSelectionDefaults,
+  options: {
+    readonly agentModelOptions?: AgentModelOptionsDefinition;
+    readonly defaults?: RuntimeModelSelectionDefaults;
+  } = {},
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({
-    defaults,
+    ...options,
     durability: "live",
     modelMetadata: bundle.modelMetadata,
     selection: result,
@@ -126,9 +130,11 @@ async function resolveParentModelResolver(
           result as PublicAgentDynamicModelResult,
           bundle,
           {
-            contextWindowTokens: reference.contextWindowTokens,
-            id: reference.id,
-            reasoning: reference.reasoning,
+            defaults: {
+              contextWindowTokens: reference.contextWindowTokens,
+              id: reference.id,
+              reasoning: reference.reasoning,
+            },
           },
         );
         return {
@@ -184,11 +190,11 @@ export async function loadDynamicModelLayer(
 ): Promise<HarnessLayer | undefined> {
   const dynamicModel = bundle.turnAgent.dynamicModel;
   if (dynamicModel === undefined) return undefined;
-  const definition = await loadDynamicRuntimeModelDefinition({
+  const loaded = await loadDynamicRuntimeModel({
     dynamicModel,
     scope: { graph: bundle.graph, nodeId: bundle.nodeId },
   });
-  const choose = authoredEvaluate(dynamicEvaluate(definition));
+  const choose = authoredEvaluate(dynamicEvaluate(loaded.definition));
   return dynamicSlotLayer(
     { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
     async (evaluation) => {
@@ -197,6 +203,7 @@ export async function loadDynamicModelLayer(
         const { choice, live } = await resolveEveDynamicModel(
           result as PublicAgentDynamicModelResult,
           bundle,
+          { agentModelOptions: loaded.modelOptions },
         );
         return {
           ...(live !== undefined && { live }),

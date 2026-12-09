@@ -1,5 +1,9 @@
 import type { SandboxSession } from "eve/sandbox";
-import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
+import type {
+  AgentModelOptionsDefinition,
+  AgentReasoningDefinition,
+  AgentStaticModelDefinition,
+} from "eve";
 import type { ToolContext } from "eve/tools";
 
 /** The observed state of one independent verification check. */
@@ -369,13 +373,17 @@ export interface Report {
   window?: Window;
 }
 
-/** An independent analyst or maintainer model and its actual context and reasoning settings. */
+/**
+ * An independent analyst or maintainer model and its actual context and reasoning settings.
+ * `modelOptions` applies to every model call of the subagents that run on this model.
+ */
 export type RoleModel =
   | AgentStaticModelDefinition
   | {
       model: AgentStaticModelDefinition;
       modelContextWindowTokens?: number;
       reasoning?: AgentReasoningDefinition;
+      modelOptions?: AgentModelOptionsDefinition;
     };
 /** A privileged extension operation a person asks for. */
 export type AccessOperation = "cycle" | "status" | "doctor";

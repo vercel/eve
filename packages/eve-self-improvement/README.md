@@ -40,7 +40,7 @@ export default selfImprovement({
 });
 ```
 
-The two model IDs illustrate separate roles; choose them using your own capability/latency evaluations. For custom eve model handles, use `{ model: handle, modelContextWindowTokens: <actual context window> }`; this also supports `mockModel` in isolated fixtures. Your chat model remains the host's choice. A monorepo can set `repository.directory` to the application path. Keep `instance` and the mount name stable; they identify private state.
+The two model IDs illustrate separate roles; choose them using your own capability/latency evaluations. For custom eve model handles, use `{ model: handle, modelContextWindowTokens: <actual context window> }`; this also supports `mockModel` in isolated fixtures. Add `modelOptions` to a `models` entry to send provider options, such as `{ providerOptions: { gateway: { zeroDataRetention: true } } }`, on every call of the agents on that model. Your chat model remains the host's choice. A monorepo can set `repository.directory` to the application path. Keep `instance` and the mount name stable; they identify private state.
 
 ### Connect the required services
 

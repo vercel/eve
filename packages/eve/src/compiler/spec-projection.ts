@@ -499,6 +499,7 @@ function toAgentConfigDef(spec: AgentNodeSpec) {
     ...(spec.modelContextWindowTokens !== undefined && {
       modelContextWindowTokens: spec.modelContextWindowTokens,
     }),
+    ...(spec.modelOptions !== undefined && { modelOptions: spec.modelOptions }),
     ...(spec.reasoning !== undefined && { reasoning: spec.reasoning }),
     ...(spec.tool !== undefined && { tool: spec.tool }),
   } as Parameters<typeof defineAgent>[0]);
