@@ -1,3 +1,4 @@
+import type { LookupAddress } from "node:dns";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StreamDelivery } from "#client/delivery.js";
@@ -23,6 +24,26 @@ import { captureLogRecords } from "#internal/testing/log-records.js";
 import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
 
+const dnsMocks = vi.hoisted(() => ({
+  lookup: vi.fn(),
+}));
+
+vi.mock("node:dns", () => ({
+  lookup: dnsMocks.lookup,
+}));
+
+const PUBLIC_ADDRESS: LookupAddress = { address: "93.184.216.34", family: 4 };
+
+function mockLookupAddresses(addresses: readonly LookupAddress[]): void {
+  dnsMocks.lookup.mockImplementation(
+    (
+      _hostname: string,
+      _options: unknown,
+      callback: (error: Error | null, addresses: LookupAddress[]) => void,
+    ) => callback(null, [...addresses]),
+  );
+}
+
 const ANONYMOUS_MEMBERS = sessionMembersAttribute({
   auth: {
     attributes: {},
@@ -34,6 +55,8 @@ const ANONYMOUS_MEMBERS = sessionMembersAttribute({
 let unregisterFixedRun: (() => void) | undefined;
 
 beforeEach(() => {
+  dnsMocks.lookup.mockReset();
+  mockLookupAddresses([PUBLIC_ADDRESS]);
   unregisterFixedRun = registerInProcessRun("wrun_A", () => ({
     attributes: { [SESSION_MEMBERS_ATTRIBUTE]: ANONYMOUS_MEMBERS },
     createdAt: new Date(),
@@ -43,6 +66,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   unregisterFixedRun?.();
   unregisterFixedRun = undefined;
 });
@@ -1170,5 +1195,211 @@ describe("eve channel onMessage client context", () => {
 
     expect(response.status).toBe(202);
     expect(readClientContext(options)).toBeUndefined();
+  });
+});
+
+describe("callback destination resolution", () => {
+  const callback = {
+    callId: "call-1",
+    subagentName: "child",
+    token: "tok123",
+    url: "http://callback.example.test:3520/eve/v1/callback/tok123",
+  };
+
+  function stubServerEnv(eveDev: string): void {
+    vi.stubEnv("EVE_DEV", eveDev);
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("VERCEL_ENV", "");
+  }
+
+  async function postToRoute(
+    path: "/eve/v1/session" | "/eve/v1/session/:sessionId",
+    extraBody: Record<string, unknown> = {},
+  ) {
+    const session = createFixedSession();
+    const createSession = vi.fn().mockResolvedValue({
+      events: new ReadableStream(),
+      sessionId: "wrun_A",
+    });
+    const onMessage = vi.fn((ctx: EveMessageContext) => ({ auth: defaultEveAuth(ctx) }));
+    const args = attachRouteSessionCreator(createArgs(session), createSession);
+    const body =
+      path === "/eve/v1/session"
+        ? {
+            callback,
+            message: "hello",
+            protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
+            ...extraBody,
+          }
+        : { callback, message: "hello", ...extraBody };
+    const response = await route("POST", path, { auth: none(), onMessage })(
+      new Request(`https://eve.test${path.replace(":sessionId", "wrun_A")}`, {
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+      args,
+    );
+    return { createSession, onMessage, response, session };
+  }
+
+  it.each([
+    ["/eve/v1/session", "a private address", "1", [{ address: "10.0.0.5", family: 4 }]],
+    ["/eve/v1/session/:sessionId", "a private address", "1", [{ address: "10.0.0.5", family: 4 }]],
+    [
+      "/eve/v1/session",
+      "a mixed public and private address",
+      "1",
+      [PUBLIC_ADDRESS, { address: "10.0.0.5", family: 4 }],
+    ],
+    [
+      "/eve/v1/session/:sessionId",
+      "a mixed public and private address",
+      "1",
+      [PUBLIC_ADDRESS, { address: "10.0.0.5", family: 4 }],
+    ],
+    [
+      "/eve/v1/session",
+      "loopback outside local development",
+      "",
+      [{ address: "127.0.0.1", family: 4 }],
+    ],
+    [
+      "/eve/v1/session/:sessionId",
+      "loopback outside local development",
+      "",
+      [{ address: "127.0.0.1", family: 4 }],
+    ],
+  ] as const)(
+    "rejects %s with 400 when callback host resolves to %s",
+    async (path, _label, eveDev, addresses) => {
+      stubServerEnv(eveDev);
+      mockLookupAddresses(addresses);
+
+      const { createSession, onMessage, response, session } = await postToRoute(path);
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error: expect.stringContaining(
+          "Callback url host must not resolve to a loopback, private, link-local, or reserved",
+        ),
+        ok: false,
+      });
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
+      expect(session.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["/eve/v1/session", "a public address", "", [PUBLIC_ADDRESS]],
+    ["/eve/v1/session/:sessionId", "a public address", "", [PUBLIC_ADDRESS]],
+    [
+      "/eve/v1/session",
+      "loopback on a local development server",
+      "1",
+      [{ address: "127.0.0.1", family: 4 }],
+    ],
+    [
+      "/eve/v1/session/:sessionId",
+      "loopback on a local development server",
+      "1",
+      [{ address: "127.0.0.1", family: 4 }],
+    ],
+  ] as const)(
+    "accepts %s with 202 when callback host resolves to %s",
+    async (path, _label, eveDev, addresses) => {
+      stubServerEnv(eveDev);
+      mockLookupAddresses(addresses);
+
+      const { response } = await postToRoute(path);
+
+      expect(response.status).toBe(202);
+    },
+  );
+
+  it("accepts a session with 202 when DNS lookup fails", async () => {
+    stubServerEnv("");
+    dnsMocks.lookup.mockImplementation(
+      (_hostname: string, _options: unknown, cb: (error: Error | null) => void) => {
+        cb(Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }));
+      },
+    );
+
+    const { response } = await postToRoute("/eve/v1/session");
+
+    expect(response.status).toBe(202);
+  });
+
+  it("accepts a session with 202 when DNS lookup times out", async () => {
+    stubServerEnv("");
+    vi.useFakeTimers();
+    dnsMocks.lookup.mockImplementation(() => {});
+
+    let settled = false;
+    const pending = postToRoute("/eve/v1/session").then((result) => {
+      settled = true;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(settled).toBe(false);
+    expect(dnsMocks.lookup).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(1);
+    const { response } = await pending;
+
+    expect(response.status).toBe(202);
+  });
+
+  it("keeps 202 for an operationId replay even when callback host resolves to a blocked address", async () => {
+    stubServerEnv("");
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user",
+    };
+    const created = new Map<string, string>();
+    const createSession = vi.fn(async (options: { continuationToken?: string }) => {
+      const sessionId = `wrun_${created.size}`;
+      created.set(options.continuationToken!, sessionId);
+      return { events: new ReadableStream(), sessionId };
+    });
+    const sendCreate = () => {
+      const args = attachRouteSessionCreator(createArgs(), createSession as never);
+      return route("POST", "/eve/v1/session", { auth: () => alice })(
+        new Request("https://eve.test/eve/v1/session", {
+          body: JSON.stringify({
+            callback,
+            message: "Deploy.",
+            operationId: "op-1",
+            protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        {
+          ...args,
+          resolveSession: async (token: string) => {
+            const id = created.get(token);
+            return id === undefined ? undefined : createFixedSession({ id });
+          },
+        } as RouteHandlerArgs,
+      );
+    };
+
+    const first = await sendCreate();
+    expect(first.status).toBe(202);
+    expect(dnsMocks.lookup).toHaveBeenCalledOnce();
+    expect(createSession).toHaveBeenCalledTimes(1);
+
+    dnsMocks.lookup.mockClear();
+    mockLookupAddresses([{ address: "10.0.0.5", family: 4 }]);
+
+    const replay = await sendCreate();
+    expect(replay.status).toBe(202);
+    await expect(replay.json()).resolves.toMatchObject({ ok: true, sessionId: "wrun_0" });
+    expect(dnsMocks.lookup).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
 });

@@ -77,6 +77,7 @@ import {
   parseSessionControlBody,
   parseSessionMessageBody,
   parseStartIndex,
+  rejectBlockedCallbackDestination,
   rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
@@ -374,6 +375,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           }
         }
 
+        const blockedCallback = await rejectBlockedCallbackDestination(body.callback);
+        if (blockedCallback !== undefined) return blockedCallback;
+
         const forwardedTraceAssertion =
           transportParentTraceContext === undefined
             ? "absent"
@@ -566,6 +570,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
 
         const policyRejection = checkUploadPolicy(body, uploadPolicy);
         if (policyRejection !== null) return policyRejection;
+
+        const blockedCallback = await rejectBlockedCallbackDestination(body.callback);
+        if (blockedCallback !== undefined) return blockedCallback;
 
         let clientContext = resolveTurnClientContext(undefined, body.context);
         let context: readonly string[] | undefined;
