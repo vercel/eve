@@ -87,7 +87,7 @@ describe("subagent HITL relay defineEval suite (in-process over createAgent)", (
             "Regression #1201: parent resumed with collision-child before collision-gate settled.",
           );
         }
-        if (gateRes && (collRes || allText.includes("collision-child-done"))) {
+        if (gateRes && allText.includes("collision-child-done")) {
           return COLLISION_MARKER;
         }
         if (allText.includes(GOOG_PRICE)) return `Stock quote: ${GOOG_PRICE}`;
