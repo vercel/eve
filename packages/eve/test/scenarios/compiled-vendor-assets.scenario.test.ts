@@ -73,8 +73,6 @@ async function installDualBuildOpentelemetryApi(appDir: string): Promise<string>
     const source = await readFile(versionFile, "utf8");
     await writeFile(versionFile, source.replaceAll(previousVersion, "1.10.0"));
   }
-  // 1.10 ships separate CommonJS and ESM builds; a second physical copy behind
-  // the import condition reproduces the two module instances.
   await cp(join(peerRoot, "build", "src"), join(peerRoot, "esm-build"), { recursive: true });
   await writeFile(join(peerRoot, "index.mjs"), 'export * from "./esm-build/index.js";\n');
   manifest.version = "1.10.0";

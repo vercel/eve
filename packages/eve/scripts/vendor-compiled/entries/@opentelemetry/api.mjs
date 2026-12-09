@@ -51,9 +51,6 @@ function resolveConditionalTarget(target) {
   return undefined;
 }
 
-// Since 1.10 the package ships separate ESM and CommonJS builds. Requiring the
-// specifier would load the CommonJS copy, whose tracer proxies never receive a
-// provider registered through the ESM copy the app's own imports load.
 function importEntryRequest(packageRoot, manifest, path) {
   const exportsField = manifest.exports;
   const rootTarget =
