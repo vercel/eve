@@ -12,10 +12,7 @@ export {
   type CoreSessionReader,
   type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
-export {
-  createCoreSubagentDriver,
-  type CoreSubagentDriverOptions,
-} from "#hosts/fenced/core-subagents.js";
+export { createCoreSubagentDriver, type CoreSubagentDriverOptions } from "#embed/core-subagents.js";
 export {
   defineBuiltinDurableTool,
   type BuiltinDurableBody,

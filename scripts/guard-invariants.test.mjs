@@ -449,6 +449,11 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["harness/example.ts", 'import { x } from "#runtime/registry.js";', 83],
     ["harness/example.ts", 'import { x } from "#hosts/local/runtime.js";', 83],
     ["harness/example.ts", 'import type { T } from "#execution/core-host.js";', undefined],
+    ["hosts/workflow/example.ts", 'import("#hosts/local/workflow-shim.js");', 84],
+    ["hosts/workflow/example.ts", 'import("#hosts/fenced/storage.js");', 84],
+    ["hosts/fenced/example.ts", 'import("#hosts/workflow/runtime.js");', 84],
+    ["hosts/fenced/example.ts", 'import("#hosts/local/runtime.js");', 84],
+    ["hosts/fenced/example.ts", 'import("#embed/core-agent.js");', 84],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];

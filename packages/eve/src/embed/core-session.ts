@@ -2,7 +2,7 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
-import { createCoreActorRuntime } from "#hosts/fenced/core-subagents.js";
+import { createCoreActorRuntime } from "#embed/core-subagents.js";
 import type {
   ActorDeliverResult,
   FencedActorConfig,

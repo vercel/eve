@@ -275,6 +275,9 @@
  *             public-contract domains does not import `#public/*`.
  *   rule 83 — `harness/` stays below the runtime/host layers: its value imports
  *             cannot reach `execution/`, `internal/`, `runtime/`, or `hosts/`.
+ *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
+ *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
+ *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

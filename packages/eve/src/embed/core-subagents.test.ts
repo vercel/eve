@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { createCoreSubagentDriver } from "#hosts/fenced/core-subagents.js";
+import { createCoreSubagentDriver } from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";

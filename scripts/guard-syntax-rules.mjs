@@ -1358,6 +1358,12 @@ export function checkDomainImports(file, violations) {
     ) {
       rule = 83;
     }
+    if (
+      (from.startsWith("hosts/workflow/") && /^#hosts\/(?:local|fenced)\//.test(target)) ||
+      (from.startsWith("hosts/fenced/") && /^#(?:hosts\/(?:workflow|local)|embed)\//.test(target))
+    ) {
+      rule = 84;
+    }
     if (rule !== undefined) {
       push(
         violations,
@@ -1448,18 +1454,11 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/apply-run-messages.js",
       "tools/interrupt.js",
     ],
-    "execution/stop-runs.ts": ["tools/types.js"],
     "execution/tasks/session.ts": ["tasks/steps.js"],
     "execution/tools/agent-router.ts": ["tools/agent-router-workflow.js"],
     "execution/tools/workflow/step-execution.ts": ["tools/step-execution.js"],
     "framework/host-inventory.ts": ["flow-route.js"],
-    "hosts/local/runs.ts": [
-      "runtime/framework-workflow-bodies.js",
-      "tools/resume-hook.js",
-      "tools/run.js",
-      "tools/start.js",
-      "tools/types.js",
-    ],
+    "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
     "hosts/local/runtime.ts": [
       "runtime/coordination-dispatch-step.js",
       "tools/apply-run-messages.js",
