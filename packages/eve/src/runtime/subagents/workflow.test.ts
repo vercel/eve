@@ -7,6 +7,19 @@ import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { WorkflowBodyInput } from "#execution/tools/workflow/body.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { startServeBody } from "#execution/tools/workflow/serve.js";
+import type {
+  AgentMessageResult,
+  AgentSession,
+  WorkflowServeCall,
+  WorkflowServeContext,
+} from "#public/tools/index.js";
+import {
+  agentModelsServeWorkflow,
+  serveAgentTool,
+  type AgentModelsToolInput,
+} from "#runtime/subagents/workflow.js";
+import type { MessageContent } from "#shared/message-content.js";
+import { NonRetryableError } from "#shared/run-errors.js";
 import type { AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -562,3 +575,92 @@ it("still delivers the reply when the child ends before the task processes that 
   expect(replies()).toEqual([{ callId: "call-1", output: "The plan looks ready." }]);
   expect(started.settledCallIds?.()).toEqual([]);
 });
+
+it.each([
+  ["subagent tool", serveAgentTool],
+  ["agent({ models }) tool", agentModelsServeWorkflow],
+])(
+  "keeps the final reply in %s when a message is queued as the child's last turn ends",
+  async (_label, serve) => {
+    let queuedBehindLastTurn = 0;
+    for (let offset = 0; offset < 12; offset += 1) {
+      const run = startFakeServe(serve);
+      await settle();
+      run.endWith("Final review.");
+      for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
+      run.deliver(serveCall("call-2", "Check it against the Friday freeze."));
+      const outcome = await run.outcome.catch((error: unknown) => error);
+      if (run.steps[0] === "send") continue;
+      queuedBehindLastTurn += 1;
+      const arrival = `message ${String(offset)} microtasks after the last turn ended`;
+      expect(outcome, arrival).toBe("Final review.");
+      expect(run.sent, arrival).toEqual(["Review the release plan."]);
+      expect(run.replied, arrival).toEqual([]);
+    }
+    expect(queuedBehindLastTurn).toBeGreaterThan(0);
+  },
+);
+
+function startFakeServe(
+  serve: (
+    receive: () => Promise<WorkflowServeCall<AgentModelsToolInput>>,
+    ctx: WorkflowServeContext<string>,
+  ) => Promise<string | undefined>,
+) {
+  const lastTurn = Promise.withResolvers<AgentMessageResult>();
+  const sent: string[] = [];
+  const replied: string[] = [];
+  const steps: Array<"receive" | "send"> = [];
+  let ended = false;
+  let delivered = false;
+  const session: AgentSession = {
+    send: async <TOutput>(message: MessageContent<string | URL>) => {
+      if (delivered) steps.push("send");
+      if (ended) {
+        throw new NonRetryableError(
+          `Agent "reviewer" can no longer receive messages; its session ended.`,
+        );
+      }
+      if (typeof message === "string") sent.push(message);
+      return { result: () => lastTurn.promise as Promise<AgentMessageResult<TOutput>> };
+    },
+  };
+  const ctx: Partial<WorkflowServeContext<string>> = {
+    agent: () => session,
+    reply: (output: string) => {
+      replied.push(output);
+    },
+    toolName: "reviewer",
+  };
+  let firstTaken = false;
+  let pending: PromiseWithResolvers<WorkflowServeCall<AgentModelsToolInput>> | undefined;
+  const receive = () => {
+    if (delivered) steps.push("receive");
+    if (!firstTaken) {
+      firstTaken = true;
+      return Promise.resolve(serveCall("call-1", "Review the release plan."));
+    }
+    pending ??= Promise.withResolvers();
+    return pending.promise;
+  };
+  return {
+    deliver: (call: WorkflowServeCall<AgentModelsToolInput>) => {
+      const waiting = pending;
+      pending = undefined;
+      delivered = true;
+      waiting?.resolve(call);
+    },
+    endWith: (reply: string) => {
+      ended = true;
+      lastTurn.resolve({ data: undefined, reply, sessionEnded: true, status: "completed" });
+    },
+    outcome: serve(receive, ctx as WorkflowServeContext<string>),
+    replied,
+    sent,
+    steps,
+  };
+}
+
+function serveCall(callId: string, message: string): WorkflowServeCall<AgentModelsToolInput> {
+  return { abortSignal: new AbortController().signal, callId, input: { message } };
+}

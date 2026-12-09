@@ -97,13 +97,13 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
     }
     if (!turn.signal.aborted) {
       const reply = turnReply(event.result, ctx.toolName);
+      if (event.result.sessionEnded) return reply;
       const following = receive();
       if (following !== next) {
         turn = send(await next);
         next = following;
         continue;
       }
-      if (event.result.sessionEnded) return reply;
       ctx.reply(reply);
     } else if (event.result.sessionEnded) {
       return undefined;
