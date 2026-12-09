@@ -639,3 +639,163 @@ describe("runEvals", () => {
     expect(mockedRunnerDependencies.writeArtifacts).toHaveBeenCalledWith("/tmp/eve-evals", summary);
   });
 });
+
+const baseRun = {
+  target: localTarget,
+  client: unusedClient,
+  appRoot: "/tmp/app",
+  reporters: [],
+} as const;
+
+describe("runEvals suite gate", () => {
+  it("attaches the gate result computed from the summary and setup context", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    const gate = vi.fn(() => ({ passed: false, reason: "too low" }));
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [createEval("one")],
+      config: { ...TEST_CONFIG, gate },
+      setupContext: { token: 1 },
+    });
+
+    expect(summary.gate).toEqual({ passed: false, reason: "too low" });
+    expect(gate).toHaveBeenCalledWith(expect.objectContaining({ passed: 1 }), { token: 1 });
+    expect(mockedRunnerDependencies.writeArtifacts).toHaveBeenCalledWith("/tmp/eve-evals", summary);
+  });
+
+  it("fails the gate with the error message when the gate throws", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [createEval("one")],
+      config: {
+        ...TEST_CONFIG,
+        gate: () => {
+          throw new Error("gate exploded");
+        },
+      },
+    });
+
+    expect(summary.gate).toEqual({ passed: false, reason: "gate exploded" });
+  });
+
+  it("fails the gate when it returns no boolean passed", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [createEval("one")],
+      config: { ...TEST_CONFIG, gate: (() => ({})) as never },
+    });
+
+    expect(summary.gate?.passed).toBe(false);
+  });
+});
+
+describe("runEvals spend cap", () => {
+  it("sums each eval's spend into the summary and counts unpriced evals", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask
+      .mockResolvedValueOnce({ ...createTaskResult("a"), spendUsd: 0.25 })
+      .mockResolvedValueOnce(createTaskResult("b"));
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [createEval("a"), createEval("b")],
+      maxConcurrency: 1,
+      maxSpendUsd: 10,
+    });
+
+    expect(summary.spend).toEqual({
+      totalUsd: 0.25,
+      maxSpendUsd: 10,
+      capExceeded: false,
+      skippedDueToCap: 0,
+      unpricedEvals: 1,
+    });
+    expect(summary.results.map((result) => result.spendUsd)).toEqual([0.25, undefined]);
+  });
+
+  it("skips queued evals and aborts in-flight ones once spend reaches the cap", async () => {
+    mockArtifacts();
+    const signals: AbortSignal[] = [];
+    mockedRunnerDependencies.executeTask.mockImplementation(
+      async (options: {
+        evaluation: EveEval;
+        runSignal: AbortSignal;
+        spend: { adjust(n: number): void };
+      }) => {
+        signals.push(options.runSignal);
+        if (options.evaluation.id === "spender") {
+          options.spend.adjust(2);
+          return { ...createTaskResult("spent"), spendUsd: 2 };
+        }
+        await new Promise((resolve) => options.runSignal.addEventListener("abort", resolve));
+        throw options.runSignal.reason;
+      },
+    );
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [
+        createEval("waiting"),
+        createEval("spender"),
+        createEval("queued-1"),
+        createEval("queued-2"),
+      ],
+      maxConcurrency: 2,
+      maxSpendUsd: 1,
+    });
+
+    expect(summary.spend).toMatchObject({ capExceeded: true, skippedDueToCap: 2, totalUsd: 2 });
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(summary.results.map((result) => result.id)).toEqual(["waiting", "spender"]);
+    expect(summary.results[0]?.error).toMatch(/spend cap of \$1 reached/);
+  });
+
+  it("does not evaluate the gate after the cap stopped the run", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockImplementation(
+      async (options: { spend: { adjust(n: number): void } }) => {
+        options.spend.adjust(5);
+        return { ...createTaskResult("spent"), spendUsd: 5 };
+      },
+    );
+    const gate = vi.fn(() => ({ passed: true }));
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [createEval("one")],
+      config: { ...TEST_CONFIG, gate },
+      maxSpendUsd: 1,
+    });
+
+    expect(summary.spend?.capExceeded).toBe(true);
+    expect(gate).not.toHaveBeenCalled();
+    expect(summary.gate).toBeUndefined();
+  });
+
+  it("takes the cap from config when no override is passed", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+
+    const summary = await run({
+      ...baseRun,
+      evaluations: [createEval("one")],
+      config: { ...TEST_CONFIG, maxSpendUsd: 3 },
+    });
+
+    expect(summary.spend?.maxSpendUsd).toBe(3);
+  });
+
+  it("rejects a non-positive maxSpendUsd", async () => {
+    await expect(
+      run({ ...baseRun, evaluations: [createEval("one")], maxSpendUsd: 0 }),
+    ).rejects.toThrow(/maxSpendUsd must be a positive finite number/);
+  });
+});

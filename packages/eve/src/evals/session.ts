@@ -56,6 +56,7 @@ import type {
 } from "#evals/types.js";
 import type { EveEvalInteractionMatchOptions, EveEvalToolCallMatchOptions } from "#evals/match.js";
 import { assertReportedToolName } from "#evals/reported-tool-name.js";
+import type { SessionSpendObserver } from "#evals/spend.js";
 
 /* oxlint-disable typescript/no-unsafe-declaration-merging */
 
@@ -102,6 +103,7 @@ export class EvalSessionDriver implements EveEvalSession {
   readonly #sends: EveEvalSendTiming[] = [];
   readonly #primary: boolean;
   readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
+  readonly #spend: SessionSpendObserver | undefined;
   readonly #traceContexts: TraceContext[] = [];
   readonly #traceKeys = new Set<string>();
   #lastTurn: EvalTurn | undefined;
@@ -111,6 +113,7 @@ export class EvalSessionDriver implements EveEvalSession {
   constructor(input: {
     readonly collector: AssertionCollector;
     readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
+    readonly spend?: SessionSpendObserver;
     readonly primary: boolean;
     readonly session: ClientSession;
     readonly onTurn: (session: EvalSessionDriver) => void;
@@ -120,6 +123,7 @@ export class EvalSessionDriver implements EveEvalSession {
     this.#history = input.history ?? [];
     this.#collector = input.collector;
     this.#onSessionStart = input.onSessionStart;
+    this.#spend = input.spend;
     this.#primary = input.primary;
     this.#session = input.session;
     this.#onTurn = input.onTurn;
@@ -365,6 +369,11 @@ export class EvalSessionDriver implements EveEvalSession {
   }
 
   #observeEvent(sessionId: string, event: SessionStreamEvent): void {
+    if (event.type === "usage.recorded" && event.data.usage.costUsd !== undefined) {
+      const { line, index } = event.meta.position;
+      this.#spend?.sessionUsage(sessionId, `${line}:${index}`, event.data.usage.costUsd);
+    }
+    if (event.type === "child.opened") this.#spend?.childOpened(event.data.sessionId);
     if (event.type !== "session.started" && event.type !== "turn.started") return;
     const traceContext = event.data.trace;
     if (traceContext === undefined) return;

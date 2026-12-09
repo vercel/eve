@@ -159,4 +159,38 @@ describe("defineEvalConfig", () => {
   it("rejects a non-function setup", () => {
     expect(() => defineInvalidConfig({ setup: {} as never })).toThrow("`setup` must be a function");
   });
+
+  it("accepts target, maxSpendUsd, and gate", () => {
+    const gate = () => ({ passed: true });
+    const config = defineEvalConfig({ target: "none", maxSpendUsd: 2.5, gate });
+    expect(config.target).toBe("none");
+    expect(config.maxSpendUsd).toBe(2.5);
+    expect(config.gate).toBe(gate);
+    expect(defineEvalConfig({ target: "agent" }).target).toBe("agent");
+  });
+
+  it("rejects an unknown target", () => {
+    expect(() => defineInvalidConfig({ target: "model" as never })).toThrow(
+      '`target` must be "agent" or "none"',
+    );
+  });
+
+  it("rejects targetAuth with target none", () => {
+    expect(() => defineInvalidConfig({ target: "none", targetAuth: { bearer: "a" } })).toThrow(
+      '`targetAuth` cannot be set with `target: "none"`',
+    );
+    expect(defineEvalConfig({ target: "agent", targetAuth: { bearer: "a" } }).target).toBe("agent");
+  });
+
+  it("rejects an invalid maxSpendUsd", () => {
+    for (const maxSpendUsd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "5"]) {
+      expect(() => defineInvalidConfig({ maxSpendUsd: maxSpendUsd as never })).toThrow(
+        "`maxSpendUsd` must be a positive finite number",
+      );
+    }
+  });
+
+  it("rejects a non-function gate", () => {
+    expect(() => defineInvalidConfig({ gate: {} as never })).toThrow("`gate` must be a function");
+  });
 });

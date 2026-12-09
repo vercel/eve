@@ -1,4 +1,5 @@
 import { decideWithMetadata } from "#ai/decision-adapter.js";
+import { extractGatewayCostUsd } from "#execution/model-port/call/usage.js";
 import type { DecisionQuestion } from "#ai/decision-types.js";
 import { runUntilAborted } from "#evals/abort.js";
 import type { AssertionCollector } from "#evals/assertions/collector.js";
@@ -21,6 +22,7 @@ interface JudgeDeps {
   readonly getInput: () => string;
   readonly judge: EveEvalJudgeConfig | undefined;
   readonly signal: AbortSignal;
+  readonly onSpend?: (usd: number) => void;
 }
 
 export function buildJudgeContext(deps: JudgeDeps): JudgeContext {
@@ -83,6 +85,8 @@ export function buildJudgeContext(deps: JudgeDeps): JudgeContext {
           providerOptions: modelOptions?.providerOptions,
           signal: deps.signal,
         });
+        const costUsd = extractGatewayCostUsd(result.providerMetadata);
+        if (costUsd !== undefined) deps.onSpend?.(costUsd);
         return { result, state: capturedState, questions: capturedQuestions };
       })(),
       deps.signal,

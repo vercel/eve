@@ -14,7 +14,9 @@ import type { EveEvalConfig, EveEvalConfigInput } from "#evals/types.js";
  *
  * Throws on invalid input: a non-positive or non-integer `maxConcurrency` or `repeat`,
  * a negative or non-finite `timeoutMs`, non-array `reporters`, a
- * non-function `setup` or `teardown`, or a `targetAuth` that is neither a
+ * non-function `setup`, `teardown`, or `gate`, a `target` other than `"agent"` or
+ * `"none"`, a non-positive or non-finite `maxSpendUsd`, a `targetAuth` set with
+ * `target: "none"`, or a `targetAuth` that is neither a
  * resolver nor credentials with exactly one usable auth scheme.
  */
 export function defineEvalConfig<TContext = undefined>(
@@ -56,7 +58,30 @@ function validateEvalConfigInput(input: EveEvalConfigInput): void {
     throw new Error("Eval config `reporters` must be an array of reporters.");
   }
 
+  if (input.target !== undefined && input.target !== "agent" && input.target !== "none") {
+    throw new Error('Eval config `target` must be "agent" or "none".');
+  }
+
+  if (
+    input.maxSpendUsd !== undefined &&
+    (typeof input.maxSpendUsd !== "number" ||
+      !Number.isFinite(input.maxSpendUsd) ||
+      input.maxSpendUsd <= 0)
+  ) {
+    throw new Error("Eval config `maxSpendUsd` must be a positive finite number.");
+  }
+
+  if (input.gate !== undefined && typeof input.gate !== "function") {
+    throw new Error("Eval config `gate` must be a function.");
+  }
+
   const { targetAuth } = input;
+  if (input.target === "none" && targetAuth !== undefined) {
+    throw new Error(
+      'Eval config `targetAuth` cannot be set with `target: "none"`, because no target is called.',
+    );
+  }
+
   if (targetAuth !== undefined && typeof targetAuth !== "function") {
     validateEvalTargetAuth(targetAuth, "Eval config `targetAuth`");
   }

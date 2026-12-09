@@ -11,6 +11,18 @@ An eval target is the URL of the agent server an eval runs against. `eve eval` s
 
 Before running evals, `eve eval` waits for `/eve/v1/health` and checks `/eve/v1/info`. Inside `test`, `t.target` is the target.
 
+## Evals without an agent
+
+Set `target: "none"` in `evals.config.ts` for evals that call models directly, such as prompt or judge evals. `eve eval` then needs no `agent/` directory and starts no server. `t.session()`, `t.send()`, and every `t.target` method throw. `t.target.kind` is `"none"` and `t.target.url` is empty.
+
+```ts title="evals/evals.config.ts"
+import { defineEvalConfig } from "eve/evals";
+
+export default defineEvalConfig({ target: "none" });
+```
+
+`target` defaults to `"agent"`. Combining `target: "none"` with `--url` or `targetAuth` is a configuration error (exit `2`). To keep the evals outside the app's `evals/` directory, pass [`--evals-dir`](./running#evals-directory).
+
 ## Target helpers
 
 ```ts title="evals/heartbeat.eval.ts"

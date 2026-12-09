@@ -2,7 +2,7 @@ import type { EvalReporter } from "eve/evals/reporters";
 
 const scheduled = new Set<string>();
 const completed = new Set<string>();
-let targetKind: "local" | "remote" = "remote";
+let targetKind: "local" | "remote" | "none" = "remote";
 
 /** Proves the public reporter lifecycle survives the full CLI/runtime boundary. */
 export const evalLifecycleReporter: EvalReporter = {

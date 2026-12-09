@@ -345,10 +345,11 @@ function resolveExperimentMetadata(
   evaluations: readonly EveEval[],
   target: EveEvalTarget,
 ): Record<string, unknown> {
-  return {
+  const metadata: Record<string, unknown> = {
     eveEvalIds: evaluations.map((evaluation) => evaluation.id),
     eveTargetKind: target.kind,
-    eveTargetUrl: target.url,
     eveTimestamp: new Date().toISOString(),
   };
+  if (target.kind !== "none") metadata.eveTargetUrl = target.url;
+  return metadata;
 }

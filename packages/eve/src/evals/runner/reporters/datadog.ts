@@ -414,7 +414,7 @@ function resolveExperimentMetadata(
     eveTargetKind: target.kind,
     eveTimestamp: new Date().toISOString(),
   };
-  const targetOrigin = resolveTargetOrigin(target.url);
+  const targetOrigin = target.kind === "none" ? undefined : resolveTargetOrigin(target.url);
   if (targetOrigin !== undefined) {
     metadata.eveTargetOrigin = targetOrigin;
   }

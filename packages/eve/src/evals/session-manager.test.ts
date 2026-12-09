@@ -213,3 +213,12 @@ describe("EvalSessionManager.session", () => {
     },
   );
 });
+
+describe("EvalSessionManager without a client", () => {
+  it("rejects session() with the no-target message and cleans up as a no-op", async () => {
+    const manager = new EvalSessionManager({ client: undefined });
+
+    await expect(manager.session()).rejects.toThrow(/target: "none"/);
+    await expect(manager.cleanup(new AbortController().signal)).resolves.toEqual([]);
+  });
+});
