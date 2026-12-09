@@ -192,6 +192,54 @@ describe("Vercel build-time sandbox prewarm", () => {
       "/home/agent/.agents/skills/route-weather/SKILL.md",
     ]);
   });
+
+  it("prepares just-bash templates on Vercel without an OIDC token", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+
+    const appRoot = await createScenarioAppRoot({ withSandbox: false });
+    await mkdir(join(appRoot, "agent", "skills"), { recursive: true });
+    await writeFile(
+      join(appRoot, "agent", "skills", "probe.md"),
+      ["---", "description: Probe.", "---", "Probe skill."].join("\n"),
+    );
+    await writeFile(
+      join(appRoot, "agent", "sandbox.ts"),
+      [
+        'import { defineSandbox } from "eve/sandbox";',
+        'import { JustBashSandbox } from "eve/sandbox/just-bash";',
+        "export const environment = JustBashSandbox.environment({",
+        "  prepare: async (sandbox) => {",
+        '    await sandbox.writeTextFile({ content: "ready", path: "ready.txt" });',
+        "  },",
+        "});",
+        "export default defineSandbox(() => environment.open());",
+        "",
+      ].join("\n"),
+    );
+    const entries: SandboxPreparedArtifactEntry[] = [];
+
+    await compileAgent({ startPath: appRoot });
+
+    await expect(
+      runVercelBuildPrewarm({
+        appRoot,
+        preparedArtifactStore: {
+          async write(input) {
+            entries.push(...input.entries);
+          },
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(entries).toEqual([
+      {
+        artifact: { templateKey: expect.any(String) },
+        nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
+        providerName: "just-bash",
+      },
+    ]);
+  });
 });
 
 function createVercelOidcToken(projectId: string): string {

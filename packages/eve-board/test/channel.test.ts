@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mock, test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import type { ChannelFrom } from "eve/channels";
 import { emptySessionView, foldEvents } from "eve/events";
 
 import {
   createBoardChannel,
+  drainMatches,
   endRenewal,
   keepBoardClaim,
   renewBeforeTask,
@@ -340,12 +341,22 @@ test("a claim near the end of its lease is renewed", async () => {
   assert.ok(state.task !== null && Date.parse(state.task.until) > Date.parse(soon));
 });
 
-function fakeIntervals(t: { after(fn: () => void): void }) {
-  mock.timers.enable({ apis: ["setInterval"] });
-  t.after(() => mock.timers.reset());
+function fakeIntervals(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  const schedule = globalThis.setInterval;
+  const callbacks: Promise<unknown>[] = [];
+  const interval = t.mock.method(
+    globalThis,
+    "setInterval",
+    (callback: (...args: unknown[]) => unknown, delay?: number, ...args: unknown[]) =>
+      schedule(() => {
+        callbacks.push(Promise.resolve(callback(...args)));
+      }, delay),
+  );
+  t.after(() => interval.mock.restore());
   return async () => {
-    mock.timers.tick(30_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    t.mock.timers.tick(30_000);
+    await Promise.all(callbacks.splice(0));
   };
 }
 
@@ -451,6 +462,65 @@ test("release_task is never settled by the board channel for watch-claimed tasks
   assert.notEqual(state.task, null);
   assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
   assert.deepEqual(notes, []);
+});
+
+test("drainMatches sets schedule_id and self_schedule on self-scheduled wakes, only schedule_id on other actors' schedules, and never self_schedule on claim dispatches", async () => {
+  const { as } = await startBoard();
+  const board = client();
+  await createWatch({
+    action: { type: "converse" },
+    client: board,
+    id: "w-sched1",
+    instructions: "Handle check-ins.",
+    tail: "incidents",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  await createWatch({
+    action: { queue: { channel: "work/", from: ["vercel:user:alice"] }, type: "claim" },
+    client: board,
+    id: "w-claim1",
+    instructions: "Work the claimed task.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+
+  const root = await board.post("incidents", { text: "Watching CI." });
+  const soon = new Date(Date.now() + 30).toISOString();
+  const selfSched = await board.schedule(
+    { re: root.id },
+    { at: soon, noSync: true, text: "Self check-in." },
+  );
+  const aliceSched = (
+    await as("alice", "/schedules", {
+      at: soon,
+      noSync: true,
+      re: root.id,
+      text: "Alice check-in.",
+    })
+  ).schedule;
+  await as("alice", "/tasks", { channel: "work/a", text: "Claimed task." });
+
+  const { deliveries, from } = recorder();
+  for (let pull = 0; pull < 40 && deliveries.length < 3; pull += 1) {
+    await drainMatches({ from, settings: settings(), wait: 25 });
+    if (deliveries.length < 3) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  const byText = new Map(deliveries.map((entry) => [entry.message, entry]));
+  const selfDelivery = byText.get("Self check-in.");
+  const aliceDelivery = byText.get("Alice check-in.");
+  const claimDelivery = byText.get("Claimed task.");
+
+  assert.ok(selfDelivery, "self-scheduled wake should be delivered");
+  assert.equal(selfDelivery.options.auth?.attributes.schedule_id, selfSched.id);
+  assert.equal(selfDelivery.options.auth?.attributes.self_schedule, "true");
+
+  assert.ok(aliceDelivery, "other actor's scheduled wake should be delivered");
+  assert.equal(aliceDelivery.options.auth?.attributes.schedule_id, aliceSched.id);
+  assert.equal("self_schedule" in (aliceDelivery.options.auth?.attributes ?? {}), false);
+
+  assert.ok(claimDelivery, "claim dispatch should be delivered");
+  assert.equal("self_schedule" in (claimDelivery.options.auth?.attributes ?? {}), false);
 });
 
 test("the claims hook renews a tool-claimed task across parallel calls, clears it when lost, and recovers if its board disappears", async (t) => {

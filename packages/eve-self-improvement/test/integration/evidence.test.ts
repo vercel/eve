@@ -1,11 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
+import { describeFinding, rankFindings, summarizeUsage } from "../../extension/lib/analyze.js";
 import { compareMetrics } from "../../extension/lib/gates.js";
 import { readAgentRuns, minimizeRun, sourceCursor } from "../../extension/lib/agent-runs.js";
-import { configSchema, checkPath, namespace, owned } from "../../extension/lib/config.js";
+import {
+  configSchema,
+  checkPath,
+  hmacSecret,
+  namespace,
+  owned,
+  rememberGeneratedSecret,
+  permitted,
+} from "../../extension/lib/config.js";
 import { pseudonym, fingerprint } from "../../extension/lib/observe.js";
-import { authorizeCycle } from "../../extension/lib/controller.js";
+import { authorizeCycle, windowSeconds } from "../../extension/lib/controller.js";
 import { config, cohort, observation, evidence, requestFixture } from "./fixtures.js";
 
 test("quality gains can justify higher spend; savings alone cannot qualify", () => {
@@ -227,41 +235,44 @@ test("missing/repeated continuations, fake source confidence and provider errors
   assert.equal(sourceCursor({ otel: 10001, workflow: 0 }), undefined);
   assert.equal(sourceCursor({ otel: 0, workflow: 0, otelCursor: "unbound" }), undefined);
 });
-test("only the exact real app schedule authorizes a root cycle", () => {
+test("only a root session calling the cycle tool can start a cycle", async () => {
+  const owner = { authenticator: "basic", principalType: "user", principalId: "owner" };
   const ctx: any = {
     toolName: "self-improvement__cycle",
-    session: {
-      id: "fixture",
-      auth: { current: { authenticator: "app", principalType: "runtime", principalId: "eve:app" } },
-      schedule: { definition: "self-improvement__daily" },
-    },
+    session: { id: "fixture", auth: { current: owner, initiator: owner } },
+    conversation: { space: { type: "direct", visibility: "private" } },
   };
-  assert.equal(authorizeCycle(ctx), "self-improvement__");
-  assert.throws(() =>
-    authorizeCycle({
-      ...ctx,
-      session: {
-        ...ctx.session,
-        auth: {
-          current: {
-            authenticator: "basic",
-            principalType: "user",
-            principalId: "eve:app",
-            attributes: { schedule: true },
-          },
-        },
-      },
-    }),
-  );
-  assert.throws(() =>
-    authorizeCycle({
-      ...ctx,
-      session: { ...ctx.session, schedule: { definition: "personal_task" } },
-    }),
-  );
-  assert.throws(() =>
+  await assert.rejects(
     authorizeCycle({ ...ctx, session: { ...ctx.session, parent: { rootSessionId: "other" } } }),
+    /a caller the host authorizes/,
   );
+  await assert.rejects(
+    authorizeCycle({ ...ctx, toolName: "self-improvement__status" }),
+    /a caller the host authorizes/,
+  );
+});
+test("without an owner or authorize callback nobody can start a cycle, and windows stay within retention", async () => {
+  const c = config({ owner: undefined });
+  const person = { authenticator: "basic", principalId: "owner", principalType: "user" };
+  assert.equal(owned(c, person), false);
+  assert.equal(
+    await permitted(
+      c,
+      {
+        session: { auth: { current: person, initiator: person } as never },
+        conversation: { space: { type: "direct", visibility: "private" } } as never,
+      },
+      "cycle",
+    ),
+    false,
+  );
+  assert.equal(windowSeconds(config()), 24 * 3600);
+  assert.equal(windowSeconds(config(), 168), 168 * 3600);
+  assert.throws(
+    () => windowSeconds(config({ privacy: { retentionDays: 2 } }), 49),
+    /between 1 and 48 hours/,
+  );
+  assert.throws(() => windowSeconds(config(), 1.5), /whole-hour window/);
 });
 test("owner and instance boundaries are explicit; risky paths and incomplete shipping configuration fail", () => {
   const c = config();
@@ -291,4 +302,134 @@ test("HMAC pseudonyms are stable per key without raw identifiers/arguments", () 
   assert.equal(pseudonym(c, "user@example.com"), pseudonym(c, "user@example.com"));
   assert.notEqual(pseudonym(c, "user@example.com"), pseudonym(other, "user@example.com"));
   assert.ok(!fingerprint(c, { password: "fixture-private" }).includes("fixture-private"));
+});
+
+test("Agent Runs pagination reads past 25 pages by default for high-traffic windows", async () => {
+  let calls = 0;
+  const fetcher = requestFixture(() => {
+    calls++;
+    return Response.json({
+      runs: [{ id: `run-${calls}`, status: "completed", createdAt: 150 }],
+      meta: { dataConfidence: "real" },
+      pageInfo:
+        calls < 30
+          ? {
+              hasMore: true,
+              nextOffsets: { otel: calls * 100, workflow: 0 },
+            }
+          : { hasMore: false },
+    });
+  });
+  const result = await readAgentRuns(config(), { from: 100, to: 200 }, fetcher);
+  assert.equal(calls, 30);
+  assert.equal(result.complete, true);
+  assert.equal(result.runs.length, 30);
+});
+
+test("partial observation windows still rank concrete failures and corrections without latency or redundancy", () => {
+  const partial = evidence(
+    [0, 1, 2, 3, 4].map((i) =>
+      observation(i, {
+        session: "one",
+        turn: "one",
+        durationMs: 30000,
+        fingerprint: "same",
+        outcome: i < 2 ? "failed" : "completed",
+      }),
+    ),
+  );
+  partial.observationsComplete = false;
+  const ranked = rankFindings(partial);
+  assert.deepEqual(
+    ranked.map((f) => f.metric),
+    ["failure"],
+  );
+});
+
+test("explicit failure feedback counts alongside corrections in rankFindings", () => {
+  const samples = [
+    observation(1, { session: "s1", turn: "t1", principal: "p1", target: "search" }),
+    observation(2, { session: "s2", turn: "t2", principal: "p2", target: "search" }),
+    observation(3, { session: "s3", turn: "t3", principal: "p1", target: "search" }),
+    observation(4, {
+      session: "s1",
+      turn: "t1",
+      principal: "p1",
+      kind: "feedback",
+      target: "search",
+      feedback: "failure",
+      confidence: 0.9,
+    }),
+    observation(5, {
+      session: "s2",
+      turn: "t2",
+      principal: "p2",
+      kind: "feedback",
+      target: "search",
+      feedback: "failure",
+      confidence: 0.9,
+    }),
+    observation(6, {
+      session: "s3",
+      turn: "t3",
+      principal: "p1",
+      kind: "feedback",
+      target: "search",
+      feedback: "correction",
+      confidence: 0.9,
+    }),
+  ];
+  const ranked = rankFindings(evidence(samples));
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].metric, "correction");
+  assert.equal(ranked[0].count, 3);
+  assert.equal(ranked[0].principals, 2);
+});
+test("a host key wins over the ledger's generated key, which is used when none is configured", () => {
+  const generated = "g".repeat(64);
+  const host = config();
+  rememberGeneratedSecret(host, generated);
+  assert.equal(hmacSecret(host), "fixture-hmac-secret-with-at-least-32-characters");
+  const bare = config({ privacy: {}, instance: "generated" });
+  const previous = process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+  delete process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+  try {
+    assert.throws(() => hmacSecret(bare), /pseudonymization key is unavailable/);
+    rememberGeneratedSecret(bare, generated);
+    assert.equal(hmacSecret(bare), generated);
+    assert.notEqual(pseudonym(bare, "basic:owner"), pseudonym(host, "basic:owner"));
+  } finally {
+    if (previous !== undefined) process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET = previous;
+  }
+});
+
+test("delegated calls count, but the self-improvement subtree is excluded from ranking and breakdowns", () => {
+  const own = { parent: "coordinator", root: "cycle-root" };
+  const other = { parent: "chat", root: "chat-root" };
+  const window = evidence([
+    ...[0, 1, 2].map((i) => observation(i, { outcome: "failed", delegated: own, target: "bash" })),
+    ...[3, 4].map((i) => observation(i, { outcome: "failed", delegated: other, target: "bash" })),
+    observation(5, { target: "bash" }),
+  ]);
+  const excluded = new Set(["cycle-root"]);
+  const [finding] = rankFindings(window, undefined, [], excluded);
+  assert.equal(finding?.count, 2);
+  assert.equal(finding?.samples, 3);
+  const described = describeFinding(window, finding!, undefined, excluded);
+  assert.deepEqual(described.delegated, { calls: 2, failures: 2 });
+  assert.ok(!JSON.stringify(described).includes("session-"));
+  assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(JSON.stringify(described)), "no per-call timestamps");
+});
+
+test("a declined or interrupted retry does not count as recovery", () => {
+  const window = evidence([
+    observation(0, { session: "s", turn: "t", at: 1, outcome: "failed", target: "deploy" }),
+    observation(1, { session: "s", turn: "t", at: 2, outcome: "failed", target: "deploy" }),
+    observation(2, { session: "s", turn: "t", at: 3, outcome: "rejected", target: "deploy" }),
+    observation(3, { session: "s", turn: "t", at: 4, outcome: "interrupted", target: "deploy" }),
+  ]);
+  const [finding] = rankFindings(window);
+  const described = describeFinding(window, finding!);
+  assert.equal(described.recovery.recoveredInTurn, 0);
+  assert.equal(described.recovery.unrecovered, 2);
 });

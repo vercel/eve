@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { workflowOwnerPorts } from "#execution/session/entry.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
-import { createSessionStep } from "#execution/create-session-step.js";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
 import { startSessionTimeoutStep } from "#execution/session/timeout-steps.js";
 import { resolveInitialTurnCallerStep } from "#subagents/parent-notification.js";
@@ -36,7 +35,6 @@ vi.mock("./program.js", () => ({
   runPreparedSession: vi.fn(),
 }));
 
-vi.mock("../create-session-step.js", () => ({ createSessionStep: vi.fn() }));
 vi.mock("../session-inbox/inbox.js", () => ({ createSessionInbox: vi.fn() }));
 vi.mock("./timeout-steps.js", () => ({
   cancelSessionTimeoutStep: vi.fn(),
@@ -85,20 +83,32 @@ function initialInput(overrides: Record<string, unknown> = {}) {
 function subagentInput(overrides: Record<string, unknown> = {}) {
   return initialInput({
     ...overrides,
-    serializedContext: { "eve.bundle": { nodeId: "child", source: { kind: "bundled" } } },
+    serializedContext: {
+      "eve.bundle": { nodeId: "child", source: { kind: "bundled" } },
+      ...(overrides.serializedContext as Record<string, unknown> | undefined),
+    },
   });
 }
 
 function createInbox() {
+  const claimed: string[] = [];
   return {
-    claimSessionHook: vi.fn(async () => {}),
+    addToken(token: string) {
+      if (!claimed.includes(token)) claimed.push(token);
+    },
+    claimSessionHook: vi.fn(async (token: string) => {
+      if (!claimed.includes(token)) claimed.push(token);
+    }),
+    get claimedTokens() {
+      return [...claimed];
+    },
     dispose: vi.fn(async () => {}),
+    hasPending: vi.fn(() => false),
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(createSessionStep).mockResolvedValue({ history: [], state: {} } as never);
   vi.mocked(startSessionTimeoutStep).mockResolvedValue({ runId: "timeout-run-1" });
   vi.mocked(createTurnControl).mockImplementation(() => ({
     cancellation: new AbortController(),
@@ -131,27 +141,39 @@ describe("bootInitialOwner", () => {
     ).toEqual(auth);
   });
 
-  it("prepares turn controls and claims while session creation is pending, confirming after it", async () => {
-    const sessionCreation = deferred<never>();
+  it("creates a local subagent session and resolves its caller in the workflow body without boot steps", async () => {
     const inbox = createInbox();
-    vi.mocked(createSessionStep).mockReturnValue(sessionCreation.promise);
     vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
+    vi.mocked(hasDelegatedSessionContext).mockReturnValue(true);
 
-    const bootPromise = bootInitialOwner(
-      subagentInput(),
+    const boot = await bootInitialOwner(
+      subagentInput({
+        serializedContext: {
+          "eve.bundle": { nodeId: "subagents/researcher", source: { kind: "bundled" } },
+          "eve.channel": {
+            kind: "subagent",
+            state: {
+              callId: "call-1",
+              parentContinuationToken: "parent-reply-hook",
+              parentSessionId: "parent-1",
+              subagentName: "researcher",
+            },
+          },
+        },
+      }),
       "session-1",
       workflowOwnerPorts("session-1"),
     );
 
-    await vi.waitFor(() => expect(inbox.claimSessionHook).toHaveBeenCalledOnce());
-    expect(inbox.claimSessionHook).toHaveBeenCalledWith("eve:session:session-1:inbox", {
-      confirmAfter: sessionCreation.promise,
-    });
+    expect(resolveInitialTurnCallerStep).not.toHaveBeenCalled();
+    expect(inbox.claimSessionHook).toHaveBeenCalledOnce();
     expect(createTurnControl).toHaveBeenCalledOnce();
-    sessionCreation.resolve({ history: [], state: {} } as never);
-
-    const boot = await bootPromise;
     expect(boot?.session.initialTurnControl).toBeDefined();
+    expect(boot?.session.caller).toEqual({
+      callId: "call-1",
+      replyTo: { kind: "hook", token: "parent-reply-hook" },
+      subagentName: "researcher",
+    });
     expect(startSessionTimeoutStep).not.toHaveBeenCalled();
     await boot!.session.sessionTimeoutControl!.start();
     expect(startSessionTimeoutStep).toHaveBeenCalledOnce();
@@ -167,7 +189,6 @@ describe("bootInitialOwner", () => {
       workflowOwnerPorts("session-1"),
     );
 
-    expect(createSessionStep).not.toHaveBeenCalled();
     expect(boot?.session.history).toEqual([]);
     expect(boot?.session.sessionState).toMatchObject({
       hasProxyInputRequests: false,
@@ -181,8 +202,14 @@ describe("bootInitialOwner", () => {
     const aliasClaim = deferred<void>();
     const inbox = createInbox();
     inbox.claimSessionHook
-      .mockImplementationOnce(async () => await stableClaim.promise)
-      .mockImplementationOnce(async () => await aliasClaim.promise);
+      .mockImplementationOnce(async (token: string) => {
+        await stableClaim.promise;
+        inbox.addToken(token);
+      })
+      .mockImplementationOnce(async (token: string) => {
+        await aliasClaim.promise;
+        inbox.addToken(token);
+      });
     vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
     let booted = false;
 
@@ -238,25 +265,109 @@ describe("bootInitialOwner", () => {
   });
 
   it.each([
-    {
-      fail: (failure: Error) => vi.mocked(createSessionStep).mockRejectedValue(failure),
-      source: "session creation",
+    { buffered: false, settled: true },
+    { buffered: true, settled: false },
+  ])(
+    "handles a start-claimed continuation alias taken over before boot completes (buffered: $buffered)",
+    async ({ buffered, settled }) => {
+      const { createSessionInbox: realCreateSessionInbox } = await vi.importActual<
+        typeof import("#execution/session-inbox/inbox.js")
+      >("../session-inbox/inbox.js");
+      vi.mocked(createSessionInbox).mockImplementationOnce((transport) =>
+        realCreateSessionInbox(transport),
+      );
+      const stableConfirm = deferred<void>();
+      const aliasTakenOver = deferred<void>();
+      const disposed: string[] = [];
+      const continuationConflictCommand = {
+        kind: "send",
+        payload: { message: "hello" },
+      } as const;
+      const takeoverError = Object.assign(new Error("Hook token was force-claimed."), {
+        claimedByRunId: "wrun_successor",
+        name: "HookForceClaimedError",
+      });
+
+      const bootPromise = bootInitialOwner(
+        initialInput({
+          continuationConflictCommand,
+          startClaim: "continuation",
+          serializedContext: {
+            "eve.bundle": { source: { kind: "bundled" } },
+            "eve.continuationToken": "channel:conversation-1",
+          },
+        }),
+        "session-1",
+        {
+          ...workflowOwnerPorts("session-1"),
+          inboxTransport: {
+            confirm: async (hook) => {
+              if (hook.token === "channel:conversation-1") return;
+              await stableConfirm.promise;
+            },
+            dispose: async (hook) => {
+              disposed.push(hook.token);
+            },
+            isTakenOver: (error) => error === takeoverError,
+            open: (token) => ({
+              async *[Symbol.asyncIterator]() {
+                if (token === "channel:conversation-1") {
+                  if (buffered) yield { kind: "send" as const, payload: { message: "buffered" } };
+                  aliasTakenOver.resolve();
+                  throw takeoverError;
+                }
+                await new Promise<never>(() => {});
+              },
+              token,
+            }),
+            ownerRunId: () => "session-1",
+          },
+        },
+      );
+
+      await aliasTakenOver.promise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      stableConfirm.resolve();
+      const boot = await bootPromise;
+
+      if (settled) {
+        expect(boot).toBeUndefined();
+        expect(settleContinuationConflictStep).toHaveBeenCalledWith({
+          command: continuationConflictCommand,
+          continuationToken: "channel:conversation-1",
+        });
+        expect(disposed).toEqual(["eve:session:session-1:inbox"]);
+      } else {
+        expect(boot).toBeDefined();
+        expect(settleContinuationConflictStep).not.toHaveBeenCalled();
+        expect(disposed).toEqual([]);
+        await boot?.inbox.dispose();
+      }
     },
-    {
-      fail: (failure: Error) => {
-        vi.mocked(hasDelegatedSessionContext).mockReturnValue(true);
-        vi.mocked(resolveInitialTurnCallerStep).mockRejectedValue(failure);
-      },
-      source: "delegated caller resolution",
-    },
-  ])("fails the session and releases the inbox when $source fails", async ({ fail }) => {
+  );
+
+  it("fails the session and releases the inbox when remote callback caller resolution fails", async () => {
     const inbox = createInbox();
     vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
     const failure = new Error("boot failed");
-    fail(failure);
+    vi.mocked(resolveInitialTurnCallerStep).mockRejectedValue(failure);
 
     await expect(
-      bootInitialOwner(subagentInput(), "session-1", workflowOwnerPorts("session-1")),
+      bootInitialOwner(
+        subagentInput({
+          serializedContext: {
+            "eve.bundle": { nodeId: "subagents/researcher", source: { kind: "bundled" } },
+            "eve.sessionCallback": {
+              callId: "call-1",
+              subagentName: "researcher",
+              token: "tok",
+              url: "https://example.com/cb",
+            },
+          },
+        }),
+        "session-1",
+        workflowOwnerPorts("session-1"),
+      ),
     ).rejects.toBe(failure);
     expect(mocks.failSession).toHaveBeenCalledOnce();
     expect(inbox.dispose).toHaveBeenCalledOnce();

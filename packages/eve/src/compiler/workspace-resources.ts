@@ -1,214 +1,157 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { join, posix as pathPosix } from "node:path";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
-import type {
-  CompiledAgentManifest,
-  CompiledAgentResources,
-  CompiledSkillDefinition,
-  CompiledWorkspaceResourceRoot,
-} from "#compiler/manifest.js";
-import { deriveResourceRootEntries, ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import {
+  deriveResourceRootEntries,
+  type HostBuildMetadata,
+  type HostNodeMetadata,
+} from "#compiler/host-metadata.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
 import { normalizeSkillPackage, writeSkillPackageDirectory } from "#shared/skill-package.js";
 
-const RESOURCES_DIRECTORY = "workspace-resources";
-const RESOURCE_WORKSPACE_DIRECTORY = "workspace";
-const RESOURCE_SKILLS_DIRECTORY = "skills";
+const RESOURCES_DIR = "workspace-resources";
+const isOutside = (root: string, target: string) => {
+  const rel = relative(root, target);
+  return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+};
 
 export async function materializeWorkspaceResources(input: {
   readonly compileDirectoryPath: string;
-  readonly manifest: CompiledAgentManifest;
-}): Promise<CompiledAgentManifest> {
-  const resourcesRoot = join(input.compileDirectoryPath, RESOURCES_DIRECTORY);
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+}): Promise<HostBuildMetadata> {
+  const resourcesRoot = join(input.compileDirectoryPath, RESOURCES_DIR);
   await rm(resourcesRoot, { force: true, recursive: true });
-
-  const rootAgent = await materializeNode({
-    nodeId: ROOT_COMPILED_AGENT_NODE_ID,
-    resourcesRoot,
-    manifest: input.manifest,
-  });
-  const subagents = await Promise.all(
-    input.manifest.subagents.map(async (subagent) => {
-      if (subagent.configResolver === undefined) {
-        return {
-          ...subagent,
-          agent: await materializeNode({
-            nodeId: subagent.nodeId,
-            resourcesRoot,
-            manifest: subagent.agent,
-          }),
-        };
-      }
-      return {
-        ...subagent,
-        agent: await materializeNode({
-          nodeId: subagent.nodeId,
-          resourcesRoot,
-          manifest: subagent.agent,
-        }),
-        configResolver: subagent.configResolver,
-      };
-    }),
+  const canonicalAppRoot = await realpath(input.hostMetadata.appRoot).catch(
+    () => input.hostMetadata.appRoot,
   );
+  const updatedNodes: Record<string, HostNodeMetadata> = {};
+  const rootByNodeId = new Map<string, WorkspaceResourceRoot>();
 
-  return {
-    ...rootAgent,
-    kind: input.manifest.kind,
-    extensionMounts: input.manifest.extensionMounts,
-    subagents,
-    version: input.manifest.version,
-  };
+  for (const [nodeId, node] of input.graph.nodesByNodeId) {
+    const nodeMeta = input.hostMetadata.nodes[nodeId];
+    if (nodeMeta === undefined) continue;
+    const dirName = encodeURIComponent(nodeId);
+    const nodeRoot = join(resourcesRoot, dirName);
+    const workspaceRoot = join(nodeRoot, "workspace");
+    await Promise.all([
+      mkdir(workspaceRoot, { recursive: true }),
+      mkdir(join(nodeRoot, "skills"), { recursive: true }),
+    ]);
+    for (const workspace of nodeMeta.sandboxWorkspaces) {
+      for (const entry of await readdir(workspace.sourcePath, { withFileTypes: true })) {
+        if (entry.isDirectory() || entry.isFile()) {
+          await cp(join(workspace.sourcePath, entry.name), join(workspaceRoot, entry.name), {
+            recursive: true,
+            verbatimSymlinks: true,
+          });
+        }
+      }
+    }
+    for (const skill of node.agent.skills) {
+      if (skill.sourceKind === "skill-package") {
+        await copySkillPackageDirectory(
+          canonicalAppRoot,
+          skill.rootPath,
+          join(nodeRoot, "skills", skill.name),
+        );
+      } else {
+        await writeSkillPackageDirectory({
+          rootPath: nodeRoot,
+          skill: normalizeSkillPackage(skill),
+        });
+      }
+    }
+    const resourceRoot: WorkspaceResourceRoot = {
+      contentHash: await hashDir(nodeRoot),
+      logicalPath: normalizeLogicalPath(join(RESOURCES_DIR, dirName)),
+      rootEntries: deriveResourceRootEntries(nodeMeta.sandboxWorkspaces),
+    };
+    rootByNodeId.set(nodeId, resourceRoot);
+    updatedNodes[nodeId] = { ...nodeMeta, workspaceResourceRoot: resourceRoot };
+    (node.agent as { workspaceResourceRoot: WorkspaceResourceRoot }).workspaceResourceRoot =
+      resourceRoot;
+    (node.agent as { skills: readonly ResolvedSkillDefinition[] }).skills = node.agent.skills.map(
+      ({ files: _files, ...rest }) => rest,
+    );
+    (
+      node.sandboxRegistry.sandbox as { workspaceResourceRoot: WorkspaceResourceRoot }
+    ).workspaceResourceRoot = resourceRoot;
+  }
+
+  for (const node of input.graph.nodesByNodeId.values()) {
+    const inheritance = node.sandboxRegistry.sandbox.inheritance;
+    const ownerRoot = inheritance === undefined ? undefined : rootByNodeId.get(inheritance.nodeId);
+    if (inheritance !== undefined && ownerRoot !== undefined) {
+      (inheritance as { workspaceResourceRoot: WorkspaceResourceRoot }).workspaceResourceRoot =
+        ownerRoot;
+    }
+  }
+
+  return { ...input.hostMetadata, nodes: updatedNodes };
 }
 
-function resourceDirectoryName(nodeId: string): string {
-  return encodeURIComponent(nodeId);
-}
-
-function createResourceRoot(
-  manifest: CompiledAgentResources,
-  nodeId: string,
-  contentHash: string | undefined,
-): CompiledWorkspaceResourceRoot {
-  return {
-    contentHash,
-    logicalPath: normalizeLogicalPath(join(RESOURCES_DIRECTORY, resourceDirectoryName(nodeId))),
-    rootEntries: deriveResourceRootEntries(manifest.sandboxWorkspaces),
-  };
-}
-
-async function materializeNode<TManifest extends CompiledAgentResources>(input: {
-  readonly manifest: TManifest;
-  readonly nodeId: string;
-  readonly resourcesRoot: string;
-}): Promise<TManifest> {
-  const nodeRoot = join(input.resourcesRoot, resourceDirectoryName(input.nodeId));
-  await mkdir(nodeRoot, { recursive: true });
-
-  const workspaceRoot = join(nodeRoot, RESOURCE_WORKSPACE_DIRECTORY);
-  await Promise.all([
-    mkdir(workspaceRoot, { recursive: true }),
-    mkdir(join(nodeRoot, RESOURCE_SKILLS_DIRECTORY), { recursive: true }),
+async function copySkillPackageDirectory(
+  canonicalAppRoot: string,
+  sourcePath: string,
+  targetPath: string,
+): Promise<void> {
+  const [rootStats, canonicalSourceRoot] = await Promise.all([
+    lstat(sourcePath),
+    realpath(sourcePath),
   ]);
-  for (const workspace of input.manifest.sandboxWorkspaces) {
-    await copyDirectoryContents({
-      sourcePath: workspace.sourcePath,
-      targetPath: workspaceRoot,
-    });
+  if (rootStats.isSymbolicLink() && isOutside(canonicalAppRoot, canonicalSourceRoot)) {
+    throw new Error(`Skill package symlink "${sourcePath}" resolves outside the application root.`);
   }
-
-  for (const skill of input.manifest.skills) {
-    await materializeSkill({ nodeRoot, skill });
+  const sourceRoot = rootStats.isSymbolicLink() ? canonicalSourceRoot : sourcePath;
+  await mkdir(targetPath, { recursive: true });
+  for (const entry of await readdir(sourceRoot, { withFileTypes: true })) {
+    const entryPath = join(sourceRoot, entry.name);
+    let copyFrom = entryPath;
+    if (entry.isSymbolicLink()) {
+      const target = await realpath(entryPath).catch(() => undefined);
+      if (
+        target !== undefined &&
+        (entry.name.toLowerCase() === "skill.md" || isOutside(canonicalSourceRoot, target))
+      ) {
+        if (isOutside(canonicalAppRoot, target)) {
+          throw new Error(
+            `Skill package symlink "${entryPath}" resolves outside the application root.`,
+          );
+        }
+        copyFrom = target;
+      }
+    }
+    await cp(copyFrom, join(targetPath, entry.name), { recursive: true, verbatimSymlinks: true });
   }
+}
 
-  const contentHash = await hashWorkspaceResourceRoot(nodeRoot);
-
-  return {
-    ...input.manifest,
-    skills: input.manifest.skills.map(stripSkillPackageFiles),
-    workspaceResourceRoot: createResourceRoot(input.manifest, input.nodeId, contentHash),
+async function hashDir(rootPath: string): Promise<string | undefined> {
+  const walk = async (
+    logicalDir: string,
+    srcDir: string,
+  ): Promise<{ readonly logicalPath: string; readonly sourcePath: string }[]> => {
+    const files: { readonly logicalPath: string; readonly sourcePath: string }[] = [];
+    for (const e of await readdir(srcDir, { withFileTypes: true })) {
+      if (!e.isDirectory() && !e.isFile()) continue;
+      const sourcePath = join(srcDir, e.name);
+      const logicalPath = pathPosix.join(logicalDir, e.name);
+      if (e.isDirectory()) files.push(...(await walk(logicalPath, sourcePath)));
+      else files.push({ logicalPath, sourcePath });
+    }
+    return files;
   };
-}
-
-async function materializeSkill(input: {
-  readonly nodeRoot: string;
-  readonly skill: CompiledSkillDefinition;
-}): Promise<void> {
-  const skillRoot = join(input.nodeRoot, RESOURCE_SKILLS_DIRECTORY, input.skill.name);
-
-  if (input.skill.sourceKind === "skill-package") {
-    await cp(input.skill.rootPath, skillRoot, { recursive: true, verbatimSymlinks: true });
-    return;
+  const files = (await walk(".", rootPath)).sort((a, b) =>
+    a.logicalPath.localeCompare(b.logicalPath),
+  );
+  if (files.length === 0) return undefined;
+  const hash = createHash("sha256").update("eve-workspace-resource-root-v1\0");
+  for (const f of files) {
+    const content = await readFile(f.sourcePath);
+    hash.update(`${f.logicalPath}\0${content.byteLength}\0`).update(content).update("\0");
   }
-
-  await writeSkillPackageDirectory({
-    rootPath: input.nodeRoot,
-    skill: normalizeSkillPackage(input.skill),
-  });
-}
-
-function stripSkillPackageFiles(skill: CompiledSkillDefinition): CompiledSkillDefinition {
-  const { files: _files, ...manifestSkill } = skill;
-  return manifestSkill;
-}
-
-async function copyDirectoryContents(input: {
-  readonly sourcePath: string;
-  readonly targetPath: string;
-}): Promise<void> {
-  const entries = await readdir(input.sourcePath, {
-    withFileTypes: true,
-  });
-
-  await mkdir(input.targetPath, { recursive: true });
-  for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isFile()) {
-      continue;
-    }
-
-    await cp(join(input.sourcePath, entry.name), join(input.targetPath, entry.name), {
-      recursive: true,
-      verbatimSymlinks: true,
-    });
-  }
-}
-
-async function hashWorkspaceResourceRoot(rootPath: string): Promise<string | undefined> {
-  const files = await listWorkspaceResourceFiles({
-    logicalDirectoryPath: ".",
-    sourceDirectoryPath: rootPath,
-  });
-  files.sort((left, right) => left.logicalPath.localeCompare(right.logicalPath));
-
-  if (files.length === 0) {
-    return undefined;
-  }
-
-  const hash = createHash("sha256");
-  hash.update("eve-workspace-resource-root-v1\0");
-
-  for (const file of files) {
-    const content = await readFile(file.sourcePath);
-    hash.update(file.logicalPath);
-    hash.update("\0");
-    hash.update(String(content.byteLength));
-    hash.update("\0");
-    hash.update(content);
-    hash.update("\0");
-  }
-
   return hash.digest("hex");
-}
-
-async function listWorkspaceResourceFiles(input: {
-  readonly logicalDirectoryPath: string;
-  readonly sourceDirectoryPath: string;
-}): Promise<Array<{ readonly logicalPath: string; readonly sourcePath: string }>> {
-  const files: Array<{ readonly logicalPath: string; readonly sourcePath: string }> = [];
-  const entries = await readdir(input.sourceDirectoryPath, {
-    withFileTypes: true,
-  });
-
-  for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isFile()) {
-      continue;
-    }
-
-    const sourcePath = join(input.sourceDirectoryPath, entry.name);
-    const logicalPath = pathPosix.join(input.logicalDirectoryPath, entry.name);
-
-    if (entry.isDirectory()) {
-      files.push(
-        ...(await listWorkspaceResourceFiles({
-          logicalDirectoryPath: logicalPath,
-          sourceDirectoryPath: sourcePath,
-        })),
-      );
-      continue;
-    }
-
-    files.push({ logicalPath, sourcePath });
-  }
-
-  return files;
 }

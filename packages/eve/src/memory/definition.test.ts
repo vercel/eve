@@ -14,12 +14,7 @@ import { byPrincipal } from "#public/memory/scope.js";
 import { withModelCall } from "#runtime/connections/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
-import {
-  accumulate,
-  memoryTools,
-  memoryToolsDefinition,
-  resolveMemoryScope,
-} from "./definition.js";
+import { accumulate, memoryTools, memoryToolsLayer, resolveMemoryScope } from "./definition.js";
 
 const recalled = (turnId: string, overrides: { cleared?: number; scope?: string } = {}) => ({
   cleared: overrides.cleared ?? null,
@@ -85,9 +80,9 @@ describe("accumulate", () => {
   });
 });
 
-describe("memoryToolsDefinition", () => {
+describe("memoryToolsLayer", () => {
   it("keeps a memory's tools under the ID of the tool file eve generated for them", () => {
-    const definition = memoryToolsDefinition({
+    const definition = memoryToolsLayer({
       logicalPath: "memory/profile.ts",
       offersTools: true,
       provider: { recall: {} },

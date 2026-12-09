@@ -5,7 +5,7 @@ import type {
   InstrumentationPrincipalSummary,
 } from "#instrumentation/lifecycle.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import type { TraceSnapshot } from "#compiled/@vercel/agent-runs/index.js";
 
 export interface AgentSessionTraceState {

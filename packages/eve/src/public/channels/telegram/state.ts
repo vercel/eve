@@ -1,22 +1,23 @@
+import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import { telegramContinuationToken } from "#public/channels/telegram/api.js";
 import type {
   TelegramCallbackQuery,
   TelegramMessage,
+  TelegramMessageReference,
   TelegramUser,
 } from "#public/channels/telegram/inbound.js";
 import type { TelegramChannelState } from "#public/channels/telegram/telegramChannel.js";
+import { isObject } from "#shared/guards.js";
 
 export function stateFromTelegramMessage(
   message: TelegramMessage,
   botUsername: string | undefined,
 ): TelegramChannelState {
-  const privateChat = message.chat.type === "private";
   return {
     ...initialTelegramState(botUsername),
     chatId: message.chat.id,
     chatType: message.chat.type,
-    conversationId: privateChat ? null : conversationIdForMessage(message),
-    messageThreadId: message.messageThreadId ?? null,
+    messageThreadId: sessionThreadId(message, message.raw),
     replyToBotMessageId:
       message.replyToMessage?.from?.isBot === true ? message.replyToMessage.messageId : null,
     triggeringUserId: message.from?.id ?? null,
@@ -39,13 +40,11 @@ export function stateFromTelegramCallbackQuery(
   if (!message) {
     return { ...initialTelegramState(botUsername), triggeringUserId: query.from.id };
   }
-  const privateChat = message.chat.type === "private";
   return {
     ...initialTelegramState(botUsername),
     chatId: message.chat.id,
     chatType: message.chat.type,
-    conversationId: privateChat ? null : message.messageId,
-    messageThreadId: message.messageThreadId ?? null,
+    messageThreadId: sessionThreadId(message, query.raw.message),
     triggeringUserId: query.from.id,
   };
 }
@@ -53,9 +52,25 @@ export function stateFromTelegramCallbackQuery(
 export function telegramContinuationTokenFromState(state: TelegramChannelState): string {
   return telegramContinuationToken({
     chatId: state.chatId ?? "",
-    conversationId: state.chatType === "private" ? undefined : (state.conversationId ?? undefined),
+    conversationId: state.conversationId ?? undefined,
     messageThreadId: state.messageThreadId ?? undefined,
   });
+}
+
+export function telegramPostedMessageToken(chatId: string, messageId: string): string {
+  return `message:${chatId}:${messageId}`;
+}
+
+export async function resolveTelegramContinuationToken(
+  state: TelegramChannelState,
+  messageId: string | null | undefined,
+  resolveSession: ChannelResolveSession,
+): Promise<string> {
+  if (state.chatId && messageId) {
+    const alias = telegramPostedMessageToken(state.chatId, messageId);
+    if ((await resolveSession(alias)) !== undefined) return alias;
+  }
+  return telegramContinuationTokenFromState(state);
 }
 
 export function initialTelegramState(botUsername: string | undefined): TelegramChannelState {
@@ -73,8 +88,8 @@ export function initialTelegramState(botUsername: string | undefined): TelegramC
   };
 }
 
-function conversationIdForMessage(message: TelegramMessage): string {
-  return message.replyToMessage?.from?.isBot === true
-    ? message.replyToMessage.messageId
-    : message.messageId;
+function sessionThreadId(message: TelegramMessageReference, raw: unknown): number | null {
+  return message.chat.type === "private" || (isObject(raw) && raw.is_topic_message === true)
+    ? (message.messageThreadId ?? null)
+    : null;
 }

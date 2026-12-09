@@ -142,7 +142,7 @@ Install a channel from the registry with `eve add channel/<name>`, such as `eve 
 
 ## The eve HTTP channel (default)
 
-The eve channel is the default HTTP session API that the terminal UI, [`useEveAgent`](/docs/guides/frontend), and `curl` call. It serves the health, agent info, callback, task input, and session routes, which you replace together. eve supplies it when no `agent/channels/eve.ts` exists. Author that file to replace it, most often to change route auth. See [HTTP channel](/docs/channels/eve) for routes, auth, replacement, and disablement.
+The eve channel is the default HTTP session API that the terminal UI, [`useEveAgent`](/docs/guides/frontend), and `curl` call. It serves the health, agent info, callback, workflow webhook, and session routes, which you replace together. eve supplies it when no `agent/channels/eve.ts` exists. Author that file to replace it, most often to change route auth. See [HTTP channel](/docs/channels/eve) for routes, auth, replacement, and disablement.
 
 ## Custom channels
 

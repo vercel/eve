@@ -1,3 +1,4 @@
+import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import type { SessionStateMap } from "#harness/types.js";
@@ -7,16 +8,18 @@ import type { PendingResponder } from "./responders.js";
 import { parseRelay, type Relay } from "./relays.js";
 import { resolveActiveAuthorizationChallenges } from "./sign-ins.js";
 
-const REQUESTS_KEY = "eve.runtime.hitl.requests";
+const REQUESTS_KEY = SESSION_STATE_KEYS.hitlRequests;
 
 export interface HitlState {
   readonly signIns: readonly AuthorizationChallenge[];
   readonly responders: Readonly<Record<string, PendingResponder>>;
+  readonly responderContext: Readonly<Record<string, readonly string[]>>;
   readonly relays: ReadonlyMap<string, Relay>;
 }
 
 interface StoredRequests {
   readonly responders?: unknown;
+  readonly responderContext?: unknown;
   readonly signIns?: unknown;
   readonly relays?: unknown;
 }
@@ -36,6 +39,7 @@ export function readHitlState(state: SessionStateMap | undefined): HitlState {
   return {
     signIns: Array.isArray(raw.signIns) ? raw.signIns : [],
     responders: record<PendingResponder>(raw.responders),
+    responderContext: record<readonly string[]>(raw.responderContext),
     get relays() {
       return (relays ??= new Map(
         Object.entries(record(raw.relays)).flatMap(([id, value]) => {
@@ -62,6 +66,7 @@ export interface HitlStateChange {
   readonly signIns?: readonly AuthorizationChallenge[];
   readonly relays?: Readonly<Record<string, Relay>>;
   readonly responders?: Readonly<Record<string, PendingResponder>>;
+  readonly responderContext?: Readonly<Record<string, readonly string[] | undefined>>;
 }
 
 export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
@@ -74,6 +79,7 @@ export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
     change.signIns === undefined &&
     change.relays === undefined &&
     change.responders === undefined &&
+    change.responderContext === undefined &&
     stored !== undefined &&
     (!isObject(stored) || Array.isArray(stored))
   )
@@ -111,13 +117,31 @@ export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
       ),
     );
   }
+  let responders = current.responders;
   if (change.responders !== undefined || view !== undefined) {
+    responders = kept(
+      { ...current.responders, ...change.responders },
+      (id) => view === undefined || (view.responses[id]?.status ?? "settled") !== "settled",
+    );
+    put("responders", responders);
+  }
+  if (change.responderContext !== undefined || view !== undefined) {
+    const liveContextIds =
+      view === undefined
+        ? undefined
+        : new Set(
+            Object.values(responders).flatMap(({ contextId }) =>
+              contextId === undefined ? [] : [contextId],
+            ),
+          );
+    const merged: Record<string, readonly string[]> = { ...current.responderContext };
+    for (const [id, context] of Object.entries(change.responderContext ?? {})) {
+      if (context === undefined) delete merged[id];
+      else merged[id] = context;
+    }
     put(
-      "responders",
-      kept(
-        { ...current.responders, ...change.responders },
-        (id) => view === undefined || (view.responses[id]?.status ?? "settled") !== "settled",
-      ),
+      "responderContext",
+      kept(merged, (id) => liveContextIds === undefined || liveContextIds.has(id)),
     );
   }
   const state: Record<string, unknown> = { ...session.state };

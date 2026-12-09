@@ -5,7 +5,7 @@ export interface CommandLifecycle {
   readonly stopped: Promise<NodeJS.Signals | undefined>;
   withTerminalLease?<T>(task: () => Promise<T>): Promise<T>;
   requestStop(): void;
-  dispose(): void;
+  dispose(options?: { readonly keepBackstop?: boolean }): void;
 }
 
 export function installShutdownSignal(
@@ -31,6 +31,7 @@ export function installShutdownSignal(
         () => process.exit(signal === undefined ? 0 : signal === "SIGINT" ? 130 : 143),
         input.exitAfterMs,
       );
+      backstop.unref();
     }
   };
   const handleSignal = (signal: NodeJS.Signals) => {
@@ -55,8 +56,10 @@ export function installShutdownSignal(
       }
     },
     requestStop: () => stop(),
-    dispose() {
-      if (backstop !== undefined) clearTimeout(backstop);
+    dispose(disposeOptions?: { readonly keepBackstop?: boolean }) {
+      if (disposeOptions?.keepBackstop !== true && backstop !== undefined) {
+        clearTimeout(backstop);
+      }
       process.off("SIGINT", onSigint);
       process.off("SIGTERM", onSigterm);
     },

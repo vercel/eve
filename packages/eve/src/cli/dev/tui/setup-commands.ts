@@ -1,7 +1,8 @@
 import type { ModelAccessChange, ModelConnectionSelection } from "#shared/model-connection.js";
 import { runModelLogin } from "#setup/flows/model-login.js";
 import { LOGIN_CONNECTION_OPTIONS } from "#setup/flows/model-login-options.js";
-import { HumanActionRequiredError } from "#setup/human-action.js";
+import { HumanActionRequiredError, type HumanAction } from "#setup/human-action.js";
+import { vercelAccessDeniedMessage } from "#setup/vercel-project-api.js";
 import { runLoginFlow } from "#setup/flows/login.js";
 import { runDeployFlow } from "#setup/flows/deploy.js";
 import {
@@ -544,18 +545,18 @@ function vercelCliUpgradeFailureMessage(command: string, reason?: string): strin
 
 function vercelActionOutcome(error: unknown, command: string): TuiSetupCommandResult | undefined {
   if (!(error instanceof HumanActionRequiredError)) return undefined;
-  const message = vercelActionMessage(error.action.kind, command);
+  const message = vercelActionMessage(error.action, command);
   return message === undefined
     ? undefined
     : { message, failed: true, preserveFlowDiagnostics: true };
 }
 
-function vercelActionMessage(kind: string, command: string): string | undefined {
-  switch (kind) {
+function vercelActionMessage(action: HumanAction, command: string): string | undefined {
+  switch (action.kind) {
     case "vercel-login":
       return `You're not logged in to Vercel — run /deploy to connect your Vercel account, then retry /${command}.`;
     case "vercel-forbidden":
-      return `Vercel denied access to that team — check your team access and SSO, then retry /${command}.`;
+      return `${vercelAccessDeniedMessage(action.scope)} Check your team access and SSO, then retry /${command}.`;
     case "vercel-cli-missing":
       return `The Vercel CLI isn't installed — run /deploy to install it, then retry /${command}.`;
     case "vercel-cli-upgrade":

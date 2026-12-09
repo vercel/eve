@@ -5,6 +5,7 @@ import {
 } from "#compiled/@workflow/errors/index.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
+import { readInProcessRun } from "#execution/hosts.js";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
   INVOCATION_TOKEN_ATTRIBUTE,
@@ -13,13 +14,24 @@ import {
 import { getWorld } from "#internal/workflow/runtime.js";
 
 export async function readOwnedInvocationRun(sessionId: string, auth: SessionAuthContext | null) {
-  const world = await getWorld();
+  const run = readInProcessRun(sessionId) ?? (await readWorldRun(sessionId));
+  if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined)
+    return undefined;
+  return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
+}
+
+export async function readWorldRun(sessionId: string, params?: { readonly resolveData: "none" }) {
+  let world: Awaited<ReturnType<typeof getWorld>>;
   try {
-    const run = await world.runs.get(sessionId);
-    if (run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined) return undefined;
-    return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth)
-      ? run
-      : undefined;
+    world = await getWorld();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("@workflow/core createWorld()")) {
+      return undefined;
+    }
+    throw error;
+  }
+  try {
+    return await world.runs.get(sessionId, params);
   } catch (error) {
     if (isMissingRun(error)) return undefined;
     throw error;

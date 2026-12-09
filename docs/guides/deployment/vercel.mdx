@@ -144,6 +144,8 @@ Vercel configures these services from the build output:
 - **Vercel Schedules**: runs authored [schedules](../../schedules#on-vercel) through a private function
 - **Vercel Sandbox**: runs sandbox sessions selected by the default sandbox environment
 
+Prebuilt deployments don't upload eve's agent summary, so the project overview card can show zero tools, connections, channels, and schedules. To populate it, use a hosted build: `eve deploy`, `vercel deploy --prod` without `--prebuilt`, or a Git-connected deployment.
+
 ## Verify the deployment
 
 For a single unnamed agent, check the health route and connect the development TUI:

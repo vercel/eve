@@ -5,7 +5,7 @@ import {
 import { runPreparedSession } from "#execution/session/program.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { workflowSessionHost } from "#execution/session/workflow-host.js";
-import { createHook, getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
+import { getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
 import {
   bootInitialOwner,
   stampSessionIdentity,
@@ -13,7 +13,7 @@ import {
   type InitialOwnerPorts,
 } from "#execution/session/owner-boot.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
-import { claimHookOwnership, isHookConflictError } from "#execution/hook-ownership.js";
+import { isHookConflictError } from "#execution/hook-ownership.js";
 import {
   createSessionInbox,
   type SessionInboxHandle,
@@ -28,12 +28,12 @@ import {
   signalSessionOwnerActivationStep,
   endRetiredTaskRunsStep,
 } from "#execution/session/handoff-steps.js";
-import { migrateSessionCheckpoint } from "#execution/session/checkpoint-migrations.js";
-import { preV27Projection, withProjection } from "#execution/session/pre-v27-checkpoint.js";
+import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
+import { preV27Projection, withProjection } from "#backcompat/v26/pre-v27-checkpoint.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
 import {
-  HANDOFF_LEASE_RETENTION,
-  handoffLeaseToken,
+  claimHandoffHooks,
+  claimHandoffLease,
   sendSessionHandover,
   sessionAnchorToken,
 } from "#execution/session/handoff.js";
@@ -167,11 +167,7 @@ async function bootHandoffOwner(
     return undefined;
   }
   try {
-    const lease = createHook<never>({
-      experimental_minRetention: HANDOFF_LEASE_RETENTION,
-      token: handoffLeaseToken(attemptKey),
-    });
-    await claimHookOwnership(lease);
+    await claimHandoffLease(attemptKey);
   } catch (error) {
     if (isHookConflictError(error)) return undefined;
     await signalFailedActivation(input, error, { payloads: [] });
@@ -187,7 +183,7 @@ async function bootHandoffOwner(
   if (prepared === undefined) return undefined;
   const inbox = createSessionInbox(workflowInboxTransport(sessionId));
   try {
-    await inbox.claimSessionHooks(hookTokens, { force: true, handover: attemptKey });
+    await claimHandoffHooks(inbox, { attemptKey, hookTokens, sessionId });
     prepared = await placeImportedSession(sessionId, prepared);
   } catch (error) {
     const claimedHooks = inbox.claimedTokens.length > 0;

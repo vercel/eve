@@ -29,6 +29,11 @@ export interface DeliveryAdmittedData {
   /** Absent for deliveries without auth, such as a sign-in callback. */
   readonly principal?: Principal;
   readonly source?: DeliverySource;
+  /**
+   * Set when the delivery is literal reply text from `Session.reply()`. Its turn posts the text
+   * without a model call, and its `delivery.consumed` carries no parts.
+   */
+  readonly reply?: true;
 }
 
 /** A text part recorded on an {@link ImportedMessage}. */
@@ -200,6 +205,7 @@ export const deliverySchemas = {
       z.object({
         deliveryId: id,
         principal: principal.optional(),
+        reply: z.literal(true).optional(),
         source: deliverySource.optional(),
       }),
     ),

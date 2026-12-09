@@ -1,6 +1,4 @@
-import { cascade } from "#harness/session-machine/cascade.js";
-import { linesOf } from "#protocol/session-lines.js";
-import { viewOfEvents } from "#protocol/session-projection/fold.js";
+import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
@@ -14,19 +12,17 @@ import { writeHitlState, type HitlStateChange } from "#harness/hitl/requests.js"
 import { readTurnState, writeTurnState } from "#harness/session-machine/state.js";
 import { eventsOf } from "#harness/publication.js";
 import {
-  advance,
-  checkFoldedLine,
   ensureSessionProjection,
   foldPublication,
-  saveProjection,
+  foldPublishedEvents,
 } from "#harness/session-machine/current.js";
+import { saveProjection, SESSION_PROJECTION_STATE_KEY } from "#kernel/projection.js";
 import {
-  SESSION_PROJECTION_STATE_KEY,
   storedProjection,
   suspendedSteps,
   turnPosition,
+  type Batch,
   type StepCoordinates,
-  type SuspendedStep,
   type TurnPosition,
 } from "#harness/session-machine/view.js";
 import type {
@@ -43,13 +39,11 @@ export function withPublished(
   session: HarnessSession,
   events: readonly SessionEvent[],
 ): HarnessSession {
-  let projection = storedProjection(session.state);
-  for (const line of linesOf(cascade(projection.view, events), new Date().toISOString())) {
-    const folded = "facts" in line ? line.facts : [line.progress];
-    checkFoldedLine(projection.view, line, projection.view.position);
-    projection = advance(projection, line, projection.view.position, folded);
-  }
-  return saveProjection(session, projection);
+  const projection = storedProjection(session.state);
+  return saveProjection(
+    session,
+    foldPublishedEvents(projection, events, "2026-01-01T00:00:00.000Z"),
+  );
 }
 
 export function withOpenTurn(
@@ -99,7 +93,7 @@ export function withParkedStep(
     readonly requests?: readonly ApprovalAsk[];
     readonly tasks?: readonly RuntimeWorkflowTaskRequest[];
     readonly responseAuthRequiredRequestIds?: readonly string[];
-    readonly requester?: SuspendedStep["requester"];
+    readonly requester?: Batch["requester"];
   },
 ): HarnessSession {
   const event = step.event ?? { sequence: 1, stepIndex: 0, turnId: "turn-1" };
@@ -171,7 +165,7 @@ export function withQueuedInput<T extends Pick<HarnessSession, "state">>(
   return writeTurnState(session, { ...readTurnState(session.state), queued: input });
 }
 
-export function parkedSteps(session: Pick<HarnessSession, "state">): readonly SuspendedStep[] {
+export function parkedSteps(session: Pick<HarnessSession, "state">): readonly Batch[] {
   return suspendedSteps(session.state);
 }
 

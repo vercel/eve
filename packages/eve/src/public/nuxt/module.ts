@@ -3,11 +3,13 @@ import { resolve } from "node:path";
 
 import { addImports, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
+import { attachDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
 import type { VercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
+  eveStateFsDeny,
   readEveBaseUrlOrigin,
   resolveEveAgentDevServer,
   resolveEveAgents,
@@ -78,6 +80,14 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
 
     addImports({ name: "useEveAgent", from: "eve/vue" });
 
+    if (nuxt.options.dev) {
+      const fs = nuxt.options.vite.server?.fs;
+      nuxt.options.vite.server = {
+        ...nuxt.options.vite.server,
+        fs: { ...fs, deny: [...(fs?.deny ?? []), ...eveStateFsDeny(fs?.deny)] },
+      };
+    }
+
     nuxt.options.vite.optimizeDeps = {
       ...nuxt.options.vite.optimizeDeps,
       include: [...(nuxt.options.vite.optimizeDeps?.include ?? []), "eve/vue"],
@@ -119,8 +129,17 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
           extendRouteRules(`${publicPrefix}/**`, { proxy: `${target}/**` });
         }),
       );
-      if (children.length > 0) {
+      const detachHandlers: (() => void)[] = [];
+      if (nuxt.options.dev && agents.length > 0) {
+        nuxt.hook("listen", (server) => {
+          detachHandlers.push(attachDevelopmentProxyPeerHeader(server));
+        });
+      }
+      if (children.length > 0 || (nuxt.options.dev && agents.length > 0)) {
         nuxt.hook("close", () => {
+          for (const detach of detachHandlers.splice(0)) {
+            detach();
+          }
           for (const child of children) {
             if (!child.killed) {
               child.kill();

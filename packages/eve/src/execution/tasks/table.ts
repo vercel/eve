@@ -1,12 +1,16 @@
 import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
+import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { readRunningWork, writeRunningWork } from "#harness/running-work.js";
-import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
+import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
+import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { UNREADABLE_TASK_ERROR } from "#execution/tasks/render.js";
+
+export type { TaskCancelReason };
 
 export const MAX_WORKING_TASKS = 32;
 
@@ -110,6 +114,50 @@ export function workingTasks(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter(isTaskWorking);
 }
 
+export function unsettledResponseInteractionIds(view: SessionView): ReadonlySet<string> {
+  return new Set(
+    Object.values(view.responses)
+      .filter((response) => response.status !== "settled")
+      .map((response) => response.interactionId),
+  );
+}
+
+function waitsOnParentInteraction(view: SessionView, row: InteractionRow): boolean {
+  const waitedId = row.request.signIn?.waitsOn;
+  if (waitedId === undefined) return false;
+  const waited = view.interactions[waitedId];
+  return (
+    waited !== undefined &&
+    waited.status === "open" &&
+    interactionOwner(view, waited).taskId === undefined
+  );
+}
+
+export function tasksAwaitingPerson(
+  view: SessionView,
+  table: TaskTable,
+  excludeDeliveryIds: ReadonlySet<string> = new Set(),
+): readonly TaskRecord[] {
+  const responded = unsettledResponseInteractionIds(view);
+  const answeredTasks = new Set(
+    Object.values(view.responses).flatMap((response) => {
+      const row = excludeDeliveryIds.has(response.deliveryId)
+        ? view.interactions[response.interactionId]
+        : undefined;
+      const taskId = row === undefined ? undefined : interactionOwner(view, row).taskId;
+      return taskId === undefined ? [] : [taskId];
+    }),
+  );
+  return workingTasks(table).filter(
+    (record) =>
+      record.kind === "agent" &&
+      !answeredTasks.has(record.id) &&
+      openInteractions(view, { about: { taskId: record.id } }).some(
+        (row) => !waitsOnParentInteraction(view, row) && !responded.has(row.interactionId),
+      ),
+  );
+}
+
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter(isResumableTaskIdle).slice(-MAX_LISTED_IDLE_TASKS);
 }
@@ -157,10 +205,24 @@ export function taskCancelResult(table: TaskTable, taskId: string): TaskCancelRe
 }
 
 export function liveRuns(state: SessionStateMap | undefined): readonly TaskRunAddress[] {
-  return [
-    ...getBlockingWorkflowToolRuns(state).map((run) => run.address),
-    ...liveTaskRuns(readTaskTable(state)),
-  ];
+  const work = readRunningWork(state);
+  const callRuns: TaskRunAddress[] = [];
+  if (Array.isArray(work?.calls)) {
+    for (const entry of work.calls) {
+      if (
+        isObject(entry) &&
+        isObject(entry.address) &&
+        isNonEmptyString(entry.address.runId) &&
+        isNonEmptyString(entry.address.hookToken)
+      ) {
+        callRuns.push({
+          hookToken: entry.address.hookToken,
+          runId: entry.address.runId,
+        });
+      }
+    }
+  }
+  return [...callRuns, ...liveTaskRuns(readTaskTable(state))];
 }
 
 export function liveTaskRuns(table: TaskTable): readonly TaskRunAddress[] {
@@ -439,5 +501,3 @@ function isTaskRun(value: unknown): value is TaskRun {
 function isTaskCall(value: unknown): value is TaskCall {
   return isObject(value) && isNonEmptyString(value.callId) && typeof value.turnId === "string";
 }
-
-export type TaskCancelReason = "task-cancel" | "turn-cancelled" | "turn-ended";

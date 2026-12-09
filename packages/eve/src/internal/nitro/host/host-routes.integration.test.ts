@@ -5,15 +5,11 @@ import { pathToFileURL } from "node:url";
 import { getRouterParams, H3, type H3Event } from "nitro/h3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CompiledAgentManifest, CompiledChannelDefinition } from "#compiler/manifest.js";
+import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
 import type { ChannelRouteMethod } from "#public/definitions/channel.js";
-import {
-  EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
-  EVE_DEV_SESSION_ROUTE_PATH,
-} from "#protocol/routes.js";
+import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#runtime/schedules/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
-import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
@@ -25,8 +21,6 @@ const routeModules = vi.hoisted(() => ({
   dispatchChannelWebSocketRequest: vi.fn(async (_event: unknown) => ({})),
   dispatchScheduleTask: vi.fn(async (name: string) => `ran ${name}`),
   handleConnectionEventRequest: vi.fn(async () => new Response("connection")),
-  handleDevScheduleDispatchRequest: vi.fn(async () => new Response("dev schedule")),
-  handleDevSessionCreateRequest: vi.fn(async () => new Response("dev session", { status: 202 })),
 }));
 
 vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
@@ -36,24 +30,18 @@ vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
 vi.mock("#internal/nitro/routes/connection-events.js", () => ({
   handleConnectionEventRequest: routeModules.handleConnectionEventRequest,
 }));
-vi.mock("#internal/nitro/routes/dev-schedule-dispatch.js", () => ({
-  handleDevScheduleDispatchRequest: routeModules.handleDevScheduleDispatchRequest,
-}));
-vi.mock("#internal/nitro/routes/dev-session-create.js", () => ({
-  handleDevSessionCreateRequest: routeModules.handleDevSessionCreateRequest,
-}));
 vi.mock("#internal/nitro/routes/schedule-task.js", () => ({
   dispatchScheduleTask: routeModules.dispatchScheduleTask,
 }));
 
 const createDirectory = useTemporaryDirectories();
-const artifactsConfig = createDevelopmentNitroArtifactsConfig({ appRoot: "/app" });
+const artifactsConfig = { kind: "production" as const, sandboxScope: "test-scope" };
 
 function channel(
   method: ChannelRouteMethod,
   urlPath: string,
-  cors?: CompiledChannelDefinition["cors"],
-): CompiledChannelDefinition {
+  cors?: ChannelRouteDescriptor["cors"],
+): ChannelRouteDescriptor {
   return {
     ...(cors && { cors }),
     kind: "channel",
@@ -77,28 +65,36 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
   };
 }
 
-function manifest(world?: string): Parameters<typeof createHostRouteTable>[0]["manifest"] {
+function makeTarget(
+  world?: string,
+): Pick<Parameters<typeof createHostRouteTable>[0], "channelRoutes" | "graph"> {
+  const channelRoutes: ChannelRoutePlan = {
+    effective: [
+      channel("GET", "/stream", {}),
+      channel("POST", "/stream", {}),
+      channel("GET", "/rooms/:id"),
+      channel("WEBSOCKET", "/rooms/:id"),
+      channel("GET", "/health"),
+      channel("HEAD", "/health"),
+      channel("WEBSOCKET", "/voice"),
+    ],
+    preflight: [{ cors: {}, method: "OPTIONS", sourceIds: ["app:probe"], urlPath: "/stream" }],
+    shadowed: [],
+  };
   return {
-    channelRoutes: {
-      effective: [
-        channel("GET", "/stream", {}),
-        channel("POST", "/stream", {}),
-        channel("GET", "/rooms/:id"),
-        channel("WEBSOCKET", "/rooms/:id"),
-        channel("GET", "/health"),
-        channel("HEAD", "/health"),
-        channel("WEBSOCKET", "/voice"),
-      ],
-      preflight: [{ cors: {}, method: "OPTIONS", sourceIds: ["app:probe"], urlPath: "/stream" }],
-      shadowed: [],
-    },
-    config: {
-      name: "probe-agent",
-      ...(world !== undefined && { experimental: { workflow: { world } } }),
-    } as CompiledAgentManifest["config"],
-    connections: [
-      { connectionName: "issues", experimental_events: true },
-    ] as CompiledAgentManifest["connections"],
+    channelRoutes,
+    graph: {
+      root: {
+        agent: {
+          config: {
+            name: "probe-agent",
+            ...(world !== undefined && { experimental: { workflow: { world } } }),
+          },
+          connections: [{ connectionName: "issues", experimental_events: {} }],
+          definitions: [],
+        },
+      },
+    } as never,
   };
 }
 
@@ -118,7 +114,7 @@ async function serve(input: {
 
   const routes = await renderHostRoutes(
     createHostRouteTable({
-      manifest: manifest(input.world),
+      ...makeTarget(input.world),
       mode: input.mode,
       scheduleRegistrations: input.scheduleRegistrations ?? [],
       vercel: false,
@@ -268,30 +264,13 @@ describe("rendered host routes", () => {
   });
 
   it("passes baked build-time arguments to host routes", async () => {
-    const host = await serve({ mode: "development" });
+    const host = await serve({ mode: "production" });
 
     expect(await (await host.fetch("/eve/v1/hooks/issues", { method: "POST" })).text()).toBe(
       "connection",
     );
     expect(routeModules.handleConnectionEventRequest).toHaveBeenCalledWith(
       { artifactsConfig, connectionName: "issues" },
-      expect.any(Request),
-    );
-
-    const devSchedulePath = EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN.replace(/:[^/]+/g, "daily");
-    expect(await (await host.fetch(devSchedulePath, { method: "POST" })).text()).toBe(
-      "dev schedule",
-    );
-    expect(routeModules.handleDevScheduleDispatchRequest).toHaveBeenCalledWith(
-      artifactsConfig,
-      expect.any(Request),
-    );
-
-    const devSession = await host.fetch(EVE_DEV_SESSION_ROUTE_PATH, { method: "POST" });
-    expect(devSession.status).toBe(202);
-    expect(await devSession.text()).toBe("dev session");
-    expect(routeModules.handleDevSessionCreateRequest).toHaveBeenCalledWith(
-      artifactsConfig,
       expect.any(Request),
     );
   });
@@ -302,7 +281,6 @@ describe("rendered host routes", () => {
     const response = await host.fetch(EVE_DEV_SESSION_ROUTE_PATH, { method: "POST" });
 
     expect(response.status).toBe(404);
-    expect(routeModules.handleDevSessionCreateRequest).not.toHaveBeenCalled();
   });
 
   it("serves the workflow route from the bundle beside its handler for every method", async () => {
@@ -318,13 +296,13 @@ describe("rendered host routes", () => {
     { world: undefined, registered: false },
     { world: "@workflow/world-postgres", registered: true },
   ])(
-    "registers the dev workflow bundle on the worker's own queue: $registered",
+    "registers the production workflow bundle on the worker's own queue for custom worlds: $registered",
     async ({ registered, world }) => {
       const registerHandler = vi.fn();
       vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
         getWorld: async () => ({ registerHandler }),
       }));
-      const host = await serve({ mode: "development", world });
+      const host = await serve({ mode: "production", world });
 
       await host.load(
         host.routes.handlers.find((entry) => entry.route === EVE_WORKFLOW_FLOW_ROUTE_PATH)!.handler,

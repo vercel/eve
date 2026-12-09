@@ -142,19 +142,17 @@ describe("initialPromptPlaceholder", () => {
                 tools: {
                   dynamic: [],
                   static: [
-                    {
-                      ...tool,
-                      ...(change === "extension"
-                        ? {
-                            owner: {
-                              kind: "extension" as const,
-                              mountId: "extensions/orders",
-                              packageName: "@acme/orders",
-                              namespace: "orders",
-                            },
-                          }
-                        : {}),
-                    },
+                    change === "extension"
+                      ? {
+                          ...tool,
+                          owner: {
+                            kind: "extension" as const,
+                            mountId: "extensions/orders",
+                            packageName: "@acme/orders",
+                            namespace: "orders",
+                          },
+                        }
+                      : { ...tool },
                   ],
                 },
               };

@@ -3,11 +3,13 @@ import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import type { McpClientPool } from "#runtime/connections/mcp-client-pool.js";
+import type { McpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import { OpenApiConnectionClient } from "#runtime/connections/openapi-client.js";
 import type { ConnectionClient } from "#shared/connection-types.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 
 export interface ConnectionClientSharing {
+  readonly catalogCache?: McpToolCatalogCache;
   readonly pool: McpClientPool;
   readonly scope: string;
 }
@@ -117,10 +119,15 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
 
   #mcpClient(connection: ResolvedConnectionDefinition): McpConnectionClient {
     const sharing = this.#sharing;
-    if (sharing === undefined || this.#disposed || !this.#staticConnections.includes(connection)) {
+    if (sharing === undefined || this.#disposed) {
       return new McpConnectionClient(connection);
     }
-    const client = sharing.pool.acquire(sharing.scope, connection);
+    if (!this.#staticConnections.includes(connection)) {
+      return new McpConnectionClient(connection, { catalogCache: sharing.catalogCache });
+    }
+    const client = sharing.pool.acquire(sharing.scope, connection, {
+      catalogCache: sharing.catalogCache,
+    });
     this.#pooled.add(client);
     return client;
   }

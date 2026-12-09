@@ -1,6 +1,11 @@
 import { CONNECTION_EVENT_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
 import type { AlsContext } from "#context/container.js";
+import {
+  activeSessionRuntime,
+  installedInProcessRuntime,
+  installedSubscriptionOwners,
+} from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import {
   principalKey,
@@ -143,6 +148,14 @@ export const connectionSource: SubscriptionSourceRuntime = {
         requestTraceContext: event.requestTraceContext,
       },
       async (reference) => {
+        if (
+          installedInProcessRuntime() === undefined &&
+          bundle.compiledArtifactsSource.kind === "memory"
+        ) {
+          throw new Error(
+            `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
+          );
+        }
         const common = {
           auth: binding.auth,
           deliveryId: delivery.deliveryId,
@@ -152,7 +165,10 @@ export const connectionSource: SubscriptionSourceRuntime = {
             subscriptionId: delivery.subscriptionId,
           },
           attachSession: createAttachSessionFn(
-            createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+            activeSessionRuntime({
+              compiledArtifactsSource: bundle.compiledArtifactsSource,
+              createRuntime: createWorkflowRuntime,
+            }),
             {
               turnPolicy: "queue",
               channelKind: CONNECTION_EVENT_CHANNEL_KIND,
@@ -172,7 +188,10 @@ export const connectionSource: SubscriptionSourceRuntime = {
         else await callbacks.onTerminated?.({ ...common, error: delivery.control.error });
       },
     );
-    if ("control" in delivery && delivery.control.type === "terminated")
-      await retireSubscriptionOwner(binding.id);
+    if ("control" in delivery && delivery.control.type === "terminated") {
+      const owners = installedSubscriptionOwners();
+      if (owners !== undefined) await owners.retire(binding.id);
+      else await retireSubscriptionOwner(binding.id);
+    }
   },
 };

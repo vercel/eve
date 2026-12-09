@@ -9,6 +9,7 @@ const LEASE_DIRECTORY_NAME = ".leases";
 const MTIME_PRECISION_MARGIN_MS = 60_000;
 const LEASE_HEARTBEAT_MS = 60_000;
 const LEASE_EXPIRY_MS = 10 * 60_000;
+const RENAME_COLLISION_CODES = new Set<string | undefined>(["EPERM", "EACCES", "EBUSY", "EEXIST"]);
 
 interface CacheLease {
   readonly host: string;
@@ -32,16 +33,18 @@ export function writeAuthoredModuleCacheFile(
     utimesSync(filePath, now, now);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      replaceFile(filePath, code);
+      try {
+        writeFileAtomically(filePath, code);
+      } catch {}
       return filePath;
     }
     try {
-      writeFileSync(filePath, code);
+      writeFileAtomically(filePath, code);
     } catch (writeError) {
       if ((writeError as NodeJS.ErrnoException).code !== "ENOENT") throw writeError;
       leases.delete(directoryPath);
       registerLease(directoryPath);
-      writeFileSync(filePath, code);
+      writeFileAtomically(filePath, code);
     }
   }
   return filePath;
@@ -94,15 +97,23 @@ function releaseLeases(): void {
   }
 }
 
-function replaceFile(filePath: string, code: string): void {
+function writeFileAtomically(filePath: string, code: string): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  let wrote = false;
   try {
     writeFileSync(temporaryPath, code);
+    wrote = true;
     renameSync(temporaryPath, filePath);
-  } catch {
+  } catch (error) {
     try {
       unlinkSync(temporaryPath);
     } catch {}
+    if (!wrote || !RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
+    try {
+      const stats = statSync(filePath);
+      if (stats.isFile() && stats.size === Buffer.byteLength(code)) return;
+    } catch {}
+    throw error;
   }
 }
 

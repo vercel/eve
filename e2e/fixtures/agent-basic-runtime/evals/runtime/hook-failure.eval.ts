@@ -4,8 +4,8 @@ export default defineEval({
   description:
     "A hook that throws during a turn fails that turn before its model call, and the next turn runs.",
   async test(t) {
-    const session = await t.session();
     const auth = { authorization: "Bearer workspace-carol" };
+    const session = await t.session({ headers: auth });
 
     const failed = await session.send("[policy: unavailable] Carol asks for a status update.", {
       headers: auth,

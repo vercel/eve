@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { isErrnoCode, isObject } from "#shared/guards.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION } from "#setup/scaffold/version-tokens.js";
+import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 import {
   formatEveDependencySpecifier,
   resolveEvePackageContract,
@@ -25,7 +25,7 @@ export function discordDaemonFiles(
     private: true,
     type: "module",
     dependencies: {
-      "@vercel/connect": DEFAULT_CONNECT_PACKAGE_VERSION,
+      "@vercel/connect": resolveConnectPackageVersion(),
       eve: formatEveDependencySpecifier(resolveEvePackageContract().version),
     },
   };

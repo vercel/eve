@@ -100,7 +100,9 @@ export class SessionStateCursor {
         throw new Error("A session step that was not given the history cannot change it.");
       }
       const next = applySessionStateDelta(base, result.stateDelta);
-      await this.inbox.claimSessionHooks(sessionHookTokens(next));
+      const known = new Set(sessionHookTokens(base));
+      const added = sessionHookTokens(next).filter((token) => !known.has(token));
+      if (added.length > 0) await this.inbox.claimSessionHooks(added);
       if (this.values !== base) {
         throw new Error("Session state changed while a step ran, so its state delta cannot apply.");
       }

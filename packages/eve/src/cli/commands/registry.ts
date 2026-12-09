@@ -50,6 +50,7 @@ import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-
 import {
   prepareWebChatProjectRoot,
   prepareWebRegistryProject,
+  preserveHostedWebConfig,
   readRegistryConfig,
   resolveWebChatFramework,
 } from "./registry-project.js";
@@ -87,6 +88,7 @@ export interface AddCommandDependencies extends RegistrySetupDependencies {
   createPrompter?: () => Prompter;
   hasInteractiveTerminal?: () => boolean;
   prepareWebRegistryProject?: typeof prepareWebRegistryProject;
+  preserveHostedWebConfig?: typeof preserveHostedWebConfig;
 }
 
 type RunAddCommandOptions = AddCommandOptions & {
@@ -117,6 +119,7 @@ const defaultAddCommandDependencies: AddCommandDependencies = {
   loadSetupCommandRunner: async () =>
     (await import("./registry-setup-command.js")).runRegistrySetupCommand,
   prepareWebRegistryProject,
+  preserveHostedWebConfig,
 };
 
 const DEFAULT_OFFICIAL_REGISTRY_URL = "https://eve.dev/r";
@@ -400,8 +403,8 @@ async function searchRegistryCatalog(
       offset: 0,
       total: results.reduce((total, entry) => total + entry.pagination.total, 0),
     },
-    ...(uniqueErrors.size > 0 ? { errors: [...uniqueErrors.values()] } : {}),
   };
+  if (uniqueErrors.size > 0) result.errors = [...uniqueErrors.values()];
   return { config, result, resultsBySource, sources, metadataByAddress };
 }
 
@@ -592,11 +595,15 @@ export async function runAddCommand(
     });
     if (!installReady) return false;
 
+    let restoreHostedWebConfig = async () => {};
     if (webChatFramework !== undefined) {
       await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
         projectRoot,
         webChatFramework,
       );
+      restoreHostedWebConfig = await (
+        dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
+      )(projectRoot, webChatFramework);
     }
     await installRegistryItemTransaction({
       appRoot: projectRoot,
@@ -611,6 +618,7 @@ export async function runAddCommand(
           overwrite: options.overwrite,
           silent: options.silent,
         });
+        await restoreHostedWebConfig();
       },
     });
     if (eveMetadata?.setup === undefined)

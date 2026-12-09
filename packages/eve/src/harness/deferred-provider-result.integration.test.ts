@@ -8,7 +8,7 @@ import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
-import type { HarnessSession, StepResult } from "#harness/types.js";
+import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 
@@ -99,9 +99,9 @@ function partsOf(prompt: Prompt) {
   );
 }
 
-async function untilStopped(result: StepResult): Promise<StepResult> {
-  for (let steps = 0; typeof result.next === "function" && steps < 5; steps += 1) {
-    result = await result.next(result.session);
+async function untilStopped(runStep: StepFn, result: StepResult): Promise<StepResult> {
+  for (let steps = 0; result.outcome.kind === "continue" && steps < 5; steps += 1) {
+    result = await runStep(result.session);
   }
   return result;
 }
@@ -111,9 +111,10 @@ const start = "List the files and find a weather tool.";
 async function runLateResult(later: StreamPart[][], options: { readonly steer?: string } = {}) {
   const run = deferredHarness(later);
   const first = await run.runStep(run.session, { message: start });
-  if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
+  if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
   await untilStopped(
-    await first.next(
+    run.runStep,
+    await run.runStep(
       first.session,
       options.steer === undefined ? undefined : { message: options.steer },
     ),
@@ -143,10 +144,11 @@ describe("a provider result that arrives a step late", () => {
   it("leaves the answered call to the provider in later requests", async () => {
     const run = deferredHarness([[searchResult, ...reply], reply]);
     const first = await run.runStep(run.session, { message: start });
-    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
-    const answered = await untilStopped(await first.next(first.session));
+    if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
+    const answered = await untilStopped(run.runStep, await run.runStep(first.session));
 
     await untilStopped(
+      run.runStep,
       await run.runStep(answered.session, { message: "Thanks, Bob will use it." }),
     );
 
@@ -236,10 +238,10 @@ describe("a provider result that can no longer come", () => {
   it("answers it for a new turn instead of holding the message", async () => {
     const run = deferredHarness([failure, reply]);
     const first = await run.runStep(run.session, { message: start });
-    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
-    const failed = await untilStopped(await first.next(first.session));
+    if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
+    const failed = await untilStopped(run.runStep, await run.runStep(first.session));
 
-    await untilStopped(await run.runStep(failed.session, { message: followUp }));
+    await untilStopped(run.runStep, await run.runStep(failed.session, { message: followUp }));
 
     const [, , request] = run.prompts();
     expect(run.prompts()).toHaveLength(3);
@@ -253,12 +255,15 @@ describe("a provider result that can no longer come", () => {
     const steer = "Also check whether it covers Lisbon.";
     const run = deferredHarness([failure, reply]);
     const first = await run.runStep(run.session, { message: start });
-    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
-    const stopped = await untilStopped(await first.next(first.session, { message: steer }));
+    if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
+    const stopped = await untilStopped(
+      run.runStep,
+      await run.runStep(first.session, { message: steer }),
+    );
     const held = takeDeferredMessage(stopped.session);
     const cancelled = await preserveCancelledTurnMessage(held.session, { message: held.message });
 
-    await untilStopped(await run.runStep(cancelled, { message: followUp }));
+    await untilStopped(run.runStep, await run.runStep(cancelled, { message: followUp }));
 
     const request = run.prompts().at(-1)!;
     expect(held.message).toBe(steer);

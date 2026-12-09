@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.6.1",
+  "version": "1.10.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -450,6 +450,12 @@
       "import": "./dist/src/public/server/index.js",
       "default": "./dist/src/public/server/index.js"
     },
+    "./experimental/harness": {
+      "eve-source": "./src/public/experimental/harness/index.ts",
+      "types": "./dist/src/public/experimental/harness/index.d.ts",
+      "import": "./dist/src/public/experimental/harness/index.js",
+      "default": "./dist/src/public/experimental/harness/index.js"
+    },
     "./experimental/workspace": {
       "eve-source": "./src/public/experimental/workspace/index.ts",
       "types": "./dist/src/public/experimental/workspace/index.d.ts",
@@ -587,10 +593,10 @@
       "default": "./dist/src/self-modification/sandbox.js"
     },
     "./internal/legacy-events": {
-      "eve-source": "./src/internal/legacy-events.ts",
-      "types": "./dist/src/internal/legacy-events.d.ts",
-      "import": "./dist/src/internal/legacy-events.js",
-      "default": "./dist/src/internal/legacy-events.js"
+      "eve-source": "./src/backcompat/v26/legacy-events.ts",
+      "types": "./dist/src/backcompat/v26/legacy-events.d.ts",
+      "import": "./dist/src/backcompat/v26/legacy-events.js",
+      "default": "./dist/src/backcompat/v26/legacy-events.js"
     },
     "./internal/scaffold": {
       "eve-source": "./src/internal/scaffold.ts",
@@ -736,16 +742,16 @@
     "@vercel/detect-agent": "1.2.7",
     "@vercel/oidc": "4.0.9",
     "@vercel/otel": "catalog:",
-    "@vercel/queue": "0.11.0",
+    "@vercel/queue": "0.11.1",
     "@vercel/sandbox": "catalog:",
     "@vercel/schedules": "0.0.3",
     "@vercel/sdk": "1.28.63",
-    "@workflow/core": "5.8.0",
-    "@workflow/errors": "5.2.0",
+    "@workflow/core": "5.9.0",
+    "@workflow/errors": "5.2.2",
     "@workflow/serde": "5.0.1",
-    "@workflow/world": "5.4.0",
-    "@workflow/world-local": "5.6.0",
-    "@workflow/world-vercel": "5.8.0",
+    "@workflow/world": "5.4.2",
+    "@workflow/world-local": "5.6.2",
+    "@workflow/world-vercel": "5.9.0",
     "ai": "catalog:",
     "chat": "4.45.0",
     "chokidar": "6.0.0",

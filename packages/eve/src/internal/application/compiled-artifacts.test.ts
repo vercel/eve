@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  createDevelopmentWorkflowWorldPluginSource,
-  createWorkflowWorldPluginSource,
-} from "#internal/application/compiled-artifacts.js";
+import { createWorkflowWorldPluginSource } from "#internal/application/compiled-artifacts.js";
 
 describe("createWorkflowWorldPluginSource", () => {
   it("imports a configured world package and delegates its construction to Workflow", () => {
@@ -68,30 +65,5 @@ describe("createWorkflowWorldPluginSource", () => {
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeLessThan(
       source.indexOf("await workflowWorldModule.createWorld("),
     );
-  });
-});
-
-describe("createDevelopmentWorkflowWorldPluginSource", () => {
-  it("installs the parent-backed World without starting a local World in the worker", () => {
-    const source = createDevelopmentWorkflowWorldPluginSource({
-      compiledArtifactsBootstrapPath: "/app/.eve/host/bootstrap.mjs",
-      configuredWorld: undefined,
-    });
-
-    expect(source).toContain("createDevelopmentWorkflowWorld");
-    expect(source).toContain(
-      "await installWorkflowWorld({ world: createDevelopmentWorkflowWorld() });",
-    );
-    expect(source).not.toContain("@workflow/world-local");
-  });
-
-  it("keeps explicitly configured remote Worlds inside the worker", () => {
-    const source = createDevelopmentWorkflowWorldPluginSource({
-      compiledArtifactsBootstrapPath: "/app/.eve/host/bootstrap.mjs",
-      configuredWorld: "@acme/eve-world",
-    });
-
-    expect(source).toContain('import * as workflowWorldModule from "@acme/eve-world";');
-    expect(source).toContain("await installWorkflowWorld({");
   });
 });

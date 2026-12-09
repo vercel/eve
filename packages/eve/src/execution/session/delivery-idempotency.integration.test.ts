@@ -31,20 +31,15 @@ describe("delivery idempotency", () => {
     const messages: string[] = [];
     const app = await createTestRuntime({
       agent: { name: "keyed-delivery", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  messages.push("turn");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              messages.push("turn");
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -105,20 +100,15 @@ describe("delivery idempotency", () => {
     let turns = 0;
     const app = await createTestRuntime({
       agent: { name: "racing-first-sends", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns += 1;
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns += 1;
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -196,20 +186,15 @@ describe("delivery idempotency", () => {
     let turns = 0;
     const app = await createTestRuntime({
       agent: { name: "keyed-receipt", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns += 1;
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns += 1;
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -281,26 +266,18 @@ describe("delivery idempotency", () => {
       const turns: string[] = [];
       const app = await createTestRuntime({
         agent: { name: "keyed-slack-handoff", limits: { sessionTimeoutMs: false } },
-        modules: [
-          {
-            logicalPath: "channels/slack.ts",
-            loadNamespace: async () => ({
-              default: slackChannel({ credentials: { botToken: "xoxb-test", signingSecret: "s" } }),
-            }),
-          },
-          {
-            logicalPath: "hooks/record.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "turn.started"() {
-                    turns.push("turn");
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        channels: {
+          slack: slackChannel({ credentials: { botToken: "xoxb-test", signingSecret: "s" } }),
+        },
+        hooks: {
+          record: defineHook({
+            events: {
+              "turn.started"() {
+                turns.push("turn");
+              },
+            },
+          }),
+        },
       });
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
@@ -356,21 +333,18 @@ describe("delivery idempotency", () => {
     });
     const app = await createTestRuntime({
       agent: { name: "keyed-schedule", limits: { sessionTimeoutMs: false } },
-      modules: [
-        { logicalPath: "channels/outbox.ts", loadNamespace: async () => ({ default: outbox }) },
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns.push("turn");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      channels: {
+        outbox: outbox,
+      },
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns.push("turn");
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();

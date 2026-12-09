@@ -1,3 +1,6 @@
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+
 import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { resolveWorkflowTestOutputDirectory } from "#internal/testing/workflow-vitest-plugin.js";
 import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
@@ -5,22 +8,43 @@ import { installEveWorkflowQueueNamespace } from "#internal/workflow/queue-names
 
 export const WORKFLOW_TEST_AGENT_NAME = "eve-test";
 
-export default async function setupWorkflowTests(): Promise<void> {
-  const packageRoot = resolvePackageRoot();
-  const outDir = resolveWorkflowTestOutputDirectory(packageRoot);
-  const compiledArtifactsBootstrapPath = resolvePackageSourceFilePath(
-    "test/setup/compiled-artifacts-bootstrap.mjs",
-  );
-  installEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME);
+const SETUP_PROMISE = Symbol.for("eve.testing.workflow-global-setup");
 
-  const builder = new WorkflowBundleBuilder({
-    agentName: WORKFLOW_TEST_AGENT_NAME,
-    appRoot: packageRoot,
-    compiledArtifactsBootstrapPath,
-    includeTestFixtures: true,
-    outDir,
-    rootDir: packageRoot,
-  });
+export default async function setupWorkflowTests(): Promise<() => void> {
+  const store = globalThis as { [SETUP_PROMISE]?: Promise<void> };
+  const promise = (store[SETUP_PROMISE] ??= (async () => {
+    const packageRoot = resolvePackageRoot();
+    const outDir = resolveWorkflowTestOutputDirectory(packageRoot);
+    await Promise.all([
+      rm(outDir, { force: true, recursive: true }),
+      rm(join(packageRoot, ".eve"), { force: true, recursive: true }),
+    ]);
 
-  await builder.build();
+    const compiledArtifactsBootstrapPath = resolvePackageSourceFilePath(
+      "test/setup/compiled-artifacts-bootstrap.mjs",
+    );
+    installEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME);
+
+    const builder = new WorkflowBundleBuilder({
+      agentName: WORKFLOW_TEST_AGENT_NAME,
+      appRoot: packageRoot,
+      compiledArtifactsBootstrapPath,
+      includeTestFixtures: true,
+      outDir,
+      rootDir: packageRoot,
+    });
+
+    await builder.build();
+  })());
+
+  try {
+    await promise;
+  } catch (error) {
+    if (store[SETUP_PROMISE] === promise) delete store[SETUP_PROMISE];
+    throw error;
+  }
+
+  return () => {
+    if (store[SETUP_PROMISE] === promise) delete store[SETUP_PROMISE];
+  };
 }

@@ -53,38 +53,62 @@ export function sourceCursor(offsets?: Record<string, unknown>): string | undefi
   }
   return result.length ? result.join(".") : undefined;
 }
+function text(
+  value: unknown,
+  pattern = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$/,
+): string | undefined {
+  return typeof value === "string" && pattern.test(value) ? value : undefined;
+}
+function count(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
 export function minimizeRun(raw: Record<string, unknown>): Run | undefined {
   const createdAt = epoch(raw.createdAt ?? raw.startedAt);
   if (typeof raw.id !== "string" || typeof raw.status !== "string" || createdAt === undefined)
     return;
   const provenance = raw.provenance as Record<string, unknown> | undefined;
   const usage = raw.usage as Record<string, unknown> | undefined;
-  const numeric = (name: string) =>
-    typeof usage?.[name] === "number" && Number.isFinite(usage[name]) && usage[name] >= 0
-      ? (usage[name] as number)
-      : undefined;
-  return {
+  const trigger =
+    typeof raw.trigger === "string"
+      ? raw.trigger
+      : text((raw.trigger as Record<string, unknown> | null | undefined)?.type);
+  const run: Run = {
     id: raw.id,
     status: raw.status,
     createdAt,
     completedAt: epoch(raw.completedAt),
     model: typeof raw.model === "string" ? raw.model : undefined,
     deploymentId: typeof raw.deploymentId === "string" ? raw.deploymentId : undefined,
-    scheduled: !!provenance?.schedule || raw.trigger === "schedule",
+    scheduled: !!provenance?.schedule || trigger === "schedule",
     usage: usage
       ? {
-          inputTokens: numeric("inputTokens"),
-          outputTokens: numeric("outputTokens"),
-          costUsd: numeric("costUsd"),
+          inputTokens: count(usage.inputTokens),
+          outputTokens: count(usage.outputTokens),
+          cachedInputTokens: count(usage.cachedInputTokens),
+          reasoningTokens: count(usage.reasoningTokens),
+          costUsd: count(usage.costUsd),
         }
       : undefined,
   };
+  const sessionId = text(raw.sessionId);
+  if (sessionId) run.sessionId = sessionId;
+  if (trigger) run.trigger = trigger;
+  const commitSha = text(raw.commitSha, /^[0-9a-f]{7,40}$/);
+  if (commitSha) run.commitSha = commitSha;
+  const frameworkVersion = text(raw.frameworkVersion);
+  if (frameworkVersion) run.frameworkVersion = frameworkVersion;
+  const turns = count(raw.turns);
+  if (turns !== undefined) run.turns = turns;
+  const subagents = count(raw.subagents);
+  if (subagents !== undefined) run.subagents = subagents;
+  if (raw.isRemoteSubagent === true) run.remoteSubagent = true;
+  return run;
 }
 export async function readAgentRuns(
   c: Config,
   window: Window,
   request: typeof fetch = fetch,
-  maxPages = 25,
+  maxPages = 100,
 ): Promise<Evidence> {
   if (
     !Number.isSafeInteger(window.from) ||

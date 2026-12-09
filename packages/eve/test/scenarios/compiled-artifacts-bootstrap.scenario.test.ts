@@ -306,7 +306,7 @@ describe("writeCompiledArtifactsFiles", () => {
       ),
     );
 
-    expect(compileResult.manifest.skills).toContainEqual(
+    expect(compileResult.graph.root.agent.skills).toContainEqual(
       expect.objectContaining({ name: "research", sourceKind: "skill-package" }),
     );
     for (const source of generatedSources) {

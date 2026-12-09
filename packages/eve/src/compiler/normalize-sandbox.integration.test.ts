@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+
 describe("sandbox compilation", () => {
   const createAppRoot = useTemporaryAppRoots();
   it("compiles an exported environment and selector", async () => {
@@ -19,13 +20,14 @@ describe("sandbox compilation", () => {
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    const manifest = await compileAgentManifest(discovered.manifest);
-    expect(manifest.sandbox).toMatchObject({
+    const { graph } = await buildAgentGraphFromSource(discovered.manifest);
+    expect(graph.root.agent.sandbox).toMatchObject({
       environmentExportName: "environment",
-      inheritsParent: undefined,
+      kind: "independent",
     });
   });
-  it("compiles managed child resources for runtime rejection", async () => {
+
+  it("rejects parent sandbox with managed child workspace resources", async () => {
     const app = await createAppRoot("eve-inherited-sandbox-child-resources-", {
       files: {
         "agent/subagents/foo/agent.ts":
@@ -40,10 +42,8 @@ describe("sandbox compilation", () => {
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    const child = (await compileAgentManifest(discovered.manifest)).subagents[0]!.agent;
-    expect(child).toMatchObject({
-      sandbox: { inheritsParent: true },
-      workspaceResourceRoot: { rootEntries: ["bar.txt"] },
-    });
+    await expect(buildAgentGraphFromSource(discovered.manifest)).rejects.toThrow(
+      /managed workspace resources/,
+    );
   });
 });

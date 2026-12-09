@@ -1,6 +1,6 @@
 import { contextStorage } from "#context/container.js";
 import { SessionTraceSeedKey } from "#context/keys.js";
-import { withoutInstrumentationContent } from "#instrumentation/content.js";
+import { withoutInstrumentationContent } from "#instrumentation/content-policy.js";
 import { instrumentationEventForTraceDecision } from "#instrumentation/content-policy.js";
 import type { InstrumentationEvent, InstrumentationScope } from "#instrumentation/lifecycle.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
@@ -8,8 +8,8 @@ import { isSampledTrace, resolveTracePolicyDecision } from "#shared/trace-policy
 import {
   applyLiveDeliveryAudienceCeiling,
   resolveForwardedTraceSeed,
-} from "#shared/forwarded-trace-policy.js";
-import { readInstrumentationDecision } from "#shared/instrumentation-decision.js";
+} from "#shared/trace-policy.js";
+import { readInstrumentationDecision } from "#shared/trace-policy.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationEnvironment } from "#shared/conversation-context.js";
 import { ConversationContextKey } from "#shared/conversation-context.js";

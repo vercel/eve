@@ -147,6 +147,46 @@ describe("self-modification sandbox", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "opens HostSandbox for a workspace member without local node_modules and reads ancestor eve docs",
+    async () => {
+      vi.stubEnv("EVE_DEV", "1");
+      const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-self-modification-workspace-"));
+      temporaryDirectories.push(workspaceRoot);
+      await mkdir(join(workspaceRoot, "node_modules/eve/docs"), { recursive: true });
+      await writeFile(
+        join(workspaceRoot, "node_modules/eve/docs/README.md"),
+        "workspace eve docs\n",
+      );
+
+      const memberRoot = join(workspaceRoot, "agents/support");
+      await mkdir(join(memberRoot, "agent"), { recursive: true });
+      await writeFile(join(memberRoot, "agent/instructions.md"), "support agent\n");
+
+      const runtimeRoot = await createAppRoot();
+      const storagePath = await mkdtemp(join(tmpdir(), "eve-self-modification-storage-"));
+      temporaryDirectories.push(storagePath);
+
+      await withLocalDevCapability(memberRoot, async () => {
+        const { cleanup, sandbox } = await openSelfModificationSandbox({
+          runtimeRoot,
+          storagePath,
+        });
+        try {
+          expect(sandbox.resolvePath(".")).toBe(memberRoot);
+          expect(await sandbox.readTextFile({ path: "agent/instructions.md" })).toBe(
+            "support agent\n",
+          );
+          expect(
+            await sandbox.readTextFile({ path: "../../node_modules/eve/docs/README.md" }),
+          ).toBe("workspace eve docs\n");
+        } finally {
+          await cleanup();
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "rejects opening without eve dev facilities",
     async () => {
       vi.stubEnv("EVE_DEV", "1");

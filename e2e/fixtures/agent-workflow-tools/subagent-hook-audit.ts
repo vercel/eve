@@ -82,11 +82,23 @@ function observe(
   }
 }
 
+function auditsThisTurn(ctx: HookContext): boolean {
+  return (
+    ctx.turn?.input.some(
+      (part) =>
+        part.kind === "text" &&
+        (part.text.includes("SUBAGENT-HOOKS:") ||
+          part.text.includes("WORKFLOW-AGENT-FANOUT-START")),
+    ) ?? false
+  );
+}
+
 export async function recordSubagentHook(
   subscriber: SubagentHookObservation["subscriber"],
   event: HookEvent,
   ctx: HookContext,
 ): Promise<void> {
+  if (!auditsThisTurn(ctx)) return;
   const observation = observe(subscriber, event);
   if (observation === undefined) return;
   const position = `${ctx.position.line}:${ctx.position.index}`;

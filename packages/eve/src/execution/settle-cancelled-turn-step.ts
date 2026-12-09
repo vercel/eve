@@ -1,4 +1,5 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import {
   publishFromSessionStep,
@@ -13,7 +14,7 @@ import { cancel, controlled } from "#harness/session-machine/transitions.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { applyTransition, saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { runtimeWait, storedProjection } from "#harness/session-machine/view.js";
-import { removeBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { removeBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -39,32 +40,41 @@ export async function settleCancelledTurnStep(
 export async function settleCancelledTurn(
   input: Entered<CancelledTurnSettleInput>,
 ): Promise<CancelledTurnSettleResult> {
-  const step = { ...(await restoreSessionStep(input)), history: input.history };
-  const durableState = step.durableSession.state;
-  const owningTurnId =
-    runtimeWait(durableState)?.event.turnId ?? activeTurnIdOf(storedProjection(durableState)) ?? "";
-  const transition = controlled(input.control, "cancel", (cause) =>
-    cancel(sessionView(storedProjection(durableState), durableState), { cause }),
-  );
-  const { published, result: usage } = await publishFromSessionStep(step, {
-    origin: "own",
-    publish: (emit, session) => applyTransition(session, transition, emit),
-    updateSession(_session, cancelled) {
-      const settled = cancelled ?? saveTransition(_session, transition);
-      const cancelledSession = removeBlockingWorkflowToolRuns(
-        { ...settled, outputSchema: undefined },
-        owningTurnId,
-      );
-      const spent = sessionUsage(settled);
-      const spentNothing =
-        spent.inputTokens + spent.outputTokens + spent.cacheReadTokens + spent.cacheWriteTokens ===
-          0 && spent.costUsd === undefined;
-      if (!input.reportUsage || spentNothing) {
-        return { session: cancelledSession };
-      }
-      const reported = takeSessionUsageDelta(cancelledSession);
-      return { result: reported.delta, session: reported.session };
-    },
-  });
-  return usage === undefined ? published : { ...published, usage };
+  try {
+    const step = { ...(await restoreSessionStep(input)), history: input.history };
+    const durableState = step.durableSession.state;
+    const owningTurnId =
+      runtimeWait(durableState)?.event.turnId ??
+      activeTurnIdOf(storedProjection(durableState)) ??
+      "";
+    const transition = controlled(input.control, "cancel", (cause) =>
+      cancel(sessionView(storedProjection(durableState), durableState), { cause }),
+    );
+    const { published, result: usage } = await publishFromSessionStep(step, {
+      origin: "own",
+      publish: (emit, session) => applyTransition(session, transition, emit),
+      updateSession(_session, cancelled) {
+        const settled = cancelled ?? saveTransition(_session, transition);
+        const cancelledSession = removeBlockingWorkflowToolRuns(
+          { ...settled, outputSchema: undefined },
+          owningTurnId,
+        );
+        const spent = sessionUsage(settled);
+        const spentNothing =
+          spent.inputTokens +
+            spent.outputTokens +
+            spent.cacheReadTokens +
+            spent.cacheWriteTokens ===
+            0 && spent.costUsd === undefined;
+        if (!input.reportUsage || spentNothing) {
+          return { session: cancelledSession };
+        }
+        const reported = takeSessionUsageDelta(cancelledSession);
+        return { result: reported.delta, session: reported.session };
+      },
+    });
+    return usage === undefined ? published : { ...published, usage };
+  } finally {
+    forgetSessionLive(input.sessionState.sessionId);
+  }
 }

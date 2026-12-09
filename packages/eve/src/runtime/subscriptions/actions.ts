@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { installedDurableHost } from "#execution/hosts.js";
+import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { passesToolFilter } from "#runtime/connections/tool-filter.js";
 import { createMcpTraceFetch } from "#runtime/connections/mcp-tracing.js";
 import { createMcpTracing } from "#tracing/eve/mcp.js";
@@ -205,7 +206,11 @@ export class ConnectionEventActions {
   ): Promise<unknown> {
     const args = parseJsonObject(input);
     const { ctx, sessionId, owner, executionPrincipal, caller } = this.scope();
-    const owners = installedDurableHost()?.subscriptions;
+    const owners =
+      installedDurableHost()?.subscriptions ??
+      ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
+        | SubscriptionOwners
+        | undefined);
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     if (name === EVENT_STOP_ACTION) {
