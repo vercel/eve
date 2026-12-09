@@ -6,6 +6,8 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -145,16 +147,25 @@ function decideScriptedAction(
   return { kind: "text", text: `${toolName}-${outcome}:${id}` };
 }
 
-function checkStreamEvents(events: readonly SessionStreamEvent[]): string[] {
+async function checkStoredLines(storage: SessionStorage, sessionId: string): Promise<string[]> {
+  const store = createStoredLineStore(storage);
   const checker = createStreamChecker();
+  const decoder = new TextDecoder();
   const violations: string[] = [];
-  for (let i = 0; i < events.length; i += 1) {
-    const event = events[i]!;
-    if (isStoredLine(event)) {
-      for (const v of checker.check(event, i)) {
-        violations.push(`${v.rule}@${i}: ${v.message}`);
+  let checked = 0;
+  for await (const chunk of store.readable(sessionId)) {
+    const line: unknown = JSON.parse(decoder.decode(chunk));
+    if (!isStoredLine(line)) {
+      violations.push(`non-stored line at position ${checked}`);
+    } else {
+      for (const v of checker.check(line, checked)) {
+        violations.push(`${v.rule}@${checked}: ${v.message}`);
       }
     }
+    checked += 1;
+  }
+  if (checked === 0) {
+    violations.push(`expected at least one stored line for session ${sessionId}`);
   }
   return violations;
 }
@@ -208,6 +219,7 @@ export async function runOnFencedHost(
       : { toolCall: { id: action.id, input: action.input, name: action.name } };
   });
 
+  const storage = memory();
   const session = createCoreSession({
     agent: {
       instructions: "Follow commands.",
@@ -234,7 +246,7 @@ export async function runOnFencedHost(
         }),
       },
     },
-    storage: memory(),
+    storage,
   });
 
   try {
@@ -257,7 +269,8 @@ export async function runOnFencedHost(
     for await (const event of session.stream({ follow: false })) {
       events.push(event);
     }
-    return summarizeEvents(events, toolRuns, checkStreamEvents(events));
+    const streamViolations = await checkStoredLines(storage, session.sessionId);
+    return summarizeEvents(events, toolRuns, streamViolations);
   } finally {
     session.close();
   }
@@ -319,7 +332,8 @@ export async function runOnLocalHost(
     },
   });
 
-  const session = await createSession(agent);
+  const storage = memory();
+  const session = await createSession(agent, { storage });
   try {
     let serial = 0;
     for (const command of commands) {
@@ -344,7 +358,8 @@ export async function runOnLocalHost(
     for await (const event of session.stream({ follow: false })) {
       events.push(event);
     }
-    return summarizeEvents(events, toolRuns, checkStreamEvents(events));
+    const streamViolations = await checkStoredLines(storage, session.id);
+    return summarizeEvents(events, toolRuns, streamViolations);
   } finally {
     await (await session.end()).result().catch(() => {});
   }
