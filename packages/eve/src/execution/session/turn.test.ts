@@ -983,6 +983,16 @@ describe("SessionExecution checkpoints", () => {
     { capabilities: undefined, holds: false, serializedContext: {} },
     { capabilities: { requestInput: true }, holds: true, serializedContext: {} },
     {
+      capabilities: { requestInput: true },
+      holds: true,
+      serializedContext: { "eve.scheduleId": "daily-summary" },
+    },
+    {
+      capabilities: { requestInput: true },
+      holds: false,
+      serializedContext: { "eve.scheduleId": "workflows", "eve.scheduleInstance": "daily-summary" },
+    },
+    {
       capabilities: undefined,
       holds: true,
       serializedContext: { "eve.sessionCallback": { callId: "call_1", token: "parent" } },

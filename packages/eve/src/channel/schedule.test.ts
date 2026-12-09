@@ -188,7 +188,7 @@ describe("ScheduleDispatcher", () => {
       const started = vi.mocked(runtime.createSession).mock.calls.map(([value]) => value);
       expect(started[0]).toMatchObject({
         auth: { principalId: "alice", attributes: {} },
-        capabilities: { requestInput: false },
+        capabilities: { requestInput: true },
         continuationToken: expect.stringMatching(/^outbox:eve-scheduled-send:[0-9a-f]{64}$/u),
         input: { message: "Summarize the week." },
       });
