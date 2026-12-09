@@ -310,7 +310,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
         ...this.runRef,
         callId: call.callId,
         input: call.input,
-        ...requesterOf(call.auth.current),
+        requester: requesterOf(call.auth.current),
         sequence: call.sequence,
         stepIndex: call.stepIndex,
         turnId: call.turnId,

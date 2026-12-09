@@ -9,19 +9,10 @@ export type Responder = Pick<
   "authenticator" | "issuer" | "principalId" | "principalType"
 >;
 
-export function requesterOf(caller: SessionAuthContext | null): {
-  readonly requester?: Responder;
-} {
-  if (caller === null || caller.principalType === "anonymous") return {};
+export function requesterOf(caller: SessionAuthContext | null): Responder | undefined {
+  if (caller === null || caller.principalType === "anonymous") return undefined;
   const { authenticator, issuer, principalId, principalType } = caller;
-  return {
-    requester: {
-      authenticator,
-      principalId,
-      principalType,
-      ...(issuer !== undefined && { issuer }),
-    },
-  };
+  return { authenticator, principalId, principalType, ...(issuer !== undefined && { issuer }) };
 }
 
 export function sameResponder(left: Responder, right: Responder): boolean {

@@ -118,12 +118,16 @@ const input: WorkflowBodyInput = {
   workflowId: "workflow//test//plan",
 };
 
-function call(callId: string, request: string): WorkflowBodyCommand {
+function call(
+  callId: string,
+  request: string,
+  auth: SessionAuth = alice("reviewer"),
+): WorkflowBodyCommand {
   const turn = { id: `turn-${callId}`, sequence: 2 };
   return {
     call: {
       agentContext: agentContext(callId, turn, { "release-captain": releaseCaptain, reviewer }),
-      auth: alice("reviewer"),
+      auth,
       callId,
       input: { request },
       sequence: turn.sequence,
@@ -143,6 +147,29 @@ function sent<K extends WorkflowToolRunMessage["kind"]>(kind: K) {
     message.kind === kind ? [message as Extract<WorkflowToolRunMessage, { readonly kind: K }>] : [],
   );
 }
+
+it("asks each call's questions on behalf of that call's own caller", async () => {
+  const requesters: unknown[] = [];
+  mocks.serve.mockImplementation(
+    async (receive: WorkflowServeReceive<JsonValue>, ctx: WorkflowServeContext<JsonValue>) => {
+      for (;;) {
+        await receive();
+        requesters.push(findWorkflowToolRunContext(ctx)?.from.requester);
+      }
+    },
+  );
+  const started = startServeBody(input);
+  await vi.waitFor(() => expect(requesters).toHaveLength(1));
+  started.control.apply(call("call-2", "Add a rollback step.", { current: null, initiator: null }));
+  await vi.waitFor(() => expect(requesters).toHaveLength(2));
+  started.control.apply({ kind: "end", reason: "The session ended." });
+  await started.outcome;
+
+  expect(requesters).toEqual([
+    { authenticator: "test", principalId: "alice", principalType: "user" },
+    undefined,
+  ]);
+});
 
 it("serves every call to its task, one stretch of work at a time, until the session ends", async () => {
   const received: WorkflowServeCall<JsonValue>[] = [];

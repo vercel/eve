@@ -228,7 +228,7 @@ export function createWorkflowBodyRef(
   const ref: WorkflowToolRunRef = {
     callId: input.callId,
     input: input.input,
-    ...requesterOf(input.session.auth.current),
+    requester: requesterOf(input.session.auth.current),
     runId: input.runId,
     sequence: input.session.turn.sequence,
     stepIndex: input.stepIndex,
