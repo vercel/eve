@@ -79,7 +79,7 @@ try {
   }
   resolveSandboxImage();
   let ready = false;
-  for (let attempt = 0; attempt < 180 && !ready; attempt++) {
+  for (let attempt = 0; attempt < 900 && !ready; attempt++) {
     try {
       execFileSync(
         "docker",
@@ -88,7 +88,7 @@ try {
       );
       ready = true;
     } catch {
-      await sleep(1_000);
+      await sleep(200);
     }
   }
   if (!ready) {
@@ -122,13 +122,13 @@ try {
   );
   closeSync(log);
   let healthy = false;
-  for (let attempt = 0; attempt < 120 && !healthy; attempt++) {
+  for (let attempt = 0; attempt < 300 && !healthy; attempt++) {
     if (server.exitCode !== null) {
       printServerLog();
       throw new Error(`The eve server exited with code ${server.exitCode} before it was healthy.`);
     }
     healthy = (await request("/eve/v1/health"))?.ok === true;
-    if (!healthy) await sleep(500);
+    if (!healthy) await sleep(200);
   }
   if (!healthy) {
     printServerLog();

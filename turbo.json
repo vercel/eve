@@ -50,6 +50,21 @@
       ],
       "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"]
     },
+    "//#check:templates:lockfile": {
+      "cache": true,
+      "inputs": [
+        "apps/templates/**",
+        "scripts/check-template-compatibility.mjs",
+        "pnpm-lock.yaml",
+        "!apps/templates/**/node_modules/**",
+        "!apps/templates/**/.next/**",
+        "!apps/templates/**/.nuxt/**",
+        "!apps/templates/**/.output/**",
+        "!apps/templates/**/.eve/**",
+        "!apps/templates/**/.vercel/**"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
     "//#check:templates:1": {
       "cache": false,
       "dependsOn": ["eve#build"],
@@ -194,6 +209,54 @@
       "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:16"]
     },
+    "//#check:templates:7": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:8": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
     "//#check:template-files": {
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -251,7 +314,7 @@
         "scripts/safety-mutations.vitest.config.mjs",
         "scripts/safety-mutations.d/**"
       ],
-      "tags": ["ci"]
+      "tags": ["ci", "ci:cpus:4"]
     },
     "//#lint": {
       "inputs": [
