@@ -176,7 +176,13 @@ function createScopeStorage<T>(): ScopeStorage<T> {
 const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());
 export const contextStorage = {
   getStore: (): AlsContext | undefined => storage.getStore()?.context,
-  run: <T>(context: AlsContext, fn: () => T): T => storage.run({ context }, fn),
+  run: <T>(context: AlsContext, fn: () => T): T => {
+    const parent = storage.getStore();
+    return storage.run(
+      parent?.values === undefined ? { context } : { context, values: parent.values },
+      fn,
+    );
+  },
 };
 
 export function contextScopeValue<T>(key: symbol): T | undefined {
