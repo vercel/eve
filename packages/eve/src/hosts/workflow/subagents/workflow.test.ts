@@ -19,6 +19,7 @@ import {
   type AgentModelsToolInput,
 } from "#hosts/workflow/subagents/workflow.js";
 import type { MessageContent } from "#shared/message-content.js";
+import { AgentSessionEndedError } from "#execution/agent-sessions/session.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -30,6 +31,7 @@ const agent = vi.hoisted(() => ({
   read: [] as string[],
   reasonings: [] as unknown[],
   replyIds: [] as Array<string | undefined>,
+  sendFailure: undefined as Error | undefined,
   turns: [] as Array<(payload: RuntimeActionResultHookPayload) => void>,
 }));
 
@@ -77,6 +79,7 @@ vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
     readonly message: string;
     readonly replyId?: string;
   }) => {
+    if (agent.sendFailure !== undefined) throw agent.sendFailure;
     agent.read.push(message);
     agent.replyIds.push(replyId);
     return { deliveryId: `delivery-${String(agent.read.length)}`, sessionId: "reviewer-session" };
@@ -185,6 +188,7 @@ async function startReview(): Promise<ReturnType<typeof startServeBody>> {
   agent.reasonings.length = 0;
   agent.read.length = 0;
   agent.replyIds.length = 0;
+  agent.sendFailure = undefined;
   agent.turns.length = 0;
   const started = startServeBody(input);
   await settle();
@@ -201,6 +205,7 @@ async function startModelReview(
   agent.reasonings.length = 0;
   agent.read.length = 0;
   agent.replyIds.length = 0;
+  agent.sendFailure = undefined;
   agent.turns.length = 0;
   return startServeBody({
     ...input,
@@ -619,6 +624,91 @@ it.each([
   },
 );
 
+async function followUpAfterTheEndedNotice(
+  start: () => Promise<ReturnType<typeof startServeBody>>,
+  first: "follow-up" | "result",
+  offset: number,
+) {
+  const started = await start();
+  await settle();
+  const finishTurn = () =>
+    agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "The plan looks ready." }));
+  started.markAgentSessionEnded("run:0");
+  if (first === "follow-up") started.control.apply(fridayCheck);
+  else finishTurn();
+  for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
+  if (first === "follow-up") finishTurn();
+  else started.control.apply(fridayCheck);
+  const outcome = await started.outcome;
+  const settled = started.settledCallIds?.();
+  await started.close();
+  return {
+    endedSessions: agent.endedSessions.mock.calls.length,
+    outcome,
+    read: [...agent.read],
+    replies: replies(),
+    settled,
+  };
+}
+
+const theLastReply = (callId: string) => ({ callId, output: "The plan looks ready." });
+
+it.each([
+  ["subagent tool", "follow-up", () => startReview()],
+  ["subagent tool", "result", () => startReview()],
+  ["agent({ models }) tool", "follow-up", () => startModelReview("haiku")],
+  ["agent({ models }) tool", "result", () => startModelReview("haiku")],
+] as const)(
+  "keeps the last reply in %s when the child's ended notice comes, then the %s first",
+  async (_label, first, start) => {
+    const settlements = new Set<number>();
+    for (let offset = 0; offset < 12; offset += 1) {
+      const run = await followUpAfterTheEndedNotice(start, first, offset);
+      const arrival = `the other ${String(offset)} microtasks later`;
+      expect(run.outcome, arrival).toEqual({ output: null, status: "completed" });
+      expect(run.read, arrival).toEqual(["Review the release plan."]);
+      expect(run.settled, arrival).toEqual([]);
+      expect(run.endedSessions, arrival).toBe(0);
+      expect(
+        [[theLastReply("call-1"), theLastReply("call-2")], [theLastReply("call-1")]],
+        arrival,
+      ).toContainEqual(run.replies);
+      settlements.add(run.replies.length);
+    }
+    expect([...settlements].sort()).toEqual(first === "follow-up" ? [2] : [1, 2]);
+  },
+);
+
+it.each([
+  ["subagent tool", () => startReview()],
+  ["agent({ models }) tool", () => startModelReview("haiku")],
+])(
+  "fails %s at once when a follow-up can't be delivered to a child that is still running",
+  async (_label, start) => {
+    const started = await start();
+    await settle();
+    agent.sendFailure = new NonRetryableError(
+      'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
+    );
+    started.control.apply(fridayCheck);
+    const outcome = await Promise.race([
+      started.outcome,
+      settle().then(() => "still waiting on the running turn"),
+    ]);
+
+    expect(outcome).toMatchObject({
+      error: {
+        message: 'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
+      },
+      status: "failed",
+    });
+    expect(started.settledCallIds?.()).toEqual(["call-1", "call-2"]);
+    expect(agent.read).toEqual(["Review the release plan."]);
+    expect(replies()).toEqual([]);
+    await started.close();
+  },
+);
+
 it.each([
   ["subagent tool", serveAgentTool],
   ["agent({ models }) tool", agentModelsServeWorkflow],
@@ -646,6 +736,66 @@ it.each([
   },
 );
 
+const SESSION_ENDED_WHILE_IDLE = new Error("Agent session ended while idle.");
+
+it.each([
+  ["subagent tool", "follow-up", serveAgentTool],
+  ["subagent tool", "result", serveAgentTool],
+  ["agent({ models }) tool", "follow-up", agentModelsServeWorkflow],
+  ["agent({ models }) tool", "result", agentModelsServeWorkflow],
+] as const)(
+  "keeps the last reply in %s when a message is queued after the child's ended notice, %s first",
+  async (_label, first, serve) => {
+    const paths = new Set<string>();
+    for (let offset = 0; offset < 12; offset += 1) {
+      const run = startFakeServe(serve);
+      await settle();
+      const followUp = () =>
+        run.deliver(serveCall("call-2", "Check it against the Friday freeze."));
+      const finishTurn = () => run.finishTurn("The plan looks ready.", { sessionEnded: false });
+      run.endSession();
+      if (first === "follow-up") followUp();
+      else finishTurn();
+      for (let tick = 0; tick < offset; tick += 1) await Promise.resolve();
+      if (first === "follow-up") finishTurn();
+      else followUp();
+      const outcome = await run.outcome.catch((error: unknown) => error);
+      const arrival = `the other ${String(offset)} microtasks later`;
+      expect(outcome, arrival).toBe(SESSION_ENDED_WHILE_IDLE);
+      expect(run.sent, arrival).toEqual(["Review the release plan."]);
+      expect(run.replied, arrival).toEqual(["The plan looks ready."]);
+      paths.add(run.steps.includes("send") ? "follow-up refused" : "replied before follow-up");
+    }
+    expect([...paths].sort()).toEqual(
+      first === "follow-up"
+        ? ["follow-up refused"]
+        : ["follow-up refused", "replied before follow-up"],
+    );
+  },
+);
+
+it.each([
+  ["subagent tool", serveAgentTool],
+  ["agent({ models }) tool", agentModelsServeWorkflow],
+])(
+  "fails %s at once when a message can't be delivered while the child's turn runs",
+  async (_label, serve) => {
+    const run = startFakeServe(serve);
+    await settle();
+    const unreachable = new Error("Owner deployment deleted.");
+    run.failSends(unreachable);
+    run.deliver(serveCall("call-2", "Check it against the Friday freeze."));
+    const outcome = await Promise.race([
+      run.outcome.catch((error: unknown) => error),
+      settle().then(() => "still waiting on the running turn"),
+    ]);
+
+    expect(outcome).toBe(unreachable);
+    expect(run.sent).toEqual(["Review the release plan."]);
+    expect(run.replied).toEqual([]);
+  },
+);
+
 function startFakeServe(
   serve: (
     receive: () => Promise<WorkflowServeCall<AgentModelsToolInput>>,
@@ -658,33 +808,40 @@ function startFakeServe(
   const steps: Array<"receive" | "send"> = [];
   let ended = false;
   let delivered = false;
+  let sendFailure: Error | undefined;
   const session: AgentSession = {
     send: async <TOutput>(message: MessageContent<string | URL>) => {
       if (delivered) steps.push("send");
       if (ended) {
-        throw new NonRetryableError(
+        throw new AgentSessionEndedError(
           `Agent "reviewer" can no longer receive messages; its session ended.`,
         );
       }
+      if (sendFailure !== undefined) throw sendFailure;
       if (typeof message === "string") sent.push(message);
       return { result: () => lastTurn.promise as Promise<AgentMessageResult<TOutput>> };
     },
   };
+  let firstTaken = false;
+  let pending: PromiseWithResolvers<WorkflowServeCall<AgentModelsToolInput>> | undefined;
   const ctx: Partial<WorkflowServeContext<string>> = {
     agent: () => session,
     reply: (output: string) => {
       replied.push(output);
+      if (!ended) return;
+      const waiting = pending;
+      pending = undefined;
+      waiting?.reject(SESSION_ENDED_WHILE_IDLE);
     },
     toolName: "reviewer",
   };
-  let firstTaken = false;
-  let pending: PromiseWithResolvers<WorkflowServeCall<AgentModelsToolInput>> | undefined;
   const receive = () => {
     if (delivered) steps.push("receive");
     if (!firstTaken) {
       firstTaken = true;
       return Promise.resolve(serveCall("call-1", "Review the release plan."));
     }
+    if (ended && replied.length > 0) return Promise.reject(SESSION_ENDED_WHILE_IDLE);
     pending ??= Promise.withResolvers();
     return pending.promise;
   };
@@ -698,8 +855,14 @@ function startFakeServe(
     endSession: () => {
       ended = true;
     },
-    finishTurn: (reply: string) => {
-      lastTurn.resolve({ data: undefined, reply, sessionEnded: true, status: "completed" });
+    failSends: (error: Error) => {
+      sendFailure = error;
+    },
+    finishTurn: (
+      reply: string,
+      { sessionEnded = true }: { readonly sessionEnded?: boolean } = {},
+    ) => {
+      lastTurn.resolve({ data: undefined, reply, sessionEnded, status: "completed" });
     },
     outcome: serve(receive, ctx as WorkflowServeContext<string>),
     replied,

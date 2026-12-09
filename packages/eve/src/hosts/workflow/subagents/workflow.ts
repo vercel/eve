@@ -6,6 +6,7 @@ import type {
   WorkflowServeContext,
   WorkflowServeReceive,
 } from "#public/tools/index.js";
+import { AgentSessionEndedError } from "#execution/agent-sessions/session.js";
 
 /** The model's input to an agent tool; eve adds the optional `taskId`. */
 export interface AgentToolInput {
@@ -85,32 +86,34 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
   const opening = send(first);
   let next = receive();
   let turn = await opening;
+  let open = true;
   for (;;) {
-    const event = await Promise.race([
-      turn.result.then((result) => ({ kind: "result", result }) as const),
-      next.then((call) => ({ call, kind: "call" }) as const),
-    ]);
+    const event = open
+      ? await Promise.race([
+          turn.result.then((result) => ({ kind: "result", result }) as const),
+          next.then((call) => ({ call, kind: "call" }) as const),
+        ])
+      : ({ kind: "result", result: await turn.result } as const);
     if (event.kind === "call") {
       if (turn.signal.aborted) await turn.result.catch(() => undefined);
       const sending = send(event.call);
       next = receive();
-      try {
-        turn = await sending;
-      } catch (error) {
-        const last = await turn.result.catch(() => undefined);
-        if (last?.sessionEnded !== true) throw error;
-        return turn.signal.aborted ? undefined : turnReply(last, ctx.toolName);
-      }
+      const accepted = await acceptedUnlessEnded(sending);
+      if (accepted === undefined) open = false;
+      else turn = accepted;
       continue;
     }
     if (!turn.signal.aborted) {
       const reply = turnReply(event.result, ctx.toolName);
       if (event.result.sessionEnded) return reply;
-      const following = receive();
+      const following = open ? receive() : next;
       if (following !== next) {
-        turn = await send(await next);
+        const accepted = await acceptedUnlessEnded(send(await next));
         next = following;
-        continue;
+        if (accepted !== undefined) {
+          turn = accepted;
+          continue;
+        }
       }
       ctx.reply(reply);
     } else if (event.result.sessionEnded) {
@@ -118,6 +121,15 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
     }
     turn = await send(await next);
     next = receive();
+  }
+}
+
+async function acceptedUnlessEnded(sending: Promise<AgentTurn>): Promise<AgentTurn | undefined> {
+  try {
+    return await sending;
+  } catch (error) {
+    if (error instanceof AgentSessionEndedError) return undefined;
+    throw error;
   }
 }
 

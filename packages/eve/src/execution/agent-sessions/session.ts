@@ -35,6 +35,8 @@ type AgentTurnEnd =
   | { readonly kind: "ended"; readonly result: AgentMessageResult<unknown> }
   | { readonly kind: "failed"; readonly error: unknown };
 
+export class AgentSessionEndedError extends NonRetryableError {}
+
 export function createAgentSessions(
   run: WorkflowToolRunContext,
   usage: RunUsageTally,
@@ -383,7 +385,7 @@ class RunAgentSession implements AgentSession {
     } else {
       const opened = await this.#opened;
       if (this.#ended) {
-        throw new NonRetryableError(
+        throw new AgentSessionEndedError(
           `Agent "${this.#name}" can no longer receive messages; its session ended.`,
         );
       }
