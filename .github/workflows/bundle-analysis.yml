@@ -273,7 +273,7 @@ jobs:
 
       - name: Build eve package via Turbo
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
-        run: pnpm exec turbo run build --filter=eve
+        run: VERCEL=1 pnpm exec turbo run build --filter=eve
 
       - name: Build weather-agent and link sandbox benchmark
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
