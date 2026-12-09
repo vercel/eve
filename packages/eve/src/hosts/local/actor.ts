@@ -50,6 +50,7 @@ export function createActorTimers(now: () => number = Date.now) {
     };
   };
   return {
+    now,
     schedule,
     until: (deadline: number): Promise<void> =>
       disposed
