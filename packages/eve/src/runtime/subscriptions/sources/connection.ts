@@ -6,14 +6,14 @@ import {
   installedInProcessRuntime,
   installedSubscriptionOwners,
 } from "#execution/hosts.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
 import {
   principalKey,
   resolveConnectionPrincipalFromAuth,
 } from "#runtime/connections/principal.js";
 import { readHttpStatus } from "#runtime/connections/mcp-client.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { retireSubscriptionOwner } from "#runtime/subscriptions/owner.js";
+import { retireSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
 import {
   type ConnectionSubscriptionSource,

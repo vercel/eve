@@ -20,9 +20,9 @@ import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.j
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
-import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
+import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
 import type { NitroBuildPlugin } from "nitro/types";
-import { applyWorkflowTransform } from "#internal/workflow-bundle/workflow-builders.js";
+import { applyWorkflowTransform } from "#hosts/workflow/transform.js";
 
 export interface HostPluginsInput {
   readonly appRoot: string;

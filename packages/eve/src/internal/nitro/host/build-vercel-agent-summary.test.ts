@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineChannel, POST } from "#public/definitions/channel.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { defineInstructions } from "#public/definitions/instructions.js";

@@ -5,10 +5,10 @@ import {
   sessionCommandInboxWorkflow,
   sessionInboxForceClaimWorkflow,
   sessionInboxTakeoverWorkflow,
-} from "#internal/testing/session-inbox-workflow.js";
-import { sessionHookPumpWorkflow } from "#internal/testing/session-hook-pump-workflow.js";
-import { waitForHook, startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { getHookByToken, resumeHook, start } from "#internal/workflow/runtime.js";
+} from "#testing/session-inbox-workflow.js";
+import { sessionHookPumpWorkflow } from "#testing/session-hook-pump-workflow.js";
+import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { getHookByToken, resumeHook, start } from "#hosts/workflow/runtime/runtime.js";
 import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,

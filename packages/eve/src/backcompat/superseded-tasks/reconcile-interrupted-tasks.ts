@@ -1,4 +1,4 @@
-import { TASK_CANCEL_REASON } from "#execution/tasks/steps.js";
+import { TASK_CANCEL_REASON } from "#hosts/workflow/tasks/steps.js";
 import {
   cancelTask,
   finishTaskRun,

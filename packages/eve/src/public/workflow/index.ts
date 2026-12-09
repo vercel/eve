@@ -1,4 +1,4 @@
-import * as sdk from "#internal/workflow/index.js";
+import * as sdk from "#hosts/workflow/sdk.js";
 import type { JsonValue } from "#shared/json.js";
 
 /** Options for {@link createHook}. */

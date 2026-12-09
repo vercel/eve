@@ -1,6 +1,6 @@
 // @linux-only: tool-stub target names; compiled from memory
 import { expect, it, vi } from "vitest";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import { defineTool } from "#tools/definition.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";

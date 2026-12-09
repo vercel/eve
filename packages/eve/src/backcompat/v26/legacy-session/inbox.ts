@@ -13,8 +13,8 @@ import {
   assertRunnableSessionOwner,
   DIRECT_REPLY_UNSUPPORTED_MESSAGE,
   resumeRunnableHook,
-} from "#execution/session-inbox/owner.js";
-import { getHookByToken } from "#internal/workflow/runtime.js";
+} from "#hosts/workflow/session-inbox/owner.js";
+import { getHookByToken } from "#hosts/workflow/runtime/runtime.js";
 import { isObject } from "#shared/guards.js";
 
 type Command = DeliverHookPayload | SessionCommand | SessionTimeoutHookPayload;

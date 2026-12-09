@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { resolvePackageRoot } from "../../src/internal/application/package.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
 vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,

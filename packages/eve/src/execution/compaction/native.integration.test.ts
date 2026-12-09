@@ -20,7 +20,7 @@ import {
   openaiWithFetch,
   textReply,
   turn,
-} from "#internal/testing/openai-responses.js";
+} from "#testing/openai-responses.js";
 
 vi.mock("#execution/model-port/request-envelope.js", async (importOriginal) => {
   const original =

@@ -7,7 +7,7 @@ import {
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
-} from "#execution/dynamic-workflow/tool.js";
+} from "#hosts/workflow/dynamic-workflow/tool.js";
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,

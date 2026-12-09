@@ -4,7 +4,7 @@ import { sessionView } from "#harness/session-machine/commit.js";
 import { relay, routeAnswer } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withOpenTurn, withPublished } from "#internal/testing/session-machine.js";
+import { withOpenTurn, withPublished } from "#testing/session-machine.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
   protocolTwoAnswersSettledOnForward,

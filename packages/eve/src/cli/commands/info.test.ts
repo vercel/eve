@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#compiler/artifact-contract.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineSchedule } from "#public/definitions/schedule.js";
 import { getApplicationInfo } from "#internal/application/paths.js";

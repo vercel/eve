@@ -14,7 +14,7 @@ import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifa
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
-import { localDev, routeAuth } from "#public/channels/auth.js";
+import { localDev, routeAuth } from "#channels/auth.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
 import {
   InvalidSessionHistoryError,

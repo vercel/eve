@@ -8,7 +8,7 @@
     "noEmit": true,
     "paths": {
       "@eve/recall": ["../eve-recall/src/index.ts"],
-      "eve/channels": ["./src/public/channels/index.ts"],
+      "eve/channels": ["./src/channels/index.ts"],
       "eve/context": ["./src/public/context/index.ts"],
       "eve/events": ["./src/public/events/index.ts"],
       "eve/internal/channels": ["./src/internal/channels.ts"]

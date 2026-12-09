@@ -9,9 +9,9 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 import { parseWithRolldownAst } from "../../src/internal/bundler/rolldown.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 const createTemporaryRoot = useTemporaryAppRoots();
 
 const EVE_PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));

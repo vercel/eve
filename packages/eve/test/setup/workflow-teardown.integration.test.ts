@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
 it("keeps the Workflow World installed while the local queue closes", async () => {
   const world = await getWorld();

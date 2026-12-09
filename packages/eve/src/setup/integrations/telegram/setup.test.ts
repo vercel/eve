@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { headlessAsker, withAnswers, withPolicy } from "#setup/ask.js";
 import { WriteFileExistsError } from "#setup/scaffold/files.js";
 

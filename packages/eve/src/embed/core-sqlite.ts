@@ -1,1 +1,1 @@
-export { createSqliteStorage as sqlite } from "#execution/core-actors/sqlite-storage.js";
+export { createSqliteStorage as sqlite } from "#hosts/fenced/sqlite-storage.js";

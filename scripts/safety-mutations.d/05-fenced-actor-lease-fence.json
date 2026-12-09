@@ -1,9 +1,9 @@
 {
   "id": "05-fenced-actor-lease-fence",
   "invariant": "Only the runtime that holds the current fence and owner id of a session lease may commit to, renew, or release that session.",
-  "file": "packages/eve/src/execution/core-actors/fenced-actor.ts",
+  "file": "packages/eve/src/hosts/fenced/fenced-actor.ts",
   "find": "latest !== undefined && latest.fence === fence && latest.ownerId === ownerId;",
   "replace": "latest !== undefined;",
-  "test": "src/execution/core-actors/fenced-actor.test.ts",
+  "test": "src/hosts/fenced/fenced-actor.test.ts",
   "filter": "does not emit uncommitted facts via onEvent when the actor lease is lost"
 }

@@ -6,7 +6,7 @@ import type { RetryPolicy } from "#execution/model-port/call/retry.js";
 import type { ResolvedStepInput } from "#harness/hitl/index.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessStepInput } from "#harness/types.js";
-import type { HookEvent, HookEventType } from "#public/definitions/hook.js";
+import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentDynamicModelResult,

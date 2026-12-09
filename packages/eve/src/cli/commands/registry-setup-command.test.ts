@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "#setup/prompter.js";
 import { REGISTRY_SETUP_PROTOCOL_VERSION } from "#setup/registry-setup-protocol.js";
 import { runRegistrySetupCommand } from "./registry-setup-command.js";
