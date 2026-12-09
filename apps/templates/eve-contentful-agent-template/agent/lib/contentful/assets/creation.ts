@@ -81,6 +81,7 @@ export interface ContentfulAssetCreationResult {
   };
   /** Operation failure or cancellation detail, rather than a thrown execution error. */
   error: string | null;
+  outcome: "created" | "existing";
   publicationTarget: "draft" | "published";
   recoveryId: string;
 }
@@ -184,11 +185,13 @@ const refreshCreationEntry = async (
  * Report saved resource progress without reading or writing Contentful.
  *
  * @param plan - Saved plan, including the last error and confirmed versions.
+ * @param outcome - Whether this call wrote the entry or an earlier identical creation did.
  * @returns Resource IDs/stages and target; `complete` requires the target entry stage, published assets, and no error.
  * @remarks A reserved ID or in-progress stage does not confirm successful creation/publication.
  */
 export const contentfulAssetCreationResult = (
-  plan: ContentfulAssetCreationPlan
+  plan: ContentfulAssetCreationPlan,
+  outcome: ContentfulAssetCreationResult["outcome"]
 ): ContentfulAssetCreationResult => {
   const publicationTarget = plan.publicationTarget ?? "published";
   const complete =
@@ -207,6 +210,7 @@ export const contentfulAssetCreationResult = (
       version: plan.entry.version,
     },
     error: plan.error,
+    outcome,
     publicationTarget,
     recoveryId: plan.recoveryId,
   };
@@ -237,6 +241,7 @@ export const executeContentfulAssetCreation = async (
 ): Promise<ContentfulAssetCreationResult> => {
   const record = () => save(structuredClone(plan));
   plan.error = null;
+  let outcome: ContentfulAssetCreationResult["outcome"] = "created";
   try {
     signal?.throwIfAborted();
     const prepared = await prepareCreation(
@@ -259,11 +264,14 @@ export const executeContentfulAssetCreation = async (
     if (plan.entry.stage !== "notAttempted") {
       await refreshCreationEntry(plan, signal);
     }
+    if (plan.entry.version !== null) {
+      outcome = "existing";
+    }
     record();
     const files = await prepareAssetUploads(plan, readFile, record, signal);
     await publishAssets(plan, files, record, signal, localeContext);
-    if (contentfulAssetCreationResult(plan).complete) {
-      return contentfulAssetCreationResult(plan);
+    if (contentfulAssetCreationResult(plan, outcome).complete) {
+      return contentfulAssetCreationResult(plan, outcome);
     }
     signal?.throwIfAborted();
     if (plan.entry.version === null) {
@@ -309,6 +317,7 @@ export const executeContentfulAssetCreation = async (
           fields: plan.fields,
           publicationTarget: prepared.publicationTarget,
         });
+        outcome = "existing";
         plan.entry.version = verified.version;
         plan.entry.stage = verified.stage;
         record();
@@ -330,5 +339,5 @@ export const executeContentfulAssetCreation = async (
     plan.error = error instanceof Error ? error.message : String(error);
     record();
   }
-  return contentfulAssetCreationResult(plan);
+  return contentfulAssetCreationResult(plan, outcome);
 };

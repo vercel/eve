@@ -586,7 +586,7 @@ describe("Contentful supporting entry creation", () => {
       contentfulUrl: first.contentfulUrl,
       entryId: first.entryId,
       environmentId: first.environmentId,
-      outcome: "created",
+      outcome: "existing",
       publication: "published",
       spaceId: first.spaceId,
       version: 2,
@@ -605,7 +605,7 @@ describe("Contentful supporting entry creation", () => {
     fake.fetch.mockClear();
 
     const replayed = await createContentfulEntry(input);
-    expect(replayed).toEqual(first);
+    expect(replayed).toEqual({ ...first, outcome: "existing" });
     expect(fake.entries.size).toBe(1);
     expect(
       fake.requests().filter(({ action }) => action === "published")
@@ -638,7 +638,7 @@ describe("Contentful supporting entry creation", () => {
       contentfulUrl: first.contentfulUrl,
       entryId: first.entryId,
       environmentId: first.environmentId,
-      outcome: "created",
+      outcome: "existing",
       publication: "published",
       spaceId: first.spaceId,
       version: 2,
@@ -672,7 +672,7 @@ describe("Contentful supporting entry creation", () => {
         { fieldId: "code", value: "console.log('hello')" },
       ],
     });
-    expect(replayed).toEqual(first);
+    expect(replayed).toEqual({ ...first, outcome: "existing" });
     expect([...fake.entries.keys()]).toEqual(["existing", first.entryId]);
   });
 

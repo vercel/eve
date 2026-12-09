@@ -93,7 +93,7 @@ export const createContentfulEntryWithAssets = async (
     );
   }
   if (plan && parsed.resumeFrom === null) {
-    return contentfulAssetCreationResult(plan);
+    return contentfulAssetCreationResult(plan, "existing");
   }
   const save = (value: ContentfulAssetCreationPlan) =>
     creations.update((current) => ({

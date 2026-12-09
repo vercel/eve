@@ -227,6 +227,26 @@ export const verifyCreationVersion = (
   }
 };
 
+const verifyExistingCreatedAsset = (
+  raw: Partial<RawEntry>,
+  id: string,
+  processed: boolean
+): { stage: "created" | "processed" | "published"; version: number } => {
+  const { sys, version } = creationVersion(raw, id);
+  if (!isLive(sys) && version === (processed ? 2 : 1)) {
+    return { stage: processed ? "processed" : "created", version };
+  }
+  if (isLive(sys) && processed && version === 3 && sys.publishedVersion === 2) {
+    return { stage: "published", version };
+  }
+  if (isLive(sys)) {
+    throw new Error(`${id} has an unexpected publication state.`);
+  }
+  throw new Error(
+    `${id} changed outside this creation. Read it in Contentful before recovery; no newer version will be blindly published.`
+  );
+};
+
 /**
  * Updates a resource checkpoint from a previously verified CMA read.
  *
@@ -379,29 +399,45 @@ const createAndPublishAsset = async (
     signal?.throwIfAborted();
     asset.stage = "creating";
     record();
-    const raw = await callApi<RawEntry>(path, {}, signal, {
-      body: JSON.stringify({
-        fields: {
-          file: {
-            [contentLocale(localeContext)]: {
-              contentType: spec.contentType,
-              fileName: spec.fileName,
-              ...assetFileSource(spec, asset.upload),
+    try {
+      const raw = await callApi<RawEntry>(path, {}, signal, {
+        body: JSON.stringify({
+          fields: {
+            file: {
+              [contentLocale(localeContext)]: {
+                contentType: spec.contentType,
+                fileName: spec.fileName,
+                ...assetFileSource(spec, asset.upload),
+              },
             },
+            title: { [contentLocale(localeContext)]: spec.title },
           },
-          title: { [contentLocale(localeContext)]: spec.title },
+        }),
+        headers: {
+          "Content-Type": "application/vnd.contentful.management.v1+json",
         },
-      }),
-      headers: {
-        "Content-Type": "application/vnd.contentful.management.v1+json",
-      },
-      method: "PUT",
-    });
-    verifyCreationAsset(raw, spec, asset.upload, localeContext);
-    verifyCreationVersion(raw, asset, false);
-    // SAFETY: verifyCreationVersion above checked this resource identity and positive safe-integer version.
-    asset.version = raw.sys.version as number;
-    asset.stage = "created";
+        method: "PUT",
+      });
+      verifyCreationAsset(raw, spec, asset.upload, localeContext);
+      verifyCreationVersion(raw, asset, false);
+      // SAFETY: verifyCreationVersion above checked this resource identity and positive safe-integer version.
+      asset.version = raw.sys.version as number;
+      asset.stage = "created";
+    } catch (error) {
+      if (!(error instanceof ContentfulApiError && error.status === 409)) {
+        throw error;
+      }
+      const existing = await callApi<RawEntry>(path, {}, signal);
+      verifyCreationAsset(existing, spec, asset.upload, localeContext);
+      Object.assign(
+        asset,
+        verifyExistingCreatedAsset(
+          existing,
+          asset.id,
+          processedAssetUrl(existing, localeContext) !== null
+        )
+      );
+    }
     record();
   }
   if (asset.stage === "published") {

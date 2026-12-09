@@ -47,7 +47,7 @@ interface CreatedEntryIdentity {
   contentTypeId: string;
   entryId: string;
   environmentId: string;
-  outcome: "created";
+  outcome: "created" | "existing";
   spaceId: ContentfulSpaceId;
 }
 
@@ -443,7 +443,7 @@ const publishCreatedEntry = async (
  * @param signal - Optional cancellation; after creation, interruption retains the returned ID.
  * @param localeContext - Explicit locale selection and per-operation schema cache.
  * @param clientEntryId - Optional replay-stable Contentful entry ID; defaults to a deterministic input hash.
- * @returns The created identity and a `published` or `unconfirmed` publication outcome.
+ * @returns The entry identity, `existing` when an earlier identical creation wrote it, and a `published` or `unconfirmed` publication outcome.
  * @throws {@link Error} If validation fails, creation cannot be confirmed, or an existing entry at that ID does not match.
  * @remarks Uses a create-only PUT at a client-chosen ID and treats HTTP 409 as already created only after
  * reading the entry back and verifying its content type, fields, and version. Publication failure is returned
@@ -507,7 +507,7 @@ export const createContentfulEntry = async (
     contentfulUrl: `${APP_HOST}${path}`,
     entryId,
     environmentId: environmentId(),
-    outcome: "created" as const,
+    outcome: recoveredStage === null ? "created" : "existing",
     spaceId: prepared.spaceId,
   };
   return publishCreatedEntry(

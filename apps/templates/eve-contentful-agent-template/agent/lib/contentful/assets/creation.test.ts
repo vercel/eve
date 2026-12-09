@@ -484,11 +484,11 @@ describe("page draft creation", () => {
     const f = cma();
     const result = await create(pageInput);
     f.fetch.mockClear();
-    expect(await create(pageInput)).toEqual(result);
+    expect(await create(pageInput)).toEqual({ ...result, outcome: "existing" });
     expect(f.fetch).not.toHaveBeenCalled();
     expect(
       await create({ ...pageInput, resumeFrom: result.recoveryId }, "resume")
-    ).toEqual(result);
+    ).toEqual({ ...result, outcome: "existing" });
     expect(f.writes()).toHaveLength(0);
   });
 
@@ -509,7 +509,7 @@ describe("page draft creation", () => {
       });
       f.fetch.mockClear();
       const replay = await create(pageInput);
-      expect(replay).toEqual(first);
+      expect(replay).toEqual({ ...first, outcome: "existing" });
       expect(f.fetch).not.toHaveBeenCalled();
       const recovered = await create(
         { ...pageInput, resumeFrom: first.recoveryId },
@@ -761,9 +761,10 @@ describe("creating entries with binary attachments", () => {
     expect(f.uploads.size).toBe(1);
     f.fetch.mockClear();
     const reader = vi.fn();
-    expect(await create(fileInput, "binary", undefined, reader)).toEqual(
-      result
-    );
+    expect(await create(fileInput, "binary", undefined, reader)).toEqual({
+      ...result,
+      outcome: "existing",
+    });
     expect(f.fetch).not.toHaveBeenCalled();
     const resumed = await create(
       { ...fileInput, resumeFrom: result.recoveryId },
@@ -1347,7 +1348,7 @@ describe("asset-backed creation recovery", () => {
     );
     const result = await create();
     expect(result.complete).toBe(false);
-    expect(result.error).toContain("409");
+    expect(result.error).toContain("metadata");
     f.fetch.mockClear();
     const recovery = await create(
       { ...input, resumeFrom: result.recoveryId },
@@ -1588,7 +1589,7 @@ describe("asset-backed creation recovery", () => {
       });
       expect(replayed).toMatchObject({
         entryId: firstEntryId,
-        outcome: "created",
+        outcome: "existing",
         publication: "published",
         version: 2,
       });
@@ -1734,6 +1735,104 @@ describe("asset-backed creation recovery", () => {
       expect(f.writes().filter(isEntryPublish)).toHaveLength(
         existingState === "draft" ? 1 : 0
       );
+    }
+  );
+
+  it.each([
+    [
+      "the asset was created",
+      (request: CmaRequest) => request.action === "process",
+      "created",
+      1,
+    ],
+    ["the asset was processed", isAssetPublish, "created", 1],
+    ["the asset was published", isEntryCreate, "created", 0],
+    ["the entry was created", isEntryPublish, "existing", 0],
+    ["the operation completed", () => false, "existing", 0],
+  ] as const)(
+    "recovers the existing asset on replay when saved state is lost after %s",
+    async (_case, crashAt, outcome, assetPublishes) => {
+      const f = cma();
+      f.failWhen(crashAt, new Error("Process killed"), 1);
+      await createTool.execute(input, { ...toolContext(), callId: "call-1" });
+      const assetId = [...f.assets.keys()][0];
+
+      testState.reset();
+      f.fetch.mockClear();
+      const replayed = await createTool.execute(input, {
+        ...toolContext(),
+        callId: "call-2",
+      });
+      expect(replayed).toMatchObject({
+        assets: [{ assetId, stage: "published", version: 3 }],
+        complete: true,
+        entry: { stage: "published", version: 2 },
+        error: null,
+        outcome,
+      });
+      expect([f.assets.size, f.entries.size]).toEqual([1, 1]);
+      expect(f.writes().filter(isAssetPublish)).toHaveLength(assetPublishes);
+    }
+  );
+
+  it("reports only the racing supporting-entry create that wrote the entry as created", async () => {
+    const f = createCmaFake({
+      contentTypes: (id) =>
+        contentType(id, [
+          { id: "name", name: "Name", required: true, type: "Symbol" },
+        ]),
+    });
+    const supportingInput = {
+      assets: null,
+      contentTypeId: "callout",
+      fields: [{ fieldId: "name", value: "Note" }],
+      resumeFrom: null,
+      space: "docs" as const,
+    };
+    const results = await Promise.all(
+      ["call-1", "call-2"].map((callId) =>
+        createTool.execute(supportingInput, { ...toolContext(), callId })
+      )
+    );
+    expect(
+      results
+        .map((result) => ("outcome" in result ? result.outcome : null))
+        .toSorted()
+    ).toEqual(["created", "existing"]);
+    expect(results).toMatchObject([
+      { publication: "published" },
+      { publication: "published" },
+    ]);
+    expect(f.writes().filter(isEntryCreate)).toHaveLength(2);
+    expect(
+      new Set(results.map((result) => "entryId" in result && result.entryId))
+        .size
+    ).toBe(1);
+    expect(f.entries.size).toBe(1);
+  });
+
+  it.each([
+    ["page draft", pageInput],
+    ["asset-backed entry", input],
+  ] as const)(
+    "reports a repeated identical %s create in one turn as existing",
+    async (_case, value) => {
+      const f = cma();
+      const first = await createTool.execute(value, {
+        ...toolContext(),
+        callId: "call-1",
+      });
+      const second = await createTool.execute(value, {
+        ...toolContext(),
+        callId: "call-2",
+      });
+      expect(first).toMatchObject({ complete: true, outcome: "created" });
+      expect(second).toMatchObject({
+        complete: true,
+        entry: { entryId: "entry" in first ? first.entry.entryId : "" },
+        outcome: "existing",
+      });
+      expect(f.entries.size).toBe(1);
     }
   );
 });
