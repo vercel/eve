@@ -1,0 +1,29 @@
+{
+  "dataset": "swe-lean",
+  "description": "All 23 pinned Terminal-Bench 2.1 tasks from swe-lean@v4 (systems, security, cryptanalysis, scientific computing, DB, compilers) for cross-domain harness A/B testing.",
+  "tasks": [
+    "sanitize-git-repo",
+    "db-wal-recovery",
+    "write-compressor",
+    "path-tracing-reverse",
+    "headless-terminal",
+    "feal-linear-cryptanalysis",
+    "model-extraction-relu-logits",
+    "configure-git-webserver",
+    "adaptive-rejection-sampler",
+    "large-scale-text-editing",
+    "largest-eigenval",
+    "llm-inference-batching-scheduler",
+    "financial-document-processor",
+    "custom-memory-heap-crash",
+    "feal-differential-cryptanalysis",
+    "kv-store-grpc",
+    "mailman",
+    "regex-log",
+    "sparql-university",
+    "sqlite-with-gcov",
+    "polyglot-c-py",
+    "dna-assembly",
+    "dna-insert"
+  ]
+}
