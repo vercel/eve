@@ -103,10 +103,9 @@ export interface ChatSdkChannelState
   pendingToolCallMessage?: string | null;
   /** @internal Authorization status messages, keyed by connection name. */
   pendingAuthMessageIds?: Record<string, string>;
-  /**
-   * The Chat SDK user behind each principal that sent a message, so a sign-in
-   * reaches them privately. `null` once more than one person sent as it.
-   */
+  /** @internal */
+  privateAuthMessages?: Record<string, { readonly messageId: string; readonly threadId: string }>;
+  /** Maps principals to their Chat SDK user ID, or `null` if multiple users share the principal. */
   usersByPrincipal?: Record<string, string | null>;
   /** @internal The name of the person behind each principal that sent or answered, so an answered card can name them. */
   namesByPrincipal?: Record<string, string>;
