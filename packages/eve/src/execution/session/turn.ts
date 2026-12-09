@@ -275,17 +275,17 @@ export class SessionExecution {
           continue;
         }
         case "continue":
-          nextStepInput = await this.withSteering(turn, {});
+          nextStepInput = this.withSteering(turn, {});
           continue;
       }
     }
   }
 
-  private async withSteering(
+  private withSteering(
     turn: ActiveTurn,
-    input: Omit<TurnStepPayload, "delivery" | "supersedeWaitingTasksBefore">,
-  ): Promise<TurnStepPayload | undefined> {
-    const steering = await turn.takeSteering();
+    input: Omit<TurnStepPayload, "context" | "delivery">,
+  ): TurnStepPayload | undefined {
+    const steering = turn.takeSteering();
     if (steering === undefined && input.runtimeResults === undefined) return undefined;
     return { ...input, ...steering };
   }
@@ -326,7 +326,7 @@ export class SessionExecution {
         if (callbacks !== undefined) return { delivery: { kind: "deliver", payloads: callbacks } };
         const answer = await turn.takeAnswers(pendingInteraction.requestIds);
         if (answer !== undefined) return answer;
-        const steering = await turn.takeSteering({ heldSince });
+        const steering = turn.takeSteering({ heldSince });
         if (steering !== undefined) return steering;
       }
       if (paused.on === "tasks") {
@@ -335,12 +335,12 @@ export class SessionExecution {
           timedOut: false,
         });
         if (ready !== undefined) {
-          const input = await this.withSteering(turn, {});
+          const input = this.withSteering(turn, {});
           return ready.status === "settled" ? { taskWake: true, input } : input;
         }
       }
       const runtimeResults = await calls?.ready(interrupted);
-      if (runtimeResults !== undefined) return await this.withSteering(turn, { runtimeResults });
+      if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
       const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
       if (next === "cancelled") return next;

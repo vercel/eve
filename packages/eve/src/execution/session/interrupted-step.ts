@@ -17,7 +17,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
 import { formatSupersededTasksContext } from "#execution/tasks/session.js";
-import { reconcileInterruptedTasks } from "#execution/tasks/steps.js";
+import { reconcileInterruptedTasks } from "#backcompat/superseded-tasks/reconcile-interrupted-tasks.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
 import {
   createImportedHistoryMessages,

@@ -84,17 +84,7 @@ import type {
 } from "#harness/types.js";
 import { attributeAnswers } from "#execution/session/answer-caller.js";
 import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel/principal.js";
-import { answerFromText } from "#channel/resolve-text.js";
-import { pendingSessionEnd } from "#definitions/continuation.js";
-import { formatSupersededTasksContext } from "#execution/tasks/session.js";
-import { cancelWaitingSubagentTasks } from "#execution/tasks/steps.js";
-import {
-  readTaskTable,
-  tasksAwaitingPerson,
-  unsettledResponseInteractionIds,
-} from "#execution/tasks/table.js";
-import { readAnswerText } from "#internal/input-text.js";
-import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
   TurnStepInput,
@@ -758,59 +748,9 @@ async function runSessionStepBody(
     try {
       if (input.recover?.stopped === true) throw new TurnCancelledError();
       throwIfTurnAborted(abortSignal);
-      const supersedeBefore = input.input?.supersedeWaitingTasksBefore;
-      if (
-        !ignoredActiveDelivery &&
-        !startedBetweenTurns &&
-        supersedeBefore !== undefined &&
-        resolved?.message !== undefined &&
-        pendingSessionEnd(serializeContext(ctx)) === undefined
-      ) {
-        const view = currentProjection(ctx).view;
-        const responded = unsettledResponseInteractionIds(view);
-        const head = promptQueueHead(view, (id) => responded.has(id));
-        const text = (resolved.answers?.length ?? 0) === 0 ? readAnswerText(resolved) : undefined;
-        const matchesHead =
-          head !== undefined && text !== undefined && answerFromText(text, head) !== undefined;
-        if (!matchesHead) {
-          const excludeDeliveryIds = new Set([
-            ...(rawDelivery?.deliveryMetadata ?? []).map((metadata) => metadata.deliveryId),
-            ...(resolved.deliveries ?? []).map((entry) => entry.deliveryId),
-          ]);
-          const waiting = tasksAwaitingPerson(view, readTaskTable(initialSession.state), {
-            excludeDeliveryIds,
-            introducedBefore: supersedeBefore,
-            supersededSince: interrupted?.since,
-          });
-          if (waiting.length > 0) {
-            const superseded = await withContextScope(
-              ctx,
-              initialSession,
-              async (current) => ({
-                result: undefined,
-                session: await cancelWaitingSubagentTasks({
-                  ctx,
-                  drain: publisher.drain,
-                  publish: (events, origin) =>
-                    (
-                      instrumentation?.createHandleEvent({
-                        handleEvent,
-                        relayed: origin === "relayed",
-                      }) ?? handleEvent
-                    )(events),
-                  session: current,
-                  taskIds: waiting.map((task) => task.id),
-                }),
-              }),
-              { drain: publisher.drain },
-            );
-            initialSession = superseded.session;
-            resolved = {
-              ...resolved,
-              context: [...(resolved.context ?? []), formatSupersededTasksContext(waiting)],
-            };
-          }
-        }
+      const context = input.input?.context;
+      if (context !== undefined && resolved?.message !== undefined) {
+        resolved = { ...resolved, context: [...(resolved.context ?? []), ...context] };
       }
       const slice = await runSlice({
         steeringSignal: input.steeringSignal,

@@ -79,14 +79,7 @@ interface ChildBucket {
   readonly answeredBy: Map<string, Set<string | undefined>>;
 }
 
-export async function routeProxiedDeliverStep(
-  input: SessionStepInput & { readonly delivery: DeliverHookPayload },
-): Promise<WithSessionStateDelta<RoutedDeliverResult>> {
-  "use step";
-  return await withSessionStateDelta(input, routeProxiedDeliver);
-}
-
-async function routeProxiedDeliver(
+export async function routeProxiedDeliver(
   input: SessionStepState & { readonly delivery: DeliverHookPayload },
 ): Promise<RoutedDeliverResult> {
   const durableSession = readDurableSession(input.sessionState);
