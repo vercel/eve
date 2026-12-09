@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
+import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { createMemoryProjectSource } from "#discover/project-source.js";
 import { DiscoveryProjectResolutionError, resolveDiscoveryProject } from "#discover/project.js";
 

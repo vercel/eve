@@ -1,6 +1,6 @@
-import { applyRunMessagesStep } from "#execution/tools/workflow/apply-run-messages-step.js";
+import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import { describe, expect, it, vi } from "vitest";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import type { DurableSession, DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionView } from "#harness/session-machine/view.js";
@@ -10,9 +10,9 @@ import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
 import { sleep } from "#compiled/@workflow/core/index.js";
-import { dispatchCoordinationStep } from "#execution/workflow-host/dispatch-step.js";
-import { turnStep } from "#execution/workflow-host/turn-step.js";
-import { cancelTasksStep } from "#execution/tasks/steps.js";
+import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
+import { turnStep } from "#hosts/workflow/host/turn-step.js";
+import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
 import {
   cancelTask,
   createTask,
@@ -23,8 +23,8 @@ import {
 import type { WorkflowToolRunRef } from "#execution/tools/workflow/messages.js";
 import { sessionUsage } from "#harness/session-usage.js";
 import { checkSessionUsageLimit } from "#harness/hitl/budget.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
-import { withSessionUsage } from "#internal/testing/session-usage.js";
+import { createTestSessionState } from "#testing/session-state.js";
+import { withSessionUsage } from "#testing/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 const WORKFLOW_TURN_HOST: SessionTurnHost = {
@@ -37,7 +37,7 @@ const WORKFLOW_TURN_HOST: SessionTurnHost = {
 const publishedFacts = vi.hoisted((): SessionEvent[] => []);
 const sentCommands = vi.hoisted(() => vi.fn(async (_token: string, _message: unknown) => {}));
 
-vi.mock("#internal/workflow/runtime.js", () => ({ resumeHook: sentCommands }));
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ resumeHook: sentCommands }));
 
 vi.mock("#execution/stop-runs.js", () => ({
   stopRuns: async (

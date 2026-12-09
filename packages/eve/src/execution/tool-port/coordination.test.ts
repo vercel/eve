@@ -2,25 +2,25 @@ import { describe, expect, it } from "vitest";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#harness/action-presentation.js";
 import {
   assertUniqueCoordinationCallIds,
-  createCoordinationRequestFromToolCall,
   createRuntimeActionRequestFromToolCall,
   forgetFinishedRuns,
+  isRuntimeWorkflowToolAction,
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
+import { createCoordinationRequestFromToolCall } from "#execution/tasks/dispatch.js";
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,
 } from "#execution/tools/workflow/runs.js";
 
 import { readHitlState } from "#harness/hitl/requests.js";
-import { withRelays } from "#internal/testing/session-machine.js";
+import { withRelays } from "#testing/session-machine.js";
 
-import { toolOutput } from "#tools/model-output.js";
+import { toolOutput } from "#tools/model-output-builders.js";
 
-import { withSessionUsage } from "#internal/testing/session-usage.js";
+import { withSessionUsage } from "#testing/session-usage.js";
 import type { HarnessSession } from "#harness/types.js";
-import { isRuntimeWorkflowToolAction } from "#shared/action-types.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 

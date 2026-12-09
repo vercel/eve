@@ -41,24 +41,35 @@ describe("a compiled agent's definitions", () => {
       },
     });
 
-    const ids = (await agent.definitions()).map(({ id }) => id);
+    const ids = (await agent.harness()).layers.map(({ id }) => id);
     expect(ids).toMatchInlineSnapshot(`
       [
-        "hook:audit",
-        "eve.model",
-        "eve.instructions",
-        "instructions:instructions",
-        "eve.workspace",
-        "eve.connections",
-        "eve.tools",
-        "memory:notes:recall",
-        "tool::notes",
-        "tool::lookup",
-        "eve.skills",
-        "eve.approvals",
-        "eve.builtins",
-        "eve.catalog",
         "eve.model.parent",
+        "eve.catalog",
+        "eve/compact-on-overflow",
+        "eve/degrade-images",
+        "eve/max-output-tokens",
+        "eve/unsupported-provider-tools",
+        "eve/empty-response",
+        "eve/retry",
+        "eve/length-continuation",
+        "eve/missing-final-output",
+        "eve/compaction",
+        "eve/text-answers",
+        "eve/stale-answers",
+        "eve.builtins",
+        "eve.approvals",
+        "eve.workspace",
+        "eve.skills",
+        "eve.connections",
+        "tool::lookup",
+        "tool::notes",
+        "memory:notes:recall",
+        "eve.tools",
+        "instructions:instructions",
+        "eve.instructions",
+        "eve.model",
+        "hook:audit",
       ]
     `);
   });

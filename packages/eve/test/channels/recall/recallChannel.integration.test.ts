@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { withChannelConversation } from "#internal/testing/channel-conformance/harness.js";
+import { withChannelConversation } from "#testing/channel-conformance/harness.js";
 import { recallDriver } from "./recall-driver.js";
 
 const ASIDE = "I think the staging numbers looked fine";

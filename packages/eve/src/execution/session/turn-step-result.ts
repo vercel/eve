@@ -20,52 +20,50 @@ export function resolveSessionStepResult(
     serializedContext: nextSerializedContext,
     ...createDurableSessionValues(stepResult.session),
   };
-  if (stepResult.steered) return { action: "continue", ...values };
-
-  if (
-    stepResult.next !== null &&
-    typeof stepResult.next === "object" &&
-    "done" in stepResult.next
-  ) {
-    return {
-      action: "done",
-      output: stepResult.next.output,
-      isError: stepResult.next.isError,
-      ...values,
-      usage: sessionUsage(stepResult.session),
-      usageDelta: takeSessionUsageDelta(stepResult.session).delta,
-    };
-  }
-
-  if (stepResult.held?.kind === "tasks") {
-    return { action: "paused", ...pausedOnTasks(stepResult.held.taskIds), ...values };
-  }
-  if (stepResult.held?.kind === "request") {
-    const projection = storedProjection(stepResult.session.state);
-    return { action: "paused", ...pausedOnInteraction(stepResult.session, projection), ...values };
-  }
-  if (stepResult.next !== null) return { action: "continue", ...values };
-
-  const reported =
-    stepResult.settledTurn === undefined ? undefined : takeSessionUsageDelta(stepResult.session);
-  const fields =
-    reported === undefined
-      ? values
-      : {
+  const { outcome, session } = stepResult;
+  switch (outcome.kind) {
+    case "continue":
+      return { action: "continue", ...values };
+    case "ended":
+      return {
+        action: "done",
+        output: outcome.output,
+        isError: outcome.isError,
+        ...values,
+        usage: sessionUsage(session),
+        usageDelta: takeSessionUsageDelta(session).delta,
+      };
+    case "waiting":
+      if (outcome.hold?.kind === "tasks") {
+        return { action: "paused", ...pausedOnTasks(outcome.hold.taskIds), ...values };
+      }
+      if (outcome.hold?.kind === "request") {
+        return {
+          action: "paused",
+          ...pausedOnInteraction(session, storedProjection(session.state)),
+          ...values,
+        };
+      }
+      return pausedOrParked(session, values);
+    case "idle":
+      return pausedOrParked(session, values);
+    case "settled": {
+      if (outcome.turn === undefined) return pausedOrParked(session, values);
+      const reported = takeSessionUsageDelta(session);
+      return pausedOrParked(
+        session,
+        {
           serializedContext: nextSerializedContext,
           ...createDurableSessionValues(reported.session),
-        };
-  return pausedOrParked(
-    stepResult.session,
-    fields,
-    stepResult.settledTurn === undefined
-      ? undefined
-      : {
-          output: stepResult.settledTurn.output,
-          isError: stepResult.settledTurn.isError,
-          usage: reported?.delta,
         },
-  );
+        {
+          output: outcome.turn.output,
+          isError: outcome.turn.isError,
+          usage: reported.delta,
+        },
+      );
+    }
+  }
 }
 
 export function pausedOrParked(

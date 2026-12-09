@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#embed/session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { mockModel, type MockModelRequest, type MockModelResponse } from "#evals/mock-model.js";
-import { startTuiRunner, waitForScreenCondition } from "#internal/testing/tui-runner-harness.js";
+import { startTuiRunner, waitForScreenCondition } from "#testing/tui-runner-harness.js";
 import { defineTool } from "#public/tools/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { once } from "#tools/approval/policies.js";

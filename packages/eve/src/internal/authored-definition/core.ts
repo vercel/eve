@@ -22,9 +22,6 @@ import {
 } from "#internal/authored-module.js";
 import {
   AGENT_WORKFLOW_RETENTION_VALUES,
-  ANTHROPIC_PROMPT_CACHE_TTLS,
-  type AgentPromptCacheDefinition,
-  type AnthropicPromptCacheTtl,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
 } from "#shared/agent-definition.js";
@@ -91,12 +88,12 @@ export function normalizeAgentDefinition(
     definition.defaultTools = expectBoolean(record.defaultTools, message);
   }
 
-  if (record.compaction !== undefined) {
-    definition.compaction = normalizeAgentCompactionDefinition(record.compaction, message);
-  }
-
   if (record.build !== undefined) {
     definition.build = normalizeAgentBuildDefinition(record.build, message);
+  }
+
+  if (record.compaction !== undefined) {
+    definition.compaction = normalizeAgentCompactionDefinition(record.compaction, message);
   }
 
   if (record.experimental !== undefined) {
@@ -300,31 +297,12 @@ function normalizeAgentModelOptions(
   return options;
 }
 
-export function normalizeAgentPromptCache(
-  value: unknown,
-  message: string,
-): AgentPromptCacheDefinition {
-  const record = expectObjectRecord(
-    value,
-    `${message} "modelOptions.promptCache" must be an object.`,
-  );
-  expectOnlyKnownKeys(record, ["anthropic"], `${message} In "modelOptions.promptCache":`);
-  if (record.anthropic === undefined) return {};
+import {
+  normalizeAgentPromptCache,
+  normalizeInstructionsDefinition,
+} from "#shared/authored-guards.js";
 
-  const anthropic = expectObjectRecord(
-    record.anthropic,
-    `${message} "modelOptions.promptCache.anthropic" must be an object.`,
-  );
-  expectOnlyKnownKeys(anthropic, ["ttl"], `${message} In "modelOptions.promptCache.anthropic":`);
-  const ttl = anthropic.ttl;
-  if (ttl === undefined) return { anthropic: {} };
-  if (!ANTHROPIC_PROMPT_CACHE_TTLS.includes(ttl as AnthropicPromptCacheTtl)) {
-    throw new Error(
-      `${message} "modelOptions.promptCache.anthropic.ttl" must be "5m" or "1h"; received ${JSON.stringify(ttl)}.`,
-    );
-  }
-  return { anthropic: { ttl: ttl as AnthropicPromptCacheTtl } };
-}
+export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
 
 function normalizeAgentCompactionDefinition(
   value: unknown,
@@ -376,23 +354,6 @@ function normalizeAgentCompactionDefinition(
   }
 
   return normalizedDefinition;
-}
-
-export function normalizeInstructionsDefinition(
-  value: unknown,
-  message: string,
-): { readonly content: string; readonly role: "system" | "user" } {
-  const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["content", "role"], message);
-
-  const role = record.role === undefined ? "system" : expectString(record.role, message);
-  if (role !== "system" && role !== "user") {
-    throw new Error(`${message} Expected "role" to be one of: system, user.`);
-  }
-  return {
-    content: expectString(record.content, message),
-    role,
-  };
 }
 
 export function normalizeSkillDefinition(value: unknown, message: string): SkillDefinition {

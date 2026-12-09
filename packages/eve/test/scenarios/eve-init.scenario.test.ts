@@ -11,8 +11,8 @@ import { stripAnsi } from "../../src/cli/ui/terminal-text.js";
 import { loadYaml } from "../../src/evals/loaders/yaml.js";
 import { pathExists } from "../../src/setup/path-exists.js";
 import { eveDevArguments } from "../../src/setup/primitives/index.js";
-import { ensureScenarioEveTarballPath } from "../../src/internal/testing/scenario-app.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { ensureScenarioEveTarballPath } from "../../src/testing/scenario-app.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
 const EVE_BIN_PATH = fileURLToPath(new URL("../../bin/eve.js", import.meta.url));
 const runFile = promisify(execFile);

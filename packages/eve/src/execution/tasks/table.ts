@@ -1,14 +1,16 @@
 import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
+import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
-import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { UNREADABLE_TASK_ERROR } from "#execution/tasks/render.js";
+
+export type { TaskCancelReason };
 
 export const MAX_WORKING_TASKS = 32;
 
@@ -134,50 +136,26 @@ function waitsOnParentInteraction(view: SessionView, row: InteractionRow): boole
 export function tasksAwaitingPerson(
   view: SessionView,
   table: TaskTable,
-  options: {
-    readonly excludeDeliveryIds?: ReadonlySet<string>;
-    readonly introducedBefore?: number;
-    readonly supersededSince?: number;
-  } = {},
+  excludeDeliveryIds: ReadonlySet<string> = new Set(),
 ): readonly TaskRecord[] {
   const responded = unsettledResponseInteractionIds(view);
-  const answeredTasks = new Set<string>();
-  if (options.excludeDeliveryIds !== undefined && options.excludeDeliveryIds.size > 0) {
-    for (const response of Object.values(view.responses)) {
-      if (!options.excludeDeliveryIds.has(response.deliveryId)) continue;
-      const row = view.interactions[response.interactionId];
-      if (row === undefined) continue;
-      const taskId = interactionOwner(view, row).taskId;
-      if (taskId !== undefined) answeredTasks.add(taskId);
-    }
-  }
-  const partiallySupersededTasks = new Set<string>();
-  if (options.supersededSince !== undefined) {
-    for (const row of Object.values(view.interactions)) {
-      if (
-        row.status !== "settled" ||
-        row.outcome !== "withdrawn" ||
-        row.reason !== "superseded-by-message" ||
-        row.closedAt === undefined ||
-        row.closedAt < options.supersededSince
-      ) {
-        continue;
-      }
-      const taskId = interactionOwner(view, row).taskId;
-      if (taskId !== undefined) partiallySupersededTasks.add(taskId);
-    }
-  }
-  return workingTasks(table).filter((record) => {
-    if (record.kind !== "agent" || answeredTasks.has(record.id)) return false;
-    if (partiallySupersededTasks.has(record.id)) return true;
-    const open = openInteractions(view, { about: { taskId: record.id } }).filter(
-      (row) => !waitsOnParentInteraction(view, row),
-    );
-    const unanswered = open.filter((row) => !responded.has(row.interactionId));
-    if (unanswered.length === 0) return false;
-    const before = options.introducedBefore;
-    return before === undefined || unanswered.some((row) => row.introducedAt < before);
-  });
+  const answeredTasks = new Set(
+    Object.values(view.responses).flatMap((response) => {
+      const row = excludeDeliveryIds.has(response.deliveryId)
+        ? view.interactions[response.interactionId]
+        : undefined;
+      const taskId = row === undefined ? undefined : interactionOwner(view, row).taskId;
+      return taskId === undefined ? [] : [taskId];
+    }),
+  );
+  return workingTasks(table).filter(
+    (record) =>
+      record.kind === "agent" &&
+      !answeredTasks.has(record.id) &&
+      openInteractions(view, { about: { taskId: record.id } }).some(
+        (row) => !waitsOnParentInteraction(view, row) && !responded.has(row.interactionId),
+      ),
+  );
 }
 
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
@@ -227,10 +205,24 @@ export function taskCancelResult(table: TaskTable, taskId: string): TaskCancelRe
 }
 
 export function liveRuns(state: SessionStateMap | undefined): readonly TaskRunAddress[] {
-  return [
-    ...getBlockingWorkflowToolRuns(state).map((run) => run.address),
-    ...liveTaskRuns(readTaskTable(state)),
-  ];
+  const work = readRunningWork(state);
+  const callRuns: TaskRunAddress[] = [];
+  if (Array.isArray(work?.calls)) {
+    for (const entry of work.calls) {
+      if (
+        isObject(entry) &&
+        isObject(entry.address) &&
+        isNonEmptyString(entry.address.runId) &&
+        isNonEmptyString(entry.address.hookToken)
+      ) {
+        callRuns.push({
+          hookToken: entry.address.hookToken,
+          runId: entry.address.runId,
+        });
+      }
+    }
+  }
+  return [...callRuns, ...liveTaskRuns(readTaskTable(state))];
 }
 
 export function liveTaskRuns(table: TaskTable): readonly TaskRunAddress[] {
@@ -509,9 +501,3 @@ function isTaskRun(value: unknown): value is TaskRun {
 function isTaskCall(value: unknown): value is TaskCall {
   return isObject(value) && isNonEmptyString(value.callId) && typeof value.turnId === "string";
 }
-
-export type TaskCancelReason =
-  | "superseded-by-message"
-  | "task-cancel"
-  | "turn-cancelled"
-  | "turn-ended";

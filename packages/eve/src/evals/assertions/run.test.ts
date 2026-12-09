@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { calledTool, toolOrder } from "#evals/assertions/run.js";
 import { deriveRunFacts } from "#evals/runner/derive-run-facts.js";
-import { stampTestEvents, testTurnFacts } from "#internal/testing/events.js";
+import { stampTestEvents, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 it("orders task controls and agent calls consistently with named tool assertions, excluding skills", async () => {

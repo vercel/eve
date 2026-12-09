@@ -6,7 +6,7 @@ import {
   beforeModelCall,
   evaluationError,
   definitionSession,
-} from "#internal/testing/definition-session.js";
+} from "#testing/definition-session.js";
 import { ParentSessionKey } from "#context/keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";

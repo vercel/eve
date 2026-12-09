@@ -1,4 +1,22 @@
 import {
+  isScopedAuthorizationRequiredError,
+  type ScopedAuthorization,
+  ScopedAuthorizationRequiredError,
+} from "#shared/authorization-errors.js";
+import {
+  resolveAuthorizationCallbackUrl,
+  stampChallengeDisplayName,
+  vercelConnectCallbackUrl,
+} from "#shared/authorization-callback-url.js";
+export {
+  isScopedAuthorizationRequiredError,
+  resolveAuthorizationCallbackUrl,
+  type ScopedAuthorization,
+  type ScopedAuthorizationRequiredError,
+  stampChallengeDisplayName,
+  vercelConnectCallbackUrl,
+};
+import {
   type AlsContext,
   type ContextContainer,
   contextStorage,
@@ -6,7 +24,6 @@ import {
 } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import {
-  type ConnectionAuthorizationChallenge,
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationRequiredError,
@@ -25,18 +42,14 @@ import {
   resolveConnectionPrincipal,
   resolveConnectionPrincipalFromAuth,
 } from "#runtime/connections/principal.js";
-import { AuthKey, type SessionAuthContext } from "#context/keys.js";
+import { AuthKey } from "#context/keys.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 import {
-  type AuthorizationDefinition,
-  type ConnectionAuthorizationContext,
   type ConnectionPrincipal,
   type InteractiveAuthorizationDefinition,
   supportsInteractiveAuthorization,
   type TokenResult,
 } from "#shared/connection-types.js";
-
-const LOCAL_HTTP_VERCEL_CONNECT_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "[::1]"]);
 
 type InFlightTokenMap = Map<string, Promise<TokenResult>>;
 
@@ -54,14 +67,6 @@ function inFlightTokenMap(ctx: AlsContext): InFlightTokenMap {
 
 function inFlightTokenKey(cacheScope: string, key: string): string {
   return `${cacheScope}\0${key}`;
-}
-
-export interface ScopedAuthorization {
-  readonly boundResponder?: SessionAuthContext;
-  readonly instanceId?: string;
-  readonly scope: string;
-  readonly authorization: Readonly<AuthorizationDefinition>;
-  readonly connection: ConnectionAuthorizationContext;
 }
 
 const scopedCompletions = new WeakMap<object, Map<string, Promise<void>>>();
@@ -145,26 +150,6 @@ export function createAuthorizationExecution(
   };
 }
 
-class ScopedAuthorizationRequiredError extends Error {
-  readonly scoped: ScopedAuthorization;
-  readonly justAuthorized: boolean;
-
-  constructor(scoped: ScopedAuthorization, justAuthorized: boolean, cause?: unknown) {
-    super("Authorization required.", { cause });
-    this.name = "ScopedAuthorizationRequiredError";
-    this.scoped = scoped;
-    this.justAuthorized = justAuthorized;
-  }
-}
-
-export type { ScopedAuthorizationRequiredError };
-
-export function isScopedAuthorizationRequiredError(
-  error: unknown,
-): error is ScopedAuthorizationRequiredError {
-  return error instanceof Error && error.name === "ScopedAuthorizationRequiredError";
-}
-
 export async function handleAuthorizationError(
   error: unknown,
   options: { readonly evictToken: boolean } = { evictToken: true },
@@ -196,7 +181,7 @@ export async function handleAuthorizationError(
 
   const [{ liveProjection }, { terminalSignInFailure }] = await Promise.all([
     import("#harness/session-machine/current.js"),
-    import("#harness/hitl/sign-ins.js"),
+    import("#execution/hitl/sign-in-callbacks.js"),
   ]);
   const projection = liveProjection();
   const refused =
@@ -336,8 +321,10 @@ export async function completeScopedAuthorization(
   if (!supportsInteractiveAuthorization(authorization)) return false;
 
   const ctx: AlsContext = loadContext();
-  const { SignInCompletedKey, consumeAuthorizationResult } =
-    await import("#harness/authorization.js");
+  const [{ SignInCompletedKey }, { consumeAuthorizationResult }] = await Promise.all([
+    import("#harness/authorization.js"),
+    import("#harness/authorization-attempts.js"),
+  ]);
   const report = ctx.get(SignInCompletedKey);
   const owner: object = report ?? ctx;
   const result = consumeAuthorizationResult(scope, input.instanceId);
@@ -436,8 +423,10 @@ async function startScopedAuthorization(
   const { scope, authorization, connection } = input;
   if (!supportsInteractiveAuthorization(authorization)) return undefined;
 
-  const { createAuthorizationAttempt, requestAuthorization } =
-    await import("#harness/authorization.js");
+  const [{ requestAuthorization }, { createAuthorizationAttempt }] = await Promise.all([
+    import("#harness/authorization.js"),
+    import("#harness/authorization-attempts.js"),
+  ]);
   const attempt = createAuthorizationAttempt(scope);
   if (attempt === undefined) return undefined;
 
@@ -478,37 +467,4 @@ function resolveScopedPrincipal(input: ScopedAuthorization, ctx?: AlsContext) {
         input.boundResponder,
         ctx,
       );
-}
-
-export function resolveAuthorizationCallbackUrl(input: {
-  readonly authorization: Readonly<AuthorizationDefinition>;
-  readonly callbackUrl: string;
-}): string {
-  if (input.authorization.vercelConnect === undefined) return input.callbackUrl;
-  return vercelConnectCallbackUrl(input.callbackUrl);
-}
-
-export function vercelConnectCallbackUrl(callbackUrl: string): string {
-  let url: URL;
-  try {
-    url = new URL(callbackUrl);
-  } catch {
-    return callbackUrl;
-  }
-
-  if (url.protocol !== "http:" || !LOCAL_HTTP_VERCEL_CONNECT_HOSTNAMES.has(url.hostname)) {
-    return callbackUrl;
-  }
-
-  url.hostname = "localhost";
-  return url.toString();
-}
-
-export function stampChallengeDisplayName(
-  challenge: ConnectionAuthorizationChallenge,
-  authorization: Readonly<AuthorizationDefinition>,
-): ConnectionAuthorizationChallenge {
-  const displayName = authorization.displayName ?? challenge.displayName;
-  if (displayName === challenge.displayName) return challenge;
-  return { ...challenge, displayName };
 }

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { loadContext } from "#context/container.js";
 import { AuthKey, ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/keys.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#public/definitions/sandbox.js";
 import { VercelSandbox } from "#public/sandbox/vercel.js";
 

@@ -19,12 +19,12 @@ import {
   readForwardedTraceAssertion,
   type ForwardedTraceAssertion,
   traceContentCeilingToDecision,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 import {
   intersectInstrumentationDecisions,
   readInstrumentationDecision,
   type InstrumentationDecision,
-} from "#shared/instrumentation-decision.js";
+} from "#shared/trace-policy.js";
 import {
   isSampledTrace,
   resolveTracePolicy,

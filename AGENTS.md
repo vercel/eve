@@ -46,6 +46,7 @@ pnpm fmt                # oxfmt
 pnpm lint               # oxlint (auto-fixes)
 pnpm typecheck          # TypeScript across the workspace
 pnpm guard:invariants   # mechanical code-invariant checks (CI)
+pnpm guard:eve-core     # @eve/core closure, bundle budget, and banned type-edge ratchet (CI)
 pnpm guard:docs-budget  # fixes/internal changes cannot grow docs (pre-commit & CI)
 pnpm docs:check         # docs frontmatter, nav, and 20 KB per-page cap
 
@@ -88,11 +89,12 @@ integration or scenario runs.
 1. **Public APIs are sensitive.** Public API changes usually require a
    `research/` plan, e2e coverage for golden paths and failure modes, and clear
    docs.
-2. **Lean, pure core.** `packages/eve/src/kernel/` is a pure, synchronous state
-   machine (`advance(state, event) -> { state, effect }`) driven by
-   `runKernel` in `execution/kernel-host.ts`. Never add I/O, vendor/provider
-   logic, `#context` reads, or `async` code to `src/kernel/`—add a
-   `KernelEffect` variant and handle it in `src/execution/`. Enforced at zero
+2. **Lean, pure core.** `packages/eve/src/kernel/` holds pure, synchronous
+   decision functions (`decideNext`, `decideAfterModel`, `sessionWait`,
+   `parksBeforeTurn`, `work-phase`, `session-state`) called by the
+   straight-line `driveKernel` in `execution/kernel-host.ts`. Never add I/O,
+   vendor/provider logic, `#context` reads, or `async` code to `src/kernel/`—
+   return a decision and perform its I/O in `src/execution/`. Enforced at zero
    baseline by `pnpm guard:invariants` (Rules 50–51, 60–63, 70–71).
 3. **KISS.** Choose the simplest, most legible design.
 4. **Code is liability.** Reuse shared abstractions and contain accidental
@@ -123,8 +125,31 @@ integration or scenario runs.
     [`packages/eve/src/internal/nitro/AGENTS.md`](./packages/eve/src/internal/nitro/AGENTS.md)
     when touching `internal/nitro/`.
 
-`pnpm guard:invariants` runs in CI; fix violations rather than editing the
-baseline (baselines may only shrink).
+12. **Sealed `@eve/core`.** `pnpm guard:eve-core` bundles
+    `embed/core-entry.ts` with Rolldown to enforce core's closure, bundle
+    budget, and banned type-import ceiling. `HostPorts` are narrow core-owned
+    interfaces—never `typeof <non-core impl>`, new ambient globals, or
+    `StepRuntime`/`SessionStore` callbacks that let hosts drive core transitions.
+13. **One fact, one home.** `CallReceipt` owns call settlement,
+    `kernel/wait.ts` (`sessionWait()`) is the sole wait authority, and
+    `kernel/decide.ts` (`decideNext()`) drives a straight-line host loop—no
+    shadow ledgers, duplicate wait predicates, or phase-machine ping-pong.
+14. **Intent before effect.** Durable hosts persist intent before irreversible
+    local side effects, publish each commit as an atomic prefix, and scope
+    reply/waiter ownership to the active fence (generation) and `deliveryId`.
+15. **Policy as harness, safety below `extends: false`.** Operational defaults
+    are named `defaultEveHarness` layers users can override or disable;
+    config-declared safety (`limits.sessionUsage`, approval responder
+    authorization, OAuth sign-in) and authored instructions/tools sit below
+    `extends: false`. `defineHarness({ on })` is observer-only: handler errors
+    are logged and never fail a turn.
+16. **Quarantine backcompat.** Keep legacy checkpoint and wire compatibility in
+    `packages/eve/src/backcompat/`, one folder per legacy format, with its
+    sunset condition in the changeset that adds it. Never import backcompat
+    from `@eve/core`, `kernel/`, `harness/`, `definitions/`, or `embed/`.
+
+`pnpm guard:invariants` and `pnpm guard:eve-core` run in CI; fix violations
+rather than editing or raising the baseline (baselines may only shrink).
 
 ## Research plans
 
@@ -170,6 +195,13 @@ pnpm --filter eve exec vitest run --config vitest.unit.config.ts <path> [-t "<na
 Run `pnpm build:compiled` first if you changed `#compiled/*`. Never commit
 fixture trees under `packages/eve/test/fixtures/`—define scenario apps inline
 as `ScenarioAppDescriptor` objects.
+
+**Test truth over ceremony.** Prefer real `createCoreSession` +
+`createScriptedModel` + `memory()` sessions over synthetic host simulators, and
+rely on the global unit `registerStreamContractChecker` for stream contracts.
+Never assert inside observer or event callbacks whose errors the runtime
+catches and logs—collect violations and assert outside. Never add test-only
+hooks or flags to production signatures.
 
 ## Templates
 

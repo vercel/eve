@@ -29,7 +29,7 @@ import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/world.js";
 
 const log = createLogger("channel.dispatch");
 
@@ -244,7 +244,7 @@ async function buildRouteArgs(input: {
   const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
   const hasPureMemorySkills =
     inProcessSource?.kind === "memory" &&
-    inProcessSource.manifest.workspaceResourceRoot.contentHash === undefined;
+    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
   const agent = hasPureMemorySkills
     ? createResolvedAgentDescriptionRouteArgs(() => {
         const current = inProcessGraph!.getAgent();

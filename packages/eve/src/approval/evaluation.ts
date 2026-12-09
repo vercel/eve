@@ -1,7 +1,7 @@
 import type { ApprovalContext, ApprovalPolicy, ApprovalStatus } from "#approval/definition.js";
 import { approvalDecision, type ApprovalDecision } from "#approval/status.js";
 import type { JsonValue } from "#shared/json.js";
-import { trackSteeredAsk } from "#tools/approval/policies.js";
+import { trackSteeredAsk } from "#approval/steered-marker.js";
 
 export interface RememberedApproval {
   readonly outcome: "accepted" | "declined";

@@ -6,6 +6,8 @@ import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
 import {
+  checkAdapterBoundary,
+  checkDomainImports,
   checkRule13,
   checkRule19,
   checkRule21,
@@ -22,6 +24,8 @@ import {
   checkRule62,
   checkRule70,
   checkRule71,
+  checkRule73,
+  checkWorkflowBoundary,
 } from "./guard-syntax-rules.mjs";
 
 const makeFile = (posix, content) =>
@@ -207,7 +211,7 @@ test("rule 50 keeps requests storage private with only the save and migration ex
 
   for (const file of [
     "packages/eve/src/harness/session-machine/commit.ts",
-    "packages/eve/src/execution/session/checkpoint-migrations.ts",
+    "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts",
   ]) {
     const violations = [];
     checkRule50(
@@ -324,6 +328,27 @@ test("rule 70 and 71 enforce kernel import allowlist and synchronicity including
   assert.equal(v71.length, 3);
 });
 
+test("rule 73 blocks #backcompat and eve/internal/legacy-events imports from kernel/harness/definitions/embed", () => {
+  const violations = [];
+  checkRule73(
+    makeFile(
+      "packages/eve/src/harness/bad.ts",
+      `import { a } from "#backcompat/v26/legacy-events.js";
+       import { b } from "eve/internal/legacy-events";
+       import { c } from "../backcompat/v26/legacy-events.js";`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 3);
+
+  const allowed = [];
+  checkRule73(
+    makeFile("packages/eve/src/execution/ok.ts", `import { b } from "eve/internal/legacy-events";`),
+    allowed,
+  );
+  assert.equal(allowed.length, 0);
+});
+
 test("collectComments handles contextual-keyword division, control-flow regexes, and U+2028/U+2029 line terminators", () => {
   const file = makeFile(
     "packages/eve/src/sample.ts",
@@ -385,5 +410,96 @@ test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs 
     assert.deepEqual(combinedResult, standaloneResult);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rules 74–79 reject upward and cross-domain imports without changing test access", () => {
+  const cases = [
+    ["protocol/example.ts", 'import type { T } from "#channel/types.js";', 74],
+    ["protocol/example.ts", 'export * from "../internal/feature.js";', 74],
+    ["protocol/example.ts", 'import("#execution/host.js");', 74],
+    ["client/example.ts", 'export * from "../internal/feature.js";', 75],
+    ["client/example.ts", 'import("#execution/host.js");', 75],
+    ["client/example.ts", 'type T = import("#cli/types.js").T;', 75],
+    ["shared/example.ts", 'export * from "#public/index.js";', 76],
+    ["internal/example.ts", 'import("../cli/dev/env.js");', 77],
+    ["testing/example.ts", 'import("#cli/dev/env.js");', undefined],
+    ["execution/example.ts", 'import("../testing/fixture.js");', 79],
+    ["testing/example.ts", 'import("#testing/fixture.js");', undefined],
+    ["execution/example.test.ts", 'import("#testing/fixture.js");', undefined],
+    ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
+    ["internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', undefined],
+    ["internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
+    ["client/example.ts", 'import("#evals/cli/eval.js");', 78],
+    ["cli/run.ts", 'import("#evals/cli/eval.js");', undefined],
+    ["evals/cli/eval.ts", 'import("#evals/mock.js");', undefined],
+    ["execution/example.ts", 'import("#self-modification/setup.js");', 78],
+    ["setup/example.ts", 'import("#self-modification/setup.js");', undefined],
+    ["client/example.test.ts", 'import("#internal/example.js");', undefined],
+    ["client/example.ts", 'const template = `import("#internal/example.js");`;', undefined],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkDomainImports(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      expected === undefined ? [] : [expected],
+      `${file}: ${code}`,
+    );
+  }
+});
+
+test("rule 80 contains Workflow SDK imports and directives, leaving only exact entry points", () => {
+  const cases = [
+    ["execution/tool.ts", 'import("#compiled/@workflow/core/index.js");', true],
+    ["execution/tool.ts", 'type World = import("@workflow/world").World;', true],
+    ["execution/tool.ts", 'export * from "workflow/runtime";', true],
+    ["execution/tool.ts", 'import "#compiled/workflow-runtime.js";', true],
+    ["execution/tool.ts", 'export async function work() { "use workflow"; }', true],
+    ["execution/tool.ts", 'export async function step() { "use step"; }', true],
+    ["execution/tool.ts", 'const snippet = `"use step";`;', false],
+    ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
+    ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
+    ["hosts/local/runs.ts", 'import("../workflow/tools/run.js");', false],
+    ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
+    ["internal/nitro/host/host-plugins.ts", 'import("#hosts/workflow/transform.js");', false],
+    [
+      "internal/nitro/host/host-plugins.ts",
+      'import("#hosts/workflow/bundle/workflow-builders.js");',
+      true,
+    ],
+    ["internal/nitro/host/other.ts", 'import("#hosts/workflow/transform.js");', true],
+  ];
+  for (const [file, code, blocked] of cases) {
+    const violations = [];
+    checkWorkflowBoundary(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      blocked ? [80] : [],
+      `${file}: ${code}`,
+    );
+  }
+});
+
+test("rules 81–82 keep built-in adapters out of runtime and public entries thin", () => {
+  const cases = [
+    ["hosts/workflow/test-runtime.ts", 'import("../../channels/slack/index.js");', 81],
+    ["embed/client.ts", 'export * from "eve/channels/slack";', 81],
+    ["execution/runtime.ts", 'import("#channel/adapter.js");', undefined],
+    ["public/channels/slack/index.ts", 'export * from "#channels/slack/index.js";', undefined],
+    ["public/channels/index.ts", 'export type { Adapter } from "#channel/adapter.js";', undefined],
+    ["public/channels/index.ts", "export const implementedHere = () => true;", 82],
+    ["public/channels/index.ts", 'export * from "#internal/channel.js";', 82],
+    ["react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
+    ["react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkAdapterBoundary(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      expected === undefined ? [] : [expected],
+      `${file}: ${code}`,
+    );
   }
 });

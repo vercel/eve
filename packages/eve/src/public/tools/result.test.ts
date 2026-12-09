@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 import { call, emptySessionView, foldEvents } from "#protocol/session-projection/public-view.js";
-import { stampTestEvents } from "#internal/testing/events.js";
+import { stampTestEvents } from "#testing/events.js";
 import type { JsonValue } from "#shared/json.js";
 
 function toolResult(toolName: string, output: JsonValue, isError?: boolean): ToolResultSource {

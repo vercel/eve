@@ -16,7 +16,7 @@ import {
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
-import type { InProcessRuntime } from "#execution/in-process/runtime.js";
+import type { LocalRuntime } from "#hosts/local/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#internal/model-auth/development-broker-protocol.js";
 import {
@@ -30,8 +30,9 @@ import {
   EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#protocol/routes.js";
-import { localDev, routeAuth } from "#public/channels/auth.js";
+import { localDev, routeAuth } from "#channels/auth.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
@@ -153,7 +154,7 @@ export async function startInProcessHttpServer(
 
   let release: (() => void) | undefined;
   let runtime: Runtime | undefined = options.runtime;
-  let ownedRuntime: InProcessRuntime | undefined;
+  let ownedRuntime: LocalRuntime | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
   let subscriptions: { close(): void } | undefined;
@@ -218,19 +219,14 @@ export async function startInProcessHttpServer(
     if (runtime === undefined) {
       const [
         { registerInProcessRuntime, registerInProcessSubscriptions },
-        { createInProcessRuntime },
-        { passThroughBoundary },
+        { createLocalRuntime },
         { createInProcessSubscriptionOwners },
       ] = await Promise.all([
         import("#execution/hosts.js"),
-        import("#execution/in-process/runtime.js"),
-        import("#execution/in-process/step-boundary.js"),
-        import("#execution/in-process/subscriptions.js"),
+        import("#hosts/local/runtime.js"),
+        import("#hosts/local/subscriptions.js"),
       ]);
-      ownedRuntime = createInProcessRuntime(
-        { agent: liveAgent },
-        { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
-      );
+      ownedRuntime = createLocalRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
       runtime = ownedRuntime;
       unregisterRuntime = registerInProcessRuntime(ownedRuntime);
       const subs = createInProcessSubscriptionOwners();
@@ -266,17 +262,16 @@ export async function startInProcessHttpServer(
         throw new Error("In-process HTTP server requires a compiled agent bundle.");
       }
       const source = compiled.compiledArtifactsSource;
-      const manifest =
-        source.kind === "memory"
-          ? source.manifest
-          : await (
-              await import("#runtime/loaders/manifest.js")
-            ).loadCompiledManifest({
-              compiledArtifactsSource: source,
-            });
+      const hostMetadata =
+        compiled.hostMetadata ??
+        (await (
+          await import("#runtime/loaders/bundled-artifacts.js")
+        ).loadHostMetadata({ compiledArtifactsSource: source }));
+      const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
       const artifactsConfig = resolveArtifactsConfig();
       const routeTable = createHostRouteTable({
-        manifest,
+        channelRoutes: rootNodeMeta.channelRoutes,
+        graph: compiled.graph,
         mode: "development",
         scheduleRegistrations: [],
         vercel: false,
@@ -307,8 +302,7 @@ export async function startInProcessHttpServer(
       httpApp.all(WORKFLOW_WEBHOOK_ROUTE_PATTERN, async (event) => {
         const { token } = getRouterParams(event, { decode: true });
         if (typeof token === "string") {
-          const { dispatchInProcessWebhook } =
-            await import("#execution/in-process/workflow-shim.js");
+          const { dispatchInProcessWebhook } = await import("#hosts/local/workflow-shim.js");
           const response = await dispatchInProcessWebhook(token, event.req);
           if (response !== undefined) return response;
         }

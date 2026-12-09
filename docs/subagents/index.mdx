@@ -190,7 +190,7 @@ The root session gets an `agent` tool by default. It starts a copy of the root a
 
 A copy uses the root's instructions, connections, auth, tools (except `agent`), and sandbox, so the root sees its file writes immediately. It starts with an empty conversation and state. Several copies can run at once, so give parallel copies separate files to write.
 
-Only the root session has `agent`: copies and declared subagents can't call it. To run a copy on another model, call it from a workflow with [`ctx.agent("agent", { model })`](/docs/tools/workflows#delegate-work-ctxagent), or export [`agent({ models })`](/docs/concepts/built-in-tools#agent) from `agent/tools/agent.ts`, which lets the model choose one of the models you list.
+Only the root session has `agent`: copies and declared subagents can't call it. To run a copy on another model or reasoning effort, call it from a workflow with [`ctx.agent("agent", { model, reasoning })`](/docs/tools/workflows#delegate-work-ctxagent), or export [`agent({ models })`](/docs/concepts/built-in-tools#agent) from `agent/tools/agent.ts` with listed models, `"*"`, or a resolver callback.
 
 To turn the tool off, set `tool: false` on the root agent:
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Conversation } from "#client/conversation.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 import { tuiSessionData } from "./conversation-view.js";

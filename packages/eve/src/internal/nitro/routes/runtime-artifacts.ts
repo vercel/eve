@@ -14,7 +14,6 @@ export interface DevelopmentNitroArtifactsConfig {
     readonly runtime: Runtime;
   };
   readonly kind: "development";
-  readonly moduleMapLoaderPath?: string;
 }
 
 export interface ProductionNitroArtifactsConfig {
@@ -36,7 +35,6 @@ export function resolveNitroCompiledArtifactsSource(
       return compiled.compiledArtifactsSource;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
-      moduleMapLoaderPath: config.moduleMapLoaderPath,
       sandboxAppRoot: config.appRoot,
     });
   }

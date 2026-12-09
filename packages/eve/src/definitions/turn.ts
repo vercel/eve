@@ -1,4 +1,4 @@
-import type { DynamicTurn } from "#dynamic/definition.js";
+import type { DynamicTurn } from "#dynamic/session-frame.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { SessionView, TurnRow } from "#protocol/session-projection/tables.js";
 

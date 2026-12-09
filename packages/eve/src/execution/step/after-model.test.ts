@@ -1,18 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { resolveCoreHost } from "#execution/core-host.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { eventsOf } from "#harness/publication.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
-import { readTurnState } from "#harness/session-machine/state.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
-import type { HarnessSession, StepResult } from "#harness/types.js";
-import { withPublished } from "#internal/testing/session-machine.js";
+import type { HarnessSession } from "#harness/types.js";
+import { withOpenTurn, withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 
 function call(toolName: string, overrides: Partial<EndingCall> = {}): EndingCall {
   return {
@@ -108,11 +111,9 @@ describe("handleStepResult missing outputSchema retries", () => {
   function runProseStep(initial: HarnessSession) {
     let current = initial;
     const emitted: SessionEvent[] = [];
-    const nextStep = async (session: HarnessSession): Promise<StepResult> => ({
-      next: null,
-      session,
-    });
     const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, initial.sessionId);
+    ctx.set(SessionAgentKey, createCoreAgent({ model: "openai/gpt-5.4" }).agent);
     enterSessionProjection(ctx, initial.state);
     const runtime: StepRuntime = {
       config: {
@@ -129,9 +130,9 @@ describe("handleStepResult missing outputSchema retries", () => {
       endsTurn: false,
       finalReplyOnly: false,
       hasDelegatedCaller: false,
+      hostPorts: resolveCoreHost({}),
       instrumentation: undefined,
       isFrameworkTool: () => false,
-      runStep: nextStep,
       setFrameworkTools: () => {},
     };
     const store: SessionStore = {
@@ -183,30 +184,22 @@ describe("handleStepResult missing outputSchema retries", () => {
     };
     return handleStepResult(runtime, store, prose as never).then((step) => ({
       emitted,
-      nextStep,
       step,
     }));
   }
 
   it("retries up to 2 times across compaction, fails with OUTPUT_SCHEMA_NOT_FULFILLED on the 3rd, and resets on a new turn", async () => {
-    const first = await runProseStep(openTurnSession("turn_0"));
-    expect(first.step.next).toBe(first.nextStep);
-    expect(readTurnState(first.step.session.state).missingFinalOutputRetries).toEqual({
-      count: 1,
-      turnId: "turn_0",
-    });
+    const initial = openTurnSession("turn_0");
+    const first = await runProseStep(initial);
+    expect(first.step.outcome.kind).toBe("continue");
     expect(JSON.stringify(first.step.session.history)).toContain(FINAL_OUTPUT_MISSING);
 
     const afterCompaction: HarnessSession = { ...first.step.session, history: [] };
     const second = await runProseStep(afterCompaction);
-    expect(second.step.next).toBe(second.nextStep);
-    expect(readTurnState(second.step.session.state).missingFinalOutputRetries).toEqual({
-      count: 2,
-      turnId: "turn_0",
-    });
+    expect(second.step.outcome.kind).toBe("continue");
 
     const third = await runProseStep(second.step.session);
-    expect(third.step.next).toBeNull();
+    expect(third.step.outcome.kind).not.toBe("continue");
     expect(third.emitted).toContainEqual(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -217,11 +210,12 @@ describe("handleStepResult missing outputSchema retries", () => {
       }),
     );
 
-    const nextTurn = await runProseStep(openTurnSession("turn_1"));
-    expect(nextTurn.step.next).toBe(nextTurn.nextStep);
-    expect(readTurnState(nextTurn.step.session.state).missingFinalOutputRetries).toEqual({
-      count: 1,
-      turnId: "turn_1",
-    });
+    const nextTurn = await runProseStep(
+      withOpenTurn(
+        { ...third.step.session, outputSchema: initial.outputSchema },
+        { sequence: 2, turnId: "turn_1" },
+      ),
+    );
+    expect(nextTurn.step.outcome.kind).toBe("continue");
   });
 });

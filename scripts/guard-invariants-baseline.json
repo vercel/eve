@@ -3,7 +3,7 @@
   "rule13_spreadTernaryByFile": {},
   "rule19_asyncLocalStorageAllowlist": [
     "packages/eve/src/context/container.ts",
-    "packages/eve/src/public/channels/slack/slackChannel.ts",
+    "packages/eve/src/channels/slack/slackChannel.ts",
     "packages/eve/src/runtime/sessions/runtime-session.ts"
   ],
   "rule21_authoredNameAllowlist": [],
@@ -15,7 +15,7 @@
     "packages/eve/src/runtime/agent/mock-model-adapter.ts": 1
   },
   "rule25_installRuntimeArtifactsAllowlist": [
-    "packages/eve/src/internal/testing/app-harness.ts",
+    "packages/eve/src/testing/app-harness.ts",
     "packages/eve/src/runtime/loaders/bundled-artifacts.ts",
     "packages/eve/src/internal/nitro/routes/runtime-artifacts.test.ts",
     "packages/eve/test/scenarios/runtime-loaders.scenario.test.ts"

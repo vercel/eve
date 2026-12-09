@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-target.js";
+import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
 
 import { createDevelopmentCredentialGate } from "./credential-gate.js";
 import type { DevelopmentOidcTokenResolution } from "./request-headers.js";

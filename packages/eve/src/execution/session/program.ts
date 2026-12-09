@@ -1,5 +1,5 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
-import { settleControlDeliveryStep } from "#execution/session/settle-control-delivery-step.js";
+import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
@@ -13,7 +13,7 @@ import {
   notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
-} from "#subagents/parent-notification.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
@@ -31,13 +31,13 @@ import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { cancelWorkingTasks, sessionTaskTable } from "#execution/tasks/session.js";
 import { workingTasks } from "#execution/tasks/table.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
-import { settleCancelledTurnStep } from "#execution/settle-cancelled-turn-step.js";
+import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
-import type { SessionTimeoutControl } from "#execution/session/timeout-control.js";
-import type { SessionHandoff } from "#execution/session/handoff.js";
-import { prewarmSessionStep } from "#execution/session/prewarm-step.js";
-import { stopIdleSessionSandboxStep } from "#execution/session/idle-sandbox-step.js";
+import type { SessionTimeoutControl } from "#execution/session/timeout.js";
+import type { SessionHandoff } from "#hosts/workflow/session/handoff.js";
+import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
+import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 
@@ -422,7 +422,8 @@ async function runSessionLoop(
     const transfer = await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
     if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
-    return { action: await runTurn({ delivery: next.delivery }), kind: "action" };
+    const payload = next.context === undefined ? {} : { context: next.context };
+    return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
   };
   const settleCancelledTurn = async (reportUsage: boolean, control?: ControlDelivery) => {
     const settled = await cursor.advanceWithHistory((state) =>

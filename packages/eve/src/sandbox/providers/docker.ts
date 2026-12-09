@@ -1,9 +1,9 @@
-import type { DockerCli } from "#execution/sandbox/bindings/docker-cli.js";
-import type { DockerSandboxProviderOptions } from "#execution/sandbox/bindings/docker.js";
+import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
+import type { DockerSandboxProviderOptions } from "#sandbox/runtime/bindings/docker.js";
 import {
   createDockerSandboxProvider,
   DOCKER_PROVIDER_NAME,
-} from "#execution/sandbox/bindings/local.js";
+} from "#sandbox/runtime/bindings/local.js";
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,

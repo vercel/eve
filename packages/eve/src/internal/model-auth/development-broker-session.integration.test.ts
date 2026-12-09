@@ -10,7 +10,9 @@ vi.mock("#compiled/just-secrets/index.js", () => ({
     },
   },
 }));
-vi.mock("#cli/dev/environment.js", () => ({ loadDevelopmentEnvironmentFiles: async () => {} }));
+vi.mock("#internal/development-environment.js", () => ({
+  loadDevelopmentEnvironmentFiles: async () => {},
+}));
 import { writeVercelSession } from "./store.js";
 import { VERCEL_MODEL_CLIENT_ID } from "./vercel.js";
 import { handleDevelopmentModelCredentialRequest } from "./development-broker-server.js";

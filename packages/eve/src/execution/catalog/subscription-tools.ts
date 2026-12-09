@@ -1,7 +1,7 @@
 import { scopeApprovalEvaluation } from "#approval/evaluation.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPrompt } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
-import type { ToolEntry } from "#definitions/definition.js";
+import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {

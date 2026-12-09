@@ -1,6 +1,6 @@
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 
-import type { ConnectionAuthorizationChallenge } from "#connections/errors.js";
+import type { ConnectionAuthorizationChallenge } from "#shared/connection-errors.js";
 import type { SessionContext } from "#context/session-context.js";
 import type { ApprovedCall } from "#tools/definition.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
