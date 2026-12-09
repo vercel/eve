@@ -42,3 +42,23 @@ export function readMessageContent(raw: Record<string, unknown>): string | undef
   const message = isObject(raw.message) ? raw.message : null;
   return isNonEmptyString(message?.content) ? message.content : undefined;
 }
+
+export function readMessageComponents(
+  raw: Record<string, unknown>,
+): readonly Readonly<Record<string, unknown>>[] {
+  const message = isObject(raw.message) ? raw.message : null;
+  if (!Array.isArray(message?.components)) return [];
+  return message.components.filter((entry): entry is Record<string, unknown> => isObject(entry));
+}
+
+export function hasDiscordEphemeralFlag(message: unknown): boolean {
+  return (
+    isObject(message) &&
+    typeof message.flags === "number" &&
+    (message.flags & DISCORD_EPHEMERAL_MESSAGE_FLAG) !== 0
+  );
+}
+
+export function isEphemeralInteractionMessage(raw: Record<string, unknown>): boolean {
+  return hasDiscordEphemeralFlag(raw.message);
+}

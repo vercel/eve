@@ -3,7 +3,8 @@ import {
   type DiscordComponentInteraction,
   type DiscordModalSubmitInteraction,
 } from "#public/channels/discord/inbound.js";
-import { parseAnswer, type ValidatedAnswer } from "#shared/input.js";
+import { isObject } from "#shared/guards.js";
+import { parseAnswer, type Answer, type ValidatedAnswer } from "#shared/input.js";
 import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { chunk, truncate } from "#public/channels/text.js";
@@ -202,6 +203,59 @@ export function deriveModalAnswers(
   const text = interaction.textInputs[DISCORD_HITL_FREEFORM_TEXT_INPUT_ID];
   if (!payload || text === undefined) return [];
   return [parseAnswer({ interactionId: payload.requestId, text })];
+}
+
+export function pendingInteractionLabel(answers: readonly Answer[]): string {
+  return answers.some((answer) => answer.optionId === "approve") ? "Approving…" : "Submitting…";
+}
+
+export function renderPendingInteractionComponents(input: {
+  readonly answers: readonly Answer[];
+  readonly customId: string;
+  readonly existingComponents: readonly Readonly<Record<string, unknown>>[];
+}): readonly Readonly<Record<string, unknown>>[] {
+  const label = pendingInteractionLabel(input.answers);
+  if (input.existingComponents.length === 0) {
+    return [
+      {
+        components: [
+          {
+            custom_id: input.customId,
+            disabled: true,
+            label,
+            style: 2,
+            type: DISCORD_COMPONENT_TYPE.BUTTON,
+          },
+        ],
+        type: DISCORD_COMPONENT_TYPE.ACTION_ROW,
+      },
+    ];
+  }
+  return input.existingComponents.map((row) => {
+    if (!Array.isArray(row.components)) return row;
+    return {
+      ...row,
+      components: row.components.map((component) =>
+        disablePendingComponent(component, input.customId, label),
+      ),
+    };
+  });
+}
+
+function disablePendingComponent(component: unknown, customId: string, label: string): unknown {
+  if (!isObject(component)) return component;
+  if (component.type === DISCORD_COMPONENT_TYPE.BUTTON) {
+    if (component.style === 5 && typeof component.custom_id !== "string") return component;
+    const disabled: Record<string, unknown> = { ...component, disabled: true };
+    if (component.custom_id === customId) disabled.label = label;
+    return disabled;
+  }
+  if (component.type === DISCORD_COMPONENT_TYPE.STRING_SELECT) {
+    const disabled: Record<string, unknown> = { ...component, disabled: true };
+    if (component.custom_id === customId) disabled.placeholder = label;
+    return disabled;
+  }
+  return { ...component, disabled: true };
 }
 
 function encodeHitlCustomId(prefix: string, payload: HitlCustomIdPayload): string {
