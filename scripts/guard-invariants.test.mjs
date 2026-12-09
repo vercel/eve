@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
@@ -26,6 +27,7 @@ import {
   checkRule71,
   checkRule73,
   checkWorkflowBoundary,
+  WORKFLOW_ENTRY_CALLERS,
 } from "./guard-syntax-rules.mjs";
 
 const makeFile = (posix, content) =>
@@ -531,4 +533,33 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
       `${file}: ${code}`,
     );
   }
+});
+
+test("guard allowlists and baselines reference only existing source files", () => {
+  const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
+  const eveSrc = join(repoRoot, "packages/eve/src");
+  const missing = [];
+
+  for (const [caller, targets] of WORKFLOW_ENTRY_CALLERS.entries()) {
+    if (!existsSync(join(eveSrc, caller))) missing.push(`WORKFLOW_ENTRY_CALLERS caller: ${caller}`);
+    for (const target of targets) {
+      const targetPath = join(eveSrc, "hosts/workflow", target.replace(/\.js$/, ".ts"));
+      if (!existsSync(targetPath)) {
+        missing.push(`WORKFLOW_ENTRY_CALLERS target: hosts/workflow/${target}`);
+      }
+    }
+  }
+
+  const baseline = JSON.parse(
+    readFileSync(join(repoRoot, "scripts/guard-invariants-baseline.json"), "utf8"),
+  );
+  for (const [key, value] of Object.entries(baseline)) {
+    if (key.startsWith("_")) continue;
+    const paths = Array.isArray(value) ? value : Object.keys(value);
+    for (const rel of paths) {
+      if (!existsSync(join(repoRoot, rel))) missing.push(`${key}: ${rel}`);
+    }
+  }
+
+  assert.deepEqual(missing, []);
 });
