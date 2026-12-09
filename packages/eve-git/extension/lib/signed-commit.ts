@@ -22,6 +22,18 @@ if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(options.repo || "")) fail("--repo o
 if (!options.branch) fail("--branch is required");
 if (options.merge !== undefined && !options.merge) fail("--merge ref is required");
 if (!process.env.GH_TOKEN) fail('GH_TOKEN is not set; invoke the configured authenticated gh tool with command "gh-signed-commit --repo owner/name --branch branch -m headline", repository "owner/name", a description of the intended commit, and workingDirectory set to the repository. Use the same repository for --repo and repository; the tool supplies the credential lease.');
+if (options.message && /\r?\n/.test(options.message)) {
+  const [firstLine, ...rest] = options.message.split(/\r?\n/);
+  const extraBody = rest.join("\n").replace(/^\n+/, "").trimEnd();
+  options.message = firstLine;
+  if (extraBody) {
+    if (!options.body) options.body = extraBody;
+    else {
+      const sep = isTrailerBlock(extraBody.split(/\r?\n[ \t]*\r?\n/).at(-1)) && isTrailerBlock(options.body) ? "\n" : "\n\n";
+      options.body = extraBody + sep + options.body;
+    }
+  }
+}
 
 const [owner, repo] = options.repo.split("/");
 const api = "https://api.github.com";
@@ -219,7 +231,7 @@ async function publishLocalMerge(mergeHead) {
     const buildCommits = async (body, allowRetry) => {
       let tip = head;
       if (restore.length > 0) {
-        const trailers = (body || "").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
+        const trailers = [headline, body].filter(Boolean).join("\n").split(/\r?\n/).filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line)).join("\n");
         const prepMessage = commitMessage("Prepare merge of " + label + " into " + options.branch, trailers);
         const prepCommit = await createCommitOnBranch(temp, head, prepMessage, prep);
         if (signOff) {
@@ -316,7 +328,7 @@ async function resetTempBranch(temp, sha) {
 function parseSignOffs(text) {
   const results = [];
   for (const raw of (text || "").split(/\r?\n/)) {
-    if (!/^\s*signed-off-by:/iu.test(raw)) continue;
+    if (!/^signed-off-by:/iu.test(raw)) continue;
     const match = /^Signed-off-by: (\S(?:.*\S)?) <([^<>\s]+)>[ \t]*$/iu.exec(raw);
     results.push(match ? { raw, valid: true, name: match[1], email: match[2] } : { raw, valid: false, name: "", email: "" });
   }
@@ -335,15 +347,19 @@ function formatSignOff(author) {
   return "Signed-off-by: " + author.name.trim() + " <" + author.email.trim() + ">";
 }
 
+function isTrailerBlock(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return false;
+  return trimmed.split(/\r?\n/).every((line) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(line));
+}
+
 function withSignOff(body, author) {
   const trailer = formatSignOff(author);
   const trimmed = (body || "").trimEnd();
   if (!trimmed) return trailer;
   if (trimmed.split(/\r?\n/).some((line) => line.trim().toLowerCase() === trailer.toLowerCase())) return body;
   const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n/);
-  const last = paragraphs[paragraphs.length - 1].split(/\r?\n/);
-  const extendsTrailers = last.every((line) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(line));
-  return trimmed + (extendsTrailers ? "\n" : "\n\n") + trailer;
+  return trimmed + (isTrailerBlock(paragraphs[paragraphs.length - 1]) ? "\n" : "\n\n") + trailer;
 }
 
 function requireAuthor(commit) {
@@ -356,13 +372,22 @@ function requireAuthor(commit) {
 }
 
 function findSignOffMismatch(text, author) {
-  for (const entry of parseSignOffs(text)) {
+  const entries = parseSignOffs(text);
+  if (entries.length === 0) return { raw: "", valid: false, name: "", email: "", missing: true };
+  for (const entry of entries) {
     if (!sameAuthor(entry, author)) return entry;
   }
   return null;
 }
 
 function signOffMismatchError(bad, author) {
+  if (bad.missing) {
+    return (
+      "commit message is missing a Signed-off-by trailer for GitHub commit author " +
+      JSON.stringify(author.name + " <" + author.email + ">") +
+      "; pass --signoff (-s) without a manual Signed-off-by, or use: " + formatSignOff(author)
+    );
+  }
   const found = bad.valid ? bad.name + " <" + bad.email + ">" : bad.raw.trim();
   return (
     "Signed-off-by " + JSON.stringify(found) +
@@ -411,13 +436,14 @@ async function lookupViewer() {
       const gql = await fetch(api + "/graphql", {
         method: "POST",
         headers,
-        body: JSON.stringify({ query: "query { viewer { login databaseId } }" }),
+        body: JSON.stringify({ query: "query { viewer { login name databaseId } }" }),
       });
       if (gql.ok) {
         const payload = await gql.json();
         const viewer = payload?.data?.viewer;
         const login = typeof viewer?.login === "string" ? viewer.login.trim() : "";
-        if (login) return { login, name: login, email: null, id: typeof viewer?.databaseId === "number" ? viewer.databaseId : null };
+        const name = (typeof viewer?.name === "string" ? viewer.name.trim() : "") || login;
+        if (name) return { login, name, email: null, id: typeof viewer?.databaseId === "number" ? viewer.databaseId : null };
       }
     }
   } catch {}

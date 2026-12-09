@@ -135,6 +135,10 @@ globalThis.fetch = async (url, init = {}) => {
         data: {
           viewer: {
             login: process.env.FAKE_VIEWER_LOGIN || process.env.FAKE_USER_LOGIN || "eve-git-test",
+            name:
+              process.env.FAKE_VIEWER_NAME === undefined
+                ? null
+                : process.env.FAKE_VIEWER_NAME || null,
             databaseId: Number(process.env.FAKE_USER_ID || "42"),
           },
         },

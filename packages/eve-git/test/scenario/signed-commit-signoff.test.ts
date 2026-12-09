@@ -444,6 +444,87 @@ test("rejects malformed trailers, wrong author name, -s paired with a wrong manu
   assert.equal(await tempBranches(), "");
 });
 
+test("uses GraphQL viewer name on /user 403, ignores indented prose Signed-off-by, and carries multi-line -m sign-offs onto conflict-merge commits", async () => {
+  const restrictedUserEnv = {
+    FAKE_USER_STATUS: "403",
+    FAKE_VIEWER_LOGIN: "ada-example",
+    FAKE_VIEWER_NAME: "Ada Example",
+    FAKE_USER_ID: "1001",
+    FAKE_AUTHOR_NAME: "Ada Example",
+    FAKE_AUTHOR_EMAIL: "ada@example.com",
+  };
+  await writeFile(join(work, "shared.txt"), "restricted token edit\n");
+  await git(work, "add", "shared.txt");
+  const restricted = await run(
+    [
+      "--repo",
+      "owner/repo",
+      "--branch",
+      "restricted-branch",
+      "-m",
+      "fix: restricted",
+      "-b",
+      "Signed-off-by: Ada Example <ada@example.com>",
+    ],
+    restrictedUserEnv,
+  );
+  assert.equal(
+    await git(remote, "show", "-s", "--format=%B", restricted.stdout.trim()),
+    "fix: restricted\n\nSigned-off-by: Ada Example <ada@example.com>",
+  );
+  assert.equal(await tempBranches(), "");
+
+  await git(work, "checkout", "--quiet", "main");
+  await writeFile(join(work, "shared.txt"), "prose edit\n");
+  await git(work, "add", "shared.txt");
+  const proseBody =
+    "Document DCO handling.\n\nExample:\n  Signed-off-by: Linus Example <linus@example.com>";
+  const prose = await run(
+    ["--repo", "owner/repo", "--branch", "prose-branch", "-m", "docs: dco", "-b", proseBody],
+    restrictedUserEnv,
+  );
+  assert.equal(
+    await git(remote, "show", "-s", "--format=%B", prose.stdout.trim()),
+    `docs: dco\n\n${proseBody}`,
+  );
+
+  const userEnv = {
+    FAKE_AUTHOR_NAME: "Ada Example",
+    FAKE_AUTHOR_EMAIL: "ada@example.com",
+    FAKE_USER_LOGIN: "ada-example",
+    FAKE_USER_ID: "1001",
+  };
+  const beforeConflict = await commitOn("feature", { "shared.txt": "feature side\n" });
+  await commitOn("main", { "shared.txt": "main side\n" });
+  await git(work, "checkout", "--quiet", "feature");
+  await assert.rejects(git(work, "merge", "main"));
+  await writeFile(join(work, "shared.txt"), "resolved side\n");
+  await git(work, "add", "shared.txt");
+  const merged = await run(
+    [
+      "--repo",
+      "owner/repo",
+      "--branch",
+      "feature",
+      "-m",
+      "Merge main\n\nSigned-off-by: Ada Example <ada@example.com>",
+      "-b",
+      "Co-authored-by: bot <bot@example.test>",
+    ],
+    userEnv,
+  );
+  const commits = (
+    await git(remote, "rev-list", "--first-parent", `${beforeConflict}..${merged.stdout.trim()}`)
+  ).split("\n");
+  assert.equal(commits.length, 3);
+  for (const sha of commits) {
+    const commitMsg = await git(remote, "show", "-s", "--format=%B", sha);
+    assert.match(commitMsg, /^Signed-off-by: Ada Example <ada@example\.com>$/mu);
+    assert.match(commitMsg, /^Co-authored-by: bot <bot@example\.test>$/mu);
+  }
+  assert.equal(await tempBranches(), "");
+});
+
 async function commitOn(branch: string, files: Record<string, string>) {
   const exists = await git(work, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(
     () => "",
