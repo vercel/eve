@@ -4,7 +4,12 @@ import {
   sleep as workflowSleep,
 } from "#compiled/@workflow/core/index.js";
 
-import type { WorkflowStepToolContext, WorkflowToolContext } from "#tools/workflow-definition.js";
+import type {
+  WorkflowServeContext,
+  WorkflowServeReceive,
+  WorkflowStepToolContext,
+  WorkflowToolContext,
+} from "#tools/workflow-definition.js";
 import { ensureTestWorkflowId, stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 import { defineChannel, POST } from "#channels/index.js";
@@ -420,6 +425,18 @@ export async function napWorkflow(input: { readonly ms?: number }): Promise<{ sl
   return { slept: ms };
 }
 
+export async function echoServeWorkflow(
+  receive: WorkflowServeReceive<{ readonly text: string }>,
+  ctx: WorkflowServeContext,
+): Promise<void> {
+  "use workflow";
+  let count = 0;
+  for (let call = await receive(); call !== undefined; call = await receive()) {
+    count += 1;
+    ctx.reply({ count, text: call.input.text });
+  }
+}
+
 for (const workflow of [
   deployServiceWorkflow,
   authorizedDeployWorkflow,
@@ -442,6 +459,7 @@ for (const workflow of [
   sendThenSleepWorkflow,
   sendFromStepWorkflow,
   napWorkflow,
+  echoServeWorkflow,
 ]) {
   ensureTestWorkflowId(workflow);
 }

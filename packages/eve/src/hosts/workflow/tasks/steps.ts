@@ -18,6 +18,7 @@ import {
   markTaskRunStarted,
   readTaskTable,
   recordTaskRunUsage,
+  retireIdleResumableTasks,
   settleRemainingTaskCalls,
   settleTaskCalls,
   writeTaskTable,
@@ -65,6 +66,7 @@ export type TaskRunMessage = Extract<
 >;
 
 export const TASK_CANCEL_REASON = "The task was cancelled.";
+export const DEPLOYMENT_HANDOFF_TASK_END_REASON = "The session moved to a new deployment.";
 const TURN_CANCEL_REASON = "The turn that called the tool was cancelled.";
 
 export async function applyTaskRunMessage(
@@ -229,6 +231,38 @@ export async function cancelTasks(
       };
     }),
   ]);
+  return finishCancelledRuns(committed, cancelledOutright);
+}
+
+export async function retireIdleTasksStep(
+  input: SessionStepInput,
+): Promise<SessionStateTransition> {
+  "use step";
+  return await withSessionStateDelta(input, async (step) => {
+    const session = readDurableSession(step.sessionState);
+    const { retired, table } = retireIdleResumableTasks(readTaskTable(session.state));
+    if (retired.length === 0) {
+      return { serializedContext: step.serializedContext, sessionState: step.sessionState };
+    }
+    const outcome: TaskOutcome = { reason: "deployment-handoff", status: "cancelled" };
+    const committed = await commitSessionStep(
+      { ...step, sessionState: saveTable(step.sessionState, session, table) },
+      (view) => retired.map(({ taskId }) => endTask(view, { outcome, taskId })),
+      { origin: "own" },
+    );
+    const cancelledOutright = await stopRuns(
+      retired.map(({ run }) => ({ ends: true, run })),
+      { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
+      { waitForEnd: false },
+    );
+    return finishCancelledRuns(committed, cancelledOutright);
+  });
+}
+
+function finishCancelledRuns(
+  committed: PublishedSessionEvents,
+  cancelledOutright: readonly string[],
+): PublishedSessionEvents {
   if (cancelledOutright.length === 0) return committed;
   const current = readDurableSession(committed.sessionState);
   let finished = readTaskTable(current.state);

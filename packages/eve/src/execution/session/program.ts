@@ -28,7 +28,7 @@ import {
   type TurnControl,
 } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelWorkingTasks, sessionTaskTable } from "#execution/tasks/session.js";
+import { cancelWorkingTasks, retireIdleTasks, sessionTaskTable } from "#execution/tasks/session.js";
 import { workingTasks } from "#execution/tasks/table.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
@@ -71,6 +71,7 @@ export interface SessionBoot {
   readonly deploymentId: string;
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
+  readonly retireIdleTasks?: boolean;
   readonly start: SessionStart;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
@@ -468,6 +469,11 @@ async function runSessionLoop(
     }
   };
   const runInitialAction = async (): Promise<SessionActionResult> => {
+    if (boot.retireIdleTasks === true) {
+      await retireIdleTasks(cursor);
+      const end = pendingSessionEnd(cursor.serializedContext);
+      if (end !== undefined) return { kind: "terminal", outcome: hookEnded(end.hook) };
+    }
     if (boot.compactFirst === true) {
       await runTurn({ control: "compact" });
       compactionHandoffDue = false;
