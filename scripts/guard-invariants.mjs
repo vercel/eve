@@ -257,7 +257,8 @@
  *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
  *   rule 74 — `protocol/` cannot import `channel/`, `internal/`, or `execution/`.
  *   rule 75 — `client/` cannot import `channel/`, `internal/`, `execution/`, or `cli/`.
- *   rule 76 — `shared/` cannot import `public/`.
+ *   rule 76 — `shared/` cannot import `public/`, and its value imports stay
+ *             within `shared/`, `protocol/`, `#compiled/`, and external packages.
  *   rule 77 — Only `cli/` and test support may import `cli/`.
  *   rule 78 — Keep `computer-use/`, `extensions/`, `evals/`, and `self-modification/`
  *             as leaves. Only their own domains, the exact internal git mount,

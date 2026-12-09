@@ -1,6 +1,6 @@
 import type { Plugin } from "vite";
 
-import { createEveVitePlugin, type EveVitePluginOptions } from "#shared/vite-eve-plugin.js";
+import { createEveVitePlugin, type EveVitePluginOptions } from "#framework/vite-eve-plugin.js";
 
 export {
   createEveHandle,

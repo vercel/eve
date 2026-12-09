@@ -28,7 +28,7 @@ import { localDev, placeholderAuth, vercelOidc } from "#channels/auth.js";
 import { eveChannel } from "#channels/eve.js";
 import { resolveEveDestinationPrefix } from "#public/next/server.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { createEveVitePlugin } from "#shared/vite-eve-plugin.js";
+import { createEveVitePlugin } from "#framework/vite-eve-plugin.js";
 
 const LAN_CLIENT = "192.0.2.10";
 

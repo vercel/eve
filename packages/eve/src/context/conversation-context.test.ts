@@ -7,7 +7,7 @@ import { buildConversationContext, toAudienceCaller } from "#channel/conversatio
 import {
   ConversationContextKey,
   UNKNOWN_CONVERSATION_CONTEXT,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 
 const auth: SessionAuthContext = {
   attributes: {},

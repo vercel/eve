@@ -3,7 +3,7 @@ import type { SessionAuth, SessionParent, SessionPredecessor } from "#context/ke
 import type { SessionSchedule } from "#context/session-schedule.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 
 /**
  * The session's latest turn, running or not. Its `id` keys a memo that runs once per turn: it

@@ -3,7 +3,7 @@ export type { TelegramChannelCredentials } from "#channels/telegram/credentials.
 import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TelegramInstrumentationMetadata } from "#channels/telegram/index.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { defaultDeliverResult, type ChannelAdapterContext } from "#channel/adapter.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import {

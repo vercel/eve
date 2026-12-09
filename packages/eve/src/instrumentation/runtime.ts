@@ -51,8 +51,8 @@ import { readInstrumentationSessionContext } from "#instrumentation/session-cont
 import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
 import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
 import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
-import { readConversationId } from "#shared/conversation-identity.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+import { readConversationId } from "#context/conversation-identity.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import {
   getInstrumentationRuntime,
   registerInstrumentationRuntime,

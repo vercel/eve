@@ -12,7 +12,7 @@ import {
   SteeredByKey,
   TraceRootKey,
 } from "#context/keys.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { ContextContainer } from "#context/container.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
@@ -30,7 +30,7 @@ import {
 import type { RuntimeActionResult, RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { SessionAuthContext, SessionParent, SessionTraceRoot } from "#channel/types.js";
 import type { ContextReader } from "#context/key.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";

@@ -6,7 +6,7 @@ import { serializeContext } from "#context/serialize.js";
 import { resolveToolCallAgentTrace } from "#tracing/eve/agent-invocation-coordinator.js";
 import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
 import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 
 const actionKey = actionIdempotencyKey("session-1", "turn-1", "workflow");
 const conversation: ConversationContext = {

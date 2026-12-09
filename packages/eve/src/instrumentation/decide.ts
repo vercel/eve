@@ -25,7 +25,7 @@ import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import { withOperationTraceContext } from "#tracing/eve/conversation-context.js";
 import { gatewayCostAttributes, readGatewayCostData } from "#tracing/eve/gateway.js";
 import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
 
 export async function decideWithTracing<
   const Questions extends Readonly<Record<string, DecisionQuestion>>,

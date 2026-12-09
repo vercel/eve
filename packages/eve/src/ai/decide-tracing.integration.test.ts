@@ -29,7 +29,7 @@ import {
 } from "#instrumentation/runtime.js";
 import { decide } from "#public/ai/index.js";
 import { decideFor } from "#ai/decide.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
 import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
 import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";

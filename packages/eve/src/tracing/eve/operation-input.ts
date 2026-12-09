@@ -1,4 +1,4 @@
-import { resolveConversationId } from "#shared/conversation-identity.js";
+import { resolveConversationId } from "#context/conversation-identity.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
 import {
   createAgentRun,

@@ -32,7 +32,7 @@ import type {
   InstrumentationTurnStartedEvent,
 } from "#instrumentation/lifecycle.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
-import type { ConversationEnvironment } from "#shared/conversation-context.js";
+import type { ConversationEnvironment } from "#context/conversation-context.js";
 import { createEveTracing } from "#tracing/eve/operation-input.js";
 import {
   gatewayCostAttributes,

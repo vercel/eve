@@ -1,7 +1,7 @@
 import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
 import type { ChannelOnEvent, ChannelOnSubscribe } from "#shared/channel-subscriptions.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#public/definitions/channel.js";

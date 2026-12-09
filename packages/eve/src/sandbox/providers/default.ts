@@ -14,7 +14,7 @@ import {
 import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { isObject } from "#shared/guards.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import type {
   SandboxNetworkOptions,
   SandboxNetworkPolicy,

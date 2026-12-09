@@ -1,5 +1,5 @@
 import type { SandboxSession } from "#public/definitions/sandbox.js";
-import { MODEL_HOST_SKILL_ROOT, resolveSandboxModelPath } from "#shared/skill-paths.js";
+import { MODEL_HOST_SKILL_ROOT, resolveSandboxModelPath } from "#sandbox/skill-paths.js";
 
 export async function resolveAbsoluteFilePath(
   sandbox: SandboxSession,

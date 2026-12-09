@@ -9,7 +9,7 @@ import {
   MODEL_SKILL_ROOT,
   resolveSandboxModelPath,
   resolveSandboxSkillRoot,
-} from "#shared/skill-paths.js";
+} from "#sandbox/skill-paths.js";
 
 const HOME_PROBE_COMMAND = `printf '%s\\n' "$HOME"`;
 

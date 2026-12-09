@@ -1,7 +1,7 @@
 import { createAgentDelegationTransport } from "#compiled/@vercel/agent-runs/delegation.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { SessionParent, SessionTraceSeed } from "#channel/types.js";
-import { resolveConversationId } from "#shared/conversation-identity.js";
+import { resolveConversationId } from "#context/conversation-identity.js";
 import { intersectInstrumentationDecisions } from "#shared/trace-policy.js";
 import { readConversationBaggage } from "#tracing/eve/conversation-context.js";
 

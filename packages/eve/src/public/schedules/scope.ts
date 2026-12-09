@@ -1,5 +1,5 @@
 import type { ScheduleScopeContext } from "#public/schedules/subscription.js";
-import { principalScope } from "#shared/principal-scope.js";
+import { principalScope } from "#context/principal-scope.js";
 
 /**
  * The default dynamic schedule scope: each signed-in caller manages only their own schedules. It

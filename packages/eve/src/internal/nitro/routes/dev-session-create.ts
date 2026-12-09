@@ -20,7 +20,7 @@ import {
   InvalidSessionHistoryError,
   type SessionHistoryMessage,
   validateSessionHistory,
-} from "#shared/session-history.js";
+} from "#internal/session-history.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";

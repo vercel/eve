@@ -5,12 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { ConfigEnv, ProxyOptions, UserConfig } from "vite";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { resolveSharedEveDevServer } from "#shared/framework-eve-server.js";
+import { resolveSharedEveDevServer } from "#framework/eve-server.js";
 
 import { eveVite } from "./index.js";
 
-vi.mock("#shared/framework-eve-server.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#shared/framework-eve-server.js")>()),
+vi.mock("#framework/eve-server.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#framework/eve-server.js")>()),
   resolveSharedEveDevServer: vi.fn(),
 }));
 

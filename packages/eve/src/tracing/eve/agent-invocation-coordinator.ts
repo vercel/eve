@@ -1,8 +1,8 @@
 import type { SessionTraceSeed } from "#channel/types.js";
 import { ConversationIdKey } from "#context/keys.js";
-import { readConversationId } from "#shared/conversation-identity.js";
+import { readConversationId } from "#context/conversation-identity.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   readForwardedTraceAssertion,

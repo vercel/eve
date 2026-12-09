@@ -80,7 +80,7 @@ import {
   requireSessionId,
 } from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { attachClientContext } from "#internal/client-context.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {

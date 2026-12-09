@@ -25,8 +25,8 @@ vi.mock("@nuxt/kit", () => ({
   extendRouteRules: vi.fn(),
 }));
 
-vi.mock("#shared/framework-eve-integration.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#shared/framework-eve-integration.js")>()),
+vi.mock("#framework/eve-integration.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#framework/eve-integration.js")>()),
   addEveVercelServices: vi.fn(async () => undefined),
   resolveEveAgentDevServer: vi.fn(async () => ({ origin: "http://127.0.0.1:49152" })),
   resolveEveAgents: vi.fn(async (projectRoot: string) => [
@@ -36,7 +36,7 @@ vi.mock("#shared/framework-eve-integration.js", async (importOriginal) => ({
 
 const { addImports, extendRouteRules } = await import("@nuxt/kit");
 const { addEveVercelServices, resolveEveAgentDevServer, resolveEveAgents } =
-  await import("#shared/framework-eve-integration.js");
+  await import("#framework/eve-integration.js");
 
 await import("./module.js");
 

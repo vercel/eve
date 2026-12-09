@@ -11,7 +11,7 @@ import {
   startEveProductionServer,
   type EveFrameworkHost,
   type EveProcessHandle,
-} from "#shared/framework-eve-server.js";
+} from "#framework/eve-server.js";
 
 const EVE_BASE_URL_ENV = "EVE_BASE_URL";
 export const NEXT_PHASE_PRODUCTION_BUILD = "phase-production-build";

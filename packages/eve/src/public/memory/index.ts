@@ -1,5 +1,5 @@
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import { createHash } from "node:crypto";
 
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";

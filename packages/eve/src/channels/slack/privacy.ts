@@ -4,7 +4,7 @@ import { readSlackSpaceType } from "#channels/slack/space.js";
 import type {
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 
 type SlackConversationPrivacy = "private" | "public" | "unknown";
 

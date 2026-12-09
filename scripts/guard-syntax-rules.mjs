@@ -968,7 +968,7 @@ export function checkRule53(file, violations) {
 
 const RULE58_NITRO_OPTIONS_WRITERS = new Set([
   "packages/eve/src/internal/nitro/host/instrumentation-entry.ts",
-  "packages/eve/src/shared/vite-eve-plugin.ts",
+  "packages/eve/src/framework/vite-eve-plugin.ts",
 ]);
 
 function isNitroOptionsMember(expr) {
@@ -1326,7 +1326,13 @@ export function checkDomainImports(file, violations) {
       /^#(?:channel|internal|execution|cli)\//.test(target)
     ) {
       rule = 75;
-    } else if (from.startsWith("shared/") && target.startsWith("#public/")) {
+    } else if (
+      from.startsWith("shared/") &&
+      (target.startsWith("#public/") ||
+        (!imp.isTypeOnly &&
+          target.startsWith("#") &&
+          !/^#(?:shared|protocol|compiled)\//.test(target)))
+    ) {
       rule = 76;
     } else if (
       target.startsWith("#cli/") &&

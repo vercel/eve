@@ -11,8 +11,8 @@ import {
 } from "#shared/trace-policy.js";
 import { readInstrumentationDecision } from "#shared/trace-policy.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationEnvironment } from "#shared/conversation-context.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import type { ConversationEnvironment } from "#context/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function createEveCapturePolicy(input: {
   readonly stateStore: AgentTraceStateStore;

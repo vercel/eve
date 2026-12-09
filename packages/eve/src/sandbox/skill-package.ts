@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
-import { resolveSandboxSkillRoot, resolveSandboxSkillWritePath } from "#shared/skill-paths.js";
+import { resolveSandboxSkillRoot, resolveSandboxSkillWritePath } from "#sandbox/skill-paths.js";
 
 export interface NormalizedSkillPackageFile {
   readonly content: Buffer;

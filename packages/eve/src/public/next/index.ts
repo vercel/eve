@@ -8,7 +8,7 @@ import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
 import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
-import { resolveDevServerTimeout } from "#shared/framework-eve-server.js";
+import { resolveDevServerTimeout } from "#framework/eve-server.js";
 import { resolveEveBinaryPath } from "#shared/resolve-eve-binary.js";
 import {
   EVE_NEXT_HOST,

@@ -4,7 +4,7 @@ import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildSerializedContext(overrides: {
   acceptedDeploymentId?: string;

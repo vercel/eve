@@ -14,7 +14,7 @@ import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import {
   getSandboxEnvironmentRuntime,
   type SandboxEnvironmentIdentity,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 

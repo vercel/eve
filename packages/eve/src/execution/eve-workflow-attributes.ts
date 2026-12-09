@@ -14,7 +14,7 @@ import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import {
   ConversationContextKey,
   normalizeConversationContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { isSampledTrace } from "#shared/trace-policy.js";
 import { resolveForwardedTraceSeed } from "#shared/trace-policy.js";

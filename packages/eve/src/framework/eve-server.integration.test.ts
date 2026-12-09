@@ -12,7 +12,7 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
-import { resolveSharedEveDevServer } from "./framework-eve-server.js";
+import { resolveSharedEveDevServer } from "./eve-server.js";
 
 const tempRoots: string[] = [];
 

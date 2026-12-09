@@ -15,7 +15,7 @@ import type {
 } from "#channel/types.js";
 import { type Answer, parseAnswers, type StrictAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { attachInputText } from "#internal/input-text.js";
 
 /** Options for sending a message from a channel-local continuation address. */
