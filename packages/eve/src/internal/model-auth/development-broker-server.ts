@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import { timingSafeEqualStrings } from "#internal/nitro/dev-client-address.js";
-import { DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER } from "#internal/workflow/development-world-protocol.js";
+import { DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER } from "#internal/application/dev-transport.js";
 import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
 import { resolveModelApiKey } from "./api-key.js";
 import { resolveGatewayModelCredential } from "./gateway-credential.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
+  DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
   DEVELOPMENT_MODEL_REJECTED_HEADER,
+  isMissingModelCredentialError,
   type DevelopmentModelCredential,
 } from "./development-broker-protocol.js";
 
@@ -51,9 +53,15 @@ export async function handleDevelopmentModelCredentialRequest(
       };
     }
     return Response.json(credential, { headers });
-  } catch {
+  } catch (error) {
     return Response.json(
-      { error: "The model connection is unavailable. Run /login to reconnect." },
+      {
+        error: "The model connection is unavailable. Run /login to reconnect.",
+        ...(provider === "gateway" &&
+          isMissingModelCredentialError(error) && {
+            reason: DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
+          }),
+      },
       { status: 503, headers },
     );
   }

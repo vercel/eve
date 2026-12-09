@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createDockerSandboxHarness } from "#internal/testing/docker-sandbox-runtime.js";
 import type { DockerCli } from "#execution/sandbox/bindings/docker-cli.js";
+import { ensureDockerBaseImage } from "#execution/sandbox/bindings/docker-templates.js";
 
 function createContainerStoreCli() {
   let exists = false;
@@ -17,7 +18,7 @@ function createContainerStoreCli() {
       };
     }
     if (args[0] === "run") exists = true;
-    if (args[0] === "container" && !exists) {
+    if ((args[0] === "container" || args[0] === "stop") && !exists) {
       return {
         exitCode: 1,
         stderr: "Error: No such container: eve-sbx",
@@ -140,6 +141,34 @@ describe("Docker sandbox session identity", () => {
   });
 });
 
+describe("Docker sandbox idle stop", () => {
+  it("stops the session container by name without starting it, and succeeds once it is gone", async () => {
+    const { dockerCli, run } = createContainerStoreCli();
+    const provider = createDockerSandboxHarness({
+      cli: dockerCli,
+      preparedArtifact: () => ({ imageReference: "image-a" }),
+      runtimeOptions: {},
+    });
+    const session = { appRoot: "/tmp/eve-app", sandboxName: "session-key" };
+    const { state } = await provider.start(session);
+
+    vi.mocked(run).mockClear();
+    const { signal } = new AbortController();
+    await provider.idleSession({ ...session, signal, state });
+    expect(vi.mocked(run).mock.calls[0]?.[1]).toEqual(expect.objectContaining({ signal }));
+    await provider.idleSession({ ...session, state: null });
+    await provider.endSession({ ...session, state });
+    await expect(provider.idleSession({ ...session, state: null })).resolves.toBeUndefined();
+
+    expect(vi.mocked(run).mock.calls.map(([args]) => args)).toEqual([
+      ["stop", "-t", "0", state.containerName],
+      ["stop", "-t", "0", state.containerName],
+      ["rm", "-f", state.containerName],
+      ["stop", "-t", "0", state.containerName],
+    ]);
+  });
+});
+
 describe("Docker sandbox network policy", () => {
   it("rejects a domain allow-list at open before creating a container", async () => {
     const run = vi.fn<DockerCli["run"]>();
@@ -157,11 +186,114 @@ describe("Docker sandbox network policy", () => {
     await expect(
       provider.start({
         appRoot: "/tmp/eve-app",
-        // DefaultSandbox forwards the shared network policy type unchanged.
         options: { networkPolicy: { allow: ["example.com"] } } as never,
         sandboxName: "session-key",
       }),
     ).rejects.toThrow(/supports only the "allow-all" and "deny-all"/);
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe("ensureDockerBaseImage", () => {
+  const image = "ghcr.io/vercel/eve:dockerfile-a22b7f0d63c2";
+
+  it("retries transient registry EOF errors until pull succeeds", async () => {
+    let pulls = 0;
+    const run = vi.fn<DockerCli["run"]>(async (args) => {
+      if (args[0] === "image") {
+        return { exitCode: 1, stderr: "No such image", stdout: "", stdoutBytes: Buffer.alloc(0) };
+      }
+      pulls += 1;
+      if (pulls === 1) {
+        return {
+          exitCode: 1,
+          stderr: `Error response from daemon: Head "https://ghcr.io/v2/vercel/eve/manifests/tag": EOF`,
+          stdout: "",
+          stdoutBytes: Buffer.alloc(0),
+        };
+      }
+      return { exitCode: 0, stderr: "", stdout: "", stdoutBytes: Buffer.alloc(0) };
+    });
+
+    await ensureDockerBaseImage(
+      {
+        run,
+        stream: () => {
+          throw new Error("unused");
+        },
+      },
+      { image, pullPolicy: "if-not-present" } as never,
+      [0, 0],
+    );
+
+    expect(pulls).toBe(2);
+  });
+
+  it("skips a retry when a peer already pulled the image", async () => {
+    let inspectCalls = 0;
+    let pulls = 0;
+    const run = vi.fn<DockerCli["run"]>(async (args) => {
+      if (args[0] === "image") {
+        inspectCalls += 1;
+        return {
+          exitCode: inspectCalls === 1 ? 1 : 0,
+          stderr: inspectCalls === 1 ? "No such image" : "",
+          stdout: inspectCalls === 1 ? "" : "sha256:abc",
+          stdoutBytes: Buffer.alloc(0),
+        };
+      }
+      pulls += 1;
+      return {
+        exitCode: 1,
+        stderr: "Error response from daemon: unexpected EOF",
+        stdout: "",
+        stdoutBytes: Buffer.alloc(0),
+      };
+    });
+
+    await ensureDockerBaseImage(
+      {
+        run,
+        stream: () => {
+          throw new Error("unused");
+        },
+      },
+      { image, pullPolicy: "if-not-present" } as never,
+      [0, 0],
+    );
+
+    expect(pulls).toBe(1);
+    expect(inspectCalls).toBe(2);
+  });
+
+  it("does not retry permanent registry errors such as manifest unknown", async () => {
+    let pulls = 0;
+    const run = vi.fn<DockerCli["run"]>(async (args) => {
+      if (args[0] === "image") {
+        return { exitCode: 1, stderr: "No such image", stdout: "", stdoutBytes: Buffer.alloc(0) };
+      }
+      pulls += 1;
+      return {
+        exitCode: 1,
+        stderr: "Error response from daemon: manifest unknown",
+        stdout: "",
+        stdoutBytes: Buffer.alloc(0),
+      };
+    });
+
+    await expect(
+      ensureDockerBaseImage(
+        {
+          run,
+          stream: () => {
+            throw new Error("unused");
+          },
+        },
+        { image, pullPolicy: "if-not-present" } as never,
+        [0, 0],
+      ),
+    ).rejects.toThrow(/manifest unknown/);
+
+    expect(pulls).toBe(1);
   });
 });

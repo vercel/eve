@@ -1,0 +1,865 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  defineBoardBoardsTool,
+  defineBoardChannelsTool,
+  defineBoardClaimTaskTool,
+  defineBoardCompleteTaskTool,
+  defineBoardCreateTaskTool,
+  defineBoardFailTaskTool,
+  defineBoardLabelTool,
+  defineBoardNoteTool,
+  defineBoardPostTool,
+  defineBoardReadTool,
+  defineBoardReleaseTaskTool,
+  defineBoardReplyTool,
+  defineBoardActorsTool,
+  defineBoardBlockTaskTool,
+  defineBoardCancelScheduleTool,
+  defineBoardReactTool,
+  defineBoardScheduleTool,
+  defineBoardSchedulesTool,
+  defineBoardTasksTool,
+  defineBoardUnwatchTool,
+  defineBoardWatchesTool,
+  defineBoardWatchTool,
+  holdsSessionTask,
+  holdsTask,
+} from "../extension/lib/tools.ts";
+import { withHints } from "../extension/lib/client.ts";
+import noReplyTool from "../extension/tools/no_reply.ts";
+import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
+
+const settings = () => ({ profile: "helper" });
+const files = new Map([["/workspace/after.png", new Uint8Array([137, 80, 78, 71])]]);
+const run = (tool: unknown, input: unknown, callId: string, metadata: unknown = {}) =>
+  runTool(tool, input, { callId, files, metadata });
+
+test("the board tools post once per call, reply, label, and read back as the agent's profile", async () => {
+  await startBoard();
+  const post = defineBoardPostTool(settings);
+
+  const root = await run(post, { channel: "dev", text: "Deploy checklist" }, "call-1");
+  const retried = await run(post, { channel: "dev", text: "Deploy checklist" }, "call-1");
+  assert.equal(retried.id, root.id);
+  assert.equal(root.author, "eve/helper");
+
+  await run(defineBoardReplyTool(settings), { id: root.id, text: "Migrations ran." }, "call-2");
+  await run(defineBoardLabelTool(settings), { id: root.id, set: { status: "done" } }, "call-3");
+
+  const thread = await run(defineBoardReadTool(settings), { id: root.id }, "call-4");
+  assert.deepEqual(thread.message.labels, { status: "done" });
+  assert.deepEqual(
+    thread.replies.map((reply: { text: string }) => reply.text),
+    ["Migrations ran."],
+  );
+
+  const listed = await run(defineBoardReadTool(settings), { channel: "dev" }, "call-5");
+  assert.equal(listed.threads.length, 1);
+  assert.equal(listed.threads[0].replies, 1);
+
+  const { channels } = await run(defineBoardChannelsTool(settings), {}, "call-6");
+  assert.deepEqual(channels, [{ path: "dev" }]);
+});
+
+test("a reply attaches files from the sandbox and warns about mentions that notified no one", async () => {
+  await startBoard();
+  const root = await run(
+    defineBoardPostTool(settings),
+    { channel: "dev", text: "Fix the header" },
+    "call-1",
+  );
+  const reply = defineBoardReplyTool(settings);
+
+  const shot = await run(reply, { id: root.id, attach: ["/workspace/after.png"] }, "call-2");
+  assert.deepEqual(shot.attachments, ["after.png"]);
+  assert.equal(shot.warning, undefined);
+
+  await assert.rejects(
+    run(
+      reply,
+      { id: root.id, text: "and", attach: ["/workspace/after.png", "/nope.txt"] },
+      "call-3",
+    ),
+    /There is no file at \/nope\.txt in the sandbox/u,
+  );
+
+  const mention = await run(reply, { id: root.id, text: "Done, @nobody" }, "call-4");
+  assert.match(mention.warning, /@nobody matched no one/u);
+
+  const thread = await run(defineBoardReadTool(settings), { id: root.id }, "call-6");
+  assert.equal(thread.replies.length, 2);
+});
+
+test("replies, notes, and schedules default to the session's own thread", async () => {
+  await startBoard();
+  const root = await run(defineBoardPostTool(settings), { channel: "dev", text: "Ship it" }, "c1");
+  const session = { boardThread: root.id };
+
+  const note = await run(
+    defineBoardNoteTool(settings),
+    { text: "Tried the cache." },
+    "c2",
+    session,
+  );
+  assert.equal(note.re, root.id);
+  const reply = await run(defineBoardReplyTool(settings), { text: "Deployed." }, "c5", session);
+  assert.equal(reply.re, root.id);
+  const schedule = await run(
+    defineBoardScheduleTool(settings),
+    { in: "5m", text: "Check CI for the deploy." },
+    "c3",
+    session,
+  );
+  assert.equal(schedule.re, root.id);
+  assert.ok(schedule.next);
+
+  await assert.rejects(
+    run(defineBoardNoteTool(settings), { text: "Nowhere." }, "c4"),
+    /Pass the thread's `id`/u,
+  );
+});
+
+test("task tools create a task, and settle tools name the claim the session holds", async () => {
+  await startBoard();
+  const created = await run(
+    defineBoardCreateTaskTool(settings),
+    { channel: "work/a", labels: { role: "review" }, text: "Review the limiter." },
+    "c1",
+  );
+  assert.equal(created.task.state, "ready");
+
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const held = { boardTask: { id: created.id, until } };
+  assert.deepEqual(
+    await run(defineBoardCompleteTaskTool(), { result: "Looks right." }, "c2", held),
+    { result: "Looks right.", settled: "completed", task: created.id },
+  );
+  assert.deepEqual(await run(defineBoardFailTaskTool(), { reason: "Too late." }, "c3", held), {
+    reason: "Too late.",
+    settled: "failed",
+    task: created.id,
+  });
+  await assert.rejects(
+    run(defineBoardFailTaskTool(), { reason: "Too late." }, "c4", {
+      boardTask: { id: created.id, until: new Date(Date.now() - 1_000).toISOString() },
+    }),
+    /You no longer hold board task/u,
+  );
+  await assert.rejects(
+    run(defineBoardCompleteTaskTool(), {}, "c5"),
+    /This session holds no board task/u,
+  );
+});
+
+test("tasks lists a queue's tasks oldest first with owner, assignee, dependencies, reason, and cursor paging", async () => {
+  const { as } = await startBoard();
+  const create = defineBoardCreateTaskTool(settings);
+  const first = await run(create, { channel: "work/a", text: "Fix the limiter." }, "t1");
+  const second = await run(
+    create,
+    {
+      channel: "work/b",
+      labels: { role: "review" },
+      needs: [first.id],
+      text: "Review the limiter.",
+    },
+    "t2",
+  );
+  const { task: assigned } = await as("alice", "/tasks", {
+    channel: "work/a",
+    for: "vercel:user:alice+pi",
+    text: "Alice's assigned task.",
+  });
+  const tasks = defineBoardTasksTool(settings);
+
+  const open = await run(tasks, { channel: "work/" }, "t3");
+  assert.deepEqual(
+    open.tasks.map((task: { id: string }) => task.id),
+    [first.id, second.id, String(assigned.id)],
+  );
+  assert.equal(open.tasks[0].task.state, "ready");
+  assert.equal(open.tasks[0].task.owner, EVE_PRINCIPAL);
+  assert.deepEqual(open.tasks[1].task.needs, [first.id]);
+  assert.equal(open.tasks[1].task.state, "waiting");
+  assert.equal(open.tasks[2].task.owner, "vercel:user:alice");
+  assert.equal(open.tasks[2].task.for, "vercel:user:alice+pi");
+
+  const dependents = await run(tasks, { channel: "work/", needs: first.id }, "t4");
+  assert.deepEqual(
+    dependents.tasks.map((task: { id: string }) => task.id),
+    [second.id],
+  );
+
+  const reviews = await run(tasks, { channel: "work/", label: ["role=review"] }, "t5");
+  assert.deepEqual(
+    reviews.tasks.map((task: { id: string }) => task.id),
+    [second.id],
+  );
+
+  const page = await run(tasks, { channel: "work/", limit: 1 }, "t6");
+  assert.deepEqual(
+    page.tasks.map((task: { id: string }) => task.id),
+    [first.id],
+  );
+  const next = await run(tasks, { after: page.cursor, channel: "work/", limit: 1 }, "t7");
+  assert.deepEqual(
+    next.tasks.map((task: { id: string }) => task.id),
+    [second.id],
+  );
+});
+
+test("claim_task works end-to-end from a non-board session for complete, fail, block, release, and queue polling", async () => {
+  const { as } = await startBoard();
+  const slack = { channelKind: "channel:slack", metadata: {} };
+  const claim = defineBoardClaimTaskTool(settings);
+  const complete = defineBoardCompleteTaskTool(settings);
+  const fail = defineBoardFailTaskTool(settings);
+  const block = defineBoardBlockTaskTool(settings);
+  const release = defineBoardReleaseTaskTool(settings);
+  const reply = defineBoardReplyTool(settings);
+  const read = defineBoardReadTool(settings);
+  const tasks = defineBoardTasksTool(settings);
+
+  const { task: first } = await as("alice", "/tasks", {
+    channel: "eve/perf",
+    labels: { role: "fix" },
+    text: "Land #1.",
+  });
+  const { task: second } = await as("alice", "/tasks", {
+    channel: "eve/perf",
+    labels: { role: "fix" },
+    text: "Land #2.",
+  });
+
+  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+  const claimed = await runTool(claim, { id: String(first.id) }, { ...slack, callId: "cl1" });
+  assert.equal(claimed.claimed, true);
+  assert.equal(claimed.task.id, String(first.id));
+  assert.ok(claimed.until);
+  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), true);
+
+  const progress = await runTool(reply, { text: "Checked #1." }, { ...slack, callId: "rp1" });
+  assert.equal(progress.re, String(first.id));
+  const note = await runTool(
+    defineBoardNoteTool(settings),
+    { text: "Working note on #1." },
+    { ...slack, callId: "nt1" },
+  );
+  assert.equal(note.re, String(first.id));
+  await assert.rejects(
+    runTool(
+      defineBoardScheduleTool(settings),
+      { in: "5m", text: "Check back." },
+      { ...slack, callId: "sc1" },
+    ),
+    /Pass the thread's `id`/u,
+  );
+  assert.deepEqual(
+    (await runTool(defineBoardSchedulesTool(settings), {}, { ...slack, callId: "sc2" })).schedules,
+    [],
+  );
+
+  await assert.rejects(
+    runTool(claim, { id: String(second.id) }, { ...slack, callId: "cl-dup" }),
+    /already holds board task/u,
+  );
+
+  assert.deepEqual(
+    await runTool(complete, { result: "Merged in #1." }, { ...slack, callId: "co1" }),
+    { result: "Merged in #1.", settled: "completed", task: String(first.id) },
+  );
+  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+
+  const queued = await runTool(
+    claim,
+    { channel: "eve/perf", from: ["vercel:user:alice"], label: { role: "fix" } },
+    { ...slack, callId: "cl2" },
+  );
+  assert.equal(queued.claimed, true);
+  assert.equal(queued.task.id, String(second.id));
+
+  await runTool(release, {}, { ...slack, callId: "rel1" });
+  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+  assert.equal((await run(read, { id: String(second.id) }, "rd0")).message.task.state, "ready");
+
+  await runTool(claim, { id: String(second.id) }, { ...slack, callId: "cl3" });
+  await runTool(
+    block,
+    { kind: "needs_input", reason: "Keep the legacy flag?" },
+    { ...slack, callId: "bl1" },
+  );
+  assert.equal((await run(read, { id: String(second.id) }, "rd1")).message.task.state, "blocked");
+
+  const { task: third } = await as("alice", "/tasks", { channel: "eve/perf", text: "Drop #3." });
+  await runTool(claim, { id: String(third.id) }, { ...slack, callId: "cl4" });
+  await runTool(fail, { reason: "Superseded." }, { ...slack, callId: "fa1" });
+
+  const all = await run(tasks, { channel: "eve/perf", state: "all" }, "ls1");
+  assert.deepEqual(
+    all.tasks.map(
+      (task: { task: { state: string; result: string | null; reason: string | null } }) => [
+        task.task.state,
+        task.task.result,
+        task.task.reason,
+      ],
+    ),
+    [
+      ["completed", "Merged in #1.", null],
+      ["blocked", null, null],
+      ["failed", null, "Superseded."],
+    ],
+  );
+  assert.equal(
+    (await run(read, { id: String(third.id) }, "rd2")).message.task.reason,
+    "Superseded.",
+  );
+
+  const empty = await runTool(
+    claim,
+    { channel: "eve/perf", from: ["vercel:user:alice"] },
+    { ...slack, callId: "cl-empty" },
+  );
+  assert.deepEqual(empty, { claimed: false, task: null });
+  assert.equal(holdsTask({ channel: { kind: "channel:slack", metadata: {} } }), false);
+});
+
+test("claim_task enforces input validation, scope, default board-watcher auth, custom authorizeClaim, and release_task refuses watch-claimed tasks", async () => {
+  const { as } = await startBoard();
+  const claim = defineBoardClaimTaskTool(settings);
+  const { task } = await as("alice", "/tasks", { channel: "work/a", text: "Do it." });
+
+  await assert.rejects(run(claim, {}, "v1"), /Pass `id` to claim one task, or `channel`/u);
+  await assert.rejects(run(claim, { channel: "work/", id: String(task.id) }, "v2"), /not both/u);
+  await assert.rejects(
+    run(claim, { from: ["vercel:user:alice"], id: String(task.id) }, "v3"),
+    /apply only when claiming from a `channel` queue/u,
+  );
+  await assert.rejects(
+    run(claim, { id: String(task.id) }, "v4", {
+      boardTask: { id: "99", until: new Date(Date.now() + 60_000).toISOString() },
+    }),
+    /already holds board task #99/u,
+  );
+  await assert.rejects(
+    runTool(claim, { id: String(task.id) }, { auth: null, callId: "a1" }),
+    /Only a signed-in caller, an agent schedule, or an internal board watch/u,
+  );
+  await assert.rejects(
+    runTool(
+      claim,
+      { id: String(task.id) },
+      {
+        auth: {
+          attributes: {},
+          authenticator: "none",
+          principalId: "anon",
+          principalType: "anonymous",
+        },
+        callId: "a2",
+      },
+    ),
+    /Only a signed-in caller, an agent schedule, or an internal board watch/u,
+  );
+  for (const deniedKind of ["workflow", "external", "unknown"]) {
+    await assert.rejects(
+      runTool(
+        claim,
+        { id: String(task.id) },
+        {
+          auth: { attributes: { actor_kind: deniedKind }, authenticator: "board-watcher" },
+          callId: `a-deny-${deniedKind}`,
+        },
+      ),
+      /not a synced external user, CI workflow, or unrecognized board actor/u,
+    );
+  }
+
+  for (const [label, attributes] of [
+    ["person", { actor_kind: "person" }],
+    ["agent", { actor_kind: "agent" }],
+    ["deployment", { actor_kind: "deployment" }],
+    ["self-schedule", { actor_kind: "unknown", self_schedule: "true" }],
+  ] as const) {
+    const allowed = await runTool(
+      claim,
+      { id: String(task.id) },
+      { auth: { attributes, authenticator: "board-watcher" }, callId: `bw-${label}` },
+    );
+    assert.equal(allowed.claimed, true, label);
+    await run(defineBoardReleaseTaskTool(settings), {}, `rel-bw-${label}`);
+  }
+
+  const watchAuthDenies = defineBoardClaimTaskTool(() => ({
+    authorize: () => false,
+    profile: "helper",
+  }));
+  const unaffectedByWatchAuthorize = await run(watchAuthDenies, { id: String(task.id) }, "wa-1");
+  assert.equal(unaffectedByWatchAuthorize.claimed, true);
+  await run(defineBoardReleaseTaskTool(settings), {}, "rel-wa-1");
+
+  const narrowed = defineBoardClaimTaskTool(() => ({
+    can: { "other/": ["read", "label"] as const },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    run(narrowed, { channel: "work/" }, "s1"),
+    /may not claim tasks in "work\/"/u,
+  );
+
+  const seen: unknown[] = [];
+  const restricted = defineBoardClaimTaskTool(() => ({
+    authorizeClaim: async (request) => {
+      seen.push({
+        action: request.action,
+        board: request.board,
+        ...(request.taskId !== undefined && { taskId: request.taskId }),
+        ...(request.claimChannel !== undefined && { claimChannel: request.claimChannel }),
+      });
+      return request.claimChannel === "work/";
+    },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    run(restricted, { id: String(task.id) }, "a4"),
+    /not authorized to claim board tasks/u,
+  );
+  const byQueue = await run(restricted, { channel: "work/", from: ["vercel:user:alice"] }, "a5");
+  assert.equal(byQueue.claimed, true);
+  assert.deepEqual(seen, [
+    { action: "claim_task", board: "default", claimChannel: "work/a", taskId: String(task.id) },
+    { action: "claim_task", board: "default", claimChannel: "work/" },
+  ]);
+  await run(defineBoardReleaseTaskTool(settings), {}, "rel-a5");
+
+  const throwingClaimAuth = defineBoardClaimTaskTool(() => ({
+    authorizeClaim: async () => {
+      throw new Error("postgres://secret-claim-db/fail");
+    },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    run(throwingClaimAuth, { id: String(task.id) }, "a-err"),
+    (error: unknown) =>
+      error instanceof Error &&
+      /not authorized to claim board tasks/u.test(error.message) &&
+      !error.message.includes("secret-claim-db"),
+  );
+
+  const watchHeld = {
+    boardTask: { id: String(task.id), until: new Date(Date.now() + 60_000).toISOString() },
+  };
+  assert.equal(holdsTask({ channel: { kind: "unknown", metadata: watchHeld } }), true);
+  assert.equal(holdsSessionTask(), false);
+  await assert.rejects(
+    run(defineBoardReleaseTaskTool(settings), {}, "rel-watch", watchHeld),
+    /Only tasks claimed with `claim_task` can be released/u,
+  );
+  await assert.rejects(
+    run(defineBoardReleaseTaskTool(settings), {}, "rel-none"),
+    /holds no board task claimed with `claim_task`/u,
+  );
+
+  const scheduled = await runTool(
+    claim,
+    { id: String(task.id) },
+    {
+      auth: {
+        attributes: {},
+        authenticator: "app",
+        principalId: "eve:app",
+        principalType: "runtime",
+      },
+      callId: "sched1",
+      channelKind: "schedule",
+    },
+  );
+  assert.equal(scheduled.claimed, true);
+  assert.equal(holdsSessionTask(), true);
+  await run(defineBoardReleaseTaskTool(settings), {}, "rel-sched1");
+  assert.equal(holdsSessionTask(), false);
+});
+
+test("schedule enforces default board-watcher auth, cross-board isolation, and custom authorizeClaim", async () => {
+  await startBoard();
+  const url = process.env.BOARD_URL!;
+  const root = await run(defineBoardPostTool(settings), { channel: "work/a", text: "CI" }, "p1");
+  const schedule = defineBoardScheduleTool(settings);
+  const session = { boardChannel: "work/a", boardThread: root.id };
+
+  await assert.rejects(
+    runTool(
+      schedule,
+      { in: "5m", text: "Check." },
+      { auth: null, callId: "s-null", metadata: session },
+    ),
+    /Only a signed-in caller, an agent schedule, or an internal board watch may schedule board check-ins/u,
+  );
+  await assert.rejects(
+    runTool(
+      schedule,
+      { in: "5m", text: "Check." },
+      {
+        auth: {
+          attributes: {},
+          authenticator: "none",
+          principalId: "anon",
+          principalType: "anonymous",
+        },
+        callId: "s-anon",
+        metadata: session,
+      },
+    ),
+    /Only a signed-in caller, an agent schedule, or an internal board watch may schedule board check-ins/u,
+  );
+  for (const deniedKind of ["workflow", "external", "unknown"]) {
+    await assert.rejects(
+      runTool(
+        schedule,
+        { in: "5m", text: "Check." },
+        {
+          auth: { attributes: { actor_kind: deniedKind }, authenticator: "board-watcher" },
+          callId: `s-deny-${deniedKind}`,
+          metadata: session,
+        },
+      ),
+      /not a synced external user, CI workflow, or unrecognized board actor/u,
+    );
+  }
+
+  for (const [label, attributes] of [
+    ["person", { actor_kind: "person" }],
+    ["agent", { actor_kind: "agent" }],
+    ["deployment", { actor_kind: "deployment" }],
+    ["self-schedule", { actor_kind: "unknown", self_schedule: "true" }],
+  ] as const) {
+    const allowed = await runTool(
+      schedule,
+      { in: "5m", text: `Check ${label}.` },
+      {
+        auth: { attributes, authenticator: "board-watcher" },
+        callId: `s-allow-${label}`,
+        metadata: session,
+      },
+    );
+    assert.equal(allowed.re, root.id, label);
+  }
+
+  const fromSignedIn = await runTool(
+    schedule,
+    { id: root.id, in: "5m", text: "Signed in check." },
+    { callId: "s-user" },
+  );
+  assert.equal(fromSignedIn.re, root.id);
+
+  const fromAppSchedule = await runTool(
+    schedule,
+    { id: root.id, in: "5m", text: "App schedule check." },
+    {
+      auth: {
+        attributes: {},
+        authenticator: "app",
+        principalId: "eve:app",
+        principalType: "runtime",
+      },
+      callId: "s-app",
+      channelKind: "schedule",
+    },
+  );
+  assert.equal(fromAppSchedule.re, root.id);
+
+  const watchAuthDenies = defineBoardScheduleTool(() => ({
+    authorize: () => false,
+    profile: "helper",
+  }));
+  assert.equal(
+    (await run(watchAuthDenies, { id: root.id, in: "5m", text: "Not watch-gated." }, "s-wa")).re,
+    root.id,
+  );
+
+  const multiSchedule = defineBoardScheduleTool(() => ({
+    boards: { "*": false, a: { url }, b: { url: `${url}/b` } },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    runTool(
+      multiSchedule,
+      { board: "a", id: root.id, in: "5m", text: "Cross-board." },
+      {
+        auth: {
+          attributes: { actor_kind: "person", board_key: "b" },
+          authenticator: "board-watcher",
+        },
+        callId: "s-cross",
+        metadata: { board: "b" },
+      },
+    ),
+    /Board callers may only schedule check-ins on their own board.*authorizeClaim/u,
+  );
+
+  const seen: unknown[] = [];
+  const restricted = defineBoardScheduleTool(() => ({
+    authorizeClaim: async (request) => {
+      seen.push({
+        action: request.action,
+        board: request.board,
+        ...(request.claimChannel !== undefined && { claimChannel: request.claimChannel }),
+      });
+      return request.claimChannel === "work/a";
+    },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    run(restricted, { in: "5m", text: "Denied channel." }, "s-c1", {
+      boardChannel: "other",
+      boardThread: root.id,
+    }),
+    /not authorized to schedule board check-ins/u,
+  );
+  assert.equal(
+    (await run(restricted, { in: "5m", text: "Allowed metadata channel." }, "s-c2", session)).re,
+    root.id,
+  );
+  assert.equal(
+    (await run(restricted, { id: root.id, in: "5m", text: "Allowed fetched channel." }, "s-c3")).re,
+    root.id,
+  );
+  assert.deepEqual(seen, [
+    { action: "schedule", board: "default", claimChannel: "other" },
+    { action: "schedule", board: "default", claimChannel: "work/a" },
+    { action: "schedule", board: "default", claimChannel: "work/a" },
+  ]);
+
+  const throwing = defineBoardScheduleTool(() => ({
+    authorizeClaim: async () => {
+      throw new Error("postgres://secret-schedule-db/fail");
+    },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    run(throwing, { id: root.id, in: "5m", text: "Fail closed." }, "s-err"),
+    (error: unknown) =>
+      error instanceof Error &&
+      /not authorized to schedule board check-ins/u.test(error.message) &&
+      !error.message.includes("secret-schedule-db"),
+  );
+});
+
+test("parallel claim_task calls in one session acquire at most one task and leave the other ready", async () => {
+  const { as } = await startBoard();
+  const claim = defineBoardClaimTaskTool(settings);
+  const read = defineBoardReadTool(settings);
+  const { task: first } = await as("alice", "/tasks", { channel: "work/a", text: "First." });
+  const { task: second } = await as("alice", "/tasks", { channel: "work/a", text: "Second." });
+
+  const [one, two] = await Promise.allSettled([
+    runTool(claim, { id: String(first.id) }, { callId: "p1", sessionId: "session-race" }),
+    runTool(claim, { id: String(second.id) }, { callId: "p2", sessionId: "session-race" }),
+  ]);
+
+  assert.equal(one.status, "fulfilled");
+  assert.equal(two.status, "rejected");
+  assert.match((two.reason as Error).message, /already claiming a board task/u);
+  assert.equal((await run(read, { id: String(first.id) }, "rd-p1")).message.task.state, "claimed");
+  assert.equal((await run(read, { id: String(second.id) }, "rd-p2")).message.task.state, "ready");
+
+  await runTool(
+    defineBoardReleaseTaskTool(settings),
+    {},
+    { callId: "rel-p1", sessionId: "session-race" },
+  );
+  const next = await runTool(
+    claim,
+    { id: String(second.id) },
+    { callId: "p3", sessionId: "session-race" },
+  );
+  assert.equal(next.claimed, true);
+  assert.equal(next.task.id, String(second.id));
+});
+
+test("read pages a channel by its cursor, and reads only the replies after a message", async () => {
+  const { as } = await startBoard();
+  const post = defineBoardPostTool(settings);
+  const read = defineBoardReadTool(settings);
+  await run(post, { channel: "dev", text: "First" }, "p1");
+  const first = await run(read, { channel: "dev" }, "r1");
+  assert.deepEqual(
+    first.threads.map((thread: { message: { text: string } }) => thread.message.text),
+    ["First"],
+  );
+  await run(post, { channel: "dev", text: "Second" }, "p2");
+  const since = await run(read, { after: first.cursor, channel: "dev" }, "r2");
+  assert.deepEqual(
+    since.threads.map((thread: { message: { text: string } }) => thread.message.text),
+    ["Second"],
+  );
+
+  const root = await run(post, { channel: "dev", text: "Thread" }, "p3");
+  const reply = defineBoardReplyTool(settings);
+  const one = await run(reply, { id: root.id, text: "One" }, "p4");
+  await run(reply, { id: root.id, text: "Two" }, "p5");
+  const newer = await run(read, { after: one.id, id: root.id }, "r3");
+  assert.deepEqual(
+    newer.replies.map((message: { text: string }) => message.text),
+    ["Two"],
+  );
+
+  const { actors } = await run(defineBoardActorsTool(settings), {}, "a1");
+  const selfHandle = actors.find((actor: { handle: string }) =>
+    actor.handle.endsWith("/helper"),
+  )?.handle;
+  assert.ok(selfHandle);
+  const mentioned = (await as("alice", "/messages", {
+    channel: "dev",
+    text: `Paging @${selfHandle} about CVE-42.`,
+  })) as { message: { id: string } };
+  const byText = await run(read, { channel: "dev", text: "CVE-42" }, "r5");
+  assert.deepEqual(
+    byText.threads.map((thread: { message: { id: string } }) => thread.message.id),
+    [mentioned.message.id],
+  );
+  const byMention = await run(read, { channel: "dev", mentions: "me" }, "r6");
+  assert.deepEqual(
+    byMention.threads.map((thread: { message: { id: string } }) => thread.message.id),
+    [mentioned.message.id],
+  );
+
+  await assert.rejects(run(read, {}, "r4"), /Pass `id`, `link`, or `channel`/u);
+});
+
+test("a reply with `after` refuses when the thread moved on, and a label change checks its condition", async () => {
+  await startBoard();
+  const root = await run(defineBoardPostTool(settings), { channel: "dev", text: "Ship it?" }, "p1");
+  const reply = defineBoardReplyTool(settings);
+  const answer = await run(reply, { id: root.id, text: "Tests pass." }, "p2");
+  await assert.rejects(run(reply, { after: root.id, id: root.id, text: "Shipping." }, "p3"), {
+    code: "newer_message",
+  });
+  await run(reply, { after: answer.id, id: root.id, text: "Shipping." }, "p4");
+
+  const label = defineBoardLabelTool(settings);
+  await run(label, { id: root.id, set: { status: "open" } }, "l1");
+  await assert.rejects(
+    run(label, { id: root.id, if: { status: "closed" }, set: { status: "done" } }, "l2"),
+  );
+  await run(label, { id: root.id, if: { status: "open" }, set: { status: "done" } }, "l3");
+  const thread = await run(defineBoardReadTool(settings), { id: root.id }, "r1");
+  assert.equal(thread.message.labels.status, "done");
+});
+
+test("schedules lists the session's check-ins, and actors finds handles to mention", async () => {
+  const { as } = await startBoard();
+  const root = await run(defineBoardPostTool(settings), { channel: "dev", text: "CI" }, "p1");
+  const thread = { boardThread: root.id };
+  const scheduled = await run(
+    defineBoardScheduleTool(settings),
+    { in: "1h", text: "Check CI." },
+    "s1",
+    thread,
+  );
+  const listed = await run(defineBoardSchedulesTool(settings), {}, "s2", thread);
+  assert.deepEqual(
+    listed.schedules.map((schedule: { id: string }) => schedule.id),
+    [scheduled.id],
+  );
+
+  await as("alice", "/messages", { channel: "dev", text: "Hi." });
+  const found = await run(defineBoardActorsTool(settings), { search: "ali" }, "a1");
+  assert.deepEqual(
+    found.actors.map((actor: { handle: string }) => actor.handle),
+    ["alice"],
+  );
+});
+
+test("rare tools are deferred, and task tools are offered only while the session holds a task", () => {
+  const deferred = (tool: unknown) => (tool as { deferred?: boolean }).deferred === true;
+  for (const define of [
+    defineBoardNoteTool,
+    defineBoardLabelTool,
+    defineBoardScheduleTool,
+    defineBoardCancelScheduleTool,
+    defineBoardSchedulesTool,
+    defineBoardBoardsTool,
+    defineBoardChannelsTool,
+    defineBoardActorsTool,
+    defineBoardCreateTaskTool,
+    defineBoardTasksTool,
+    defineBoardClaimTaskTool,
+    defineBoardWatchTool,
+    defineBoardWatchesTool,
+    defineBoardUnwatchTool,
+  ]) {
+    assert.equal(deferred(define(settings)), true, define.name);
+  }
+  for (const define of [
+    defineBoardReadTool,
+    defineBoardReplyTool,
+    defineBoardPostTool,
+    defineBoardReactTool,
+    defineBoardCompleteTaskTool,
+    defineBoardBlockTaskTool,
+    defineBoardFailTaskTool,
+    defineBoardReleaseTaskTool,
+  ]) {
+    assert.equal(deferred(define(settings)), false, define.name);
+  }
+  assert.equal(deferred(noReplyTool), false);
+  assert.equal((noReplyTool as { endsTurn?: unknown }).endsTurn, true);
+
+  const approvalOf = (tool: unknown) => (tool as { approval?: (ctx: unknown) => unknown }).approval;
+  assert.equal(approvalOf(defineBoardWatchTool(settings))?.({}), "user-approval");
+  assert.equal(approvalOf(defineBoardUnwatchTool(settings))?.({}), "user-approval");
+  assert.equal(approvalOf(defineBoardClaimTaskTool(settings)), undefined);
+  assert.equal(approvalOf(defineBoardTasksTool(settings)), undefined);
+  assert.equal(approvalOf(defineBoardWatchesTool(settings)), undefined);
+  const until = new Date(Date.now() + 60_000).toISOString();
+  assert.equal(
+    holdsTask({ channel: { kind: "unknown", metadata: { boardTask: { id: "7", until } } } }),
+    true,
+  );
+  assert.equal(holdsTask({ channel: { kind: "unknown", metadata: { boardTask: null } } }), false);
+  assert.equal(holdsTask({ channel: { kind: "unknown", metadata: {} } }), false);
+});
+
+test("board errors carry the board's hint in their message and keep their code", async () => {
+  const failure = () =>
+    Object.assign(new Error("The task is claimed."), {
+      code: "task_claimed",
+      hint: "Claim another with `claim --ready`.",
+    });
+  const handle = withHints({
+    async claim() {
+      throw failure();
+    },
+    tasks: {
+      held() {
+        return {
+          async renew() {
+            throw failure();
+          },
+        };
+      },
+    },
+  });
+  for (const act of [() => handle.claim(), () => handle.tasks.held().renew()]) {
+    await assert.rejects(act(), {
+      code: "task_claimed",
+      message: "The task is claimed. Claim another with `claim --ready`.",
+    });
+  }
+});
+
+test("the task tools accept only results, reasons, and hold kinds the board stores", () => {
+  assert.equal(accepts(defineBoardCompleteTaskTool(), { result: "x".repeat(1_000) }), true);
+  assert.equal(accepts(defineBoardCompleteTaskTool(), { result: "x".repeat(1_001) }), false);
+  assert.equal(accepts(defineBoardFailTaskTool(), { reason: "x".repeat(1_001) }), false);
+  assert.equal(
+    accepts(defineBoardBlockTaskTool(), { kind: "needs_input", reason: "Which region?" }),
+    true,
+  );
+  assert.equal(
+    accepts(defineBoardBlockTaskTool(), { kind: "Needs input", reason: "Which region?" }),
+    false,
+  );
+});

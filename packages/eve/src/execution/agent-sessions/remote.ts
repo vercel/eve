@@ -1,6 +1,7 @@
 import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
 import type { MessageContent } from "#shared/message-content.js";
-import { FatalError } from "#compiled/@workflow/core/index.js";
+import { isObject } from "#shared/guards.js";
+import { NonRetryableError } from "#shared/run-errors.js";
 import { z } from "#compiled/zod/index.js";
 import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
 import { ResetResponseSchema, type ResetResponse } from "#protocol/reset-session.js";
@@ -40,9 +41,8 @@ import type {
   RemoteAgentCredentials,
 } from "#runtime/subagents/dynamic-remote-agent-config.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
-import type { DynamicRemoteBinding } from "#reactions/remote.js";
+import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { JsonValue } from "#shared/json.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import type { Answer } from "#shared/input.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
@@ -51,7 +51,7 @@ import {
   writeForwardedAudienceBaggage,
   writeForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
-import { decisionToTraceContentCeiling } from "#shared/forwarded-trace-policy.js";
+import { decisionToTraceContentCeiling } from "#shared/trace-policy.js";
 import { writeConversationBaggage } from "#tracing/eve/conversation-context.js";
 import { agentDelegation } from "#tracing/eve/delegation.js";
 
@@ -59,6 +59,10 @@ const DeliveryReceiptResponseSchema = z.object({
   ok: z.literal(true),
   sessionId: z.string().min(1),
   deliveryId: z.string().min(1),
+});
+
+const AnswerReceiptResponseSchema = DeliveryReceiptResponseSchema.extend({
+  deliveryId: z.string().min(1).max(256),
 });
 
 const ProtocolRejectionSchema = z.object({
@@ -94,7 +98,6 @@ const CreateSessionResponseSchema = z
   .and(
     z.union([
       z.object({ deliveryId: z.string().min(1) }),
-      // Earlier protocol peers acknowledge creation without naming the delivery.
       z.object({ status: z.literal("accepted") }),
     ]),
   );
@@ -104,26 +107,17 @@ const UNKNOWN_REMOTE_OUTCOME =
 
 type RemoteAgentSessionCoordinates = {
   readonly sessionId: string;
-  /** The first message's delivery, which earlier-protocol receivers don't name. */
   readonly deliveryId?: string;
-  /** The child's protocol, when it speaks an earlier one: its result arrives, nothing else. */
   readonly earlierProtocol?: number;
 };
 
 export async function startRemoteAgentSession(input: {
   readonly action: RuntimeRemoteAgentDispatchRequest;
-  /** The dispatching turn's session principal, forwarded when `remote.forwardPrincipal` is set. */
   readonly auth?: SessionAuthContext | null;
   readonly callbackBaseUrl: string | undefined;
   readonly capabilities?: SessionCapabilities;
   readonly originAudience?: ChannelAudience;
-  /** The root initiator's principal, forwarded alongside {@link auth}. */
   readonly initiatorAuth?: SessionAuthContext | null;
-  /**
-   * Replay-stable identity of this create attempt. A retried dispatch step
-   * re-sends the same value, letting the receiver return the child it already
-   * created instead of starting a second one.
-   */
   readonly operationId?: string;
   readonly parent?: Omit<SubagentParentContext, "lineage"> & {
     readonly lineage?: SubagentParentContext["lineage"];
@@ -168,7 +162,6 @@ export async function startRemoteAgentSession(input: {
       action: input.action,
       remote: input.remote,
     }),
-    // `ctx.agent` already dropped an empty schema, so what arrives is one to honor.
     outputSchema: input.action.input.outputSchema as JsonObject | undefined,
     protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
   };
@@ -221,7 +214,6 @@ export async function startRemoteAgentSession(input: {
     rejected.version < REMOTE_AGENT_PROTOCOL_VERSION
   ) {
     requestBody.protocolVersion = rejected.version;
-    // The same callback, marked with the protocol it now agrees to.
     requestBody.callback.url = callbackUrlForProtocol(requestBody.callback.url, rejected.version);
     response = await post();
     rejected = response.ok ? undefined : await readProtocolRejection(response);
@@ -229,7 +221,7 @@ export async function startRemoteAgentSession(input: {
 
   if (!response.ok) {
     if (rejected)
-      throw new FatalError(
+      throw new NonRetryableError(
         formatRemoteAgentProtocolMismatch({
           name: input.action.remoteAgentName,
           receiverVersion: rejected.version,
@@ -244,20 +236,20 @@ export async function startRemoteAgentSession(input: {
   try {
     body = await response.json();
   } catch {
-    throw new FatalError(
+    throw new NonRetryableError(
       `Remote agent "${input.action.remoteAgentName}" create-session response was not valid JSON. ${UNKNOWN_REMOTE_OUTCOME}`,
     );
   }
 
   const parsed = CreateSessionResponseSchema.safeParse(body);
   if (!parsed.success) {
-    throw new FatalError(
+    throw new NonRetryableError(
       `Remote agent "${input.action.remoteAgentName}" create-session response was invalid. ${UNKNOWN_REMOTE_OUTCOME}`,
     );
   }
   const receiverVersion = readRemoteAgentProtocolVersion(parsed.data.protocolVersion);
   if (!servesRemoteAgentCaller(receiverVersion)) {
-    throw new FatalError(
+    throw new NonRetryableError(
       `${formatRemoteAgentProtocolMismatch({ name: input.action.remoteAgentName, receiverVersion })} ${UNKNOWN_REMOTE_OUTCOME} Remote session: ${parsed.data.sessionId}.`,
     );
   }
@@ -303,52 +295,62 @@ function buildForwardedTraceAssertion(input: {
   };
 }
 
+export class RemoteAgentSessionGoneError extends Error {
+  override readonly name = "RemoteAgentSessionGoneError";
+}
+
+async function isRemoteSessionGoneResponse(response: Response): Promise<boolean> {
+  if (response.status === 404 || response.status === 410) return true;
+  if (response.status !== 409) return false;
+  const body: unknown = await response.json().catch(() => undefined);
+  return isObject(body) && (body.code === "session_not_active" || body.code === "session_stranded");
+}
+
 export async function respondToRemoteAgentSession(input: {
   readonly remote: RemoteAgentBinding & { readonly sessionId: string };
   readonly headers: Record<string, string>;
   readonly auth: SessionAuthContext | null | undefined;
-  /**
-   * Names this set of answers, so a retried step's repeat is the same delivery to the child.
-   * Only a child on this protocol accepts it.
-   */
   readonly idempotencyKey?: string;
   readonly responses: readonly Answer[];
-}): Promise<void> {
+}): Promise<string | undefined> {
+  const payload: Record<string, unknown> =
+    input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
+      ? {
+          inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
+            requestId: interactionId,
+            ...(optionId !== undefined && { optionId }),
+            ...(text !== undefined && { text }),
+          })),
+        }
+      : { answers: input.responses };
+  if (input.remote.earlierProtocol === undefined && input.idempotencyKey !== undefined) {
+    payload.idempotencyKey = input.idempotencyKey;
+  }
+  if (input.remote.forwardPrincipal === true && input.auth != null) {
+    payload.forwardedPrincipal = { current: input.auth };
+  }
   const response = await fetch(
     createRemoteAgentRouteUrl(input.remote.url, createEveSessionRoutePath(input.remote.sessionId)),
     {
-      body: JSON.stringify({
-        // A protocol 2 child takes answers as v26 responses, each naming the request it answers.
-        ...(input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
-          ? {
-              inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
-                requestId: interactionId,
-                ...(optionId !== undefined && { optionId }),
-                ...(text !== undefined && { text }),
-              })),
-            }
-          : { answers: input.responses }),
-        ...(input.remote.earlierProtocol === undefined &&
-          input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
-        ...(input.remote.forwardPrincipal === true &&
-          input.auth != null && {
-            forwardedPrincipal: { current: input.auth },
-          }),
-      }),
+      body: JSON.stringify(payload),
       headers: { "content-type": "application/json", ...input.headers },
       method: "POST",
       redirect: "error",
     },
   );
-  if (!response.ok)
-    throw new Error(
-      `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`,
-    );
+  if (!response.ok) {
+    const message = `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`;
+    if (await isRemoteSessionGoneResponse(response)) throw new RemoteAgentSessionGoneError(message);
+    throw new Error(message);
+  }
+  if (input.remote.earlierProtocol !== undefined) return undefined;
+  const receipt = AnswerReceiptResponseSchema.safeParse(await response.json().catch(() => null));
+  return receipt.success && receipt.data.sessionId === input.remote.sessionId
+    ? receipt.data.deliveryId
+    : undefined;
 }
 
-/** Continues one remote-agent session by its immutable session ID. */
 export async function continueRemoteAgentSession(input: {
-  /** The dispatching turn's session principal, forwarded when `remote.forwardPrincipal` is set. */
   readonly auth: SessionAuthContext | null;
   readonly callback: {
     readonly callId: string;
@@ -357,10 +359,6 @@ export async function continueRemoteAgentSession(input: {
     readonly url: string;
   };
   readonly earlierProtocol?: number;
-  /**
-   * Names this message, so a retried step's repeat is the same delivery and returns the same
-   * receipt. Only a child on this protocol accepts it.
-   */
   readonly idempotencyKey?: string;
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
@@ -385,7 +383,6 @@ export async function continueRemoteAgentSession(input: {
     message: input.message,
     outputSchema: input.outputSchema,
   };
-  // Earlier protocols reject fields they don't know.
   if (input.earlierProtocol === undefined && input.idempotencyKey !== undefined) {
     requestBody.idempotencyKey = input.idempotencyKey;
   }
@@ -410,7 +407,6 @@ export async function continueRemoteAgentSession(input: {
       `Remote agent "${input.remote.name}" continue-session request failed with HTTP ${response.status}.${compatibilityHint}`,
     );
   }
-  // An earlier-protocol receiver's reply isn't read: it names no delivery the parent records.
   if (input.earlierProtocol !== undefined) return { sessionId: input.sessionId };
   const receipt = DeliveryReceiptResponseSchema.safeParse(await response.json().catch(() => null));
   if (!receipt.success) {
@@ -429,8 +425,6 @@ function buildForwardedPrincipalField(input: {
   if (input.remote.forwardPrincipal !== true) {
     return undefined;
   }
-  // No current principal (the request was accepted with no credentials):
-  // proceed on transport trust alone.
   if (input.auth === null || input.auth === undefined) {
     return undefined;
   }
@@ -490,7 +484,6 @@ function setHeader(headers: Record<string, string>, name: string, value: string 
   if (value !== undefined) headers[name] = value;
 }
 
-/** Retires one exact remote child session through eve's authenticated reset route. */
 export async function resetRemoteAgentSession(input: {
   readonly reason: string;
   readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name" | "url">;
@@ -522,7 +515,6 @@ export async function resetRemoteAgentSession(input: {
 
 export function resolveRemoteAgentForAction(input: {
   readonly dynamicRemoteAgent?: DynamicRemoteAgentConfig;
-  /** A dynamic remote agent's credentials, built again from its child's binding. */
   readonly credentials?: RemoteAgentCredentials;
   readonly nodeId: string;
   readonly registry: RuntimeSubagentRegistry["subagentsByNodeId"];
@@ -532,7 +524,9 @@ export function resolveRemoteAgentForAction(input: {
   const definition = registered?.definition;
   if (input.dynamicRemoteAgent !== undefined) {
     if (definition === undefined) {
-      throw new FatalError(`Missing remote agent "${input.remoteAgentName}" in runtime registry.`);
+      throw new NonRetryableError(
+        `Missing remote agent "${input.remoteAgentName}" in runtime registry.`,
+      );
     }
     const config = input.dynamicRemoteAgent;
     const remote: {
@@ -567,37 +561,36 @@ export function resolveRemoteAgentForAction(input: {
     return remote;
   }
   if (definition?.kind !== "remote") {
-    throw new FatalError(`Missing remote agent "${input.remoteAgentName}" in runtime registry.`);
+    throw new NonRetryableError(
+      `Missing remote agent "${input.remoteAgentName}" in runtime registry.`,
+    );
   }
   return definition;
 }
 
-/**
- * Resolves authored outbound headers for a server-authored remote child event.
- *
- * `resolverId` is the key the parent's private child binding records: the subagent's node id,
- * never resolved credentials. A static remote agent's definition must still agree with the
- * event's `name`/`url`, and a dynamic one's credentials are built again from the binding the
- * child was opened with, for the same destination, so a stale or mismatched key fails closed
- * rather than minting headers for the wrong upstream.
- */
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle: CompiledRuntimeAgentBundle;
+  readonly bundle?: import("#runtime/graph.js").AgentNodeBundle;
+  readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;
   readonly url: string;
-  /** A dynamic remote agent's binding, from the parent's binding for the child. */
   readonly dynamicBinding?: JsonValue | DynamicRemoteBinding;
 }): Promise<Record<string, string>> {
   if (input.resolverId === undefined) {
     return {};
   }
 
-  const nodes = new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()]);
-  for (const node of nodes) {
-    const { dynamicNodeIds, dynamicResolvers } = node.subagentRegistry;
+  const registries =
+    input.bundle !== undefined
+      ? [...new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()])].map(
+          (node) => node.subagentRegistry,
+        )
+      : input.subagentRegistry !== undefined
+        ? [input.subagentRegistry]
+        : [];
+  for (const subagentRegistry of registries) {
+    const { dynamicNodeIds, dynamicResolvers } = subagentRegistry;
     if (dynamicNodeIds.has(input.resolverId)) {
-      // A dynamic remote agent without credentials keeps no binding.
       if (input.dynamicBinding === undefined) return {};
       return await resolveRemoteAgentRequestHeaders(
         await remoteAgentCredentials({
@@ -608,7 +601,7 @@ export async function resolveRemoteAgentStreamHeaders(input: {
         }),
       );
     }
-    const definition = node.subagentRegistry.subagentsByNodeId.get(input.resolverId)?.definition;
+    const definition = subagentRegistry.subagentsByNodeId.get(input.resolverId)?.definition;
     if (definition === undefined) continue;
     if (
       definition.kind !== "remote" ||

@@ -1,36 +1,32 @@
+import {
+  FatalError as SdkFatalError,
+  HookConflictError,
+  RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
+  RetryableError as SdkRetryableError,
+} from "#compiled/@workflow/errors/index.js";
+
 const WORKFLOW_CONTEXT_SYMBOL = Symbol.for("WORKFLOW_CONTEXT");
 const WORKFLOW_CREATE_HOOK = Symbol.for("WORKFLOW_CREATE_HOOK");
 const WORKFLOW_GET_STREAM_ID = Symbol.for("WORKFLOW_GET_STREAM_ID");
+const WORKFLOW_RATE_LIMIT = Symbol.for("WORKFLOW_RATE_LIMIT");
 const WORKFLOW_SLEEP = Symbol.for("WORKFLOW_SLEEP");
 const WORKFLOW_USE_STEP = Symbol.for("WORKFLOW_USE_STEP");
 const STREAM_NAME_SYMBOL = Symbol.for("WORKFLOW_STREAM_NAME");
 const workflowGlobal = globalThis as typeof globalThis & Record<symbol, unknown>;
 
-// The SDK matches these by `name` and `fatal` when it serializes an error out of a body.
-export class RetryableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RetryableError";
-  }
-}
-
-export class FatalError extends Error {
-  readonly fatal = true;
-
-  constructor(message: string) {
-    super(message);
-    this.name = "FatalError";
-  }
-}
+export const FatalError = (workflowGlobal[Symbol.for("@workflow/errors//FatalError")] ??
+  SdkFatalError) as typeof SdkFatalError;
+export const RetryableError = (workflowGlobal[Symbol.for("@workflow/errors//RetryableError")] ??
+  SdkRetryableError) as typeof SdkRetryableError;
+export const RateLimitMaxWaitError = (workflowGlobal[
+  Symbol.for("@workflow/errors//RateLimitMaxWaitError")
+] ?? SdkRateLimitMaxWaitError) as typeof SdkRateLimitMaxWaitError;
 
 interface WorkflowHook<T> extends AsyncIterable<T> {
   readonly token: string;
   getConflict(): Promise<{ readonly runId: string } | null>;
 }
 
-/**
- * Creates a Workflow hook from inside a durable workflow body.
- */
 export function createHook<T = unknown>(options?: unknown): WorkflowHook<T> {
   const createHookFn = workflowGlobal[WORKFLOW_CREATE_HOOK] as
     | ((hookOptions?: unknown) => WorkflowHook<T>)
@@ -40,12 +36,21 @@ export function createHook<T = unknown>(options?: unknown): WorkflowHook<T> {
     throw new Error("`createHook()` can only be called inside a workflow function");
   }
 
-  return createHookFn(options);
+  const hook = createHookFn(options);
+  const getConflict = hook.getConflict.bind(hook);
+  hook.getConflict = async () => {
+    try {
+      return await getConflict();
+    } catch (error) {
+      if (HookConflictError.is(error) && typeof error.conflictingRunId === "string") {
+        return { runId: error.conflictingRunId };
+      }
+      throw error;
+    }
+  };
+  return hook;
 }
 
-/**
- * Returns metadata for the current durable workflow body.
- */
 export function getWorkflowMetadata(): Record<string, unknown> {
   const ctx = workflowGlobal[WORKFLOW_CONTEXT_SYMBOL] as Record<string, unknown> | undefined;
 
@@ -58,9 +63,6 @@ export function getWorkflowMetadata(): Record<string, unknown> {
   return ctx;
 }
 
-/**
- * Creates a Workflow writable stream handle from inside a durable workflow body.
- */
 export function getWritable<T = unknown>(options: { namespace?: string } = {}): WritableStream<T> {
   const getStreamId = workflowGlobal[WORKFLOW_GET_STREAM_ID] as
     | ((namespace?: string) => string)
@@ -80,9 +82,6 @@ export function getWritable<T = unknown>(options: { namespace?: string } = {}): 
   }) as WritableStream<T>;
 }
 
-/**
- * Creates a Workflow webhook from inside a durable workflow body.
- */
 export function createWebhook<T = unknown>(options?: unknown): WorkflowHook<T> & { url?: string } {
   const { respondWith, token, ...rest } = (options ?? {}) as Record<string, unknown>;
   if (token !== undefined) {
@@ -102,9 +101,6 @@ export function createWebhook<T = unknown>(options?: unknown): WorkflowHook<T> &
   return hook;
 }
 
-/**
- * Defines a Workflow hook factory for workflow-body code.
- */
 export function defineHook<T = unknown>(): {
   readonly create: (options?: unknown) => WorkflowHook<T>;
   readonly resume: () => never;
@@ -117,9 +113,6 @@ export function defineHook<T = unknown>(): {
   };
 }
 
-/**
- * Sleeps from inside workflow-body code.
- */
 export function sleep(duration: string | number | Date): Promise<void> {
   const sleepFn = workflowGlobal[WORKFLOW_SLEEP] as
     | ((sleepDuration: string | number | Date) => Promise<void>)
@@ -132,54 +125,32 @@ export function sleep(duration: string | number | Date): Promise<void> {
   return sleepFn(duration);
 }
 
-/**
- * `resumeHook()` is an external/runtime API and must not run in workflow bodies.
- */
+export function rateLimit(options: unknown): Promise<void> {
+  const rateLimitFn = workflowGlobal[WORKFLOW_RATE_LIMIT] as
+    | ((rateLimitOptions: unknown) => Promise<void>)
+    | undefined;
+
+  if (rateLimitFn === undefined) {
+    throw new Error("`rateLimit()` can only be called inside a workflow function");
+  }
+
+  return rateLimitFn(options);
+}
+
+export const experimental_rateLimit = rateLimit;
+
 export function resumeHook(): never {
   throw new Error("`resumeHook()` can only be called from outside a workflow function");
 }
 
-/**
- * Step metadata is only available in step functions.
- */
 export function getStepMetadata(): never {
   throw new Error("`getStepMetadata()` can only be called inside a step function");
 }
 
-/**
- * Options accepted by {@link setAttributes}.
- *
- * Mirrors `SetAttributesOptions` from `@workflow/core` so the
- * eve workflow-body bundle does not have to pull the real type in.
- */
 export interface SetAttributesOptions {
-  /**
-   * Permit attribute keys that start with the reserved `$` prefix. eve
-   * framework code passes `true` so it can write the `$eve.*` namespace;
-   * authored agent code never calls this shim directly.
-   */
   allowReservedAttributes?: boolean;
 }
 
-/**
- * Workflow-body implementation of `setAttributes` for the eve
- * bundle. Mirrors the dispatch path of `@workflow/core`'s workflow-body
- * export (`dist/workflow/set-attributes.js`):
- *
- * 1. Convert the attribute map into the `AttributeChange[]` shape the
- *    runtime expects (`undefined` -> `null` to clear a key).
- * 2. Resolve the workflow runtime's step dispatcher from
- *    `globalThis[Symbol.for("WORKFLOW_USE_STEP")]` (the same global symbol
- *    eve already relies on to materialize `"use step"` proxies).
- * 3. Invoke the builtin `__builtin_set_attributes` step with the changes,
- *    which the runtime records on the active workflow run.
- *
- * Validation is intentionally skipped here. The only caller, `setEveAttributes`,
- * already normalizes keys/values and is the sole entry point for the
- * `$eve.*` reserved namespace; bouncing through the runtime's full
- * validator would require pulling `@workflow/world` into the workflow body
- * bundle.
- */
 export async function setAttributes(
   attrs: Record<string, string | undefined>,
   options: SetAttributesOptions = {},

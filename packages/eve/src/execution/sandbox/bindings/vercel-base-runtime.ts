@@ -1,19 +1,25 @@
+import { createVercelTimeout } from "#execution/sandbox/bindings/vercel-timeout.js";
 import { buildDockerBaseSetupScript } from "#execution/sandbox/bindings/docker-base-setup.js";
 import type { VercelSandboxCreateParams } from "#execution/sandbox/bindings/vercel-create-sdk.js";
 import type {
   VercelCreateOptions,
   VercelSandbox,
 } from "#execution/sandbox/bindings/vercel-sdk-types.js";
+import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 
-/**
- * Prepares a fresh Vercel sandbox for use by the framework.
- */
 export async function ensureVercelSandboxBaseRuntime(sandbox: VercelSandbox): Promise<void> {
-  await runSandboxInitializationStep(sandbox, {
-    failureMessage: "Failed to initialize Vercel sandbox base runtime.",
-    script: buildDockerBaseSetupScript(),
-  });
+  const timeout = createVercelTimeout(sandbox);
+  try {
+    await timeout.run(() =>
+      runSandboxInitializationStep(sandbox, {
+        failureMessage: "Failed to initialize Vercel sandbox base runtime.",
+        script: buildDockerBaseSetupScript(),
+      }),
+    );
+  } finally {
+    await timeout.close();
+  }
 }
 
 export async function applyInitialVercelNetworkPolicy(
@@ -33,13 +39,17 @@ export function withBaseSetupNetworkPolicy(
 
 export function createVercelNetworkPolicySetter(
   sandbox: VercelSandbox,
-): (policy: SandboxNetworkPolicy) => Promise<void> {
-  return async (policy) => {
-    await sandbox.update({ networkPolicy: toVercelNetworkPolicy(policy) });
+): (policy: SandboxNetworkPolicy, options?: VercelSandboxNetworkPolicyOptions) => Promise<void> {
+  return async (policy, options) => {
+    const networkPolicy = toVercelNetworkPolicy(policy);
+    if (options?.persist === false) {
+      await sandbox.updateNetworkPolicy(networkPolicy);
+      return;
+    }
+    await sandbox.update({ networkPolicy });
   };
 }
 
-/** eve's policy is the SDK's shape with readonly members, and the SDK never mutates it. */
 export function toVercelNetworkPolicy(
   policy: SandboxNetworkPolicy,
 ): NonNullable<VercelCreateOptions["networkPolicy"]> {

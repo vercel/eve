@@ -1,5 +1,8 @@
+import type { DeliverHookPayload } from "#channel/types.js";
+import { pendingSessionEnd } from "#definitions/continuation.js";
+import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
+import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
 import { renderTaskCancelResult, renderUnknownCancelTaskError } from "#execution/tasks/render.js";
 import { cancelTasksStep, type TaskRunMessage } from "#execution/tasks/steps.js";
@@ -7,18 +10,15 @@ import {
   readTaskTable,
   taskCancelResult,
   workingTasks,
+  type TaskCancelReason,
+  type TaskRecord,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
-import type { TaskCancelReason } from "#execution/tasks/table.js";
+import { isSteeringDelivery, type SteeringTurn } from "#kernel/admission.js";
 import { TASK_CANCEL_TOOL_NAME, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 
-// What the session's workflow body does with tasks between steps: records
-// change only in `steps.ts`, and these decide when to run them. They live apart
-// because the workflow bundle keeps only the steps of a step module.
-
-/** Whether a run's message changes a task record. */
 export function isTaskRunMessage(message: WorkflowToolRunMessage): message is TaskRunMessage {
   if (message.from.taskId === undefined) return false;
   return (
@@ -29,19 +29,13 @@ export function isTaskRunMessage(message: WorkflowToolRunMessage): message is Ta
   );
 }
 
-/** The session's task table as the workflow body last committed it. */
 export function sessionTaskTable(cursor: SessionStateCursor): TaskTable {
   return readTaskTable(cursor.sessionState.snapshot.session.state);
 }
 
-/**
- * Cancels every working task: `session.cancel()` stops them, and a turn that
- * ends anyway, such as by failing, cancels the tasks it held on. With
- * `turnCalls`, the workflow tool runs the turn waits on stop in the same step.
- */
 export async function cancelWorkingTasks(
   cursor: SessionStateCursor,
-  reason: Exclude<TaskCancelReason, "task-cancel">,
+  reason: Exclude<TaskCancelReason, "superseded-by-message" | "task-cancel">,
   options: { readonly turnCalls?: boolean } = {},
 ): Promise<void> {
   const taskIds = workingTasks(sessionTaskTable(cursor)).map((record) => record.id);
@@ -50,7 +44,27 @@ export async function cancelWorkingTasks(
   await cursor.advance((state) => cancelTasksStep({ ...state, reason, taskIds, turnCalls }));
 }
 
-/** An unreadable run registry counts as waiting, so the step runs and logs it. */
+export function canSupersedeWaitingTasks(
+  delivery: DeliverHookPayload,
+  serializedContext: Record<string, unknown>,
+  turn: SteeringTurn,
+): boolean {
+  if (!delivery.payloads.some((payload) => payload.message !== undefined)) return false;
+  return (
+    pendingSessionEnd(serializedContext) === undefined &&
+    !hasDelegatedSessionContext(serializedContext) &&
+    !(delivery.deliveryMetadata ?? []).some((metadata) => metadata.hook !== undefined) &&
+    isSteeringDelivery(delivery, turn, { heldOnPerson: true })
+  );
+}
+
+export function formatSupersededTasksContext(waiting: readonly TaskRecord[]): string {
+  const list = waiting.map((task) => `${task.name} (${task.id})`).join(", ");
+  return waiting.length === 1
+    ? `Subagent task ${list} was stopped because its pending request went unanswered when the user sent a new message. If the new message still needs that work, start a new subagent task.`
+    : `Subagent tasks ${list} were stopped because their pending requests went unanswered when the user sent a new message. If the new message still needs that work, start new subagent tasks.`;
+}
+
 function mayWaitOnWorkflowToolRuns(cursor: SessionStateCursor): boolean {
   try {
     return getBlockingWorkflowToolRuns(cursor.sessionState.snapshot?.session?.state).length > 0;

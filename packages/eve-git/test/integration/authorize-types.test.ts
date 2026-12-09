@@ -4,7 +4,6 @@ import git from "../../extension/extension.ts";
 
 const broker = async () => {};
 
-// Typechecked by `pnpm typecheck`: what `authorize` receives depends on `principalType`.
 test("authorize receives owner only for app tokens", () => {
   git({
     github: {
@@ -19,7 +18,10 @@ test("authorize receives owner only for app tokens", () => {
       connector: "c",
       broker,
       principalType: "user",
-      authorize: ({ repository }) => repository?.startsWith("acme/") ?? false,
+      authorize: ({ repository, auth }) => {
+        const unscoped: null = repository;
+        return unscoped === null && auth !== null;
+      },
     },
   });
   git({

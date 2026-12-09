@@ -1,55 +1,22 @@
-/**
- * Skills in the catalog. Every skill the session can see loads through
- * `eve__skill({ name })`, deferred or not. The call resolves to one loader entry
- * whose name sits outside the tool namespace, because skills and tools have
- * separate names.
- */
-
-import type { ContextReader } from "#context/key.js";
-import { skillFilePath } from "#execution/skills/instructions.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { CatalogSkill, SkillLoadProvenance } from "#shared/step-catalog.js";
 import { SEARCH_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
-import { BundleKey } from "#runtime/sessions/runtime-context-keys.js";
 import { skillTarget } from "#shared/action-request-name.js";
-import { stripSkillFrontmatter } from "#shared/skill-package.js";
+import type { ToolExecuteOptions } from "#tools/definition.js";
 import { toInputSchema } from "#tools/schema.js";
-import { dynamicSkillManifest } from "#reactions/kinds/skill.js";
 
 import { closestNames } from "./rank.js";
 
-/** A skill the session can load. */
-export interface CatalogSkill {
-  readonly deferred: boolean;
-  readonly description: string;
-  /** The instructions loading returns. */
-  readonly markdown: string;
-  readonly name: string;
-  /** The skill's `SKILL.md` under the skills root, when it has package files. */
-  readonly path?: string;
-}
+export type {
+  CatalogSkill,
+  SkillLoadProvenance,
+  SkillLoadResultPart,
+} from "#shared/step-catalog.js";
 
-/** The session's skills by name; a dynamic skill overrides a same-named authored one. */
-export function sessionSkills(ctx: ContextReader | undefined): ReadonlyMap<string, CatalogSkill> {
-  const skills = new Map<string, CatalogSkill>();
-  for (const skill of ctx?.get(BundleKey)?.resolvedAgent.skills ?? []) {
-    skills.set(skill.name, {
-      deferred: skill.deferred === true,
-      description: skill.description,
-      markdown: skill.content,
-      name: skill.name,
-      path: skillFilePath(skill.name),
-    });
-  }
-  for (const skill of Object.values(dynamicSkillManifest(ctx)).flat()) {
-    skills.set(skill.name, {
-      deferred: skill.deferred === true,
-      description: skill.description,
-      markdown: stripSkillFrontmatter(skill.markdown),
-      name: skill.name,
-      path: skill.revision === undefined ? undefined : skillFilePath(skill.name),
-    });
-  }
-  return skills;
+const SKILL_LOAD_PROVENANCE = Symbol.for("eve.skill-load-provenance");
+
+export function skillLoadProvenance(options: ToolExecuteOptions): SkillLoadProvenance | undefined {
+  return (options as Record<symbol, SkillLoadProvenance | undefined>)[SKILL_LOAD_PROVENANCE];
 }
 
 const SKILL_LOAD_LABEL = {
@@ -62,16 +29,20 @@ function skillName(input: unknown): string {
   return skill === undefined ? "" : ` ${skill}`;
 }
 
-/** The entry every `eve__skill` call resolves to, with the call's own `{ name }` input. */
 export function createSkillLoader(
   skills: ReadonlyMap<string, CatalogSkill>,
 ): HarnessToolDefinition {
   return {
     description: "Loads a skill's instructions.",
-    execute: (input: { readonly name: string }) => {
+    execute: (input: { readonly name: string }, options: ToolExecuteOptions) => {
       const skill = skills.get(input.name);
-      // `eve__skill` validation resolves every skill before the call runs.
       if (skill === undefined) throw new Error(`No skill named "${input.name}".`);
+      if (skill.source === undefined && skill.provenance !== undefined) {
+        Object.defineProperty(options, SKILL_LOAD_PROVENANCE, {
+          configurable: true,
+          value: skill.provenance,
+        });
+      }
       return skill.markdown;
     },
     frameworkTool: true,
@@ -81,7 +52,6 @@ export function createSkillLoader(
   };
 }
 
-/** Why `eve__skill` can't load `name`: the closest skills, or the connection it names. */
 export function unknownSkillMessage(
   name: string,
   skills: ReadonlyMap<string, CatalogSkill>,

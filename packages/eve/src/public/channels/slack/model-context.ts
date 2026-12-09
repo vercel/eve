@@ -11,22 +11,15 @@ interface SlackModelMessageInput {
   readonly content: string;
   readonly isMentioned?: boolean;
   readonly senderId?: string;
-  /** Present only with `messageContext.users`. */
   readonly senderInfo?: SlackUserInfo;
   readonly senderType: "agent" | "bot" | "unknown" | "user";
   readonly teamId?: string;
   readonly threadTs: string;
   readonly ts: string;
-  /** Lines of the `<edit>` and `<diff>` blocks; present only for an edited message. */
   readonly editLines?: readonly string[];
+  readonly guidance?: string;
 }
 
-/**
- * Renders one Slack message with its metadata grouped into `<sender>`,
- * `<bot>`, and `<thread>` blocks of the same model-visible message. Slack user
- * ids are stable and require no profile lookup, so they remain the canonical
- * speaker identity; looked-up profile fields only add to them.
- */
 function formatSlackModelMessage(input: SlackModelMessageInput): string {
   const info = input.senderInfo;
   const botLines = [
@@ -34,6 +27,7 @@ function formatSlackModelMessage(input: SlackModelMessageInput): string {
     ...(input.isMentioned !== undefined ? [`mentioned: ${input.isMentioned}`] : []),
   ];
   const tag = input.editLines === undefined ? "slack_message" : "slack_message_edit";
+  const guidance = input.guidance?.trim();
   return [
     `<${tag}>`,
     "<sender>",
@@ -51,37 +45,35 @@ function formatSlackModelMessage(input: SlackModelMessageInput): string {
     `message_ts: ${input.ts}`,
     "</thread>",
     ...(input.editLines ?? []),
+    ...(guidance ? ["<guidance>", neutralizeBlockTags(guidance), "</guidance>"] : []),
     "<content>",
-    input.content,
+    neutralizeBlockTags(input.content),
     "</content>",
     `</${tag}>`,
   ].join("\n");
 }
 
-// Profile fields are user-controlled; keep them from forging extra metadata lines.
 function oneLine(value: string): string {
-  return value.replace(/[\r\n]+/gu, " ");
+  return neutralizeBlockTags(value.replace(/[\r\n]+/gu, " "));
 }
 
-/** Renders the triggering inbound Slack message as one attributed block. */
+const BLOCK_TAG =
+  /<(?=\s*\/?\s*(?:slack_message_edit|slack_message|slack_thread_context|sender|bot|thread|edit|diff|guidance|content)\b)/giu;
+
+function neutralizeBlockTags(value: string): string {
+  return value.replace(BLOCK_TAG, "&lt;");
+}
+
 export function formatSlackInboundMessage(
   context: SlackInboundContext,
-  message: { readonly text: string; readonly ts: string },
+  message: InboundMessageInput,
 ): string {
   return formatSlackModelMessage(inboundModelMessage(context, message));
 }
 
-/**
- * Renders an edited Slack message as a `<slack_message_edit>` block: the line
- * changes in `<diff>`, and the full edited text in `<content>`. Without the
- * previous text, or when the message is too long to compare, `<edit>` says why
- * there is no diff, so the model still reads it as an edit.
- */
 export function formatSlackInboundMessageEdit(
   context: SlackInboundContext,
-  edit: {
-    readonly text: string;
-    readonly ts: string;
+  edit: InboundMessageInput & {
     readonly previousText: string | undefined;
     readonly editedTs: string;
   },
@@ -103,14 +95,20 @@ export function formatSlackInboundMessageEdit(
       `edited_ts: ${edit.editedTs}`,
       ...(diff === undefined ? [`diff: ${reason}`] : []),
       "</edit>",
-      ...(diff === undefined ? [] : ["<diff>", diff, "</diff>"]),
+      ...(diff === undefined ? [] : ["<diff>", neutralizeBlockTags(diff), "</diff>"]),
     ],
   });
 }
 
+interface InboundMessageInput {
+  readonly text: string;
+  readonly ts: string;
+  readonly guidance?: string;
+}
+
 function inboundModelMessage(
   context: SlackInboundContext,
-  message: { readonly text: string; readonly ts: string },
+  message: InboundMessageInput,
 ): SlackModelMessageInput {
   const senderInfo: SlackUserInfo = {
     ...(context.displayName && { displayName: context.displayName }),
@@ -121,6 +119,7 @@ function inboundModelMessage(
     botUserId: context.botUserId,
     channelId: context.channelId,
     content: slackModelContent(message.text),
+    guidance: message.guidance,
     isMentioned: context.isMentioned,
     senderId: context.userId || undefined,
     senderInfo,
@@ -131,11 +130,6 @@ function inboundModelMessage(
   };
 }
 
-/**
- * The lines an edit removed (`-`) and added (`+`), in message order.
- * `<content>` carries the unchanged lines. Returns `undefined` when the
- * message is too long to compare.
- */
 function changedLines(before: string, after: string): string | undefined {
   return diffLines(before.split("\n"), after.split("\n"))
     ?.flatMap(({ kind, text }) =>
@@ -161,10 +155,6 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
-/**
- * Renders fetched Slack replies as explicitly attributed background context.
- * Returns `undefined` when there are no messages to add to the turn.
- */
 export function formatSlackThreadContext(
   messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,
@@ -199,11 +189,6 @@ function slackThreadSenderType(message: SlackThreadMessage): SlackModelMessageIn
   return "unknown";
 }
 
-/**
- * Maps fetched thread replies to seeded session history. This app's own replies become assistant
- * turns; everyone else stays an attributed user message. Slack shows rendered output, so assistant
- * turns approximate what the model said.
- */
 export function slackThreadSessionHistory(
   messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,

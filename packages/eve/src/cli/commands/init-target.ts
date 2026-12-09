@@ -84,8 +84,14 @@ async function isExistingEveProject(
   return false;
 }
 
+const MAX_LISTED_BLOCKING_ENTRIES = 5;
+
 function listEntries(entries: readonly string[]): string {
-  return entries.map((entry) => `  - ${entry}`).join("\n");
+  const visible = entries.slice(0, MAX_LISTED_BLOCKING_ENTRIES).map((entry) => `  - ${entry}`);
+  if (entries.length > MAX_LISTED_BLOCKING_ENTRIES) {
+    visible.push(`  - and ${entries.length - MAX_LISTED_BLOCKING_ENTRIES} more`);
+  }
+  return visible.join("\n");
 }
 
 function assertTargetStaysWithinParent(
@@ -100,7 +106,6 @@ function assertTargetStaysWithinParent(
   }
 }
 
-/** Classifies the target itself without walking ancestor projects. */
 export async function resolveInitTarget(input: ResolveInitTargetInput): Promise<InitTarget> {
   const parentPath = resolve(input.parentDirectory);
   const projectPath = resolve(parentPath, input.target ?? ".");
@@ -187,6 +192,6 @@ export async function resolveInitTarget(input: ResolveInitTargetInput): Promise<
 
   throw new InitTargetError(
     "target_conflict",
-    `Cannot initialize an agent in the non-empty directory "${projectPath}". Move or remove these entries, or choose an empty target:\n${listEntries(entries)}`,
+    `Cannot initialize an agent in the non-empty directory "${projectPath}". Create an agent in a new folder with \`eve init my-agent\`, or move or remove these entries:\n${listEntries(entries)}`,
   );
 }

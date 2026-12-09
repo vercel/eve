@@ -1,11 +1,8 @@
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { HarnessToolLookup } from "#harness/types.js";
 import type { PreparedDispatchTarget } from "#tools/behavior.js";
 import type { WorkflowToolEntryPoint } from "#tools/workflow-entry-point.js";
 
-/**
- * The entry point a workflow tool's calls run through. Every agent tool is a
- * `serve` tool; tools that dispatch nowhere are called like `execute`.
- */
 export function entryPointOf(
   definition: HarnessToolDefinition | undefined,
 ): WorkflowToolEntryPoint {
@@ -15,15 +12,42 @@ export function entryPointOf(
   return "serve";
 }
 
-/** Whether calls to the tool run as tasks: every call to an agent, `task`, or `serve` tool. */
+export function isTaskTool(definition: HarnessToolDefinition | undefined): boolean {
+  return (
+    definition?.frameworkAction === "task-wait" || definition?.frameworkAction === "task-cancel"
+  );
+}
+
+export function isWorkflowTool(definition: HarnessToolDefinition | undefined): boolean {
+  return definition?.workflowId !== undefined || isTaskTool(definition);
+}
+
 export function startsTasks(definition: HarnessToolDefinition | undefined): boolean {
   return entryPointOf(definition) !== "execute";
 }
 
-/** Whether the tool is an agent: a declared, remote, dynamic, or root-copy agent. */
 export function isAgentTool(definition: HarnessToolDefinition | undefined): boolean {
   const target = dispatchTargetOf(definition);
   return target !== undefined && target.kind !== "workflow-tool-call";
+}
+
+export function isProgramTool(definition: HarnessToolDefinition | undefined): boolean {
+  return definition?.workflowProgram?.tools === true;
+}
+
+export function withoutModelOutput<T extends HarnessToolDefinition>(definition: T): T {
+  if (definition.toModelOutput === undefined) return definition;
+  const { toModelOutput: _projection, ...own } = definition;
+  return own as T;
+}
+
+export function withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup {
+  return {
+    get: (name) => {
+      const definition = tools.get(name);
+      return definition === undefined ? undefined : withoutModelOutput(definition);
+    },
+  };
 }
 
 function dispatchTargetOf(

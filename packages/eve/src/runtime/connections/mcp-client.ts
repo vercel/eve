@@ -1,5 +1,5 @@
-import { ConnectionEventActions, isEventAction } from "#runtime/connections/events/actions.js";
-import { createMCPClient, type MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
+import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
+import type { ListToolsResult, MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
 import type { ToolSet } from "ai";
 
 import {
@@ -7,9 +7,14 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
+import type { McpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import { evictScopedToken, resolveScopedToken } from "#runtime/connections/scoped-authorization.js";
 import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
-import { buildConnectionCallbackContext } from "#runtime/connections/approval-scope.js";
+import {
+  buildConnectionCallbackContext,
+  hasConnectionApproval,
+} from "#runtime/connections/approval-scope.js";
 import { isObject } from "#shared/guards.js";
 import { readTurnPrincipals } from "#context/turn-principals.js";
 import {
@@ -33,15 +38,17 @@ import type {
   ConnectionToolMetadata,
   HeadersDefinition,
   HeaderValue,
-  ToolFilterDefinition,
 } from "#shared/connection-types.js";
 
-interface McpToolCache {
+const MAX_TOOL_LIST_PAGES = 100;
+
+interface McpToolCatalog {
+  client?: MCPClient;
+  readonly fromCache: boolean;
   readonly metadata: readonly ConnectionToolMetadata[];
-  readonly tools: ToolSet;
+  tools?: ToolSet;
 }
 
-/** Carries the failing request's auth state through SDK error wrappers. */
 class McpUnauthorizedError extends Error {
   readonly statusCode = 401;
   readonly anonymous: boolean;
@@ -63,28 +70,25 @@ async function checkAuthorizationResponse(
   return response;
 }
 
-/**
- * Wraps one `MCPClient` from `@ai-sdk/mcp` for a single connection.
- *
- * Created lazily per connection per step. Caches tool metadata after
- * the first `getToolMetadata()` call.
- *
- * When the connection declares `authorization` but no token is available
- * yet (`getToken` throws {@link ConnectionAuthorizationRequiredError}), the
- * client connects anonymously instead of failing. Sign-in is only requested
- * once the server asks for it: an HTTP `401` on any request, or a tool
- * result that carries an `mcp/www_authenticate` challenge.
- */
 export class McpConnectionClient implements ConnectionClient {
   #clientPromise: Promise<MCPClient> | undefined;
   #client: MCPClient | undefined;
-  #toolsPromise: Promise<McpToolCache> | undefined;
-  #tools: McpToolCache | undefined;
+  #toolsPromise: Promise<McpToolCatalog> | undefined;
+  #catalog: McpToolCatalog | undefined;
+  #catalogEpoch = 0;
+  #connectedAnonymous = false;
+  readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
+  #failed = false;
+  #sessionExpired = false;
   readonly eventActions: ConnectionClient["eventActions"];
 
-  constructor(connection: ResolvedConnectionDefinition) {
+  constructor(
+    connection: ResolvedConnectionDefinition,
+    options?: { readonly catalogCache?: McpToolCatalogCache },
+  ) {
     this.#connection = connection;
+    this.#catalogCache = options?.catalogCache;
     if (connection.experimental_events !== undefined) {
       const events = new ConnectionEventActions(
         connection,
@@ -93,11 +97,9 @@ export class McpConnectionClient implements ConnectionClient {
         this.#forwardingFetch(),
       );
       this.eventActions = {
-        ownsName: isEventAction,
-        recoveryMetadata: () => events.recoveryMetadata(),
-        metadata: async () => {
+        getEvents: async () => {
           try {
-            return await events.metadata();
+            return await events.getEvents();
           } catch (error) {
             return await this.#rethrowClassified(error);
           }
@@ -113,13 +115,14 @@ export class McpConnectionClient implements ConnectionClient {
     }
   }
 
-  /**
-   * Connects to the MCP server, trying Streamable HTTP first and
-   * falling back to SSE for transport-compatibility failures.
-   *
-   * Concurrent callers share the same connection promise to avoid
-   * duplicate connections.
-   */
+  get reusable(): boolean {
+    return !this.#failed;
+  }
+
+  get toolMetadataFromCache(): boolean {
+    return this.#catalog?.fromCache === true;
+  }
+
   async connect(): Promise<MCPClient> {
     if (this.#client !== undefined) {
       return this.#client;
@@ -129,20 +132,31 @@ export class McpConnectionClient implements ConnectionClient {
       return this.#clientPromise;
     }
 
-    this.#clientPromise = this.#createClient();
-    try {
-      this.#client = await this.#clientPromise;
-      return this.#client;
-    } catch (error) {
-      this.#clientPromise = undefined;
-      throw error;
-    }
+    const pending: Promise<MCPClient> = this.#createClient().then(
+      async (client) => {
+        if (this.#clientPromise !== pending) {
+          await client.close().catch(() => {});
+          throw new Error(
+            `Connection "${this.#connection.connectionName}" was closed while connecting.`,
+          );
+        }
+        this.#client = client;
+        return client;
+      },
+      (error) => {
+        if (this.#clientPromise === pending) this.#clientPromise = undefined;
+        throw error;
+      },
+    );
+    this.#clientPromise = pending;
+    return await pending;
   }
 
   async #createClient(): Promise<MCPClient> {
-    const { headers } = await resolveConnectionHeaders(this.#connection, {
+    const { anonymous, headers } = await resolveConnectionHeaders(this.#connection, {
       anonymousWhenAuthorizationRequired: true,
     });
+    this.#connectedAnonymous = anonymous;
     const url = this.#connection.url;
     const fetch = createMcpTraceFetch({
       connectionName: this.#connection.connectionName,
@@ -150,6 +164,7 @@ export class McpConnectionClient implements ConnectionClient {
       getProtocolVersion: () => this.#client?.initializeResult?.protocolVersion,
     });
 
+    const { createMCPClient } = await import("#compiled/@ai-sdk/mcp/index.js");
     try {
       return await createMCPClient({
         protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
@@ -159,24 +174,33 @@ export class McpConnectionClient implements ConnectionClient {
       if (!isMcpHttpFallbackRetryableError(error)) {
         throw error;
       }
-      return await createMCPClient({
-        protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
-        transport: { fetch, headers, type: "sse", url },
-      });
+      try {
+        return await createMCPClient({
+          protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
+          transport: { fetch, headers, type: "sse", url },
+        });
+      } catch (fallbackError) {
+        if (isMcpSseTransportUnsupportedError(fallbackError)) {
+          throw error;
+        }
+        throw fallbackError;
+      }
     }
   }
 
-  /** Keep eve's token provider on the request path instead of capturing one bearer forever. */
   #authorizedFetch(connectionHeaderNames: readonly string[]): typeof fetch {
     const fetcher = this.#forwardingFetch() ?? globalThis.fetch;
     return async (request, init) => {
       const resolve = () =>
         resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true });
       const send = async (resolved: ResolvedConnectionHeaders) => {
+        this.#connectedAnonymous = resolved.anonymous;
         const headers = new Headers(init?.headers);
         for (const name of connectionHeaderNames) headers.delete(name);
         for (const [name, value] of Object.entries(resolved.headers)) headers.set(name, value);
-        return await fetcher(request, { ...init, headers });
+        const response = await fetcher(request, { ...init, headers });
+        if (response.status === 404 && headers.has("mcp-session-id")) this.#sessionExpired = true;
+        return response;
       };
 
       const resolved = await resolve();
@@ -190,7 +214,6 @@ export class McpConnectionClient implements ConnectionClient {
         return await checkAuthorizationResponse(response, resolved.anonymous);
       }
 
-      // A rejected access token need not mean the refresh grant needs consent.
       await this.#evictCachedToken();
       const refreshed = await resolve();
       if (refreshed.anonymous) {
@@ -201,68 +224,47 @@ export class McpConnectionClient implements ConnectionClient {
     };
   }
 
-  /**
-   * With `forwardPrincipal`, adds `eve-forwarded-principal` to every request,
-   * read per request: one client can serve turns from different people in a
-   * shared session.
-   */
   #forwardingFetch(): typeof fetch | undefined {
     if (this.#connection.forwardPrincipal !== true) return undefined;
     const connectionName = this.#connection.connectionName;
     return async (request, init) => {
       const principals = readTurnPrincipals();
       if (principals === undefined) return await globalThis.fetch(request, init);
+      holdCallerIdentity(connectionName);
       const headers = new Headers(init?.headers);
       headers.set(
         FORWARDED_PRINCIPAL_HEADER,
         encodeForwardedPrincipalHeader(principals, connectionName),
       );
-      // Fetch keeps custom headers across a cross-origin redirect, unlike
-      // `Authorization`, so following one would hand the user's identity to
-      // another host.
       return await globalThis.fetch(request, { ...init, headers, redirect: "error" });
     };
   }
 
-  /**
-   * Returns cached tool metadata for all tools this connection exposes. The
-   * catalog applies the connection's tool filter to the listing.
-   *
-   * The first call fetches tools from the server via `listTools()` and
-   * creates the AI SDK tool set in parallel. Subsequent calls return
-   * the cached result. Concurrent callers share the same in-flight
-   * promise.
-   */
-  async getToolMetadata(): Promise<readonly ConnectionToolMetadata[]> {
-    return (await this.#ensureTools()).metadata;
+  async getToolMetadata(options?: {
+    readonly refresh?: boolean;
+  }): Promise<readonly ConnectionToolMetadata[]> {
+    const catalog =
+      options?.refresh === true ? await this.#loadLiveTools(true) : await this.#getCatalog();
+    return catalog.metadata;
   }
 
-  /**
-   * Executes a named tool through the AI SDK's tool executor, which
-   * handles the JSON-RPC `tools/call` internally.
-   *
-   * A `401`/`invalid_token` from the remote server is translated into
-   * {@link ConnectionAuthorizationRequiredError} via {@link #rethrowClassified}
-   * so callers re-enter the authorization flow instead of surfacing an
-   * opaque transport error. A tool error result carrying an
-   * `_meta["mcp/www_authenticate"]` challenge is treated the same way.
-   */
+  async invalidateToolMetadata(): Promise<void> {
+    this.#catalogEpoch += 1;
+    this.#catalog = undefined;
+    await this.#catalogCache?.invalidate(this.#connection);
+  }
+
   async executeTool(
     toolName: string,
     args: unknown,
     options: ConnectionToolExecuteOptions,
   ): Promise<unknown> {
+    if (this.#connection.forwardPrincipal === true) {
+      holdCallerIdentity(this.#connection.connectionName);
+    }
     let result: unknown;
     try {
-      const { tools } = await this.#ensureTools();
-
-      const sdkTool = tools[toolName];
-      if (sdkTool?.execute === undefined) {
-        throw new Error(
-          `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
-        );
-      }
-      const execute = sdkTool.execute;
+      let catalog: McpToolCatalog | undefined = await this.#ensureToolCatalog(toolName);
 
       const resolvedArgs = await resolveProvidedArguments({
         args,
@@ -271,16 +273,29 @@ export class McpConnectionClient implements ConnectionClient {
         toolName,
       });
 
-      result = await withMcpToolCallSpan({
-        arguments: args,
-        connectionName: this.#connection.connectionName,
-        execute: async () =>
-          await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
-        protocolVersion: this.#client?.initializeResult?.protocolVersion,
-        toolName,
+      result = await this.#retryExpiredSession(async () => {
+        const preloaded = catalog;
+        catalog = undefined;
+        const execute = await this.#sdkTool(toolName, preloaded);
+        return await withMcpToolCallSpan({
+          arguments: args,
+          connectionName: this.#connection.connectionName,
+          execute: async () =>
+            await execute(resolvedArgs, { abortSignal: options.abortSignal } as never),
+          protocolVersion: this.#client?.initializeResult?.protocolVersion,
+          toolName,
+        });
       });
     } catch (error) {
-      return await this.#rethrowClassified(error);
+      if (this.#catalog?.fromCache === true) {
+        const rpcCode = readJsonRpcErrorCode(error);
+        if (rpcCode === -32601 || (rpcCode === -32602 && hasConnectionApproval())) {
+          await this.invalidateToolMetadata();
+        } else if (rpcCode === -32602) {
+          await this.#reconcileCachedSchemaOnInvalidParams(this.#catalog.metadata);
+        }
+      }
+      return await this.#rethrowClassified(error, options.abortSignal?.aborted === true);
     }
     if (isMcpAuthChallengeResult(result)) {
       return await this.#requireAuthorization(`the server asked for sign-in to call "${toolName}"`);
@@ -288,47 +303,145 @@ export class McpConnectionClient implements ConnectionClient {
     return result;
   }
 
-  async #ensureTools(): Promise<McpToolCache> {
-    if (this.#tools !== undefined) {
-      return this.#tools;
+  async #getCatalog(): Promise<McpToolCatalog> {
+    if (this.#catalog !== undefined) return this.#catalog;
+    if (this.#toolsPromise !== undefined) return await this.#toolsPromise;
+    const epoch = this.#catalogEpoch;
+    const cached = await this.#catalogCache?.read(this.#connection);
+    if (this.#toolsPromise !== undefined) return await this.#toolsPromise;
+    if (cached !== undefined) {
+      const entry: McpToolCatalog = { fromCache: true, metadata: cached };
+      if (this.#catalogEpoch === epoch) return (this.#catalog ??= entry);
+      return this.#catalog ?? entry;
     }
+    return await this.#loadLiveTools();
+  }
 
-    if (this.#toolsPromise !== undefined) {
-      return this.#toolsPromise;
+  async #ensureToolCatalog(toolName: string): Promise<McpToolCatalog> {
+    let catalog = await this.#getCatalog();
+    if (!catalog.metadata.some((tool) => tool.name === toolName) && catalog.fromCache) {
+      catalog = await this.#loadLiveTools(true);
     }
+    if (!catalog.metadata.some((tool) => tool.name === toolName)) {
+      throw new Error(
+        `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
+      );
+    }
+    return catalog;
+  }
 
-    this.#toolsPromise = this.#fetchTools();
+  async #sdkTool(toolName: string, preloaded?: McpToolCatalog) {
+    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
+    if (catalog.tools !== undefined && catalog.client !== this.#client) {
+      catalog = await this.#ensureToolCatalog(toolName);
+    }
+    while (catalog.tools === undefined || catalog.client !== this.#client) {
+      const client = await this.connect();
+      if (this.#catalog === catalog) {
+        catalog.client = client;
+        catalog.tools = client.toolsFromDefinitions({
+          tools: catalog.metadata as ListToolsResult["tools"],
+        }) as ToolSet;
+      } else {
+        catalog = await this.#ensureToolCatalog(toolName);
+      }
+    }
+    const execute = catalog.tools[toolName]?.execute;
+    if (execute === undefined) {
+      throw new Error(
+        `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
+      );
+    }
+    return execute;
+  }
+
+  async #retryExpiredSession<T>(
+    operation: () => Promise<T>,
+    options?: { readonly preserveToolsPromise?: boolean },
+  ): Promise<T> {
     try {
-      this.#tools = await this.#toolsPromise;
-      return this.#tools;
+      return await operation();
     } catch (error) {
-      this.#toolsPromise = undefined;
-      throw error;
+      if (!this.#sessionExpired) throw error;
+      if (options?.preserveToolsPromise === true) {
+        await this.#resetTransport();
+      } else {
+        await this.close();
+      }
+      return await operation();
     }
   }
 
-  async #fetchTools(): Promise<McpToolCache> {
+  async #loadLiveTools(invalidate = false): Promise<McpToolCatalog> {
+    if (hasConnectionApproval()) {
+      if (invalidate) {
+        await this.invalidateToolMetadata();
+      }
+      return await this.#fetchTools({ writeCache: false });
+    }
+    if (!invalidate && this.#catalog !== undefined && !this.#catalog.fromCache) {
+      return this.#catalog;
+    }
+    if (this.#toolsPromise !== undefined) {
+      return await this.#toolsPromise;
+    }
+
+    if (invalidate) {
+      this.#catalogEpoch += 1;
+      this.#catalog = undefined;
+    }
+    const epoch = this.#catalogEpoch;
+    const pending = (async () => {
+      if (invalidate) {
+        await this.#catalogCache?.invalidate(this.#connection);
+      }
+      return await this.#fetchTools({ writeCache: true });
+    })();
+    this.#toolsPromise = pending;
     try {
-      return await this.#fetchToolsInner();
+      const loaded = await pending;
+      if (this.#catalogEpoch === epoch) this.#catalog = loaded;
+      return loaded;
+    } finally {
+      if (this.#toolsPromise === pending) {
+        this.#toolsPromise = undefined;
+      }
+    }
+  }
+
+  async #fetchTools(options: { readonly writeCache: boolean }): Promise<McpToolCatalog> {
+    try {
+      return await this.#retryExpiredSession(() => this.#fetchToolsInner(options), {
+        preserveToolsPromise: true,
+      });
     } catch (error) {
       return await this.#rethrowClassified(error);
     }
   }
 
-  async #fetchToolsInner(): Promise<McpToolCache> {
-    const client = await this.connect();
-    const listResult = await withMcpToolsListSpan({
-      connectionName: this.#connection.connectionName,
-      execute: () => client.listTools(),
-      protocolVersion: client.initializeResult?.protocolVersion,
-    });
+  async #reconcileCachedSchemaOnInvalidParams(
+    previousMetadata: readonly ConnectionToolMetadata[],
+  ): Promise<void> {
+    const epoch = this.#catalogEpoch;
+    try {
+      const fresh = await this.#fetchToolsInner({ writeCache: false });
+      if (this.#catalogEpoch !== epoch) return;
+      this.#catalog = fresh;
+      if (
+        !this.#connectedAnonymous &&
+        JSON.stringify(fresh.metadata) !== JSON.stringify(previousMetadata)
+      ) {
+        await this.#catalogCache?.write(this.#connection, fresh.metadata);
+      }
+    } catch {}
+  }
 
-    // `toolsFromDefinitions` returns `McpToolSet<"automatic">`, whose
-    // elements are `Tool<unknown, CallToolResult>`. The AI SDK's
-    // `ToolSet` constraint only admits `Tool<any | never, any | never>`,
-    // so a single-hop cast is required — the runtime shape is identical.
+  async #fetchToolsInner(options: { readonly writeCache: boolean }): Promise<McpToolCatalog> {
+    const client = await this.connect();
+    const listedTools = await this.#listAllTools(client);
+
     const providedArgumentNames = Object.keys(this.#connection.toolCall?.providedArguments ?? {});
-    const projectedTools = listResult.tools.map((tool) => ({
+    const projectedTools = listedTools.map((tool) => ({
       ...tool,
       inputSchema: omitProvidedArgumentsFromSchema(tool.inputSchema, providedArgumentNames),
     }));
@@ -336,37 +449,88 @@ export class McpConnectionClient implements ConnectionClient {
     const tools = client.toolsFromDefinitions({ tools: projectedTools }) as ToolSet;
 
     const metadata: ConnectionToolMetadata[] = projectedTools.map((t) => ({
-      annotations: t.annotations as Record<string, unknown> | undefined,
+      ...(t.annotations !== undefined && { annotations: t.annotations as Record<string, unknown> }),
       description: t.description ?? "",
       inputSchema: (t.inputSchema ?? {}) as Record<string, unknown>,
       name: t.name,
-      outputSchema:
-        "outputSchema" in t && t.outputSchema !== undefined
-          ? (t.outputSchema as Record<string, unknown>)
-          : undefined,
+      ...("outputSchema" in t &&
+        t.outputSchema !== undefined && {
+          outputSchema: t.outputSchema as Record<string, unknown>,
+        }),
     }));
 
-    return { metadata, tools };
+    if (options.writeCache && !this.#connectedAnonymous && !hasConnectionApproval()) {
+      await this.#catalogCache?.write(this.#connection, metadata);
+    }
+
+    return { client, fromCache: false, metadata, tools };
+  }
+
+  async #listAllTools(client: MCPClient): Promise<ListToolsResult["tools"]> {
+    const listedTools = new Map<string, ListToolsResult["tools"][number]>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    for (let page = 0; page < MAX_TOOL_LIST_PAGES; page += 1) {
+      const currentCursor = cursor;
+      const listResult = await withMcpToolsListSpan({
+        connectionName: this.#connection.connectionName,
+        execute: () =>
+          currentCursor === undefined
+            ? client.listTools()
+            : client.listTools({ params: { cursor: currentCursor } }),
+        protocolVersion: client.initializeResult?.protocolVersion,
+      });
+      for (const tool of listResult.tools) listedTools.set(tool.name, tool);
+
+      cursor = listResult.nextCursor;
+      if (!cursor) return [...listedTools.values()];
+      if (seenCursors.has(cursor)) {
+        throw new Error(
+          `MCP connection "${this.#connection.connectionName}" returned a repeated tools/list pagination cursor.`,
+        );
+      }
+      seenCursors.add(cursor);
+    }
+
+    throw new Error(
+      `MCP connection "${this.#connection.connectionName}" exceeded the ${MAX_TOOL_LIST_PAGES}-page tools/list pagination limit.`,
+    );
+  }
+
+  async #resetTransport(): Promise<void> {
+    try {
+      await this.#client?.close();
+    } finally {
+      this.#client = undefined;
+      this.#clientPromise = undefined;
+      this.#connectedAnonymous = false;
+      this.#failed = false;
+      this.#sessionExpired = false;
+    }
   }
 
   async close(): Promise<void> {
-    if (this.#client !== undefined) {
-      await this.#client.close();
-      this.#client = undefined;
-    }
-    this.#clientPromise = undefined;
+    this.#catalogEpoch += 1;
     this.#toolsPromise = undefined;
-    this.#tools = undefined;
+    this.#catalog = undefined;
+    await this.#resetTransport();
   }
 
-  /**
-   * Always rethrows — this only classifies the error first. A non-auth
-   * error (timeout, `5xx`, `403`, "tool not found", network failure) is
-   * rethrown unchanged. Only a `401` is translated, via
-   * {@link #requireAuthorization}.
-   */
-  async #rethrowClassified(error: unknown): Promise<never> {
+  async #rethrowClassified(error: unknown, aborted = false): Promise<never> {
+    if (isMcpResponseParseError(error)) {
+      const endpoint = formatSanitizedMcpEndpoint(this.#connection.url);
+      const target =
+        endpoint === undefined
+          ? `MCP connection "${this.#connection.connectionName}"`
+          : `MCP connection "${this.#connection.connectionName}" (${endpoint})`;
+      throw new Error(
+        `Couldn't parse the response from ${target}. Check the MCP server response and try again.`,
+        { cause: error },
+      );
+    }
     if (!isMcpAuthRequiredError(error)) {
+      if (this.#sessionExpired || (!aborted && isTransportFailure(error))) this.#failed = true;
       throw error;
     }
     const requestError = [...walkErrorChain(error)].find(
@@ -385,13 +549,6 @@ export class McpConnectionClient implements ConnectionClient {
     );
   }
 
-  /**
-   * Evicts the stale cached token (when the request carried one), tears
-   * down the connection so the retry reconnects with a fresh bearer and
-   * reloads the tool list, and throws
-   * {@link ConnectionAuthorizationRequiredError} so the authorization flow
-   * takes over.
-   */
   async #requireAuthorization(reason: string, anonymous?: boolean): Promise<never> {
     anonymous ??= (
       await resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true })
@@ -399,20 +556,13 @@ export class McpConnectionClient implements ConnectionClient {
     if (!anonymous) {
       await this.#evictCachedToken();
     }
+    await this.invalidateToolMetadata();
     await this.close();
     throw new ConnectionAuthorizationRequiredError(this.#connection.connectionName, {
       message: `Connection "${this.#connection.connectionName}" requires authorization (${reason}).`,
     });
   }
 
-  /**
-   * Best-effort removal of the rejected bearer for this connection's
-   * resolved principal, across both eve's per-step cache and the
-   * strategy's own cache (e.g. `@vercel/connect`). Delegates to the
-   * shared {@link evictScopedToken} so MCP connections and authored
-   * tools invalidate identically. No-op outside a runtime scope or when
-   * the connection declares no authorization.
-   */
   async #evictCachedToken(): Promise<void> {
     const authorization = await resolveConnectionAuthorization(this.#connection);
     if (authorization === undefined) return;
@@ -425,28 +575,29 @@ export class McpConnectionClient implements ConnectionClient {
   }
 }
 
-/**
- * Returns `true` when an error from the MCP transport indicates the
- * bearer was rejected by the remote server — an HTTP `401`. Per
- * RFC 6750 a `401` means the access token is missing, expired, or
- * revoked, all of which are recoverable by re-authorizing. (A `403`
- * is an insufficient-scope / permission problem and is intentionally
- * left to propagate, since re-running the same grant would not help.)
- */
+export const MCP_RESPONSE_PARSE_ERROR_MESSAGE = "Failed to parse server response";
+
+function isMcpResponseParseError(error: unknown): boolean {
+  for (const candidate of walkErrorChain(error)) {
+    if (isObject(candidate) && candidate.message === MCP_RESPONSE_PARSE_ERROR_MESSAGE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSanitizedMcpEndpoint(rawUrl: string): string | undefined {
+  const parsed = URL.parse(rawUrl);
+  if (parsed === null || parsed.origin === "null") return undefined;
+  return parsed.origin;
+}
+
 export function isMcpAuthRequiredError(error: unknown): boolean {
   return readHttpStatus(error) === 401;
 }
 
-/** `_meta` key a tool result uses to ask for sign-in (OpenAI Apps SDK convention). */
 export const MCP_WWW_AUTHENTICATE_META_KEY = "mcp/www_authenticate";
 
-/**
- * Returns `true` for a `tools/call` error result that asks the client to
- * sign in: `isError: true` plus a non-empty `_meta["mcp/www_authenticate"]`
- * (a `WWW-Authenticate` challenge string or list of them). Servers that
- * accept anonymous `initialize`/`tools/list` use this to protect individual
- * tools without failing the whole HTTP request.
- */
 export function isMcpAuthChallengeResult(result: unknown): boolean {
   if (!isObject(result) || result.isError !== true || !isObject(result._meta)) {
     return false;
@@ -456,22 +607,27 @@ export function isMcpAuthChallengeResult(result: unknown): boolean {
   return Array.isArray(challenge) && challenge.length > 0;
 }
 
-/**
- * Decides whether an error thrown while creating a streamable HTTP MCP
- * client should trigger a fallback attempt against the legacy SSE
- * transport.
- *
- * Per the MCP backwards-compatibility rules, clients should fall back
- * to SSE when the streamable HTTP probe returns `400 Bad Request`,
- * `404 Not Found`, or `405 Method Not Allowed`. All other failures
- * (auth errors, network errors, server errors) should propagate so the
- * caller sees the real problem instead of a misleading SSE failure.
- *
- * See: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#backwards-compatibility
- */
+function isTransportFailure(error: unknown): boolean {
+  if (error instanceof TypeError || readHttpStatus(error) !== undefined) return true;
+  return isObject(error) && error.name === "MCPClientError" && error.code === undefined;
+}
+
+function readJsonRpcErrorCode(error: unknown): number | undefined {
+  for (const candidate of walkErrorChain(error)) {
+    if (!isObject(candidate)) continue;
+    if (typeof candidate.code === "number") return candidate.code;
+  }
+  return undefined;
+}
+
 function isMcpHttpFallbackRetryableError(error: unknown): boolean {
   const status = readHttpStatus(error);
   return status === 400 || status === 404 || status === 405;
+}
+
+function isMcpSseTransportUnsupportedError(error: unknown): boolean {
+  const status = readHttpStatus(error);
+  return status === 404 || status === 405;
 }
 
 export function readHttpStatus(error: unknown): number | undefined {
@@ -497,6 +653,10 @@ export function readHttpStatus(error: unknown): number | undefined {
       const match = /\bHTTP\s+(\d{3})\b/u.exec(candidate.message);
       if (match?.[1] !== undefined) {
         return Number(match[1]);
+      }
+      const transportMatch = /\bTransport Error:\s*(\d{3})\b/u.exec(candidate.message);
+      if (transportMatch?.[1] !== undefined) {
+        return Number(transportMatch[1]);
       }
     }
   }
@@ -529,35 +689,6 @@ function* walkErrorChain(error: unknown): Generator<unknown> {
   }
 }
 
-/**
- * Returns `true` when a tool passes the configured filter. A tool may be known
- * by more than one name, such as an OpenAPI tool's name and the `operationId`
- * it was derived from; `allow` admits it when any name is listed, and `block`
- * hides it when any name is listed.
- */
-export function passesToolFilter(
-  names: readonly string[],
-  filter: Readonly<ToolFilterDefinition> | undefined,
-): boolean {
-  if (filter === undefined) {
-    return true;
-  }
-  if ("allow" in filter) {
-    return names.some((name) => filter.allow.includes(name));
-  }
-  return !names.some((name) => filter.block.includes(name));
-}
-
-/**
- * Merges `authorization` (Bearer token) and `headers` into one
- * flat `Record<string, string>` for the transport layer.
- *
- * Resolves dynamic `auth` and `headers` callbacks with the active
- * session context, then resolves the {@link ConnectionPrincipal}
- * and invokes `authorization.getToken({ principal })` to produce the bearer.
- * `getToken` may throw {@link ConnectionAuthorizationRequiredError};
- * callers catch it and it propagates as-is from here.
- */
 export async function resolveHeaders(
   connection: ResolvedConnectionDefinition,
 ): Promise<Record<string, string>> {
@@ -568,17 +699,10 @@ export async function resolveHeaders(
 }
 
 interface ResolvedConnectionHeaders {
-  /** `true` when `authorization` is declared but no token was available, so no bearer was set. */
   readonly anonymous: boolean;
   readonly headers: Record<string, string>;
 }
 
-/**
- * {@link resolveHeaders}, optionally tolerating a missing token: with
- * `anonymousWhenAuthorizationRequired`, a {@link ConnectionAuthorizationRequiredError}
- * from `getToken` leaves the `Authorization` header unset and reports
- * `anonymous: true` instead of throwing. Every other error still propagates.
- */
 async function resolveConnectionHeaders(
   connection: ResolvedConnectionDefinition,
   options: { readonly anonymousWhenAuthorizationRequired: boolean },
@@ -621,11 +745,6 @@ async function resolveConnectionHeaders(
   return { anonymous, headers: merged };
 }
 
-/**
- * Resolves a connection's bearer token via the shared scoped-token path,
- * keyed by the resolved connection instance. See
- * {@link resolveScopedToken} for the cache and principal semantics.
- */
 async function resolveToken(
   connection: ResolvedConnectionDefinition,
   authorization: Readonly<AuthorizationDefinition>,

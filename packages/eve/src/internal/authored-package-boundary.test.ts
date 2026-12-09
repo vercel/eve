@@ -1,6 +1,13 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type {
+  ImportKind,
+  Plugin,
+  PluginContext,
+  ResolvedId,
+  ResolveIdExtraOptions,
+} from "rolldown";
 import { describe, expect, it } from "vitest";
 
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
@@ -8,8 +15,21 @@ import { resolvePackageDependencyPath } from "#internal/application/package.js";
 import {
   createGenerationPackageBoundaryPlugin,
   createRuntimeLoaderPackageBoundaryPlugin,
-  type RolldownResolveContext,
 } from "#internal/authored-package-boundary.js";
+
+async function resolveThrough(
+  plugin: Plugin,
+  resolve: PluginContext["resolve"],
+  source: string,
+  importer: string,
+  kind: ImportKind = "import-statement",
+): Promise<unknown> {
+  const hook = plugin.resolveId;
+  if (typeof hook !== "function") throw new Error(`Plugin "${plugin.name}" has no resolveId.`);
+  return await hook.call({ resolve } as PluginContext, source, importer, {
+    kind,
+  } as ResolveIdExtraOptions);
+}
 
 const PACKAGE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
@@ -19,22 +39,15 @@ describe("createGenerationPackageBoundaryPlugin", () => {
       externalDependencies: [],
       packageRoot: PACKAGE_ROOT,
     });
-    const resolveId = plugin.resolveId as (
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) => Promise<unknown>;
-    const context: RolldownResolveContext = {
-      async resolve() {
+    const resolve: PluginContext["resolve"] = async (source) => {
+      if (source === "eve/tools") {
         throw new Error("framework imports should resolve before delegating");
-      },
+      }
+      return { id: join(PACKAGE_ROOT, "dist/src/self-modification/index.js") } as ResolvedId;
     };
 
     await expect(
-      resolveId.call(context, "eve/tools", join(PACKAGE_ROOT, "agent/tools/probe.ts"), {
-        kind: "import-statement",
-      }),
+      resolveThrough(plugin, resolve, "eve/tools", join(PACKAGE_ROOT, "agent/tools/probe.ts")),
     ).resolves.toEqual({ external: true, id: "eve/tools" });
     for (const specifier of [
       "eve/self-modification",
@@ -42,40 +55,108 @@ describe("createGenerationPackageBoundaryPlugin", () => {
       "eve/extensions/self-modification/remote",
     ]) {
       await expect(
-        resolveId.call(context, specifier, join(PACKAGE_ROOT, "agent/extensions/edit.ts"), {
-          kind: "import-statement",
-        }),
+        resolveThrough(plugin, resolve, specifier, join(PACKAGE_ROOT, "agent/extensions/edit.ts")),
       ).resolves.toBeUndefined();
     }
   });
 
-  it("resolves package-private imports from the importing dependency", async () => {
+  it("externalizes framework package-private # imports so generation bundles do not inline eve runtime copies", async () => {
     const plugin = createGenerationPackageBoundaryPlugin({
       externalDependencies: [],
       packageRoot: join(PACKAGE_ROOT, "test/consumer-app"),
     });
-    const resolveId = plugin.resolveId as (
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) => Promise<unknown>;
-    const context: RolldownResolveContext = {
-      async resolve() {
-        throw new Error("package imports should resolve before delegating");
-      },
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("package imports should resolve before delegating");
     };
 
     await expect(
-      resolveId.call(
-        context,
+      resolveThrough(
+        plugin,
+        resolve,
         "#shared/git.js",
-        join(PACKAGE_ROOT, "dist/src/self-modification/extension/subagents/agent/agent.js"),
-        { kind: "import-statement" },
+        join(PACKAGE_ROOT, "dist/src/self-modification/extension/subagents/modify/agent.js"),
       ),
     ).resolves.toEqual({
-      id: join(PACKAGE_ROOT, "dist/src/shared/git.js"),
+      external: true,
+      id: normalizeEsmImportSpecifier(join(PACKAGE_ROOT, "dist/src/shared/git.js")),
     });
+  });
+
+  it("keeps installed packages external at their resolved path for host bundles", async () => {
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      hostBundle: { tracedDependencies: [], externalPackageRoots: new Set() },
+    });
+    const installedEntry = join(PACKAGE_ROOT, "node_modules/zod/index.js");
+    const resolve: PluginContext["resolve"] = async (source) =>
+      source === "zod" ? ({ id: installedEntry } as ResolvedId) : null;
+
+    for (const kind of ["import-statement", "dynamic-import"] as const) {
+      await expect(
+        resolveThrough(plugin, resolve, "zod", join(PACKAGE_ROOT, "agent/tools/probe.ts"), kind),
+      ).resolves.toEqual({
+        external: true,
+        id: normalizeEsmImportSpecifier(installedEntry),
+      });
+    }
+  });
+
+  it("keeps CommonJS require edges inline for host bundles instead of emitting resolved paths", async () => {
+    const externalPackageRoots = new Set<string>();
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      hostBundle: { tracedDependencies: [], externalPackageRoots },
+    });
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("require-call edges should stay inline without host-bundle resolution");
+    };
+
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "zod",
+        join(PACKAGE_ROOT, "node_modules/inlined-cjs/index.cjs"),
+        "require-call",
+      ),
+    ).resolves.toBeUndefined();
+    expect([...externalPackageRoots]).toEqual([]);
+  });
+
+  it("leaves installed packages to the bundle when Node loads the output directly", async () => {
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+    });
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("direct generations should not resolve installed packages");
+    };
+
+    await expect(
+      resolveThrough(plugin, resolve, "zod", join(PACKAGE_ROOT, "agent/tools/probe.ts")),
+    ).resolves.toBeUndefined();
+  });
+
+  it("leaves workspace and virtual modules to host bundles", async () => {
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      hostBundle: { tracedDependencies: [], externalPackageRoots: new Set() },
+    });
+    const resolved: Record<string, string> = {
+      "@acme/shared": join(PACKAGE_ROOT, "../shared/src/index.ts"),
+      "virtual:probe": "\0virtual:probe",
+    };
+    const resolve: PluginContext["resolve"] = async (source) =>
+      resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);
+
+    for (const specifier of [...Object.keys(resolved), "missing-package"]) {
+      await expect(
+        resolveThrough(plugin, resolve, specifier, join(PACKAGE_ROOT, "agent/tools/probe.ts")),
+      ).resolves.toBeUndefined();
+    }
   });
 });
 
@@ -85,27 +166,19 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
       externalDependencies: [],
       packageRoot: PACKAGE_ROOT,
     });
-    const resolveId = plugin.resolveId as (
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) => Promise<unknown>;
-    const context: RolldownResolveContext = {
-      async resolve() {
-        throw new Error("framework imports should resolve before delegating");
-      },
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("framework imports should resolve before delegating");
     };
 
     await expect(
-      resolveId.call(
-        context,
+      resolveThrough(
+        plugin,
+        resolve,
         "eve/tools",
         join(
           PACKAGE_ROOT,
-          "dist/src/self-modification/extension/subagents/agent/tools/edit_file.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/search_registry.js",
         ),
-        { kind: "import-statement" },
       ),
     ).resolves.toEqual({
       external: true,
@@ -118,24 +191,16 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
       externalDependencies: [],
       packageRoot: PACKAGE_ROOT,
     });
-    const resolveId = plugin.resolveId as (
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) => Promise<unknown>;
-    const context: RolldownResolveContext = {
-      async resolve() {
-        throw new Error("package imports should resolve before delegating");
-      },
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("package imports should resolve before delegating");
     };
 
     await expect(
-      resolveId.call(
-        context,
+      resolveThrough(
+        plugin,
+        resolve,
         "#shared/git.js",
-        join(PACKAGE_ROOT, "dist/src/self-modification/extension/subagents/agent/agent.js"),
-        { kind: "import-statement" },
+        join(PACKAGE_ROOT, "dist/src/self-modification/extension/subagents/modify/agent.js"),
       ),
     ).resolves.toEqual({
       external: true,
@@ -162,25 +227,67 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
       externalDependencies: ["external-only"],
       packageRoot: "C:\\workspace\\app",
     });
-    const resolveId = plugin.resolveId as (
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) => Promise<unknown>;
-    const context: RolldownResolveContext = {
-      async resolve() {
-        return { id: resolvedId };
-      },
+    const resolve: PluginContext["resolve"] = async () => {
+      return { id: resolvedId } as ResolvedId;
     };
 
     await expect(
-      resolveId.call(context, "external-only", "C:\\workspace\\app\\agent\\tools\\ping.ts", {
-        kind: "import-statement",
-      }),
+      resolveThrough(plugin, resolve, "external-only", "C:\\workspace\\app\\agent\\tools\\ping.ts"),
     ).resolves.toEqual({
       external: true,
       id: expectedId,
     });
+  });
+
+  it.each([
+    [
+      "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs",
+      "import-statement" as const,
+      "file:///C:/workspace/db/node_modules/fake-orm/index.mjs",
+    ],
+    [
+      "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs",
+      "require-call" as const,
+      process.platform === "win32"
+        ? "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs"
+        : "/C:/workspace/db/node_modules/fake-orm/index.mjs",
+    ],
+  ])(
+    "externalizes installed ES module %s (%s) when imported outside the package root",
+    async (resolvedId, kind, expectedId) => {
+      const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+        externalDependencies: [],
+        packageRoot: "/workspace/ext",
+      });
+      const resolve: PluginContext["resolve"] = async () => ({ id: resolvedId }) as ResolvedId;
+
+      await expect(
+        resolveThrough(plugin, resolve, "fake-orm", "/workspace/db/src/index.ts", kind),
+      ).resolves.toEqual({
+        external: true,
+        id: expectedId,
+      });
+    },
+  );
+
+  it("leaves workspace, virtual, non-JS, and unresolved packages bundled when imported outside the package root", async () => {
+    const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: "/workspace/ext",
+    });
+    const resolved: Record<string, string> = {
+      "@acme/shared": "/workspace/shared/src/index.mjs",
+      "virtual:probe": "\0virtual:/workspace/db/node_modules/probe/index.mjs",
+      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
+      "ts-pkg": "/workspace/db/node_modules/ts-pkg/index.ts",
+    };
+    const resolve: PluginContext["resolve"] = async (source) =>
+      resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);
+
+    for (const specifier of [...Object.keys(resolved), "missing-package"]) {
+      await expect(
+        resolveThrough(plugin, resolve, specifier, "/workspace/db/src/index.ts"),
+      ).resolves.toBeUndefined();
+    }
   });
 });

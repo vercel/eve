@@ -2,17 +2,16 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { RolldownPluginOption } from "rolldown";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { buildSingleRolldownChunk } from "#internal/bundler/nitro-rolldown.js";
+import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import { createExtensionMountPlugin } from "#internal/bundler/extension-mount-plugin.js";
 import {
   createExtensionScopePlugin,
   createFixedMountScopePlugin,
 } from "#internal/bundler/extension-scope-plugin.js";
 
-// Externalizes the framework barrels so the temp module bundles without eve
-// installed in the scratch dir — mirrors how the real loader treats them.
 const externalizeEvePlugin = {
   name: "test-externalize-eve",
   resolveId(source: string) {
@@ -32,7 +31,7 @@ function scratchModule(source: string): { modulePath: string; sourceRoot: string
   return { modulePath, sourceRoot };
 }
 
-async function bundle(input: string, plugins: unknown[]): Promise<string> {
+async function bundle(input: string, plugins: RolldownPluginOption[]): Promise<string> {
   const chunk = await buildSingleRolldownChunk("test module", {
     input,
     platform: "node",
@@ -119,6 +118,49 @@ describe("extension-scope plugin (bundled)", () => {
       expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).format).toBe("esm");
     },
   );
+  it("preserves require-call resolution for bundled CommonJS dependencies in mounted extensions", async () => {
+    const { sourceRoot } = scratchModule(
+      'import cjsHelper from "cjs-helper";\nexport const format = cjsHelper.format;',
+    );
+    const dir = join(sourceRoot, "..");
+    const cjsHelperRoot = join(dir, "node_modules", "cjs-helper");
+    const dualDepRoot = join(dir, "node_modules", "dual-dep");
+    mkdirSync(cjsHelperRoot, { recursive: true });
+    mkdirSync(dualDepRoot, { recursive: true });
+    writeFileSync(
+      join(cjsHelperRoot, "package.json"),
+      JSON.stringify({ name: "cjs-helper", main: "./index.cjs" }),
+    );
+    writeFileSync(
+      join(cjsHelperRoot, "index.cjs"),
+      'const dual = require("dual-dep");\nmodule.exports = { format: dual.format };',
+    );
+    writeFileSync(
+      join(dualDepRoot, "package.json"),
+      JSON.stringify({
+        name: "dual-dep",
+        exports: { ".": { import: "./entry.mjs", require: "./entry.cjs" } },
+      }),
+    );
+    writeFileSync(join(dualDepRoot, "entry.mjs"), 'export const format = "esm";');
+    writeFileSync(join(dualDepRoot, "entry.cjs"), 'module.exports = { format: "cjs" };');
+    const entry = join(dir, "consumer.ts");
+    writeFileSync(
+      entry,
+      'export { format } from "./extension/tools/budget.ts?eve-mount=extensions%2Ftest";',
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin([
+        {
+          mountId: "extensions/test",
+          sourceRoot,
+          packageName: "@acme/test",
+          specifier: "@acme/test",
+        },
+      ]),
+    ]);
+    expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).format).toBe("cjs");
+  });
 
   it("rejects an application import with two possible mount owners", async () => {
     const { sourceRoot } = scratchModule("export const value = 1;");
@@ -144,10 +186,37 @@ describe("extension-scope plugin (bundled)", () => {
     ).rejects.toThrow(/multiple extension mounts/);
   });
 
-  afterAll(() => {
-    // Scratch dirs live under the OS temp root; leaving them is harmless and
-    // avoids racing the bundler's async file handles on cleanup.
+  it("binds an application import to the application's mount over another extension's nested mount", async () => {
+    const { sourceRoot } = scratchModule("export const value = 1;");
+    const { sourceRoot: hostRoot } = scratchModule("export const host = 1;");
+    const entry = join(sourceRoot, "..", "consumer.ts");
+    writeFileSync(entry, 'export { value } from "./extension/tools/budget.ts";');
+    const code = await bundle(entry, [
+      createExtensionMountPlugin([
+        {
+          mountId: "extensions/code",
+          sourceRoot,
+          packageName: "@acme/code",
+          specifier: "@acme/code",
+        },
+        {
+          mountId: "extensions/host",
+          sourceRoot: hostRoot,
+          packageName: "@acme/host",
+          specifier: "@acme/host",
+        },
+        {
+          mountId: "extensions/host/subagents/worker/extensions/code",
+          sourceRoot,
+          packageName: "@acme/code",
+          specifier: "@acme/code",
+        },
+      ]),
+    ]);
+    expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).value).toBe(1);
   });
+
+  afterAll(() => {});
 
   it("bakes the package namespace into an extension-owned module's defineState", async () => {
     const { modulePath, sourceRoot } = scratchModule(STATE_MODULE);
@@ -175,7 +244,6 @@ describe("extension-scope plugin (bundled)", () => {
 
   it("does not scope when there are no extensions", async () => {
     const { modulePath, sourceRoot } = scratchModule(STATE_MODULE);
-    // createExtensionScopePlugin returns null for an empty scope set; filter it.
     const plugins = [createExtensionScopePlugin([]), externalizeEvePlugin].filter(
       (plugin) => plugin !== null,
     );
@@ -184,9 +252,236 @@ describe("extension-scope plugin (bundled)", () => {
     void sourceRoot;
   });
 
+  it("binds package-specifier handle imports independently across duplicate mounts when bindHandles is enabled", async () => {
+    const { sourceRoot } = scratchModule('import ext from "dup-ext"; export const tag = ext.tag;');
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "dup-ext");
+    const distExt = join(pkgRoot, "dist", "extension");
+    mkdirSync(join(distExt, "tools"), { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "dup-ext", type: "module", exports: { ".": "./dist/index.mjs" } }),
+    );
+    writeFileSync(
+      join(pkgRoot, "dist", "index.mjs"),
+      'export { default } from "./extension/extension.mjs";',
+    );
+    writeFileSync(
+      join(distExt, "extension.mjs"),
+      "let bound; const h = (v) => { bound = v; }; Object.defineProperty(h, 'tag', { get: () => bound?.tag }); export default h;",
+    );
+    writeFileSync(
+      join(distExt, "tools", "read.mjs"),
+      'import ext from "dup-ext"; export const tag = ext.tag;',
+    );
+    const alphaMount = join(dir, "alpha.mjs");
+    const betaMount = join(dir, "beta.mjs");
+    writeFileSync(alphaMount, 'import ext from "dup-ext"; export default ext({ tag: "alpha" });');
+    writeFileSync(betaMount, 'import ext from "dup-ext"; export default ext({ tag: "beta" });');
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(
+      entry,
+      [
+        `export { tag as alpha } from ${JSON.stringify(join(distExt, "tools", "read.mjs") + "?eve-mount=extensions%2Falpha")};`,
+        `export { tag as beta } from ${JSON.stringify(join(distExt, "tools", "read.mjs") + "?eve-mount=extensions%2Fbeta")};`,
+      ].join("\n"),
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/alpha",
+            mountSourcePath: alphaMount,
+            packageName: "dup-ext",
+            sourceRoot: distExt,
+            specifier: "dup-ext",
+          },
+          {
+            mountId: "extensions/beta",
+            mountSourcePath: betaMount,
+            packageName: "dup-ext",
+            sourceRoot: distExt,
+            specifier: "dup-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      alpha: string;
+      beta: string;
+    };
+    expect({ alpha: result.alpha, beta: result.beta }).toEqual({ alpha: "alpha", beta: "beta" });
+  });
+
+  it("binds chunk-hoisted handle imports independently across duplicate mounts and consumer entrypoints when bindHandles is enabled", async () => {
+    const { sourceRoot } = scratchModule("export const unused = 1;");
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "chunk-ext");
+    const distRoot = join(pkgRoot, "dist");
+    const distExt = join(distRoot, "extension");
+    const distChunks = join(distRoot, "_chunks");
+    mkdirSync(join(distExt, "lib"), { recursive: true });
+    mkdirSync(distChunks, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "chunk-ext", type: "module", exports: { ".": "./dist/index.mjs" } }),
+    );
+    writeFileSync(
+      join(distChunks, "extension-abc123.mjs"),
+      [
+        "let bound;",
+        "const h = (v) => { bound = v; };",
+        'Object.defineProperty(h, "config", { get: () => bound ?? { name: "DEFAULT" } });',
+        'const shared = "SCHEMA_TAG";',
+        "export { shared as n, h as t };",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(distExt, "extension.mjs"),
+      'export { t as default } from "../_chunks/extension-abc123.mjs";',
+    );
+    writeFileSync(
+      join(distRoot, "index.mjs"),
+      'export { t as default, t as chunkExt } from "./_chunks/extension-abc123.mjs";',
+    );
+    writeFileSync(
+      join(distExt, "lib", "read.mjs"),
+      'import { t as ext } from "../../_chunks/extension-abc123.mjs"; export const name = ext.config.name;',
+    );
+    writeFileSync(
+      join(distExt, "lib", "read_facade.mjs"),
+      'import ext from "../extension.mjs"; export const facadeName = ext.config.name;',
+    );
+    const alphaMount = join(dir, "alpha.mjs");
+    const betaMount = join(dir, "beta.mjs");
+    writeFileSync(
+      alphaMount,
+      'import ext from "chunk-ext"; export default ext({ name: "CONFIGURED_ALPHA" });',
+    );
+    writeFileSync(
+      betaMount,
+      'import ext from "chunk-ext"; export default ext({ name: "CONFIGURED_BETA" });',
+    );
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(
+      entry,
+      [
+        `export { name as alpha } from ${JSON.stringify(join(distExt, "lib", "read.mjs") + "?eve-mount=extensions%2Falpha")};`,
+        `export { name as beta } from ${JSON.stringify(join(distExt, "lib", "read.mjs") + "?eve-mount=extensions%2Fbeta")};`,
+        `export { facadeName as alphaFacade } from ${JSON.stringify(join(distExt, "lib", "read_facade.mjs") + "?eve-mount=extensions%2Falpha")};`,
+      ].join("\n"),
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/alpha",
+            mountSourcePath: alphaMount,
+            packageName: "chunk-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-ext",
+          },
+          {
+            mountId: "extensions/beta",
+            mountSourcePath: betaMount,
+            packageName: "chunk-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      alpha: string;
+      alphaFacade: string;
+      beta: string;
+    };
+    expect({
+      alpha: result.alpha,
+      alphaFacade: result.alphaFacade,
+      beta: result.beta,
+    }).toEqual({
+      alpha: "CONFIGURED_ALPHA",
+      alphaFacade: "CONFIGURED_ALPHA",
+      beta: "CONFIGURED_BETA",
+    });
+
+    const consumerEntry = join(dir, "consumer-entry.mjs");
+    writeFileSync(
+      consumerEntry,
+      'import ext from "chunk-ext"; export const consumerName = ext.config.name;',
+    );
+    const consumerCode = await bundle(consumerEntry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/alpha",
+            mountSourcePath: alphaMount,
+            packageName: "chunk-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const consumerResult = (await import(
+      `data:text/javascript,${encodeURIComponent(consumerCode)}`
+    )) as { consumerName: string };
+    expect(consumerResult.consumerName).toBe("CONFIGURED_ALPHA");
+  });
+
+  it("handles CommonJS extension declarations and entrypoints under bindHandles", async () => {
+    const { sourceRoot } = scratchModule("export const unused = 1;");
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "cjs-ext");
+    const distExt = join(pkgRoot, "extension");
+    mkdirSync(distExt, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "cjs-ext", main: "./extension/extension.cjs" }),
+    );
+    writeFileSync(
+      join(distExt, "extension.cjs"),
+      [
+        "if (false) return;",
+        "let bound;",
+        "const h = (v) => { bound = v; };",
+        'Object.defineProperty(h, "config", { get: () => bound ?? { name: "DEFAULT" } });',
+        "module.exports = h;",
+      ].join("\n"),
+    );
+    const mountFile = join(dir, "mount.mjs");
+    writeFileSync(mountFile, 'import ext from "cjs-ext"; export default ext({ name: "BOUND" });');
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(entry, 'import ext from "cjs-ext"; export const name = ext.config.name;');
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/cjs",
+            mountSourcePath: mountFile,
+            packageName: "cjs-ext",
+            sourceRoot: distExt,
+            specifier: "cjs-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      name: string;
+    };
+    expect(result.name).toBe("BOUND");
+  });
+
   it("bakes the namespace via the fixed-namespace (dev per-module) plugin", async () => {
-    // The dev loader path: the plugin is handed the namespace directly, with no
-    // filesystem matching (which is unreliable under workspace symlinks).
     const { modulePath } = scratchModule(STATE_MODULE);
     const code = await bundle(modulePath, [
       createFixedMountScopePlugin("extensions/crm"),

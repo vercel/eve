@@ -1,3 +1,4 @@
+// @linux-only: decide model resolution
 import { Experimental_DecisionMockModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
@@ -84,6 +85,7 @@ describe("decide", () => {
       questions,
       signal: abortSignal,
       maxRetries: 0,
+      providerOptions: { gateway: { zeroDataRetention: true } },
     });
 
     expect(localDecisionModel).not.toHaveBeenCalled();
@@ -92,6 +94,7 @@ describe("decide", () => {
         state: [{ type: "json", value: state }],
         questions,
         abortSignal,
+        providerOptions: { gateway: { zeroDataRetention: true } },
       }),
     );
   });

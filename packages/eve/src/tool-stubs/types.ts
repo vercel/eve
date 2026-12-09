@@ -1,34 +1,8 @@
-import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { ToolStubOutcome } from "#shared/tool-stubs.js";
 
-/** Return JSON or immediately throw an error for a matching tool call. */
-export type ToolStubOutcome =
-  | { readonly response: JsonValue; readonly throw?: never }
-  | {
-      readonly response?: never;
-      readonly throw: {
-        readonly message: string;
-        /** Defaults to Error. Sets the name, not a custom JavaScript class. */
-        readonly name?: string;
-      };
-    };
-
-/** Stub outcomes selected by tool name and input fields. */
-export type ToolStub = {
-  readonly id: string;
-  /** Use list_tasks for a root tool or researcher/list_tasks for a local subagent's tool. */
-  readonly tool: string;
-  /** Each named input property must exist and satisfy its JSON Schema. */
-  readonly match?: Readonly<Record<string, JsonObject | boolean>>;
-} & (
-  | { readonly outcome: ToolStubOutcome; readonly outcomes?: never }
-  | {
-      readonly outcome?: never;
-      readonly outcomes: readonly [ToolStubOutcome, ...ToolStubOutcome[]];
-    }
-);
+export type { StubScope, ToolStub, ToolStubOutcome } from "#shared/tool-stubs.js";
 
 export interface StubCall {
-  /** Combines the session, turn, and tool call IDs. */
   readonly callId: string;
   readonly tool: string;
   readonly input: unknown;
@@ -45,15 +19,7 @@ export type StubResult =
       readonly outcome: ToolStubOutcome;
     };
 
-/** Rules and workflow routing set by the server after it authorizes tool stubs. */
-export interface StubScope {
-  readonly token: string;
-  readonly rules: readonly ToolStub[];
-  readonly rootSessionId?: string;
-  readonly agentPath?: string;
-}
-
-export const STUB_CONTEXT_KEY = "eve.toolStubs";
+export { STUB_CONTEXT_KEY } from "#context/key-names.js";
 export const STUB_MATCHES_NAMESPACE = "eve.tool-stubs.matches";
 export const STUB_FAILURE_NAMESPACE = "eve.tool-stubs.failure";
 export const stubResponseNamespace = (callId: string): string => `eve.tool-stubs.${callId}`;

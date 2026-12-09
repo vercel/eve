@@ -1,16 +1,17 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import {
   getStepMetadata,
   getWorkflowMetadata,
   getWritable,
 } from "#compiled/@workflow/core/index.js";
-import { consumeAuthorizationResult, getAuthorizationResults } from "#harness/authorization.js";
+import { getAuthorizationResults } from "#harness/authorization.js";
+import { consumeAuthorizationResult } from "#harness/authorization-attempts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import {
   completeScopedAuthorization,
   type ScopedAuthorization,
 } from "#runtime/connections/scoped-authorization.js";
 
-/** Record successful completion before returning to authored code. */
 export async function completeWorkflowStepAuthorization(
   scoped: ScopedAuthorization,
 ): Promise<boolean> {
@@ -21,6 +22,10 @@ export async function completeWorkflowStepAuthorization(
     return false;
   }
 
+  if (activeInProcessWorkflowShim() !== undefined) {
+    return await completeScopedAuthorization(scoped);
+  }
+
   const { stepId, attempt } = getStepMetadata();
   const namespace = `eve.authorization.${stepId}.${result.attemptId}`;
   if (attempt > 1) {
@@ -28,8 +33,6 @@ export async function completeWorkflowStepAuthorization(
     try {
       if ((await stream.getTailIndex()) >= 0) {
         consumeAuthorizationResult(scoped.scope, scoped.instanceId);
-        // The shared execution resolves the token through the provider's store and retains
-        // its fresh-token rejection guard. No bearer is stored in this completion stream.
         return true;
       }
     } finally {

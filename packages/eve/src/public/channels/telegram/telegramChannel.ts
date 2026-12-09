@@ -6,7 +6,6 @@ import type { TelegramInstrumentationMetadata } from "#public/channels/telegram/
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { defaultDeliverResult, type ChannelAdapterContext } from "#channel/adapter.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
-import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
@@ -23,7 +22,6 @@ import {
   sendTelegramChatAction,
   sendTelegramMessage,
   splitTelegramMessageText,
-  telegramContinuationToken,
   type TelegramApiOptions,
   type TelegramApiResponse,
   type TelegramMessageBody,
@@ -66,9 +64,12 @@ import {
 } from "#public/channels/upload-policy.js";
 import {
   initialTelegramState,
+  resolveTelegramContinuationToken,
   stateFromTelegramCallbackQuery,
   stateFromTelegramMessage,
   telegramContinuationTokenFromState,
+  telegramPostedMessageToken,
+  telegramUserName,
 } from "#public/channels/telegram/state.js";
 import { verifyTelegramRequest } from "#public/channels/telegram/verify.js";
 import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
@@ -98,12 +99,16 @@ export interface TelegramChannelState extends TelegramHitlState {
   chatId: string | null;
   /** Telegram chat type, when known from an inbound update. */
   chatType: TelegramChatType | null;
-  /** Group/supergroup conversation anchor message id. */
+  /** Explicit conversation id for a proactive session, if supplied. */
   conversationId: string | null;
   /** Forum topic id, when known. */
   messageThreadId: number | null;
   /** Telegram user id that triggered the current session/turn. */
   triggeringUserId?: string | null;
+  /** @internal The name of the Telegram user who sent a delivery's message or press. */
+  triggeringUserName?: string | null;
+  /** @internal The name of the person behind each principal that sent or answered, so an answered prompt can name them. */
+  namesByPrincipal?: Record<string, string>;
   /**
    * Bot message id that the triggering message replied to. The deliver hook
    * reads it from delivery state to answer a pending ForceReply prompt.
@@ -115,7 +120,7 @@ export interface TelegramChannelState extends TelegramHitlState {
 
 /** Telegram channel credentials. `webhookVerifier` is a custom inbound webhook verifier for forwarded webhooks. */
 
-/** Target for `receive(telegram, { target })` proactive sessions. `chatId` is required. `conversationId` resumes an existing thread; `initialMessage` posts a seed message and starts a new thread from it. The two are mutually exclusive: supplying both throws. */
+/** Proactive target by chat and optional topic. `conversationId` selects a separate proactive session; `initialMessage` posts before sending to the chat or topic session. The two are mutually exclusive. */
 export interface TelegramReceiveTarget {
   readonly chatId: number | string;
   readonly conversationId?: number | string;
@@ -131,6 +136,8 @@ export type TelegramInboundResult = {
   readonly history?: readonly SessionHistoryMessage[];
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
+  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
+  readonly turnPolicy?: TurnPolicy;
 } | null;
 
 /** Sync or async {@link TelegramInboundResult}. */
@@ -250,8 +257,8 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
       policy: uploadPolicy,
     }),
 
-    context(state, session) {
-      return rebuildTelegramContext(state, session, config);
+    context(state, { continuation }) {
+      return { state, telegram: buildTelegramHandle({ config, continuation, state }) };
     },
 
     routes: [
@@ -280,6 +287,7 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
                 onMessage,
                 uploadPolicy,
                 from,
+                resolveSession,
               }),
             );
             return new Response("ok");
@@ -344,47 +352,21 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
   return channel;
 }
 
-function rebuildTelegramContext(
-  state: TelegramChannelState,
-  session: ChannelContext,
-  config: TelegramChannelConfig,
-): TelegramChannelContext {
-  return {
-    state,
-    telegram: buildTelegramHandle({ config, session, state }),
-  };
-}
-
 function buildTelegramHandle(input: {
   readonly config: TelegramChannelConfig;
-  readonly session?: ChannelContext;
+  readonly continuation?: ChannelContinuationOps["continuation"];
   readonly state: TelegramChannelState;
 }): TelegramHandle {
   const api = input.config.api;
   const state = input.state;
   const credentials = input.config.credentials;
 
-  function anchor(posted: TelegramMessageResult): void {
-    const chatType = state.chatType ?? posted.chatType ?? null;
-    if (state.chatType === null && posted.chatType !== undefined) {
-      state.chatType = posted.chatType;
-    }
-    if (!posted.id || !shouldAnchorTelegramConversation(chatType)) return;
-    state.conversationId = posted.id;
-    if (state.chatId) {
-      input.session?.continuation?.alias(
-        telegramContinuationToken({
-          chatId: state.chatId,
-          conversationId: posted.id,
-          messageThreadId: state.messageThreadId ?? undefined,
-        }),
-      );
-    }
-  }
-
   async function sendOne(body: TelegramMessageBody): Promise<TelegramMessageResult> {
     const posted = await sendMessage(body);
-    anchor(posted);
+    state.chatType ??= posted.chatType ?? null;
+    if (state.conversationId && state.chatId && posted.id) {
+      input.continuation?.alias(telegramPostedMessageToken(state.chatId, posted.id));
+    }
     return posted;
   }
 
@@ -450,15 +432,16 @@ function buildTelegramHandle(input: {
     },
     postEphemeral(userId, message, options) {
       const body = typeof message === "string" ? { text: message } : message;
+      const ephemeralParams: { callback_query_id?: string; receiver_user_id: string | number } = {
+        receiver_user_id: userId,
+      };
+      if (options?.callbackQueryId !== undefined) {
+        ephemeralParams.callback_query_id = options.callbackQueryId;
+      }
       return postTelegramMessage(
         {
           ...body,
-          ephemeral_message_parameters: {
-            ...(options?.callbackQueryId === undefined
-              ? {}
-              : { callback_query_id: options.callbackQueryId }),
-            receiver_user_id: userId,
-          },
+          ephemeral_message_parameters: ephemeralParams,
         },
         sendMessage,
       );
@@ -494,10 +477,6 @@ function buildTelegramHandle(input: {
   };
 }
 
-function shouldAnchorTelegramConversation(chatType: TelegramChatType | null): boolean {
-  return chatType === "group" || chatType === "supergroup";
-}
-
 async function postTelegramMessage(
   message: string | TelegramMessageBody,
   sendOne: (body: TelegramMessageBody) => Promise<TelegramMessageResult>,
@@ -507,16 +486,13 @@ async function postTelegramMessage(
   let first: TelegramMessageResult | undefined;
 
   for (const [index, text] of chunks.entries()) {
-    const posted = await sendOne(
+    const chunk =
       index === 0
         ? { ...body, text }
-        : {
-            ...(body.ephemeral_message_parameters === undefined
-              ? {}
-              : { ephemeral_message_parameters: body.ephemeral_message_parameters }),
-            text,
-          },
-    );
+        : body.ephemeral_message_parameters === undefined
+          ? { text }
+          : { ephemeral_message_parameters: body.ephemeral_message_parameters, text };
+    const posted = await sendOne(chunk);
     if (first === undefined) first = posted;
   }
 
@@ -543,6 +519,7 @@ async function dispatchMessage(input: {
   readonly message: TelegramMessage;
   readonly onMessage: NonNullable<TelegramChannelConfig["onMessage"]>;
   readonly from: ChannelFrom<TelegramChannelState>;
+  readonly resolveSession: ChannelResolveSession;
   readonly uploadPolicy: UploadPolicy;
 }): Promise<void> {
   if (input.message.from?.isBot === true) return;
@@ -577,12 +554,18 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
-    await input.from(telegramContinuationTokenFromState(state)).send(turnMessage, {
+    const token = await resolveTelegramContinuationToken(
+      state,
+      state.replyToBotMessageId,
+      input.resolveSession,
+    );
+    await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],
       history: result.history,
       state,
       title: result.title,
+      ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
     });
   } catch (error) {
     log.error("message delivery failed", { error });
@@ -602,31 +585,36 @@ async function dispatchCallbackQuery(input: {
 
   if (input.query.data?.startsWith(TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX) === true) {
     await dispatchTelegramAuthorizationCallback({
-      continuationToken: telegramContinuationTokenFromState(state),
+      continuationToken: await resolveTelegramContinuationToken(
+        state,
+        input.query.message?.messageId,
+        input.resolveSession,
+      ),
       query: input.query,
       resolveSession: input.resolveSession,
-      state,
-      telegram,
+      telegram: telegram.telegram,
     });
     return;
   }
 
   if (input.query.data?.startsWith(TELEGRAM_HITL_CALLBACK_PREFIX) === true) {
-    // Telegram takes one answer per callback, so it waits for delivery: a press
-    // no session can take is answered with the inactive notice instead.
-    // The prompt's edit starts before the answer and finishes after it.
     const message = input.query.message;
     const data = input.query.data;
     const answer =
       message && state.chatId
         ? await respondOrRetireInactivePrompt(
-            // The presser acts as themselves, so a press that starts a turn lets
-            // their next message steer it.
-            () =>
+            async () =>
               input
-                .from(telegramContinuationTokenFromState(state))
-                .respond([telegramCallbackAnswer(data)], {
+                .from(
+                  await resolveTelegramContinuationToken(
+                    state,
+                    message.messageId,
+                    input.resolveSession,
+                  ),
+                )
+                .respond([telegramCallbackAnswer(data, message.messageId)], {
                   auth: defaultTelegramAuth({ ...message, from: input.query.from }),
+                  state: { triggeringUserName: telegramUserName(input.query.from) },
                 }),
             { retirePrompt: (label) => retireInactivePrompt(telegram, message, label) },
             log,
@@ -663,11 +651,6 @@ async function dispatchCallbackQuery(input: {
   }
 }
 
-/**
- * Edits a prompt no session holds the way `input.resolved` edits a resolved
- * one. The session's record of the prompt is gone, so its text comes from the
- * pressed message.
- */
 async function retireInactivePrompt(
   telegram: TelegramContext,
   message: TelegramMessageReference,
@@ -690,6 +673,7 @@ function attachTelegramDeliver(channel: TelegramChannel): void {
   const adapter = channel.adapter;
   adapter.deliver = (payload: DeliverPayload, ctx: ChannelAdapterContext<TelegramChannelState>) => {
     const state = payload.state as Partial<TelegramChannelState> | undefined;
+    recordTelegramName(ctx.state, ctx.session.auth.current, state?.triggeringUserName);
     const responses = [
       ...(payload.answers ?? []),
       ...telegramReplyAnswers(state?.replyToBotMessageId, payload.message),
@@ -706,6 +690,16 @@ function attachTelegramDeliver(channel: TelegramChannel): void {
     }
     return defaultDeliverResult(payload);
   };
+}
+
+function recordTelegramName(
+  state: TelegramChannelState,
+  caller: SessionAuthContext | null,
+  name: string | null | undefined,
+): void {
+  if (caller === null || typeof name !== "string" || name === "") return;
+  if (state.namesByPrincipal?.[caller.principalId] === name) return;
+  state.namesByPrincipal = { ...state.namesByPrincipal, [caller.principalId]: name };
 }
 
 function readChatId(value: unknown): string | undefined {

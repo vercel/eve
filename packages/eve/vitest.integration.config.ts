@@ -1,25 +1,77 @@
+import { globSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vitest/config";
+
+import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
+import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
+import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 
 import { workflow } from "./src/internal/testing/workflow-vitest-plugin.js";
 
-/**
- * Tier 1 — Integration tests.
- *
- * Tests that exercise multiple eve modules together — typically through the
- * workflow SDK, the compiler, the discover pipeline, or the nitro routes —
- * without spawning subprocesses, binding real TCP ports, or shelling out to
- * the `eve` CLI. These tests may touch the filesystem (tmpdirs, generated
- * fixtures) and currently invoke the real compile pipeline while the
- * in-memory `AppHarness` (phase D) is under construction.
- *
- * If a test needs a subprocess, a real HTTP listener, or a real package
- * tarball install, move it to the scenario tier
- * (`test/scenarios/*.scenario.test.ts`).
- */
+const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"];
+const LINUX_ONLY_MARKER = "// @linux-only:";
+const ROOT = fileURLToPath(new URL(".", import.meta.url));
+
+const linuxOnlyTests: string[] = [];
+const fastIsolatedTests: string[] = [];
+const fastSharedTests: string[] = [];
+const workflowIsolatedTests: string[] = [];
+const workflowSharedTests: string[] = [];
+
+for (const file of globSync(INTEGRATION_TESTS, { cwd: ROOT })
+  .map((entry) => entry.replaceAll("\\", "/"))
+  .sort()) {
+  const source = readFileSync(ROOT + file, "utf8");
+  if (source.startsWith(LINUX_ONLY_MARKER)) {
+    const reason = source.slice(LINUX_ONLY_MARKER.length).split("\n", 1)[0]!.trim();
+    if (reason === "") throw new Error(`${file} is marked Linux-only without a reason.`);
+    linuxOnlyTests.push(file);
+  }
+  const isolated = SHARED_STATE_USE.test(source);
+  const usesWorkflow = isWorkflowIntegrationTest(file, source);
+  if (usesWorkflow) {
+    (isolated ? workflowIsolatedTests : workflowSharedTests).push(file);
+  } else {
+    (isolated ? fastIsolatedTests : fastSharedTests).push(file);
+  }
+}
+
+if (linuxOnlyTests.length === 0) {
+  throw new Error(
+    `No integration test file starts with "${LINUX_ONLY_MARKER} <reason>", so Windows CI would run every file. Restore the markers or remove the Windows exclusion.`,
+  );
+}
+
+const EXCLUDE = [
+  "**/node_modules/**",
+  "test/scenarios/**",
+  ...(process.platform === "win32"
+    ? ["**/conformance*.integration.test.ts", ...linuxOnlyTests]
+    : []),
+];
+
+const ISOLATED_SETUP_FILES = [
+  "./src/internal/testing/reset-test-realm.ts",
+  "./test/setup/mock-ai-gateway.ts",
+];
+const SHARED_SETUP_FILES = [
+  "./src/internal/testing/reset-test-realm.ts",
+  "./test/setup/shared-state-guard.ts",
+  "./test/setup/mock-ai-gateway.ts",
+];
+
+const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
+  ["integration-fast-isolated", fastIsolatedTests, true, false],
+  ["integration-fast-shared", fastSharedTests, false, false],
+  ["integration-workflow-isolated", workflowIsolatedTests, true, true],
+  ["integration-workflow-shared", workflowSharedTests, false, true],
+];
+
 export default defineConfig({
-  plugins: [workflow()],
   resolve: {
     alias: [
+      ...workspaceChannelPackages,
       {
         find: /^#compiled\/(.+)\.js$/,
         replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
@@ -31,26 +83,27 @@ export default defineConfig({
     ],
   },
   test: {
-    // Every line a session publishes is checked against the event contract, so a test that
-    // drives a session also fails on a fact a reader couldn't fold.
     env: { EVE_CHECK_SESSION_EVENTS: "1" },
     environment: "node",
-    exclude: [
-      "**/node_modules/**",
-      "test/scenarios/**",
-      // Channel conformance checks platform protocol, not the OS, and is slowest on Windows runners.
-      ...(process.platform === "win32" ? ["**/conformance*.integration.test.ts"] : []),
-    ],
-    globalSetup: ["./test/setup/clear-workflow-cache.ts"],
-    include: ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"],
     server: {
       deps: {
-        // Imports matrix-js-sdk paths without file extensions, which Node's ESM loader rejects
-        // and bundlers resolve; registry template tests load it through Vite instead.
         inline: [/@beeper\/chat-adapter-matrix/u],
       },
     },
-    setupFiles: ["./test/setup/mock-ai-gateway.ts"],
     testTimeout: 30_000,
+    projects: PROJECT_SPECS.map(([name, include, isolated, useWorkflow]) => {
+      const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;
+      return {
+        extends: true as const,
+        plugins: useWorkflow ? [workflow()] : [],
+        test: {
+          name,
+          include,
+          exclude: EXCLUDE,
+          isolate: isolated,
+          setupFiles: useWorkflow ? baseSetup : [...baseSetup, "./test/setup/no-workflow-world.ts"],
+        },
+      };
+    }),
   },
 });

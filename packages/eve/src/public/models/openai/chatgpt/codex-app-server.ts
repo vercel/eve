@@ -63,7 +63,6 @@ export interface CodexAppServerOptions {
   readonly spawnProcess?: SpawnCodexAppServer;
 }
 
-/** Raised only when the `codex` executable cannot be found. */
 export class CodexBinaryNotFoundError extends Error {
   constructor(cause?: unknown) {
     super("The `codex` CLI was not found.", { cause });
@@ -71,7 +70,6 @@ export class CodexBinaryNotFoundError extends Error {
   }
 }
 
-/** Minimal authenticated subset of Codex's JSONL app-server protocol. */
 export class CodexAppServerClient implements CodexAppServer {
   readonly #command: string;
   readonly #env: NodeJS.ProcessEnv | undefined;
@@ -135,16 +133,35 @@ export class CodexAppServerClient implements CodexAppServer {
   }
 }
 
+interface PendingRpcRequest {
+  readonly reject: (error: Error) => void;
+  readonly resolve: (value: unknown) => void;
+}
+
+type ConnectionState =
+  | { readonly status: "open"; readonly pending: Map<number, PendingRpcRequest> }
+  | { readonly status: "closed"; readonly failure: Error };
+
+function transitionConnection(
+  state: ConnectionState,
+  event: { readonly type: "fail"; readonly failure: Error },
+): { readonly next: ConnectionState; readonly rejected: readonly PendingRpcRequest[] } {
+  switch (state.status) {
+    case "open": {
+      const rejected = [...state.pending.values()];
+      state.pending.clear();
+      return { next: { status: "closed", failure: event.failure }, rejected };
+    }
+    case "closed":
+      return { next: state, rejected: [] };
+  }
+}
+
 class CodexAppServerConnection {
   readonly #child: CodexAppServerProcess;
   readonly #lines: Interface;
-  readonly #pending = new Map<
-    number,
-    { readonly reject: (error: Error) => void; readonly resolve: (value: unknown) => void }
-  >();
   #nextId = 1;
-  #exited = false;
-  #failure: Error | undefined;
+  #state: ConnectionState = { status: "open", pending: new Map() };
 
   private constructor(child: CodexAppServerProcess) {
     this.#child = child;
@@ -163,7 +180,7 @@ class CodexAppServerConnection {
   }
 
   get exited(): boolean {
-    return this.#exited;
+    return this.#state.status === "closed";
   }
 
   close(): void {
@@ -222,18 +239,22 @@ class CodexAppServerConnection {
   }
 
   #request(method: string, params: unknown): Promise<unknown> {
-    if (this.#exited) {
-      return Promise.reject(this.#failure ?? new Error("Codex app-server is not running."));
+    if (this.#state.status === "closed") {
+      return Promise.reject(this.#state.failure);
     }
+    const { pending } = this.#state;
     const id = this.#nextId++;
     const response = new Promise<unknown>((resolve, reject) => {
-      this.#pending.set(id, { reject, resolve });
+      pending.set(id, { reject, resolve });
     });
     this.#write({ id, method, params });
     return response;
   }
 
   #notify(method: string, params: unknown): void {
+    if (this.#state.status === "closed") {
+      throw this.#state.failure;
+    }
     this.#write({ method, params });
   }
 
@@ -242,6 +263,7 @@ class CodexAppServerConnection {
   }
 
   #handleLine(line: string): void {
+    if (this.#state.status === "closed") return;
     let value: RpcResponse;
     try {
       value = JSON.parse(line) as RpcResponse;
@@ -249,9 +271,9 @@ class CodexAppServerConnection {
       return;
     }
     if (typeof value.id !== "number") return;
-    const pending = this.#pending.get(value.id);
+    const pending = this.#state.pending.get(value.id);
     if (pending === undefined) return;
-    this.#pending.delete(value.id);
+    this.#state.pending.delete(value.id);
     if (value.error !== undefined) {
       pending.reject(
         new Error(value.error.message ?? `Codex app-server request failed (${value.error.code}).`),
@@ -262,12 +284,12 @@ class CodexAppServerConnection {
   }
 
   #fail(error: Error): void {
-    if (this.#exited) return;
-    this.#exited = true;
-    this.#failure = appServerError(error);
+    if (this.#state.status === "closed") return;
+    const failure = appServerError(error);
+    const { next, rejected } = transitionConnection(this.#state, { type: "fail", failure });
+    this.#state = next;
     this.#lines.close();
-    for (const pending of this.#pending.values()) pending.reject(this.#failure);
-    this.#pending.clear();
+    for (const pending of rejected) pending.reject(failure);
   }
 }
 

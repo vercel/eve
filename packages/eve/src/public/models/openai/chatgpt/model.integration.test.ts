@@ -1,14 +1,11 @@
+// @linux-only: reasoning replay protocol
 import { jsonSchema } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createDurableSessionValues } from "#execution/durable-session-store.js";
-import { createToolLoopHarness } from "#harness/tool-loop.js";
+import { createTestKernel } from "#internal/testing/kernel.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createCodexSubscriptionModel } from "./model.js";
-
-// The harness runs outside a workflow body here, where run attributes cannot
-// be written; the attribute contract is covered by emit.test.ts.
-vi.mock("#runtime/attributes/emit.js", () => ({ setEveAttributes: vi.fn(async () => {}) }));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -38,7 +35,8 @@ describe("ChatGPT streamed reasoning replay", () => {
       },
     );
     const execute = vi.fn(async () => ({ id: "invoice-1", total: 42 }));
-    const runStep = createToolLoopHarness({
+    const runStep = createTestKernel({
+      agent: { model: { id: "chatgpt-reasoning-test" } },
       handleEvent: async () => {},
       resolveModel: async () => model,
       tools: new Map([
@@ -54,18 +52,7 @@ describe("ChatGPT streamed reasoning replay", () => {
       ]),
     });
     const session: HarnessSession = {
-      agent: {
-        modelReference: { id: "chatgpt-reasoning-test" },
-        system: "Check the invoice.",
-        tools: [
-          {
-            name: "get_invoice",
-            description: "Read the invoice.",
-            inputSchema: { type: "object", properties: {} },
-          },
-        ],
-      },
-      compaction: { recentWindowSize: 10, threshold: 100_000 },
+      compaction: {},
       continuationToken: "http:chatgpt-reasoning-test",
       history: [],
       sessionId: "chatgpt-reasoning-test",
@@ -73,7 +60,7 @@ describe("ChatGPT streamed reasoning replay", () => {
 
     const first = await runStep(session, { message: "Check the invoice total." });
     expect(execute).toHaveBeenCalledOnce();
-    if (typeof first.next !== "function") throw new Error("Expected a second model step.");
+    expect(first.outcome.kind).toBe("continue");
 
     const stored: ReturnType<typeof createDurableSessionValues> = JSON.parse(
       JSON.stringify(createDurableSessionValues(first.session)),
@@ -94,8 +81,8 @@ describe("ChatGPT streamed reasoning replay", () => {
       },
     ]);
 
-    const second = await first.next({ ...first.session, history });
-    expect(second.next).toBeNull();
+    const second = await runStep({ ...first.session, history });
+    expect(second.outcome.kind).toBe("settled");
     expect(JSON.stringify(second.session.history)).toContain("The total is 42.");
     expect(requests).toHaveLength(2);
     expect(requests[1]?.input).toEqual(
@@ -121,7 +108,7 @@ describe("ChatGPT streamed reasoning replay", () => {
       { ...second.session, history: JSON.parse(JSON.stringify(second.session.history)) },
       { message: "Confirm the total." },
     );
-    expect(followup.next).toBeNull();
+    expect(followup.outcome.kind).toBe("settled");
     expect(requests).toHaveLength(3);
     const replayedReasoning = (request: RecordedRequest | undefined) =>
       request?.input.filter((item) => item.type === "reasoning");

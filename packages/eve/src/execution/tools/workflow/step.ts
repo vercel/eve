@@ -1,5 +1,9 @@
 import { workflowToolChannel } from "#execution/tools/workflow/body.js";
-import { createHook, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import {
+  createHook as workflowCreateHook,
+  getWorkflowMetadata as workflowGetMetadata,
+} from "#compiled/@workflow/core/index.js";
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -7,8 +11,11 @@ import {
   findWorkflowToolRunContext,
   type WorkflowToolRunContext,
 } from "#execution/tools/workflow/ask.js";
+import { ownerFieldsOf } from "#execution/agent-sessions/owner.js";
+import { signInHookToken } from "#execution/callback-hook-tokens.js";
 import { disposeHook } from "#execution/hook-ownership.js";
-import { signInInteractionId, signInOpened } from "#harness/interaction-facts.js";
+import { signInInteractionId, signInRequest } from "#harness/interaction-facts.js";
+import { relayEvent } from "#channel/relay-event.js";
 import type { RelayedInteractionEvent } from "#channel/types.js";
 import type {
   WorkflowStepAuthorizationResult,
@@ -24,13 +31,22 @@ interface WorkflowContextArgument {
   readonly run: WorkflowToolRunContext;
 }
 
-/** Wraps a step proxy only when the caller explicitly passes its workflow tool context. */
+function createStepHook<T = unknown>(options?: { readonly token?: string }) {
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined
+    ? (shim.createHook(options) as ReturnType<typeof workflowCreateHook<T>>)
+    : workflowCreateHook<T>(options);
+}
+
+function stepWorkflowMetadata() {
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined ? shim.getWorkflowMetadata() : workflowGetMetadata();
+}
+
 export function workflowToolStep(
   original: (...args: unknown[]) => Promise<unknown>,
   execute: (invocation: WorkflowStepInvocation) => Promise<unknown>,
 ) {
-  // Forward the SDK proxy's stepId, bind implementation, and serialization metadata.
-  // A revived reference still calls the original registered function with native arguments.
   return new Proxy(original, {
     apply(target, receiver, args: unknown[]) {
       const contextArgument = findWorkflowContextArgument(args);
@@ -65,7 +81,7 @@ async function executeAuthorizedStep(
   const pending = new Map<string, IdentifiedAuthorizationChallenge>();
 
   for (;;) {
-    const callback = createHook<unknown>();
+    const callback = createStepHook<unknown>({ token: signInHookToken(crypto.randomUUID()) });
     try {
       let result: WorkflowStepResult;
       try {
@@ -127,13 +143,13 @@ async function invokeAuthorizedStep(input: {
     toolName: ctx.toolName,
     session: ctx.session,
     abortSignal: ctx.abortSignal,
-    baseUrl: getWorkflowMetadata().url,
+    baseUrl: stepWorkflowMetadata().url,
     token: callbackToken,
     authorizationResults,
     delegated: run.agentContext.delegated === true,
     channel: workflowToolChannel(run.agentContext),
     sandbox: {
-      bundle: run.agentContext.bundle,
+      ...ownerFieldsOf(run.agentContext),
       sessionId: run.agentContext.sandbox.sessionId,
       state: run.agentContext.sandbox.state,
     },
@@ -196,7 +212,6 @@ async function collectAuthorizationCallbacks(input: {
         callback: response,
       });
     } catch (error) {
-      // Cancelled turns close their inbox; cancelled tasks discard further deliveries.
       if (!ctx.abortSignal.aborted) {
         await reportAuthorization(run, ctx.abortSignal, identified, "failed");
       }
@@ -229,11 +244,8 @@ async function reportAuthorization(
   outcome?: "accepted" | "failed",
 ): Promise<void> {
   const event = runSignIn(run.from, challenge, outcome);
-  const acknowledged = createHook<void>();
+  const acknowledged = createStepHook<void>();
   try {
-    // The relay can run before this suspension registers the hook, and the
-    // session's acknowledgement skips a hook it can't find. A generated token
-    // can't conflict, so this only waits for registration.
     await acknowledged.getConflict();
     await withAbort(
       run.owner.send({
@@ -334,26 +346,22 @@ function readCallback(
   return undefined;
 }
 
-/**
- * A workflow run's sign-in, reported to the session that owns the run, which mirrors it: opened
- * while the run waits, then how it settled.
- */
 function runSignIn(
   from: { readonly taskId?: string; readonly turnId: string },
   challenge: AuthorizationChallenge,
   outcome?: "accepted" | "failed",
 ): RelayedInteractionEvent {
   if (outcome === undefined) {
-    return {
-      data: signInOpened(challenge, {
+    return relayEvent(
+      "interaction.opened",
+      signInRequest(challenge, {
         prompt: `Sign in to ${challenge.name} to continue.`,
         subject: from.taskId === undefined ? { turnId: from.turnId } : { taskId: from.taskId },
-      }).data,
-      type: "interaction.opened",
-    };
+      }),
+    );
   }
-  return {
-    data: { interactionId: signInInteractionId(challenge), outcome },
-    type: "interaction.settled",
-  };
+  return relayEvent("interaction.settled", {
+    interactionId: signInInteractionId(challenge),
+    outcome,
+  });
 }

@@ -78,9 +78,14 @@ beforeEach(() => {
     vi.stubEnv(key, "");
   mocks.inspect.mockResolvedValue({
     compiledState: {
-      manifest: {
-        config: {
-          model: { id: "openai/gpt-6-luna-fast", routing: { kind: "gateway", target: "openai" } },
+      graph: {
+        root: {
+          agent: {
+            config: {
+              model: { id: "openai/gpt-6-luna-fast" },
+              modelRouting: { kind: "gateway", target: "openai" },
+            },
+          },
         },
       },
     },
@@ -97,7 +102,6 @@ beforeEach(() => {
   mocks.readSecret.mockResolvedValue("stored-key");
   mocks.models.mockResolvedValue({
     data: [{ id: "gpt-5.6-luna-fast" }, { id: "gpt-6-luna-fast" }, { id: "claude-sonnet-5" }],
-    // The Codex catalog lists base slugs only; Fast mode is a service tier.
     models: [{ slug: "gpt-5.6-luna" }, { slug: "gpt-6-luna" }],
   });
   mocks.gateway.mockResolvedValue({ kind: "valid" });
@@ -301,9 +305,14 @@ it.each(["openai", "anthropic"] as const)(
     mocks.authored.mockResolvedValue(undefined);
     mocks.inspect.mockResolvedValue({
       compiledState: {
-        manifest: {
-          config: {
-            model: { id: "custom-model", source: {}, routing: { kind: "external", provider } },
+        graph: {
+          root: {
+            agent: {
+              config: {
+                model: { id: "custom-model", source: {} },
+                modelRouting: { kind: "external", provider },
+              },
+            },
           },
         },
       },

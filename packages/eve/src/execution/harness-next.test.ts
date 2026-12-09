@@ -1,0 +1,632 @@
+import { describe, expect, it } from "vitest";
+import { z } from "#compiled/zod/index.js";
+
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { resolveCoreHost } from "#execution/core-host.js";
+import { runNextStage } from "#execution/harness-next.js";
+import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import { anchorToTurn, createUserMessage } from "#harness/messages.js";
+import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
+import { eventsOf } from "#harness/publication.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { readTurnState } from "#harness/session-machine/state.js";
+import { getTurnClientContextState } from "#harness/turn-client-context.js";
+import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
+import type { HarnessSession } from "#harness/types.js";
+import { withPublished } from "#internal/testing/session-machine.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import { defineTool } from "#tools/definition.js";
+
+function setupHarnessTurn(
+  harness?: Harness,
+  options: { readonly tools?: Parameters<typeof createCoreAgent>[0]["tools"] } = {},
+) {
+  let current: HarnessSession = withPublished(
+    {
+      compaction: {},
+      continuationToken: "test:next",
+      history: [],
+      sessionId: "s-next",
+    },
+    [
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+        type: "turn.started",
+      },
+    ],
+  );
+  const emitted: SessionEvent[] = [];
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, "s-next");
+  ctx.setVirtualContext(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId: "s-next",
+  } as never);
+  const core =
+    harness === undefined
+      ? undefined
+      : createCoreAgent({ harness, model: "openai/gpt-5.4", tools: options.tools });
+  if (core !== undefined) ctx.set(SessionAgentKey, core.agent);
+  enterSessionProjection(ctx, current.state);
+
+  const runtime: StepRuntime = {
+    config: {
+      resolveModel: async () => {
+        throw new Error("unused");
+      },
+      tools: core?.tools ?? new Map(),
+    },
+    consumeDeferCallerSteeredClear: () => false,
+    ctx,
+    emit: async (publication) => {
+      emitted.push(...eventsOf(publication));
+    },
+    endsTurn: false,
+    finalReplyOnly: false,
+    hasDelegatedCaller: false,
+    hostPorts: resolveCoreHost({}),
+    instrumentation: undefined,
+    isFrameworkTool: () => false,
+    setFrameworkTools: () => {},
+  };
+  const store: SessionStore = {
+    apply: async (change) => {
+      if ("events" in change) {
+        emitted.push(...change.events);
+        current = withPublished(saveTransition(current, change), change.events);
+      } else {
+        const events = eventsOf(change);
+        emitted.push(...events);
+        current = withPublished(current, events);
+      }
+      enterSessionProjection(ctx, current.state);
+    },
+    position: () => turnPosition(store.view().projection),
+    publish: async (publication) => {
+      const events = eventsOf(publication);
+      emitted.push(...events);
+      current = withPublished(current, events);
+      enterSessionProjection(ctx, current.state);
+    },
+    session: () => current,
+    setSession: (next) => {
+      current = next;
+    },
+    view: () => sessionView(storedProjection(current.state), current.state),
+  };
+
+  return { emitted, runtime, store };
+}
+
+describe("runNextStage default policies", () => {
+  it("keeps prepared direct-turn input before the harness reply in history", async () => {
+    const { runtime, store } = setupHarnessTurn(
+      defineHarness({
+        next: (ctx) => ({
+          settle: `${ctx.input}; history: ${ctx.history.map((m) => m.content).join(", ")}`,
+        }),
+      }),
+    );
+    const previous = createUserMessage("user", "previous message");
+    store.setSession({ ...store.session(), history: [previous] });
+    const pending = anchorToTurn(createUserMessage("user", "hello"), "turn_0");
+    const result = await runNextStage(runtime, store, {
+      defaultAction: () => ({ model: true }),
+      reason: "input",
+      settle: async ({ stepOutput }) => ({
+        outcome: { kind: "settled", turn: { output: stepOutput ?? "" } },
+        session: store.session(),
+      }),
+      turnInput: [pending],
+    });
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "hello; history: previous message, hello" },
+    });
+    expect(result.session.history).toEqual([
+      previous,
+      pending,
+      { content: "hello; history: previous message, hello", role: "assistant" },
+    ]);
+  });
+
+  it("uses the built-in action without installing default policies for an unbound session", async () => {
+    const { runtime, store } = setupHarnessTurn();
+    const result = await runNextStage(runtime, store, {
+      defaultAction: () => ({ settle: "partial reply" }),
+      modelRetry: "length",
+      modelTextEmitted: true,
+      reason: "model",
+      settle: async ({ stepOutput }) => ({
+        outcome: { kind: "settled", turn: { output: stepOutput ?? "" } },
+        session: store.session(),
+      }),
+    });
+
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "partial reply" } });
+    expect(result.session.history).toEqual([]);
+  });
+
+  it.each([
+    ["length", 3, "reached the output length limit"],
+    ["missing_final_output", 2, FINAL_OUTPUT_MISSING],
+  ] as const)("applies and caps the %s next policy", async (modelRetry, max, notice) => {
+    let rewriteRetry = modelRetry === "missing_final_output";
+    const { runtime, store } = setupHarnessTurn(
+      defineHarness({
+        async next(_ctx, below) {
+          const action = await below();
+          if (!("model" in action) || action.model === true) return action;
+          if (rewriteRetry) {
+            rewriteRetry = false;
+            return { model: true };
+          }
+          return structuredClone(action);
+        },
+      }),
+    );
+    const request = () =>
+      runNextStage(runtime, store, {
+        defaultAction: () => ({ settle: {} }),
+        modelRetry,
+        reason: "model",
+        settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+      });
+    if (rewriteRetry) {
+      expect((await request()).outcome.kind).toBe("continue");
+      expect(store.session().history).toEqual([]);
+    }
+    for (let index = 0; index < max; index += 1)
+      expect((await request()).outcome.kind).toBe("continue");
+    expect((await request()).outcome.kind).not.toBe("continue");
+    const history = store.session().history;
+    expect(
+      history.filter(
+        (message) => typeof message.content === "string" && message.content.includes(notice),
+      ),
+    ).toHaveLength(max);
+  });
+});
+
+describe("runNextStage loop step accounting", () => {
+  it("does not cap ordinary { model: true } tool loops when a pass-through next layer is installed", async () => {
+    const { emitted, runtime, store } = setupHarnessTurn(
+      defineHarness({
+        next: async (_ctx, below) => await below(),
+      }),
+    );
+
+    for (let i = 0; i < 30; i += 1) {
+      const result = await runNextStage(runtime, store, {
+        defaultAction: () => ({ model: true }),
+        reason: "model",
+        settle: async ({ stepOutput }) => ({
+          outcome: { kind: "settled", turn: { output: stepOutput ?? "" } },
+          session: store.session(),
+        }),
+      });
+      expect(result.outcome.kind).toBe("continue");
+    }
+
+    expect(readTurnState(store.session().state).next?.steps).toBe(0);
+
+    const settled = await runNextStage(runtime, store, {
+      defaultAction: () => ({ settle: { text: "done after 30 tool steps" } }),
+      reason: "model",
+      settle: async ({ stepOutput }) => ({
+        outcome: { kind: "settled", turn: { output: stepOutput ?? "" } },
+        session: store.session(),
+      }),
+    });
+    expect(settled.outcome.kind).not.toBe("continue");
+    expect(settled.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "done after 30 tool steps" },
+    });
+    expect(emitted.some((e) => e.type === "turn.settled" && e.data.outcome === "failed")).toBe(
+      false,
+    );
+  });
+
+  it("caps harness-originated { model: { message } } continuations at 25 steps", async () => {
+    const { emitted, runtime, store } = setupHarnessTurn(
+      defineHarness({
+        next: () => ({ model: { message: "try again" } }),
+      }),
+    );
+
+    for (let i = 0; i < 25; i += 1) {
+      const result = await runNextStage(runtime, store, {
+        defaultAction: () => ({ settle: { text: "done" } }),
+        reason: "model",
+        settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+      });
+      expect(result.outcome.kind).toBe("continue");
+    }
+
+    const capped = await runNextStage(runtime, store, {
+      defaultAction: () => ({ settle: { text: "done" } }),
+      reason: "model",
+      settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+    });
+    expect(capped.outcome.kind).not.toBe("continue");
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          error: expect.objectContaining({ code: "HARNESS_LOOP_LIMIT" }),
+          outcome: "failed",
+        }),
+        type: "turn.settled",
+      }),
+    );
+  });
+
+  it.each([true, false])(
+    "caps settle-to-model redirects at 25 steps (calls below: %s)",
+    async (callsBelow) => {
+      const redirects: number[] = [];
+      const { emitted, runtime, store } = setupHarnessTurn(
+        defineHarness({
+          next: async (ctx, below) => {
+            redirects.push(ctx.continuations);
+            if (!callsBelow) return { model: true };
+            const action = await below();
+            return "settle" in action ? { model: true } : action;
+          },
+        }),
+      );
+
+      for (let i = 0; i < 25; i += 1) {
+        const result = await runNextStage(runtime, store, {
+          defaultAction: () => ({ settle: { text: "done" } }),
+          reason: "model",
+          settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+        });
+        expect(result.outcome.kind).toBe("continue");
+      }
+
+      const capped = await runNextStage(runtime, store, {
+        defaultAction: () => ({ settle: { text: "done" } }),
+        reason: "model",
+        settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+      });
+      expect(capped.outcome.kind).not.toBe("continue");
+      expect(emitted).toContainEqual(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            error: expect.objectContaining({ code: "HARNESS_LOOP_LIMIT" }),
+            outcome: "failed",
+          }),
+          type: "turn.settled",
+        }),
+      );
+      expect(redirects).toEqual(Array.from({ length: 26 }, (_, count) => count));
+    },
+  );
+});
+
+describe("runNextStage actions", () => {
+  const settle = (store: SessionStore) => async () => ({
+    outcome: { kind: "idle" as const },
+    session: store.session(),
+  });
+  const failedWith = (emitted: readonly SessionEvent[]) =>
+    emitted.flatMap((event) =>
+      event.type === "turn.settled" && event.data.outcome === "failed"
+        ? [event.data.error?.code]
+        : [],
+    );
+
+  it.each([
+    ["undefined", undefined],
+    ["null", null],
+    ["an unset settle", { settle: undefined }],
+    ["a null model", { model: null }],
+    ["a call without a tool name", { call: [{ input: {} }] }],
+    ["an unknown wait", { wait: "forever" }],
+  ])("fails the turn with HARNESS_FAILED when next returns %s", async (_label, returned) => {
+    const { emitted, runtime, store } = setupHarnessTurn(
+      defineHarness({ next: () => returned as never }),
+    );
+    const result = await runNextStage(runtime, store, {
+      defaultAction: () => ({ model: true }),
+      reason: "model",
+      settle: settle(store),
+    });
+    expect(result.outcome.kind).not.toBe("continue");
+    expect(failedWith(emitted)).toEqual(["HARNESS_FAILED"]);
+  });
+
+  it("keeps the turn input in history when next waits for tasks", async () => {
+    const setup = setupHarnessTurn(defineHarness({ next: () => ({ wait: "tasks" }) }));
+    const { store } = setup;
+    const hostPorts = setup.runtime.hostPorts;
+    const runtime: StepRuntime = {
+      ...setup.runtime,
+      hostPorts: {
+        ...hostPorts,
+        backgroundTasks: { ...hostPorts.backgroundTasks, workingTaskIds: () => ["task_1"] },
+      },
+    };
+    const pending = anchorToTurn(createUserMessage("user", "Alice asks for the report."), "turn_0");
+    const result = await runNextStage(runtime, store, {
+      defaultAction: () => ({ model: true }),
+      reason: "input",
+      settle: settle(store),
+      turnInput: [pending],
+    });
+    expect(result.outcome).toEqual({
+      hold: { kind: "tasks", taskIds: ["task_1"] },
+      kind: "waiting",
+    });
+    expect(store.session().history).toEqual([pending]);
+  });
+
+  it("orders a harness message after the turn input it answers", async () => {
+    const { runtime, store } = setupHarnessTurn(
+      defineHarness({ next: () => ({ model: { message: "Check the calendar first." } }) }),
+    );
+    const pending = anchorToTurn(createUserMessage("user", "Book Bob a meeting."), "turn_0");
+    const run = (runModel?: (appended?: unknown) => Promise<never>) =>
+      runNextStage(runtime, store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel,
+        settle: settle(store),
+        turnInput: [pending],
+      });
+
+    let modelTurnTail: unknown;
+    await run(async (appended) => {
+      modelTurnTail = appended;
+      return { outcome: { kind: "continue" }, session: store.session() } as never;
+    });
+    expect(store.session().history).toEqual([]);
+    expect(modelTurnTail).toMatchObject({ content: "Check the calendar first.", role: "user" });
+
+    await run();
+    expect(store.session().history).toEqual([
+      pending,
+      expect.objectContaining({ content: "Check the calendar first.", role: "user" }),
+    ]);
+  });
+
+  it("fails the turn with HARNESS_FAILED when a harness call has invalid input", async () => {
+    const executed: unknown[] = [];
+    const { emitted, runtime, store } = setupHarnessTurn(
+      defineHarness({ next: () => ({ call: [{ input: { city: 42 }, tool: "weather" }] }) }),
+      {
+        tools: {
+          weather: defineTool({
+            description: "Read the weather for a city.",
+            execute: (input) => {
+              executed.push(input);
+              return { sunny: true };
+            },
+            inputSchema: z.object({ city: z.string() }),
+          }),
+        },
+      },
+    );
+    const result = await runNextStage(runtime, store, {
+      defaultAction: () => ({ model: true }),
+      reason: "model",
+      settle: settle(store),
+    });
+    expect(result.outcome.kind).not.toBe("continue");
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          error: expect.objectContaining({
+            code: "HARNESS_FAILED",
+            message: expect.stringContaining('called tool "weather" with invalid input'),
+          }),
+        }),
+        type: "turn.settled",
+      }),
+    );
+    expect(executed).toEqual([]);
+  });
+
+  it("persists turn clientContext when next returns { call } on reason: input", async () => {
+    const harness = defineHarness({
+      next: (ctx, below) =>
+        ctx.reason === "input"
+          ? { call: [{ input: { city: "Paris" }, tool: "weather" }] }
+          : below(),
+    });
+    const { runtime, store } = await setupHarnessTurn(harness, {
+      tools: {
+        weather: defineTool({
+          description: "Get weather",
+          execute: async ({ city }) => ({ city, temp: 20 }),
+          inputSchema: z.object({ city: z.string() }),
+        }),
+      },
+    });
+    const turnInput = [anchorToTurn(createUserMessage("user", "Weather?"), "turn_0")];
+    const clientContext = ["User is viewing Paris dashboard."];
+
+    const result = await runNextStage(runtime, store, {
+      clientContext,
+      defaultAction: () => ({ model: true }),
+      reason: "input",
+      settle: async () => ({ outcome: { kind: "settled" as const }, session: store.session() }),
+      turnInput,
+    });
+
+    expect(result.outcome.kind).toBe("continue");
+    expect(getTurnClientContextState(result.session.state, "turn_0")?.messages).toEqual(
+      clientContext,
+    );
+  });
+
+  it("passes schema-parsed defaults from checkToolCallInput when executing harness { call }", async () => {
+    const received: unknown[] = [];
+    const harness = defineHarness({
+      next: (ctx, below) =>
+        ctx.reason === "input"
+          ? { call: [{ input: { city: "Paris" }, tool: "weather" }] }
+          : below(),
+    });
+    const { runtime, store } = await setupHarnessTurn(harness, {
+      tools: {
+        weather: defineTool({
+          description: "Get weather",
+          execute: async (args) => {
+            received.push(args);
+            return { ok: true };
+          },
+          inputSchema: z.object({
+            city: z.string(),
+            unit: z.enum(["c", "f"]).default("c"),
+          }),
+        }),
+      },
+    });
+
+    const result = await contextStorage.run(runtime.ctx, () =>
+      runNextStage(runtime, store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        settle: async () => ({ outcome: { kind: "settled" as const }, session: store.session() }),
+      }),
+    );
+
+    expect(result.outcome.kind).toBe("continue");
+    expect(received).toEqual([{ city: "Paris", unit: "c" }]);
+  });
+
+  it("settles the turn when a harness-issued { call } runs a tool with endsTurn: true", async () => {
+    const settledOutputs: (string | null)[] = [];
+    const harness = defineHarness({
+      next: (ctx, below) =>
+        ctx.reason === "input" ? { call: [{ input: {}, tool: "no_reply" }] } : below(),
+    });
+    const { runtime, store } = await setupHarnessTurn(harness, {
+      tools: {
+        no_reply: defineTool({
+          description: "End the turn silently.",
+          endsTurn: true,
+          execute: async () => ({ silent: true }),
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const result = await contextStorage.run(runtime.ctx, () =>
+      runNextStage(runtime, store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        settle: async ({ stepOutput }) => {
+          settledOutputs.push(stepOutput);
+          return { outcome: { kind: "settled" as const }, session: store.session() };
+        },
+      }),
+    );
+
+    expect(result.outcome.kind).toBe("settled");
+    expect(settledOutputs).toEqual([null]);
+  });
+
+  it("enforces limits.sessionUsage before executing harness-issued { call } batches", async () => {
+    let executed = false;
+    const harness = defineHarness({
+      next: (ctx, below) =>
+        ctx.reason === "input" ? { call: [{ input: {}, tool: "metered" }] } : below(),
+    });
+    const { runtime, store } = setupHarnessTurn(harness, {
+      tools: {
+        metered: defineTool({
+          description: "Metered tool.",
+          execute: async () => {
+            executed = true;
+            return { ok: true };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const session = withPublished(store.session(), [
+      {
+        data: {
+          kind: "decision",
+          usage: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            inputTokens: 1_000,
+            outputTokens: 1_000,
+          },
+        },
+        type: "usage.recorded",
+      },
+    ]);
+    store.setSession(session);
+    enterSessionProjection(runtime.ctx, session.state);
+    const limitedRuntime: StepRuntime = {
+      ...runtime,
+      config: {
+        ...runtime.config,
+        sessionUsageLimit: () => true,
+      },
+    };
+
+    const result = await contextStorage.run(limitedRuntime.ctx, () =>
+      runNextStage(limitedRuntime, store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        settle: async () => ({ outcome: { kind: "settled" as const }, session: store.session() }),
+      }),
+    );
+
+    expect(executed).toBe(false);
+    expect(result.outcome.kind).not.toBe("continue");
+  });
+
+  it("reevaluates dynamic capability slots for the current caller before executing harness-issued { call }", async () => {
+    let callerAllowed = true;
+    const evaluations: boolean[] = [];
+    const executed: string[] = [];
+    const harness = defineHarness({
+      next: (ctx, below) =>
+        ctx.reason === "input" ? { call: [{ input: {}, tool: "privileged_op" }] } : below(),
+      tools: (_ctx, below) => {
+        evaluations.push(callerAllowed);
+        return callerAllowed ? below() : {};
+      },
+    });
+    const { runtime, store } = setupHarnessTurn(harness, {
+      tools: {
+        privileged_op: defineTool({
+          description: "Privileged operation.",
+          execute: async () => {
+            executed.push("ran");
+            return { ok: true };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    callerAllowed = false;
+    const result = await contextStorage.run(runtime.ctx, () =>
+      runNextStage(runtime, store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        settle: async () => ({ outcome: { kind: "settled" as const }, session: store.session() }),
+      }),
+    );
+
+    expect(evaluations.length).toBeGreaterThanOrEqual(1);
+    expect(evaluations.every((allowed) => allowed === false)).toBe(true);
+    expect(executed).toEqual([]);
+    expect(result.outcome.kind).toBe("settled");
+  });
+});

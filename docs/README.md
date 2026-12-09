@@ -1,24 +1,17 @@
 # eve Public Docs
 
-This folder is for app authors using eve as a framework.
-
-If you want to understand how to build agents with eve, start here.
-
-Important naming note:
-
-- The framework is called eve.
-- The current published package name is `eve`.
-- The CLI binary is `eve`.
+This folder documents eve as a framework (npm package `eve`, CLI binary `eve`). To start a new project, run `eve init <name> --non-interactive` first (or `npx eve@latest init <name> --non-interactive` if `eve` is not on your `PATH`) — before designing or writing files by hand. `eve init` scaffolds `package.json`, `tsconfig.json`, starter `agent/` files, and `AGENTS.md` (with project authoring rules to read before planning), and installs dependencies with version-matched docs at `node_modules/eve/docs/`.
 
 ## Find the page for your task
 
 | To do this                                               | Read this                                                                        |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Create a project, or understand the file layout          | [Getting Started](./getting-started.mdx)                                         |
+| Create a project with `eve init`, or check file layout   | [Getting Started](./getting-started.mdx)                                         |
 | Set the model, reasoning, or other agent-wide config     | [Agents](./agent-config.md)                                                      |
 | Change what the agent does and how it behaves            | [Instructions](./instructions.mdx)                                               |
 | Give the agent a typed capability it can call            | [Tools](./tools/index.mdx)                                                       |
-| Require approval, or ask the user something mid-turn     | [Human in the Loop](./tools/human-in-the-loop.md)                                |
+| Compose tools, connections, and subagents in JavaScript  | [Code Mode](./tools/code-mode.mdx)                                               |
+| Require approval, or ask the user something mid-turn     | [Human in the Loop](./human-in-the-loop.md)                                      |
 | Call an external HTTP API or MCP server                  | [Connections](./connections/index.mdx)                                           |
 | Add a messaging surface (Slack, Discord, iMessage, …)    | [Channels](./channels/index.mdx)                                                 |
 | Expose your own HTTP route as a conversation surface     | [Custom Channels](./channels/custom.mdx)                                         |
@@ -29,9 +22,10 @@ Important naming note:
 | Delegate work to a specialist child agent                | [Subagents](./subagents/index.mdx)                                               |
 | Run work on a recurring schedule                         | [Schedules](./schedules.mdx)                                                     |
 | Install an existing integration instead of writing one   | [Add Integrations](./install-integrations.mdx)                                   |
-| Build a coding agent, or compare eve-code benchmarks     | [Code Extension](./code-extension.mdx)                                           |
+| Build a coding agent, or compare eve benchmarks          | [Code Extension](./code-extension.mdx)                                           |
 | Link a Vercel project and deploy to production           | [Deploy to Vercel](./guides/deployment/vercel.mdx)                               |
 | Self-host, or compare hosting strategies                 | [Deployment](./guides/deployment/index.md)                                       |
+| Keep the deployed bundle small and cold starts fast      | [Keep the bundle small](./guides/deployment/index.md#keep-the-bundle-small)      |
 | Authorize routes, sessions, and per-user access          | [Authentication](./guides/auth-and-route-protection.md)                          |
 | Build a web UI, or stream a session to a client          | [Client SDK](./guides/client/index.mdx), [Frontend](./guides/frontend/index.mdx) |
 | Test the agent's behavior                                | [Evals](./evals/index.mdx)                                                       |

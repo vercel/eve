@@ -9,6 +9,7 @@ import {
 import {
   parseSignInCancelTarget,
   SIGN_IN_CANCEL_ACTION_ID,
+  SIGN_IN_CONNECT_ACTION_ID,
 } from "#public/channels/slack/sign-in-cancel.js";
 
 describe("formatConnectionDisplayName", () => {
@@ -71,6 +72,15 @@ describe("buildAuthCompletedText", () => {
       }),
     ).toBe("Linear sign-in cancelled");
   });
+
+  it.each(["withdrawn", "interrupted", "abandoned"] as const)(
+    "reports a %s sign-in as cancelled, without the runtime's reason code",
+    (outcome) => {
+      expect(
+        buildAuthCompletedText({ displayName: "GitHub", outcome, reason: "turn-cancelled" }),
+      ).toBe("GitHub sign-in cancelled");
+    },
+  );
 });
 
 describe("buildAuthEphemeralBlocks", () => {
@@ -78,6 +88,7 @@ describe("buildAuthEphemeralBlocks", () => {
     expect(
       buildAuthEphemeralBlocks({
         displayName: "Linear",
+        removeOnConnect: true,
         url: "https://connect.example.com/authorize/sca_abc",
       }),
     ).toEqual([
@@ -85,7 +96,7 @@ describe("buildAuthEphemeralBlocks", () => {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: "*Connect Linear*\nTo continue, I need access to your Linear account. Only you can see this message.",
+          text: "*Connect Linear*\nTo continue, I need access to your Linear account.",
         },
       },
       {
@@ -93,6 +104,7 @@ describe("buildAuthEphemeralBlocks", () => {
         elements: [
           {
             type: "button",
+            action_id: SIGN_IN_CONNECT_ACTION_ID,
             text: { type: "plain_text", text: "Connect Linear" },
             url: "https://connect.example.com/authorize/sca_abc",
             style: "primary",
@@ -102,22 +114,32 @@ describe("buildAuthEphemeralBlocks", () => {
     ]);
   });
 
-  it("says the turn is paused and offers Cancel when the sign-in holds a turn", () => {
+  it("offers Cancel under the bare heading when the sign-in holds a turn", () => {
     const target = { channelId: "C01", threadTs: "1700000000.000001", turnId: "turn_0" };
     const blocks = buildAuthEphemeralBlocks({
       cancel: target,
       displayName: "Linear",
       url: "https://connect.example.com/authorize/sca_abc",
     });
-    expect((blocks[0] as { text: { text: string } }).text.text).toBe(
-      "*Connect Linear*\nI've paused until you connect your Linear account or cancel. Only you can see this message.",
-    );
+    expect((blocks[0] as { text: { text: string } }).text.text).toBe("*Connect Linear*");
     const cancel = (blocks[1] as { elements: Array<Record<string, unknown>> }).elements[1];
     expect(cancel).toMatchObject({
       action_id: SIGN_IN_CANCEL_ACTION_ID,
       text: { text: "Cancel", type: "plain_text" },
     });
     expect(parseSignInCancelTarget(cancel?.value)).toEqual(target);
+  });
+
+  it("keeps naming the request channel under the bare heading when a DM holds a turn", () => {
+    const blocks = buildAuthEphemeralBlocks({
+      cancel: { channelId: "D01", threadTs: "1700000000.000001", turnId: "turn_0" },
+      displayName: "Linear",
+      requestedInChannelId: "C01",
+      url: "https://connect.example.com/authorize/sca_abc",
+    });
+    expect((blocks[0] as { text: { text: string } }).text.text).toBe(
+      "*Connect Linear*\nThis is for your request in <#C01>.",
+    );
   });
 
   it("round-trips a code channel's Cancel target", () => {
@@ -153,5 +175,27 @@ describe("buildAuthEphemeralBlocks", () => {
         { type: "mrkdwn", text: "If Notion asks for a confirmation code, enter `OTB-DGO`." },
       ],
     });
+    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    expect(actions.elements[0]).not.toHaveProperty("action_id");
+  });
+
+  it("keeps the Connect button static when instructions are present", () => {
+    const blocks = buildAuthEphemeralBlocks({
+      displayName: "Notion",
+      instructions: "Pick the workspace named Acme.",
+      removeOnConnect: true,
+      url: "https://connect.example.com/authorize/sca_abc",
+    });
+    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    expect(actions.elements[0]).not.toHaveProperty("action_id");
+  });
+
+  it("keeps the Connect button static when removeOnConnect is not enabled", () => {
+    const blocks = buildAuthEphemeralBlocks({
+      displayName: "Linear",
+      url: "https://connect.example.com/authorize/sca_abc",
+    });
+    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    expect(actions.elements[0]).not.toHaveProperty("action_id");
   });
 });

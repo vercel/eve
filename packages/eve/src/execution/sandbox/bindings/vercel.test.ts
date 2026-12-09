@@ -1,15 +1,28 @@
+import { runInternalCommand, spawnBoundedCommand } from "#execution/sandbox/internal-shell.js";
+import {
+  sandboxConnectionDisposal,
+  sandboxConnectionPooling,
+} from "#execution/sandbox/connection-disposal.js";
+import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
+import { defineSandbox } from "#public/definitions/sandbox.js";
 import { Readable } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
-import { VERCEL_EVE_SANDBOX_IMAGE } from "#execution/sandbox/bindings/eve-image.js";
+import {
+  VERCEL_EVE_GIT_SANDBOX_IMAGE,
+  VERCEL_EVE_SANDBOX_IMAGE,
+} from "#execution/sandbox/bindings/eve-image.js";
 import {
   createVercelSandbox as createVercelImplementation,
   type VercelSandboxPreparedArtifact,
   type VercelSandboxSessionState,
 } from "#execution/sandbox/bindings/vercel.js";
 import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
 import type { VercelSandboxRuntimeOptions } from "#public/sandbox/vercel-sandbox.js";
@@ -17,16 +30,16 @@ import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 
-// The credential fallback consults the developer's Vercel CLI auth and the
-// repo's `.vercel` project link; on a linked, logged-in machine it would
-// inject real project credentials into the asserted SDK calls.
+vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+  loadSandboxPreparedArtifact: vi.fn(async () => ({ snapshotId: "prepared-snapshot" })),
+}));
+
 vi.mock("#compiled/@vercel/oidc/index.js", () => ({
   getVercelOidcToken: vi.fn(async () => {
     throw new Error("No ambient Vercel OIDC token in unit tests.");
   }),
 }));
 
-// DefaultSandbox loads the SDK itself; route that load to a test's fake project.
 const sdk = vi.hoisted(() => ({
   module: undefined as { Sandbox: object; Snapshot: object } | undefined,
 }));
@@ -39,8 +52,6 @@ vi.mock("#compiled/@vercel/sandbox/index.js", () => ({
   },
 }));
 
-// The default image is tagged with the installed eve version, and template
-// keys hash it, so pin it for the recorded keys below.
 vi.mock("#execution/sandbox/bindings/eve-image.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   VERCEL_EVE_SANDBOX_IMAGE: "vcr.vercel.com/vercel/eve/base:golden",
@@ -54,16 +65,11 @@ function createMockCommandResult() {
   };
 }
 
-/*
- * A detached command, as returned by `runCommand({ detached: true })`,
- * is adapted into the `Experimental_SandboxProcess` shape — the adapter
- * drains `logs()` alongside `wait()`. By default this mock yields no log
- * lines and exits 0 so `spawn` and `run` resolve without real I/O.
- */
 function createMockDetachedCommand(
   logs: ReadonlyArray<{ readonly data: string; readonly stream: "stderr" | "stdout" }> = [],
 ) {
   return {
+    closeStdin: vi.fn().mockResolvedValue(undefined),
     kill: vi.fn().mockResolvedValue(undefined),
     logs() {
       return (async function* () {
@@ -71,6 +77,44 @@ function createMockDetachedCommand(
       })();
     },
     wait: vi.fn().mockResolvedValue({ exitCode: 0 }),
+    writeStdin: vi.fn().mockResolvedValue(undefined),
+  };
+}
+
+function createMockStreamingCommand(
+  input: {
+    readonly exitCode?: number;
+    readonly finished?: Promise<{ readonly exitCode: number }>;
+    readonly kill?: () => Promise<void>;
+    readonly logs?: ReadonlyArray<{ readonly data: string; readonly stream: "stderr" | "stdout" }>;
+  } = {},
+) {
+  const kill: () => Promise<void> = input.kill ?? vi.fn(async () => undefined);
+  return async (options: {
+    readonly onStart?: (command: { kill(): Promise<void> }) => void;
+    readonly stderr?: { write(chunk: string): boolean };
+    readonly stdout?: { write(chunk: string): boolean };
+  }) => {
+    options.onStart?.({ kill });
+    let stdoutText = "";
+    let stderrText = "";
+    for (const entry of input.logs ?? []) {
+      if (entry.stream === "stdout") {
+        stdoutText += entry.data;
+        options.stdout?.write(entry.data);
+      } else {
+        stderrText += entry.data;
+        options.stderr?.write(entry.data);
+      }
+    }
+    const done =
+      input.finished === undefined ? { exitCode: input.exitCode ?? 0 } : await input.finished;
+    return {
+      exitCode: done.exitCode,
+      kill,
+      stderr: vi.fn().mockResolvedValue(stderrText),
+      stdout: vi.fn().mockResolvedValue(stdoutText),
+    };
   };
 }
 
@@ -82,9 +126,22 @@ function createMockSandbox(input: {
   tags?: Record<string, string>;
 }) {
   const files = new Map<string, Buffer>();
+  const session = {
+    createdAt: new Date(),
+    startedAt: new Date(),
+    status: input.status ?? "running",
+    timeout: 30 * 60_000,
+    extendTimeout: vi.fn(
+      async (duration: number, _options?: { signal?: AbortSignal }): Promise<void> => {
+        session.timeout += duration;
+      },
+    ),
+  };
   let tags = input.tags;
   const sandbox = {
     currentSnapshotId: input.snapshotId ?? "",
+    currentSession: () => session,
+    timeout: 30 * 60_000,
     delete: vi.fn().mockResolvedValue(undefined),
     fs: {
       rm: vi.fn().mockResolvedValue(undefined),
@@ -102,7 +159,6 @@ function createMockSandbox(input: {
         command.cmd === "realpath"
           ? {
               ...createMockCommandResult(),
-              // `realpath -m -z -- <paths...>` ends each path with NUL.
               stdout: vi.fn().mockResolvedValue(
                 (command.args ?? [])
                   .slice(3)
@@ -112,7 +168,6 @@ function createMockSandbox(input: {
             }
           : createMockCommandResult(),
       ),
-    // Like the SDK, a snapshot becomes the sandbox's `currentSnapshotId`.
     snapshot: vi.fn(async () => {
       sandbox.currentSnapshotId = `${input.name}-snapshot`;
       return { snapshotId: sandbox.currentSnapshotId };
@@ -127,6 +182,7 @@ function createMockSandbox(input: {
         tags = params.tags;
       }
     }),
+    updateNetworkPolicy: vi.fn().mockResolvedValue(undefined),
     writeFiles: vi.fn(
       async (nextFiles: ReadonlyArray<{ readonly content: Uint8Array; readonly path: string }>) => {
         for (const file of nextFiles) {
@@ -138,10 +194,6 @@ function createMockSandbox(input: {
   return sandbox;
 }
 
-/**
- * `Sandbox.create` returning `sandboxes` in order, except that a build's
- * template pointer (named exactly by the template key) gets a fresh mock.
- */
 function createSandboxesInOrder(...sandboxes: ReadonlyArray<ReturnType<typeof createMockSandbox>>) {
   const queue = [...sandboxes];
   return vi.fn(async (options: MockCreateOptions) =>
@@ -157,7 +209,6 @@ interface MockCreateOptions {
   tags?: Record<string, string>;
 }
 
-/** What a sandbox created with `options` reports, like the SDK: its name, tags and source snapshot. */
 function mockFromCreateOptions(options: MockCreateOptions) {
   return {
     name: options.name,
@@ -168,12 +219,6 @@ function mockFromCreateOptions(options: MockCreateOptions) {
 
 const TEMPLATE_POINTER_NAME = /^eve-sbx-tpl-vercel-[0-9a-f]{32}$/u;
 
-/**
- * A Sandbox API stand-in that keeps sandboxes by name and snapshots by ID the
- * way the real one does: a taken name rejects `create` with 400, `delete`
- * removes whatever holds the name, and a snapshot outlives its sandbox.
- * `create` hands out `presets` in order before making fresh mocks.
- */
 function createFakeVercelProvider(...presets: ReadonlyArray<ReturnType<typeof createMockSandbox>>) {
   const sandboxes = new Map<string, ReturnType<typeof createMockSandbox>>();
   const snapshots = new Set<string>();
@@ -185,7 +230,6 @@ function createFakeVercelProvider(...presets: ReadonlyArray<ReturnType<typeof cr
     sandbox.delete.mockImplementation(async () => {
       if (!sandboxes.delete(name)) throw missing();
     });
-    // Stopping a sandbox someone else deleted fails like the real API: 404.
     sandbox.stop.mockImplementation(async () => {
       if (sandboxes.get(name) !== sandbox) throw missing();
     });
@@ -218,7 +262,6 @@ function createFakeVercelProvider(...presets: ReadonlyArray<ReturnType<typeof cr
       }),
     },
   };
-  /** Puts a sandbox under the template key before any build runs. */
   function seedTemplate(name: string, sandbox: ReturnType<typeof createMockSandbox>) {
     sandbox.name = name;
     add(sandbox);
@@ -228,7 +271,6 @@ function createFakeVercelProvider(...presets: ReadonlyArray<ReturnType<typeof cr
   return { pointer, sandboxModule, sandboxes, seedTemplate, snapshots };
 }
 
-/** The template key a build of this provider configuration uses. */
 async function templateKeyOf(build: (module: object) => Promise<unknown>): Promise<string> {
   const fake = createFakeVercelProvider();
   await build(fake.sandboxModule);
@@ -237,12 +279,10 @@ async function templateKeyOf(build: (module: object) => Promise<unknown>): Promi
   return name;
 }
 
-/** An environment with preparation, which Vercel captures in a template snapshot. */
 type VercelTestInput = NonNullable<Parameters<typeof createVercelImplementation>[0]> & {
   readonly prepare?: (sandbox: VercelSandboxSession) => Promise<void> | void;
 };
 
-/** The binding behind the public provider contract, driven as core runs it. */
 function vercelHarness(
   { prepare, ...input }: VercelTestInput = {},
   options: VercelSandboxRuntimeOptions = {},
@@ -321,6 +361,12 @@ afterEach(() => {
 });
 
 describe("createVercelSandbox", () => {
+  const snapshotNotFound = () =>
+    Object.assign(new Error("Cannot resume sandbox: no snapshot available."), {
+      json: { error: { code: "snapshot_not_found" } },
+      response: { status: 410 },
+    });
+
   it("creates a session from the prepared snapshot artifact without looking up the template sandbox", async () => {
     const sessionSandbox = createMockSandbox({ name: "session-key" });
     const sandboxModule = {
@@ -339,16 +385,35 @@ describe("createVercelSandbox", () => {
       sandboxName: "session-key",
     });
 
-    expect(sandboxModule.Sandbox.get).toHaveBeenCalledTimes(1);
-    expect(sandboxModule.Sandbox.get).toHaveBeenCalledWith(
-      expect.objectContaining({ name: expect.stringMatching(/^eve-sbx-vercel-/u) }),
-    );
+    expect(sandboxModule.Sandbox.get).not.toHaveBeenCalled();
     expect(sandboxModule.Sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
         name: expect.stringMatching(/^eve-sbx-vercel-/u),
         source: { snapshotId: "prepared-snapshot", type: "snapshot" },
       }),
     );
+    expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("runs no base setup for a prepared snapshot of the eve-git image", async () => {
+    const sessionSandbox = createMockSandbox({ name: "session-key" });
+    const provider = createTestVercelSandbox({
+      createOptions: { image: VERCEL_EVE_GIT_SANDBOX_IMAGE },
+      loadSandboxModule: async () =>
+        ({
+          Sandbox: {
+            create: vi.fn().mockResolvedValue(sessionSandbox),
+            get: vi.fn().mockResolvedValue(null),
+          },
+        }) as never,
+    });
+
+    await provider.openSession({
+      appRoot: "/tmp/test-app-root",
+      prepared: { snapshotId: "prepared-snapshot" },
+      sandboxName: "session-key",
+    });
+
     expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
   });
 
@@ -379,7 +444,6 @@ describe("createVercelSandbox", () => {
     const credentials = { projectId: "prj_env", teamId: "team_env", token: "token_env" };
     expect(sandboxModule.Sandbox.create.mock.calls.map(([options]) => options)).toEqual([
       expect.objectContaining({ ...credentials, image: VERCEL_EVE_SANDBOX_IMAGE }),
-      // The template pointer, then the session.
       expect.objectContaining({
         ...credentials,
         source: expect.objectContaining({ type: "snapshot" }),
@@ -621,10 +685,11 @@ describe("createVercelSandbox", () => {
     const runCommand = templateSandbox.runCommand.getMockImplementation()!;
     vi.mocked(templateSandbox.runCommand).mockImplementation(
       async (options: { readonly args?: readonly string[]; cmd: string; detached?: boolean }) =>
-        options.detached === true
-          ? (createMockDetachedCommand([
-              { data: "/home/vercel-sandbox\n", stream: "stdout" },
-            ]) as never)
+        options.cmd === "bash" && options.args?.includes("--noprofile")
+          ? {
+              ...createMockCommandResult(),
+              stdout: vi.fn().mockResolvedValue("/home/vercel-sandbox\n"),
+            }
           : await runCommand(options),
     );
     const { sandboxModule } = createFakeVercelProvider(templateSandbox, sessionSandbox);
@@ -721,7 +786,6 @@ describe("createVercelSandbox", () => {
       sandboxName: "session-key",
     });
 
-    // The template, its pointer, then the session.
     expect(create).toHaveBeenCalledTimes(3);
     const [templateArgs, , sessionArgs] = create.mock.calls;
     expect(templateArgs?.[0]).toMatchObject({ timeout: 30 * 60 * 1_000 });
@@ -729,7 +793,6 @@ describe("createVercelSandbox", () => {
   });
 
   it("mounts a Drive read-write by name, passes Drive references through, and checks the overlaid base runtime", async () => {
-    // Like the SDK's `Drive`: a `name` getter, with its metadata in a `drive` field.
     class Drive {
       readonly drive = { id: "drv_team" };
       get name() {
@@ -763,14 +826,117 @@ describe("createVercelSandbox", () => {
         },
       }),
     );
-    expect(sessionSandbox.runCommand).toHaveBeenCalledTimes(1);
+    expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
+
+    for (const shadowPath of [
+      "/",
+      "/workspace",
+      "//workspace",
+      "/workspace/.",
+      "/workspace/sub",
+      "/data/../workspace",
+      "/dev",
+      "/proc",
+      "/etc",
+      "/etc/ssl",
+      "/usr",
+      "/bin",
+      "/bin/sh",
+      "/sbin",
+      "/usr/sbin",
+      "/usr/local/bin",
+      "/usr/local/sbin",
+      "/home/vercel-sandbox/.local/bin",
+      "/lib",
+      "/lib64",
+      "/usr/lib",
+      "/usr/lib64",
+      "/usr/lib/x86_64-linux-gnu",
+      "",
+      ".",
+      "workspace",
+      "../workspace",
+    ]) {
+      const shadowedSandbox = createMockSandbox({ name: "shadowed" });
+      const shadowedProvider = vercelHarness(
+        {
+          loadSandboxModule: async () =>
+            ({
+              Sandbox: {
+                create: vi.fn().mockResolvedValue(shadowedSandbox),
+                get: vi.fn().mockResolvedValue(null),
+              },
+            }) as never,
+        },
+        { mounts: { [shadowPath]: { drive: "workspace-drive", mode: "read-write" } } },
+      );
+      await shadowedProvider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: "shadowed-key",
+      });
+      expect(
+        shadowedSandbox.runCommand,
+        `expected base setup for ${JSON.stringify(shadowPath)}`,
+      ).toHaveBeenCalledTimes(1);
+    }
   });
 
-  /*
-   * Literal values recorded by earlier releases. Session state, sandbox names,
-   * and prepared snapshot IDs outlive deployments, and template keys name the
-   * pointers that later builds reuse, so these must never change.
-   */
+  it("falls back to an existing sandbox and updates tags when preferCreate fails with conflict, 410, or 429, and rethrows when none exists", async () => {
+    for (const failure of [
+      Object.assign(new Error("already exists"), { response: { status: 409 } }),
+      Object.assign(new Error("Snapshot not found"), { response: { status: 410 } }),
+      Object.assign(new Error("Rate limit exceeded"), { response: { status: 429 } }),
+    ]) {
+      const existing = createMockSandbox({ name: "existing-session" });
+      const get = vi.fn().mockResolvedValue(existing);
+      const create = vi.fn().mockRejectedValue(failure);
+      const provider = createTestVercelSandbox({
+        createOptions: { tags: { env: "prod" } },
+        loadSandboxModule: async () => ({ Sandbox: { create, get } }) as never,
+      });
+
+      const opened = await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: "existing-key",
+      });
+
+      expect(opened.sandbox.name).toBe("existing-session");
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(existing.runCommand).toHaveBeenCalledTimes(1);
+      expect(existing.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tags: expect.objectContaining({ env: "prod" }),
+        }),
+      );
+    }
+
+    const conflict = Object.assign(new Error("already exists"), { response: { status: 409 } });
+    for (const get of [
+      vi.fn().mockResolvedValue(null),
+      vi.fn().mockRejectedValue(new Error("fallback get network failure")),
+    ]) {
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () =>
+          ({
+            Sandbox: {
+              create: vi.fn().mockRejectedValue(conflict),
+              get,
+            },
+          }) as never,
+      });
+      await expect(
+        provider.openSession({
+          appRoot: "/tmp/test-app-root",
+          prepared: { snapshotId: "prepared-snapshot" },
+          sandboxName: "missing-winner",
+        }),
+      ).rejects.toThrow("already exists");
+    }
+  });
+
   describe("identity recorded by earlier releases", () => {
     const appRoot = "/tmp/test-app-root";
 
@@ -813,7 +979,6 @@ describe("createVercelSandbox", () => {
       const session = await provider.start({ appRoot, sandboxName: "session_golden" });
       const toolSession = await provider.start({ appRoot, sandboxName: "tool_session_golden" });
 
-      // An empty environment needs no snapshot.
       expect(artifact).toEqual({ artifact: {}, provider: "vercel" });
       expect([session.state, toolSession.state]).toEqual([
         {
@@ -830,6 +995,28 @@ describe("createVercelSandbox", () => {
       expect(fake.sandboxModule.Sandbox.create).toHaveBeenLastCalledWith(
         expect.objectContaining({ snapshotExpiration: 24 * 60 * 60 * 1000 }),
       );
+    });
+
+    it("lets DefaultSandbox stop the Vercel sandbox it selected, from recorded state or from its prepared artifact", async () => {
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("VERCEL_PROJECT_ID", "prj_golden");
+      vi.stubEnv("VERCEL_TEAM_ID", "team_golden");
+      vi.stubEnv("VERCEL_TOKEN", "token_golden");
+      const fake = createFakeVercelProvider();
+      sdk.module = fake.sandboxModule;
+      const provider = createSandboxEnvironmentHarness(DefaultSandbox.environment());
+      await provider.prepare({ appRoot });
+      const { state } = await provider.start({ appRoot, sandboxName: "session_golden" });
+      const [sandbox] = fake.sandboxes.values();
+
+      const { signal } = new AbortController();
+      await provider.idleSession({ appRoot, sandboxName: "session_golden", signal, state });
+      await provider.idleSession({ appRoot, sandboxName: "session_golden", signal, state: null });
+
+      expect(sandbox?.stop).toHaveBeenCalledTimes(2);
+      expect(sandbox?.stop).toHaveBeenNthCalledWith(1, { signal });
+      expect(sandbox?.stop).toHaveBeenNthCalledWith(2, { signal });
+      expect(fake.sandboxModule.Sandbox.create).toHaveBeenCalledOnce();
     });
 
     it("resumes state and a prepared snapshot recorded by an earlier release", async () => {
@@ -851,7 +1038,7 @@ describe("createVercelSandbox", () => {
 
       expect(resumed.sandbox.name).toBe(sandboxName);
       expect(started.state).toEqual({ sandboxName, version: 3 });
-      expect(fake.sandboxModule.Sandbox.create).not.toHaveBeenCalled();
+      expect(fake.sandboxes.size).toBe(1);
     });
 
     it("derives template keys from create options, image, resources, and source revision", async () => {
@@ -869,7 +1056,6 @@ describe("createVercelSandbox", () => {
           createTestVercelSandbox({
             createOptions: input.createOptions,
             loadSandboxModule: async () => sandboxModule as never,
-            // Managed files alone need a snapshot; prepare is not part of the key.
             prepare: input.managedFiles === undefined ? async () => {} : undefined,
           }).prepare({
             appRoot,
@@ -928,7 +1114,17 @@ describe("createVercelSandbox", () => {
         });
       const end = (state: { readonly sandboxName: string; readonly version: 3 } | null) =>
         provider.endSession({ appRoot: "/tmp/test-app-root", sandboxName: "session-key", state });
-      return { end, fake, start };
+      const idle = (
+        state: { readonly sandboxName: string; readonly version: 3 } | null,
+        signal?: AbortSignal,
+      ) =>
+        provider.idleSession({
+          appRoot: "/tmp/test-app-root",
+          sandboxName: "session-key",
+          signal,
+          state,
+        });
+      return { end, fake, idle, start };
     }
 
     it("keeps one sandbox per session key across concurrent starts, open options, and deployments", async () => {
@@ -940,6 +1136,27 @@ describe("createVercelSandbox", () => {
       expect(fake.sandboxes.size).toBe(1);
       expect(second.state).toEqual(first.state);
       expect(later.state).toEqual(first.state);
+    });
+
+    it("stops a running session sandbox on idle without resuming it, and leaves a stopped or missing one alone", async () => {
+      const { fake, idle, start } = session();
+      const { state } = await start();
+      const sandbox = fake.sandboxes.get(state.sandboxName)!;
+
+      const { signal } = new AbortController();
+      await idle(state, signal);
+      expect(sandbox.stop).toHaveBeenCalledExactlyOnceWith({ signal });
+      expect(fake.sandboxModule.Sandbox.get).toHaveBeenLastCalledWith(
+        expect.objectContaining({ name: state.sandboxName, resume: false, signal }),
+      );
+
+      sandbox.status = "stopped";
+      await idle(null);
+      expect(sandbox.stop).toHaveBeenCalledOnce();
+
+      fake.sandboxes.clear();
+      await expect(idle(null)).resolves.toBeUndefined();
+      expect(fake.sandboxModule.Sandbox.create).toHaveBeenCalledOnce();
     });
 
     it("deletes the session's sandbox by key when no state was recorded, and succeeds once it is gone", async () => {
@@ -954,22 +1171,11 @@ describe("createVercelSandbox", () => {
 
   describe("tool sessions", () => {
     const DAY_MS = 24 * 60 * 60 * 1000;
-    // What the Sandbox API answers a resume whose snapshot expired or was deleted.
-    const snapshotNotFound = () =>
-      Object.assign(new Error("Cannot resume sandbox: no snapshot available."), {
-        json: { error: { code: "snapshot_not_found" } },
-        response: { status: 410 },
-      });
     const nameTaken = () =>
       Object.assign(new Error("A sandbox with the name already exists"), {
         response: { status: 400 },
       });
 
-    /*
-     * A Vercel project over `sandboxes`, by name. `create` fails for a name
-     * that is taken, as the API does, so a test can let another instance win
-     * a name before this one's create lands.
-     */
     function project(sandboxes: Map<string, ReturnType<typeof createMockSandbox>>) {
       const sandboxModule = {
         Sandbox: {
@@ -1066,8 +1272,6 @@ describe("createVercelSandbox", () => {
       const sandboxes = new Map<string, ReturnType<typeof createMockSandbox>>();
       const expired = expiredSandbox(sandboxes, base);
       const { open, sandboxModule } = project(sandboxes);
-      // Another instance recreates the name after this one finds it free
-      // and before its create lands.
       const theirs = createMockSandbox({ name: base });
       const get = sandboxModule.Sandbox.get.getMockImplementation()!;
       sandboxModule.Sandbox.get.mockImplementation(async (options) => {
@@ -1120,6 +1324,172 @@ describe("createVercelSandbox", () => {
     });
   });
 
+  describe("resuming recorded state", () => {
+    const sandboxName = "eve-sbx-vercel-recorded";
+
+    function resumeFailing(error: Error, sessionId: string) {
+      const stopped = createMockSandbox({ name: sandboxName, status: "stopped" });
+      stopped.runCommand.mockRejectedValue(error);
+      const sandboxModule = { Sandbox: { create: vi.fn(), get: vi.fn(async () => stopped) } };
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () => sandboxModule as never,
+      });
+      return provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        existing: { sandboxName, version: 3 },
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: sessionId,
+      });
+    }
+
+    it("reports a session gone when its sandbox's snapshot expired", async () => {
+      const error = await resumeFailing(snapshotNotFound(), "session_abc").catch((e: unknown) => e);
+      expect(SandboxSessionGoneError.is(error)).toBe(true);
+    });
+
+    it("skips base-runtime setup when resuming a running prepared eve-base sandbox without shadowing mounts", async () => {
+      for (const scenario of [
+        { createOptions: {}, mounts: undefined },
+        {
+          createOptions: {},
+          mounts: { "/data": { drive: "team-drive", mode: "read-write" } },
+        },
+        { createOptions: { image: VERCEL_EVE_GIT_SANDBOX_IMAGE }, mounts: undefined },
+      ]) {
+        const running = Object.assign(
+          createMockSandbox({
+            name: sandboxName,
+            sourceSnapshotId: "prepared-snapshot",
+            status: "running",
+          }),
+          { ...(scenario.mounts !== undefined && { mounts: scenario.mounts }) },
+        );
+        const sandboxModule = { Sandbox: { create: vi.fn(), get: vi.fn(async () => running) } };
+        const provider = createTestVercelSandbox({
+          createOptions: scenario.createOptions,
+          loadSandboxModule: async () => sandboxModule as never,
+        });
+
+        await provider.openSession({
+          appRoot: "/tmp/test-app-root",
+          existing: { sandboxName, version: 3 },
+          prepared: { snapshotId: "prepared-snapshot" },
+          sandboxName: "session_running",
+        });
+
+        expect(running.runCommand).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(["stopped", "pending", "stopping", "snapshotting"] as const)(
+      "still runs base-runtime setup when resuming a %s sandbox",
+      async (status) => {
+        const sandbox = createMockSandbox({
+          name: sandboxName,
+          sourceSnapshotId: "prepared-snapshot",
+          status,
+        });
+        const sandboxModule = { Sandbox: { create: vi.fn(), get: vi.fn(async () => sandbox) } };
+        const provider = createTestVercelSandbox({
+          loadSandboxModule: async () => sandboxModule as never,
+        });
+
+        await provider.openSession({
+          appRoot: "/tmp/test-app-root",
+          existing: { sandboxName, version: 3 },
+          prepared: { snapshotId: "prepared-snapshot" },
+          sandboxName: `session_${status}`,
+        });
+
+        expect(sandbox.runCommand).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("still runs base-runtime setup when resuming a running custom-image, custom-source, template-less, mismatched-snapshot, or shadowing-mount sandbox", async () => {
+      for (const scenario of [
+        {
+          createOptions: { image: "custom/image:latest" },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+        {
+          createOptions: { source: { type: "git" as const, url: "https://example.com/repo.git" } },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+        {
+          createOptions: { source: { type: "snapshot" as const, snapshotId: "user-snap" } },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+        { createOptions: {}, prepared: {}, sourceSnapshotId: undefined },
+        {
+          createOptions: {},
+          prepared: { snapshotId: "new-deploy-snap" },
+          sourceSnapshotId: "earlier-deploy-snap",
+        },
+        {
+          createOptions: { mounts: { "/workspace": { drive: "d", mode: "read-write" as const } } },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+        {
+          createOptions: {},
+          mounts: { "/": { drive: "d", mode: "read-write" } },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+        {
+          createOptions: {},
+          mounts: { "/dev": { drive: "d", mode: "read-write" } },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+        {
+          createOptions: {},
+          mounts: { "/data/../workspace": { drive: "d", mode: "read-write" } },
+          prepared: { snapshotId: "snap" },
+          sourceSnapshotId: "snap",
+        },
+      ]) {
+        const running = Object.assign(
+          createMockSandbox({
+            name: sandboxName,
+            sourceSnapshotId: scenario.sourceSnapshotId,
+            status: "running",
+          }),
+          { ...(scenario.mounts !== undefined && { mounts: scenario.mounts }) },
+        );
+        const sandboxModule = { Sandbox: { create: vi.fn(), get: vi.fn(async () => running) } };
+        const provider = createTestVercelSandbox({
+          createOptions: scenario.createOptions,
+          loadSandboxModule: async () => sandboxModule as never,
+        });
+
+        await provider.openSession({
+          appRoot: "/tmp/test-app-root",
+          existing: { sandboxName, version: 3 },
+          prepared: scenario.prepared,
+          sandboxName: "session_guarded",
+        });
+
+        expect(running.runCommand).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it.each([
+      ["a stopped sandbox", 410],
+      ["an internal error", 500],
+    ])("surfaces %s unchanged instead of reporting the session gone", async (_, status) => {
+      const original = Object.assign(new Error("Cannot resume sandbox"), {
+        response: { status },
+      });
+      const error = await resumeFailing(original, "session_abc").catch((e: unknown) => e);
+      expect(error).toBe(original);
+      expect(SandboxSessionGoneError.is(error)).toBe(false);
+    });
+  });
+
   describe("shared templates", () => {
     const buildWith =
       (prepare: () => Promise<void> | void = async () => {}) =>
@@ -1129,7 +1499,6 @@ describe("createVercelSandbox", () => {
           prepare,
         }).prepare({ appRoot: "/tmp/test-app-root" });
 
-    /** The build-private sandboxes: everything a build created except the template pointer. */
     const privateSandboxes = (fake: ReturnType<typeof createFakeVercelProvider>) =>
       fake.sandboxModule.Sandbox.create.mock.results
         .map((result) => result.value as Promise<ReturnType<typeof createMockSandbox>>)
@@ -1145,7 +1514,6 @@ describe("createVercelSandbox", () => {
       const bothLookedUp = new Promise<void>((resolve) => {
         releaseLookups = resolve;
       });
-      // Both builds look the template up before either one publishes it.
       fake.sandboxModule.Sandbox.get.mockImplementation(async (options: { name: string }) => {
         const found = fake.sandboxes.get(options.name) ?? null;
         if (++lookups === 2) releaseLookups();
@@ -1167,7 +1535,6 @@ describe("createVercelSandbox", () => {
       for (const sandbox of await Promise.all(privateSandboxes(fake))) {
         expect(sandbox.snapshot).toHaveBeenCalledTimes(1);
       }
-      // Only the pointer remains: each build deleted the sandbox it prepared in.
       expect([...fake.sandboxes.keys()]).toEqual([fake.pointer()?.name]);
     });
 
@@ -1185,7 +1552,6 @@ describe("createVercelSandbox", () => {
 
       const first = build(fake.sandboxModule);
       await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
-      // The second build starts while the first is still preparing, and doesn't wait for it.
       const second = await build(fake.sandboxModule);
       finishFirst();
       const firstResult = await first;
@@ -1195,7 +1561,6 @@ describe("createVercelSandbox", () => {
       expect(second).toEqual({ snapshotId: `${secondSandbox?.name}-snapshot` });
       expect(firstSandbox?.snapshot).toHaveBeenCalledTimes(1);
       expect(secondSandbox?.snapshot).toHaveBeenCalledTimes(1);
-      // The first build to finish published the template; the other kept its own snapshot.
       expect(fake.pointer()?.sourceSnapshotId).toBe(second.snapshotId);
     });
 
@@ -1232,7 +1597,6 @@ describe("createVercelSandbox", () => {
     it("ignores the automatic snapshot of a template whose build was abandoned", async () => {
       const templateKey = await templateKeyOf(buildWith());
       const fake = createFakeVercelProvider();
-      // A persistent template sandbox Vercel snapshotted when its timeout stopped it mid-preparation.
       const abandoned = createMockSandbox({
         name: templateKey,
         snapshotId: "abandoned-auto-snapshot",
@@ -1254,7 +1618,6 @@ describe("createVercelSandbox", () => {
     it("lets two builds replace the same stale template without deleting each other's work", async () => {
       const templateKey = await templateKeyOf(buildWith());
       const fake = createFakeVercelProvider();
-      // A pointer to a snapshot that has since expired.
       fake.seedTemplate(
         templateKey,
         createMockSandbox({
@@ -1308,10 +1671,6 @@ describe("createVercelSandbox", () => {
         await bothLookedUp;
         return found;
       });
-      /*
-       * A deletes the stale pointer and creates its own; before A stops it,
-       * B's delete of the stale pointer it saw removes A's new one by name.
-       */
       let pointerCreated!: () => void;
       const firstPointerCreated = new Promise<void>((resolve) => {
         pointerCreated = resolve;
@@ -1353,7 +1712,6 @@ describe("createVercelSandbox", () => {
         if (result.status !== "fulfilled") continue;
         expect(fake.snapshots.has(result.value.snapshotId ?? "")).toBe(true);
       }
-      // The second build's pointer replaced the one it deleted.
       expect(pointers).toBe(2);
     });
 
@@ -1367,20 +1725,56 @@ describe("createVercelSandbox", () => {
 
       expect(fake.pointer()?.tags).toEqual({ team: "x" });
     });
+
+    it("requests managed credentials for the template and sessions, not the template pointer", async () => {
+      const fake = createFakeVercelProvider();
+      const provider = createTestVercelSandbox({
+        createOptions: { credentials: { npm: true } },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const prepared = await provider.prepare({ appRoot: "/tmp/test-app-root" });
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session-key",
+      });
+
+      const creates = fake.sandboxModule.Sandbox.create.mock.calls.map(([options]) => options);
+      expect(
+        creates.map((options) => ({
+          pointer: TEMPLATE_POINTER_NAME.test(options.name),
+          credentials: "credentials" in options ? options.credentials : undefined,
+        })),
+      ).toEqual([
+        { pointer: false, credentials: { npm: true } },
+        { pointer: true, credentials: undefined },
+        { pointer: false, credentials: { npm: true } },
+      ]);
+    });
+
+    it("lets open() withhold the environment's managed credentials from sessions", async () => {
+      const fake = createFakeVercelProvider();
+      const provider = createTestVercelSandbox({
+        createOptions: { credentials: { npm: true } },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const prepared = await provider.prepare({ appRoot: "/tmp/test-app-root" });
+      await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session-key",
+        options: { credentials: {} },
+      });
+
+      const creates = fake.sandboxModule.Sandbox.create.mock.calls.map(([options]) => options);
+      expect(creates.at(0)).toMatchObject({ credentials: { npm: true } });
+      expect(creates.at(-1)).toMatchObject({ credentials: {} });
+    });
   });
 
   it("forwards author source to template create as the base layer", async () => {
-    /*
-     * The real Vercel SDK pre-populates `currentSnapshotId` on a
-     * freshly-created sandbox when the create call passed a snapshot
-     * source. The template sandbox mock mirrors that — if eve's
-     * "template already has a snapshot, reuse it" guard fires on a
-     * newly-created template, it returns the author's snapshotId
-     * instead of running preparation/resource hydration/`sandbox.snapshot()`, so the
-     * session would derive directly from the author snapshot and the
-     * framework's setup would never run. That's the regression this
-     * test pins.
-     */
     const templateSandbox = createMockSandbox({
       name: "template",
       snapshotId: "author-snap",
@@ -1408,7 +1802,6 @@ describe("createVercelSandbox", () => {
       sandboxName: "session-key",
     });
 
-    // The template, its pointer, then the session.
     expect(create).toHaveBeenCalledTimes(3);
     const [templateArgs, , sessionArgs] = create.mock.calls;
     expect(templateArgs?.[0]).toMatchObject({
@@ -1497,9 +1890,6 @@ describe("createVercelSandbox", () => {
     ).rejects.toBeInstanceOf(SandboxTemplateNotProvisionedError);
 
     expect(sandboxModule.Sandbox.get).toHaveBeenCalledTimes(1);
-    expect(sandboxModule.Sandbox.get).toHaveBeenCalledWith(
-      expect.objectContaining({ name: expect.stringMatching(/^eve-sbx-vercel-/u) }),
-    );
     expect(sandboxModule.Sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
         name: expect.stringMatching(/^eve-sbx-vercel-/u),
@@ -1518,7 +1908,7 @@ describe("createVercelSandbox", () => {
 
   it("stops authored compute and keeps the Vercel session handle usable", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
-    vi.mocked(sessionSandbox.runCommand).mockResolvedValue(createMockDetachedCommand() as never);
+    vi.mocked(sessionSandbox.runCommand).mockImplementation(createMockStreamingCommand() as never);
     vi.mocked(sessionSandbox.runCommand).mockClear();
 
     await handle.connection.stop();
@@ -1532,7 +1922,7 @@ describe("createVercelSandbox", () => {
 
   it("stops a Vercel session again after it resumes", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
-    vi.mocked(sessionSandbox.runCommand).mockResolvedValue(createMockDetachedCommand() as never);
+    vi.mocked(sessionSandbox.runCommand).mockImplementation(createMockStreamingCommand() as never);
 
     await handle.connection.stop();
     await handle.sandbox.run({ command: "printf resumed" });
@@ -1612,7 +2002,7 @@ describe("createVercelSandbox", () => {
   it.each([
     ["open()", {}, { networkPolicy: "deny-all" as const }],
     ["the environment", { networkPolicy: "deny-all" as const }, {}],
-  ])("applies the policy from %s after template-less base setup", async (_, environment, open) => {
+  ])("creates a template-less sandbox with the policy from %s", async (_, environment, open) => {
     const sessionSandbox = createMockSandbox({ name: "session" });
     const create = vi.fn().mockResolvedValue(sessionSandbox);
     const provider = vercelHarness(
@@ -1631,16 +2021,14 @@ describe("createVercelSandbox", () => {
 
     await provider.start({ appRoot: "/tmp/test-app-root", sandboxName: "session-key" });
 
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ networkPolicy: "allow-all" }));
-    expect(sessionSandbox.update).toHaveBeenCalledWith({ networkPolicy: "deny-all" });
-    expect(sessionSandbox.runCommand.mock.invocationCallOrder[0]).toBeLessThan(
-      sessionSandbox.update.mock.invocationCallOrder[0]!,
-    );
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ networkPolicy: "deny-all" }));
+    expect(sessionSandbox.update).not.toHaveBeenCalled();
   });
 
-  it("discards a fresh template-less session when applying its policy fails", async () => {
+  it("keeps a template-less sandbox restricted when base setup fails and is retried", async () => {
     const sessionSandbox = createMockSandbox({ name: "session" });
-    sessionSandbox.update.mockRejectedValueOnce(new Error("policy rejected"));
+    const failedSetup = { ...createMockCommandResult(), exitCode: 1 };
+    sessionSandbox.runCommand.mockResolvedValueOnce(failedSetup).mockResolvedValueOnce(failedSetup);
     const fake = createFakeVercelProvider(sessionSandbox);
     const provider = vercelHarness(
       {
@@ -1651,13 +2039,61 @@ describe("createVercelSandbox", () => {
       { networkPolicy: "deny-all" },
       { preparedArtifact: () => ({}) },
     );
+    const open = () =>
+      provider.start({ appRoot: "/tmp/test-app-root", sandboxName: "session-key" });
+    await expect(open()).rejects.toThrow("Failed to initialize Vercel sandbox base runtime.");
+    expect(fake.sandboxModule.Sandbox.create).toHaveBeenCalledWith(
+      expect.objectContaining({ networkPolicy: "deny-all" }),
+    );
+    expect(fake.sandboxes.get(sessionSandbox.name)).toBe(sessionSandbox);
 
-    await expect(
-      provider.start({ appRoot: "/tmp/test-app-root", sandboxName: "session-key" }),
-    ).rejects.toThrow("policy rejected");
-    expect(sessionSandbox.stop).toHaveBeenCalledTimes(1);
-    expect(sessionSandbox.delete).toHaveBeenCalledTimes(1);
-    expect(fake.sandboxes.size).toBe(0);
+    await open();
+
+    expect(fake.sandboxes.size).toBe(1);
+    expect(
+      sessionSandbox.update.mock.calls.filter(([update]) => "networkPolicy" in update),
+    ).toEqual([]);
+  });
+
+  it("preserves a template-less keyed session's live policy across parallel opens with changed options", async () => {
+    const fake = createFakeVercelProvider();
+    const provider = vercelHarness(
+      {
+        createSandbox: async ({ createOptions, sandboxModule }) =>
+          await sandboxModule.Sandbox.create(createOptions),
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      },
+      { networkPolicy: "deny-all" },
+      { preparedArtifact: () => ({}) },
+    );
+    const open = (options?: VercelSandboxRuntimeOptions) =>
+      provider.start({ appRoot: "/tmp/test-app-root", options, sandboxName: "tool_session_abc" });
+    const first = await open();
+    const sessionSandbox = [...fake.sandboxes.values()][0]!;
+    await first.sandbox.setNetworkPolicy({ allow: ["github.com"] });
+    sessionSandbox.update.mockClear();
+
+    const reopened = await Promise.all([
+      open(),
+      open({ networkPolicy: "allow-all" }),
+      open({ networkPolicy: "deny-all" }),
+    ]);
+
+    expect(reopened.map(({ state }) => state)).toEqual([first.state, first.state, first.state]);
+    expect(sessionSandbox.update).not.toHaveBeenCalled();
+
+    await first.sandbox.setNetworkPolicy("allow-all");
+    sessionSandbox.update.mockClear();
+    const resumed = await provider.openSession({
+      appRoot: "/tmp/test-app-root",
+      existing: first.state,
+      sandboxName: "tool_session_abc",
+    });
+
+    expect(resumed.sandbox.name).toBe(first.sandbox.name);
+    expect(fake.sandboxModule.Sandbox.create).toHaveBeenCalledTimes(1);
+    expect(sessionSandbox.update).not.toHaveBeenCalled();
+    expect(sessionSandbox.delete).not.toHaveBeenCalled();
   });
 
   it("brokers credentials through the session's setNetworkPolicy to sandbox.update", async () => {
@@ -1701,11 +2137,29 @@ describe("createVercelSandbox", () => {
         },
       },
     });
+    expect(sessionSandbox.updateNetworkPolicy).not.toHaveBeenCalled();
+
+    const leasePolicy = {
+      allow: {
+        "api.github.com": [{ transform: [{ headers: { authorization: "Bearer lease-token" } }] }],
+        "*": [],
+      },
+    } as const;
+    await handle.sandbox.setNetworkPolicy(leasePolicy, { persist: false });
+
+    expect(sessionSandbox.update).toHaveBeenCalledTimes(1);
+    expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledTimes(1);
+    expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledWith(leasePolicy);
+
+    await handle.sandbox.setNetworkPolicy("allow-all", { persist: true });
+    expect(sessionSandbox.update).toHaveBeenCalledTimes(2);
+    expect(sessionSandbox.update).toHaveBeenLastCalledWith({ networkPolicy: "allow-all" });
+    expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledTimes(1);
   });
 
   it("runs commands in a working directory resolved from /workspace", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
-    vi.mocked(sessionSandbox.runCommand).mockResolvedValue(createMockDetachedCommand() as never);
+    vi.mocked(sessionSandbox.runCommand).mockImplementation(createMockStreamingCommand() as never);
     vi.mocked(sessionSandbox.runCommand).mockClear();
 
     await handle.sandbox.run({ command: "pwd", workingDirectory: "python-analysis" });
@@ -1719,46 +2173,43 @@ describe("createVercelSandbox", () => {
     ]);
   });
 
-  // https://github.com/vercel/eve/issues/5301
   it("kills a running command when its signal fires", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
-    // Like the SDK's detached Command, the `runCommand` signal only covers the
-    // start request: `wait` and `logs` honor their own signal, and only
-    // `kill()` ends the process.
     const exited = Promise.withResolvers<void>();
     const untilExitOrAbort = (signal: AbortSignal | undefined) =>
       new Promise<void>((resolve, reject) => {
         void exited.promise.then(resolve);
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
-    const command = {
-      kill: vi.fn(async () => exited.resolve()),
-      // The SDK aborts its log request without the caller's reason.
-      async *logs(params?: { signal?: AbortSignal }) {
-        yield { data: "started\n", stream: "stdout" } as const;
-        await untilExitOrAbort(params?.signal).catch(() => {
+    const kill = vi.fn(async () => exited.resolve());
+    const started = Promise.withResolvers<void>();
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce(
+      async (params: {
+        readonly onStart?: (command: { kill(): Promise<void> }) => void;
+        readonly signal?: AbortSignal;
+        readonly stdout?: { write(chunk: string): boolean };
+      }) => {
+        params.onStart?.({ kill });
+        started.resolve();
+        params.stdout?.write("started\n");
+        await untilExitOrAbort(params.signal).catch(() => {
           throw new DOMException("This operation was aborted", "AbortError");
         });
+        return { ...createMockCommandResult(), exitCode: 143, kill };
       },
-      wait: vi.fn(async (params?: { signal?: AbortSignal }) => {
-        await untilExitOrAbort(params?.signal);
-        return { exitCode: 143 };
-      }),
-    };
-    vi.mocked(sessionSandbox.runCommand).mockResolvedValueOnce(command as never);
+    );
     const controller = new AbortController();
     const stop = new Error("stop");
 
     const running = handle.sandbox.run({ signal: controller.signal, command: "sleep 60" });
-    // Settle `run()` now so its rejection is handled while `kill()` is awaited.
     const settled = running.then(
       () => undefined,
       (error: unknown) => error,
     );
-    await vi.waitFor(() => expect(command.wait).toHaveBeenCalled());
+    await started.promise;
     controller.abort(stop);
 
-    await vi.waitFor(() => expect(command.kill).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledOnce());
     expect(await settled).toBe(stop);
   });
 
@@ -1772,10 +2223,13 @@ describe("createVercelSandbox", () => {
 
     expect(stream).not.toBeNull();
     expect(await consumeWebStream(stream!)).toBe("hello sandbox");
-    expect(sessionSandbox.readFile).toHaveBeenCalledWith({ path: "/workspace/message.txt" });
+    expect(sessionSandbox.readFile).toHaveBeenCalledWith(
+      { path: "/workspace/message.txt" },
+      { signal: undefined },
+    );
   });
 
-  it("passes existing Web file streams through unchanged", async () => {
+  it("reads existing Web file streams", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
     const providerStream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -1787,7 +2241,7 @@ describe("createVercelSandbox", () => {
 
     const stream = await handle.sandbox.readFile({ path: "/workspace/message.txt" });
 
-    expect(stream).toBe(providerStream);
+    expect(stream).toBeInstanceOf(ReadableStream);
     expect(await consumeWebStream(stream!)).toBe("web stream");
   });
 
@@ -1854,9 +2308,79 @@ describe("createVercelSandbox", () => {
       expect.objectContaining({
         args: ["-lc", "printenv DEPLOY_ENV"],
         cmd: "bash",
+        detached: true,
         env: { DEPLOY_ENV: "staging" },
       }),
     );
+
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce(
+      createMockStreamingCommand({ logs: [{ data: "bounded\n", stream: "stdout" }] }) as never,
+    );
+    const bounded = await spawnBoundedCommand(handle.sandbox, {
+      command: "echo bounded",
+      env: { DEPLOY_ENV: "staging" },
+    });
+    expect(await consumeWebStream(bounded.stdout)).toBe("bounded\n");
+    await expect(bounded.wait()).resolves.toEqual({ exitCode: 0 });
+    expect(sessionSandbox.runCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        args: ["-lc", "echo bounded"],
+        cmd: "bash",
+        detached: false,
+        env: { DEPLOY_ENV: "staging" },
+      }),
+    );
+  });
+
+  it("runs internal commands through a single non-login bash request and ignores kill failures on abort", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce(
+      createMockStreamingCommand({ logs: [{ data: "ok\n", stream: "stdout" }] }) as never,
+    );
+
+    await expect(
+      runInternalCommand(handle.sandbox, { command: "test -e /workspace/a" }),
+    ).resolves.toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "ok\n",
+    });
+    expect(sessionSandbox.runCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: ["--noprofile", "--norc", "-c", "test -e /workspace/a"],
+        cmd: "bash",
+        detached: false,
+      }),
+    );
+
+    const kill = vi.fn().mockRejectedValue(new Error("already exited"));
+    const started = Promise.withResolvers<void>();
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce(
+      async (params: {
+        readonly onStart?: (command: { kill(): Promise<void> }) => void;
+        readonly signal?: AbortSignal;
+      }) => {
+        params.onStart?.({ kill });
+        started.resolve();
+        await new Promise<void>((_, reject) => {
+          params.signal?.addEventListener("abort", () => reject(params.signal?.reason), {
+            once: true,
+          });
+        });
+        return createMockCommandResult();
+      },
+    );
+    const controller = new AbortController();
+    const stop = new Error("stop internal");
+    const pending = runInternalCommand(handle.sandbox, {
+      command: "rg needle /workspace",
+      signal: controller.signal,
+    });
+    await started.promise;
+    controller.abort(stop);
+    await expect(pending).rejects.toBe(stop);
+    expect(kill).toHaveBeenCalledOnce();
   });
 
   it("keeps native env, mounts, and network options when reopening a key with changed options", async () => {
@@ -1879,17 +2403,22 @@ describe("createVercelSandbox", () => {
       mounts: object;
     };
     const sandbox = [...fake.sandboxes.values()][0]!;
-    // The native sandbox keeps create-time env. Commands may override individual
-    // variables, but reconnecting does not change those native defaults.
     sandbox.runCommand.mockImplementation(
-      async (command: { detached?: boolean; env?: Record<string, string> }) =>
-        command.detached
-          ? (createMockDetachedCommand([
-              {
-                data: JSON.stringify({ ...created.env, ...command.env }),
-                stream: "stdout",
-              },
-            ]) as never)
+      async (command: {
+        args?: readonly string[];
+        env?: Record<string, string>;
+        onStart?: (handle: { kill(): Promise<void> }) => void;
+        stdout?: { write(chunk: string): boolean };
+      }) =>
+        command.args?.at(-1) === "env"
+          ? await createMockStreamingCommand({
+              logs: [
+                {
+                  data: JSON.stringify({ ...created.env, ...command.env }),
+                  stream: "stdout",
+                },
+              ],
+            })(command)
           : createMockCommandResult(),
     );
     const readEnv = async (handle: { readonly sandbox: VercelSandboxSession }) =>
@@ -1925,13 +2454,12 @@ describe("createVercelSandbox", () => {
       AI_AGENT: "alice-bot",
       REVIEW_VALUE: "per-command",
     });
-    expect(fake.sandboxModule.Sandbox.create).toHaveBeenCalledTimes(1);
+    expect(fake.sandboxes.size).toBe(1);
     expect(created.mounts).toEqual({
       "/workspace/data": { drive: "initial-drive", mode: "read-write" },
     });
-    expect(sandbox.update.mock.calls.filter(([update]) => "networkPolicy" in update)).toEqual([
-      [{ networkPolicy: "deny-all" }],
-    ]);
+    expect(created).toMatchObject({ networkPolicy: "deny-all" });
+    expect(sandbox.update.mock.calls.filter(([update]) => "networkPolicy" in update)).toEqual([]);
   });
 
   it("prepares the base runtime in the template rather than its fresh snapshot-backed session", async () => {
@@ -2151,5 +2679,422 @@ describe("createVercelSandbox", () => {
 
     await expect(prewarm).rejects.toThrow(/Failed to initialize Vercel sandbox base runtime/);
     await expect(prewarm).rejects.not.toThrow(/Vercel OIDC can authenticate/);
+  });
+
+  describe("429 Retry-After rate limits", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function rateLimitError(retryAfter?: string, status = 429) {
+      const headers = new Headers();
+      if (retryAfter !== undefined) headers.set("Retry-After", retryAfter);
+      return Object.assign(new Error(`Status code ${status} is not ok`), {
+        response: new Response(null, { headers, status }),
+      });
+    }
+
+    function providerWith(Sandbox: Record<string, unknown>) {
+      return createTestVercelSandbox({
+        loadSandboxModule: async () => ({ Sandbox }) as never,
+      });
+    }
+
+    it("throws RetryableError with delta-seconds retryAfter and cause during snapshot preparation and session creation", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-11-20T17:00:00.000Z"));
+      const expectedRetryAt = new Date("2026-11-20T17:00:45.000Z");
+
+      const cases: readonly {
+        readonly cause: Error;
+        readonly expectedMessage: RegExp;
+        readonly run: (provider: ReturnType<typeof createTestVercelSandbox>) => Promise<unknown>;
+      }[] = [
+        {
+          cause: rateLimitError("45"),
+          expectedMessage: /^Failed to prepare Vercel sandbox snapshot:/,
+          run: (provider) => provider.prepare({ appRoot: "/tmp/test-app-root" }),
+        },
+        {
+          cause: Object.assign(new Error("Rate limited"), {
+            headers: { "Retry-After": "45" },
+            status: 429,
+          }),
+          expectedMessage: /^Failed to open Vercel sandbox session "session-key":/,
+          run: (provider) =>
+            provider.openSession({
+              appRoot: "/tmp/test-app-root",
+              prepared: { snapshotId: "prepared-snapshot" },
+              sandboxName: "session-key",
+            }),
+        },
+      ];
+
+      for (const { cause, expectedMessage, run } of cases) {
+        const provider = providerWith({
+          create: vi.fn().mockRejectedValueOnce(cause),
+          get: vi.fn().mockResolvedValue(null),
+        });
+        const error = await run(provider).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(RetryableError);
+        expect((error as RetryableError).retryAfter).toEqual(expectedRetryAt);
+        expect((error as RetryableError).cause).toBe(cause);
+        expect((error as RetryableError).message).toMatch(expectedMessage);
+      }
+    });
+
+    it("walks nested cause chains and parses HTTP-date Retry-After headers across template lookup, resume, idle, and end", async () => {
+      const retryDate = "Wed, 25 Nov 2026 07:28:00 GMT";
+      const expectedRetryAt = new Date(retryDate);
+      const getCause = rateLimitError(retryDate);
+      const provider = providerWith({
+        create: vi.fn(),
+        get: vi.fn().mockRejectedValue(getCause),
+      });
+      const recordedState = { sandboxName: "eve-sbx-vercel-recorded", version: 3 } as const;
+
+      for (const run of [
+        () => provider.prepare({ appRoot: "/tmp/test-app-root" }),
+        () =>
+          provider.openSession({
+            appRoot: "/tmp/test-app-root",
+            existing: recordedState,
+            prepared: { snapshotId: "prepared-snapshot" },
+            sandboxName: "session-key",
+          }),
+        () =>
+          provider.endSession({
+            appRoot: "/tmp/test-app-root",
+            sandboxName: "session-key",
+            state: recordedState,
+          }),
+        () =>
+          provider.idleSession({
+            appRoot: "/tmp/test-app-root",
+            sandboxName: "session-key",
+            state: recordedState,
+          }),
+      ]) {
+        const error = await run().catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(RetryableError);
+        expect((error as RetryableError).retryAfter).toEqual(expectedRetryAt);
+        expect(((error as RetryableError).cause as Error).cause).toBe(getCause);
+      }
+    });
+
+    it("keeps throwing an ordinary Error when 429 lacks a valid Retry-After or status is not 429", async () => {
+      for (const failure of [
+        rateLimitError(undefined),
+        rateLimitError(""),
+        rateLimitError("soon"),
+        rateLimitError("wait 10"),
+        rateLimitError("-5"),
+        rateLimitError("1.5"),
+        rateLimitError("9007199254740991"),
+        rateLimitError("30", 503),
+      ]) {
+        const provider = providerWith({
+          create: vi.fn().mockRejectedValueOnce(failure),
+          get: vi.fn().mockResolvedValue(null),
+        });
+        const error = await provider
+          .openSession({
+            appRoot: "/tmp/test-app-root",
+            prepared: { snapshotId: "prepared-snapshot" },
+            sandboxName: "session-key",
+          })
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(RetryableError);
+        expect((error as Error).cause).toBe(failure);
+      }
+    });
+  });
+});
+
+describe("Vercel active timeout", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(async () => {
+    await shutdownActiveSandboxConnections();
+    vi.useRealTimers();
+  });
+
+  async function runtimeSession() {
+    const sessionSandbox = createMockSandbox({ name: "session" });
+    const fake = createFakeVercelProvider(sessionSandbox);
+    const environment = defineSandboxProvider({
+      name: "vercel",
+      environment: () =>
+        createVercelImplementation({
+          createSandbox: async ({ createOptions, sandboxModule }) =>
+            sandboxModule.Sandbox.create(createOptions),
+          loadSandboxModule: async () => fake.sandboxModule as never,
+        }),
+    }).environment();
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: { kind: "bundled" },
+      nodeId: "__root__",
+      sessionId: "timeout-test",
+      state: null,
+      registry: {
+        sandbox: {
+          definition: {
+            environment,
+            kind: "independent",
+            logicalPath: "sandbox.ts",
+            selector: defineSandbox(() => environment.open()),
+            revisionHash: "hash",
+            sourceId: "sandbox",
+            sourceKind: "module",
+          },
+          workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+        },
+      },
+    });
+    const sandbox = await access.get();
+    if (sandbox === null) throw new Error("Expected a sandbox");
+    return { access, sandbox, sessionSandbox };
+  }
+
+  it.each(["release", "stop-reuse", "stop-reopen-reuse"] as const)(
+    "ends renewal at scope %s without losing shutdown cleanup",
+    async (lifecycle) => {
+      const { access, sandbox, sessionSandbox } = await runtimeSession();
+      if (lifecycle !== "release") await access.stop();
+      if (lifecycle === "stop-reopen-reuse") await access.get();
+      const finished = Promise.withResolvers<{ exitCode: number }>();
+      const command = createMockDetachedCommand();
+      command.wait.mockReturnValue(finished.promise);
+      sessionSandbox.runCommand.mockResolvedValue(command);
+      const process = await sandbox.spawn({ command: "train" });
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      const extend = sessionSandbox.currentSession().extendTimeout;
+      expect(extend).toHaveBeenCalled();
+      const calls = extend.mock.calls.length;
+      const stops = sessionSandbox.stop.mock.calls.length;
+      await access.release();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(extend).toHaveBeenCalledTimes(calls);
+      expect(sessionSandbox.stop).toHaveBeenCalledTimes(stops);
+      await expect(sandbox.spawn({ command: "orphan" })).rejects.toThrow(
+        "finished execution scope",
+      );
+      finished.resolve({ exitCode: 0 });
+      await process.wait();
+      await shutdownActiveSandboxConnections();
+      expect(sessionSandbox.stop).toHaveBeenCalledTimes(stops + 1);
+    },
+  );
+
+  it("deletes the sandbox even when an overlapping stop fails", async () => {
+    const { access, sessionSandbox } = await runtimeSession();
+    const stopped = Promise.withResolvers<void>();
+    sessionSandbox.stop.mockReturnValueOnce(stopped.promise);
+    const stopping = access.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionSandbox.stop).toHaveBeenCalledTimes(1);
+    const ending = access.end("completed");
+    await vi.advanceTimersByTimeAsync(0);
+    const failedStop = expect(stopping).rejects.toThrow("stop failed");
+    stopped.reject(new Error("stop failed"));
+    await failedStop;
+    await ending;
+    expect(sessionSandbox.delete).toHaveBeenCalledTimes(1);
+    await access.release();
+  });
+
+  async function runningCommand() {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const finished = Promise.withResolvers<{ exitCode: number }>();
+    const command = createMockDetachedCommand();
+    command.wait.mockReturnValue(finished.promise);
+    sessionSandbox.runCommand.mockResolvedValue(command);
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    const abort = new AbortController();
+    const process = await handle.sandbox.spawn({ command: "train", signal: abort.signal });
+    return { handle, sessionSandbox, finished, command, process, abort };
+  }
+
+  it("renews before use and throughout a long command without concurrent operations adding time twice", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const session = sessionSandbox.currentSession();
+    const extension = Promise.withResolvers<void>();
+    session.extendTimeout.mockImplementationOnce(async (duration) => {
+      await extension.promise;
+      session.timeout += duration;
+    });
+    const finished = Promise.withResolvers<{ exitCode: number }>();
+    const command = createMockDetachedCommand();
+    command.wait.mockReturnValue(finished.promise);
+    sessionSandbox.runCommand.mockResolvedValue(command);
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    const spawning = handle.sandbox.spawn({ command: "train" });
+    const files = Promise.all([
+      handle.sandbox.readTextFile({ path: "missing" }),
+      handle.sandbox.removePath({ path: "old", force: true }),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.extendTimeout).toHaveBeenCalledTimes(1);
+    extension.resolve();
+    const process = await spawning;
+    await files;
+    await vi.advanceTimersByTimeAsync(65 * 60_000);
+    expect(session.extendTimeout.mock.calls.length).toBeGreaterThan(1);
+    expect(session.startedAt.getTime() + session.timeout).toBeGreaterThan(Date.now());
+    finished.resolve({ exitCode: 0 });
+    expect(await process.wait()).toEqual({ exitCode: 0 });
+    const calls = session.extendTimeout.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(session.extendTimeout).toHaveBeenCalledTimes(calls);
+    await sandboxConnectionDisposal(handle.connection)?.();
+  });
+
+  it.each(["dispose", "stop", "abort", "kill"] as const)(
+    "stops renewing on %s even if command completion has not arrived",
+    async (ending) => {
+      const { handle, sessionSandbox, finished, process, abort } = await runningCommand();
+      const extend = sessionSandbox.currentSession().extendTimeout;
+      if (ending === "dispose") await sandboxConnectionDisposal(handle.connection)?.();
+      if (ending === "stop") await handle.connection.stop();
+      if (ending === "abort") abort.abort();
+      if (ending === "kill") await process.kill();
+      const calls = extend.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(extend).toHaveBeenCalledTimes(calls);
+      finished.resolve({ exitCode: 0 });
+      await process.wait();
+      await sandboxConnectionDisposal(handle.connection)?.();
+    },
+  );
+
+  it("retries a failed extension without failing the command, and never resumes a stopped session to renew", async () => {
+    const { handle, sessionSandbox, finished, process } = await runningCommand();
+    const session = sessionSandbox.currentSession();
+    session.extendTimeout.mockRejectedValueOnce(new Error("temporary failure"));
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    expect(session.extendTimeout).toHaveBeenCalledTimes(3);
+    expect(session.startedAt.getTime() + session.timeout).toBeGreaterThan(Date.now());
+    session.status = "stopped";
+    const calls = session.extendTimeout.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(session.extendTimeout).toHaveBeenCalledTimes(calls);
+    finished.resolve({ exitCode: 0 });
+    expect(await process.wait()).toEqual({ exitCode: 0 });
+    await sandboxConnectionDisposal(handle.connection)?.();
+  });
+
+  it("renews for a new operation immediately after the last operation cancels an extension", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const session = sessionSandbox.currentSession();
+    session.extendTimeout.mockImplementationOnce(
+      (_duration, options) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 50_000);
+    const controller = new AbortController();
+    const first = expect(
+      handle.sandbox.readTextFile({ path: "missing", signal: controller.signal }),
+    ).rejects.toThrow("cancelled");
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort(new Error("cancelled"));
+    await handle.sandbox.removePath({ path: "old", force: true });
+    await first;
+    expect(session.extendTimeout).toHaveBeenCalledTimes(2);
+    expect(session.startedAt.getTime() + session.timeout).toBeGreaterThan(Date.now() + 60_000);
+    await sandboxConnectionDisposal(handle.connection)?.();
+  });
+
+  it("keeps a file transfer alive until the reader cancels it", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const canceled = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => canceled.promise);
+    sessionSandbox.readFile.mockResolvedValue(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+        },
+        cancel,
+      }),
+    );
+    const stream = await handle.connection.readFile({ path: "/workspace/large" });
+    if (!(stream instanceof ReadableStream)) throw new Error("Expected a file stream");
+    await vi.advanceTimersByTimeAsync(65 * 60_000);
+    const session = sessionSandbox.currentSession();
+    expect(session.startedAt.getTime() + session.timeout).toBeGreaterThan(Date.now());
+    const canceling = stream.cancel();
+    expect(cancel).toHaveBeenCalledOnce();
+    const calls = session.extendTimeout.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(session.extendTimeout).toHaveBeenCalledTimes(calls);
+    canceled.resolve();
+    await canceling;
+    await sandboxConnectionDisposal(handle.connection)?.();
+  });
+
+  it("aborts renewal before stopping compute and waits for stop before reusing the handle", async () => {
+    const { handle, sessionSandbox, finished, process } = await runningCommand();
+    let renewalSignal: AbortSignal | undefined;
+    sessionSandbox.currentSession().extendTimeout.mockImplementationOnce((_duration, options) => {
+      renewalSignal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        renewalSignal?.addEventListener("abort", () => reject(renewalSignal?.reason), {
+          once: true,
+        });
+      });
+    });
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(renewalSignal?.aborted).toBe(false);
+    const stopped = Promise.withResolvers<void>();
+    sessionSandbox.stop.mockImplementationOnce(async () => {
+      expect(renewalSignal?.aborted).toBe(true);
+      await stopped.promise;
+    });
+    const stopping = handle.connection.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    const reading = handle.sandbox.readTextFile({ path: "missing" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionSandbox.readFile).not.toHaveBeenCalled();
+    stopped.resolve();
+    await stopping;
+    expect(await reading).toBeNull();
+    finished.resolve({ exitCode: 0 });
+    await process.wait();
+    await sandboxConnectionDisposal(handle.connection)?.();
+  });
+
+  it("supports per-step reopen, timeout safety margin, and health tracking only on fatal errors", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    const pooling = sandboxConnectionPooling(handle.connection);
+    expect(pooling).toBeDefined();
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    await sandboxConnectionDisposal(handle.connection)?.();
+    await expect(handle.sandbox.removePath({ path: "old", force: true })).rejects.toThrow(
+      /finished execution scope/,
+    );
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    const reopened = pooling!.reopen();
+    sessionSandbox.fs.rm.mockRejectedValueOnce(
+      Object.assign(new Error("bad path"), { status: 400 }),
+    );
+    await expect(reopened.removePath({ path: "bad", force: false })).rejects.toThrow("bad path");
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 50_000);
+    expect(pooling!.isReusable?.()).toBe(false);
+
+    const session = sessionSandbox.currentSession();
+    session.timeout = 60 * 60_000;
+    expect(pooling!.isReusable?.()).toBe(true);
+
+    sessionSandbox.fs.rm.mockRejectedValueOnce(Object.assign(new Error("gone"), { status: 410 }));
+    await expect(reopened.removePath({ path: "old", force: true })).rejects.toThrow("gone");
+    expect(pooling!.isReusable?.()).toBe(false);
+    await sandboxConnectionDisposal(reopened)?.();
   });
 });

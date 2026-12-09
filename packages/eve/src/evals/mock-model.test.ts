@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
+import { FINAL_REPLY_TASK_SYSTEM_BLOCK, TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
 import { mockModel, type MockModelRequest } from "#evals/mock-model.js";
+import { renderPendingApprovalsInstruction } from "#harness/hitl/approval-prompt.js";
 
 describe("mockModel", () => {
   it("keeps a session's call ids unique, and each session's scripted ids its own", async () => {
@@ -21,7 +23,6 @@ describe("mockModel", () => {
 
     expect(await callIdIn("session-a")).toBe("stage");
     expect(await callIdIn("session-b")).toBe("stage");
-    // The same session calls again, as after a sign-in dropped its first call.
     expect(await callIdIn("session-a")).toBe("stage#2");
   });
 
@@ -90,15 +91,19 @@ describe("mockModel", () => {
   it("keeps framework scaffolding out of authored user messages", async () => {
     const requests: MockModelRequest[] = [];
     const tasks = "[Tasks]\n<tasks>\n</tasks>";
-    const notice = [
-      "[Pending approvals]",
-      "The following tool calls are awaiting approval and have not executed:",
-      '{"requestId":"approval-1","toolName":"gate"}',
-    ].join("\n");
+    const notice = renderPendingApprovalsInstruction([
+      {
+        call: { callId: "call-1", input: {}, toolName: "gate" },
+        interactionId: "approval-1",
+        request: { kind: "approval", prompt: "Approve gate?" },
+      },
+    ])!;
     const result = await generateText({
       messages: [
         { content: "Run the mixed approval flow.", role: "user" },
         { content: tasks, role: "user" },
+        { content: TASK_SYSTEM_BLOCK, role: "user" },
+        { content: FINAL_REPLY_TASK_SYSTEM_BLOCK, role: "user" },
         { content: notice, role: "user" },
       ],
       model: mockModel((request) => {
@@ -113,6 +118,8 @@ describe("mockModel", () => {
       messages: [
         { role: "user", text: "Run the mixed approval flow." },
         { role: "user", text: tasks },
+        { role: "user", text: TASK_SYSTEM_BLOCK },
+        { role: "user", text: FINAL_REPLY_TASK_SYSTEM_BLOCK },
         { role: "user", text: notice },
       ],
       userMessageCount: 1,

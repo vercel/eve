@@ -26,7 +26,7 @@ import {
   type LinqCredentialProvider,
   type LinqCredentials,
 } from "#compiled/@linqapp/chat-sdk-adapter/index.js";
-import type { Message, Thread } from "#compiled/chat/index.js";
+import type { Message, StateAdapter, Thread } from "#compiled/chat/index.js";
 import { formatReplyContext } from "#public/channels/chat-sdk/reply-context.js";
 import {
   linqInboundContent,
@@ -48,9 +48,14 @@ export type LinqInboundResult = {
   readonly history?: readonly SessionHistoryMessage[];
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
+  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
+  readonly turnPolicy?: TurnPolicy;
 } | null;
 
 /** Sync or async {@link LinqInboundResult}. */
+
+/** The Chat SDK adapter eve builds for Linq. */
+export type LinqAdapter = ReturnType<typeof createLinqAdapter>;
 
 /** A direct value or lazy resolver for a Linq credential. */
 export type LinqCredentialValue = string | (() => string | Promise<string>);
@@ -73,12 +78,17 @@ export interface LinqChannelCredentials {
 
 /** Configuration for {@link linqChannel}. */
 export interface LinqChannelConfig {
+  /**
+   * Replaces the Linq adapter. Receives the adapter eve builds from `credentials` and `baseURL`,
+   * and returns the adapter the channel uses, such as a wrapper that delegates to it.
+   */
+  readonly adapter?: (base: LinqAdapter) => LinqAdapter;
   /** Optional Linq API base URL, for example a sandbox endpoint. */
   readonly baseURL?: string;
   /** Outbound credentials and inbound webhook verification. */
   readonly credentials?: LinqChannelCredentials;
   /** Per-event overrides for the underlying Chat SDK channel. */
-  readonly events?: ChatSdkChannelEvents<{ linq: ReturnType<typeof createLinqAdapter> }>;
+  readonly events?: ChatSdkChannelEvents<{ linq: LinqAdapter }>;
   /** Inbound message policy. Defaults to dispatching with the Linq message author's user auth. */
   readonly onMessage?: (
     ctx: LinqInboundMessageContext,
@@ -95,6 +105,11 @@ export interface LinqChannelConfig {
   ) => IMessageTapbackResult | Promise<IMessageTapbackResult>;
   /** Override the default webhook route (`/eve/v1/linq`). */
   readonly route?: string;
+  /**
+   * Chat SDK state adapter for thread subscriptions, locks, and duplicate checks. Defaults to
+   * in-memory state, which does not survive restarts.
+   */
+  readonly state?: StateAdapter;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
   /** Display name used by the Chat SDK runtime. Defaults to `"eve"`. */
@@ -130,15 +145,15 @@ export interface LinqChannel extends Channel<
 export function linqChannel(config: LinqChannelConfig): LinqChannel {
   const adapterConfig: LinqAdapterConfig = normalizeCredentials(config.credentials);
   if (config.baseURL !== undefined) adapterConfig.baseURL = config.baseURL;
-  const linq = createLinqAdapter(adapterConfig);
-  // The channel downloads attachments in the step, after the message's own fetchData is gone.
+  const base = createLinqAdapter(adapterConfig);
+  const linq = config.adapter?.(base) ?? base;
   linq.rehydrateAttachment = rehydrateLinqAttachment;
   const bridge = chatSdkChannel({
     adapters: { linq },
     concurrency: "concurrent",
     events: config.events,
     routes: { linq: config.route ?? "/eve/v1/linq" },
-    state: createMemoryState(),
+    state: config.state ?? createMemoryState(),
     streaming: false,
     turnPolicy: config.turnPolicy,
     userName: config.userName ?? "eve",
@@ -151,7 +166,13 @@ export function linqChannel(config: LinqChannelConfig): LinqChannel {
   bridge.bot.onNewMessage(/[\s\S]*/, async (thread: Thread, message: Message) => {
     await dispatchMessage(bridge, onMessage, thread, message);
   });
-  if (config.onTapback) dispatchIMessageTapbacks(bridge, config.onTapback);
+  if (config.onTapback) {
+    dispatchIMessageTapbacks(
+      bridge,
+      config.onTapback,
+      (raw) => (raw as { event_id?: string }).event_id,
+    );
+  }
 
   const channel: LinqChannel = Object.assign(bridge.channel, {
     tapbackTool: () =>
@@ -179,8 +200,6 @@ function normalizeCredentials(
   return config;
 }
 
-// The Linq adapter rejects only a strict `false`, but eve verifiers such as
-// vercelOidc() reject with `null`, which the adapter would otherwise accept.
 function rejectFalsyResults(verifier: LinqWebhookVerifier): LinqWebhookVerifier {
   return async (request: Request, rawBody: Uint8Array) =>
     (await verifier(request, rawBody)) || false;
@@ -225,7 +244,7 @@ async function defaultOnMessage(
 }
 
 async function dispatchMessage(
-  bridge: ChatSdkChannelBridge<{ linq: ReturnType<typeof createLinqAdapter> }>,
+  bridge: ChatSdkChannelBridge<{ linq: LinqAdapter }>,
   onMessage: NonNullable<LinqChannelConfig["onMessage"]>,
   thread: Thread,
   message: Message,
@@ -234,13 +253,13 @@ async function dispatchMessage(
   if (result === null) return;
   const adapter = bridge.bot.getAdapter("linq");
   const content = linqInboundContent(message);
-  // The quote lookup can take seconds, so it runs alongside the read receipt.
   const [, quoted] = await Promise.all([
     markReadBestEffort(adapter, thread, message),
     content === undefined ? undefined : linqQuotedMessage(adapter, message),
   ]);
   if (content === undefined) return;
   await bridge.send(content, {
+    idempotencyKey: message.id,
     auth: result.auth,
     context: [
       ...(result.context ?? []),
@@ -249,17 +268,16 @@ async function dispatchMessage(
     history: result.history,
     thread,
     title: result.title,
+    ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
   });
 }
 
 async function markReadBestEffort(
-  adapter: ReturnType<typeof createLinqAdapter>,
+  adapter: LinqAdapter,
   thread: Thread,
   message: Message,
 ): Promise<void> {
   try {
     await adapter.markRead(thread.id, message.id);
-  } catch {
-    // A read receipt should never prevent the user's message from reaching eve.
-  }
+  } catch {}
 }

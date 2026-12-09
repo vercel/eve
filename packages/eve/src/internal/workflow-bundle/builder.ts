@@ -1,15 +1,19 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import type { Plugin } from "rolldown";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
+import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import {
   resolvePackageSourceDirectoryPath,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
-import { createAuthoredAssetImportPlugin } from "#internal/authored-asset-import-plugin.js";
 import { findAuthoredPackageRoot } from "#internal/authored-package-boundary.js";
-import { createAuthoredPackageTsConfigPathsPlugin } from "#internal/authored-package-tsconfig-paths.js";
-import { createAuthoredRelativeExtensionResolverPlugin } from "#internal/authored-relative-extension-resolver.js";
+import {
+  createAuthoredPlugins,
+  resolveAuthoredTsConfigPath,
+} from "#internal/bundler/authored-plugins.js";
+import { createExtensionMountPlugin } from "#internal/bundler/extension-mount-plugin.js";
 import {
   type AuthoredWorkflowModules,
   bundleFinalWorkflowOutput,
@@ -33,11 +37,13 @@ import {
   type WorkflowBundleCreateWorkflowsBundleResult,
   type WorkflowBundleDiscoveredEntries,
 } from "#internal/workflow-bundle/builder-support.js";
-import { buildSingleRolldownChunk } from "#internal/bundler/nitro-rolldown.js";
+import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
+import { onVendoredDependencyLog } from "#internal/bundler/vendored-dependency-log.js";
 import {
-  type BundlerDefaultLogHandler,
-  onVendoredDependencyLog,
-} from "#internal/bundler/vendored-dependency-log.js";
+  type DriverChunk,
+  resolveInstalledEveRoot,
+  reuseFrameworkDriverChunk,
+} from "#internal/workflow-bundle/framework-driver-cache.js";
 import {
   type NitroStepEntrypointDiscoveredEntries,
   writeNitroStepEntrypoint,
@@ -48,9 +54,7 @@ import {
 } from "#internal/workflow-bundle/workflow-builders.js";
 import { deriveEveWorkflowQueueNamespace } from "#internal/workflow/queue-namespace.js";
 
-/** The workflow directory one build wrote, as the host build consumes it. */
 export interface WorkflowArtifacts {
-  /** Absolute paths of the modules the step entry imports; the host bundles them in step mode. */
   readonly stepTargets: readonly string[];
   readonly stepsPath: string;
   readonly workflowsPath: string;
@@ -59,15 +63,19 @@ export interface WorkflowArtifacts {
 export class WorkflowBundleBuilder {
   readonly #authoredWorkflowModules: AuthoredWorkflowModules;
   readonly #compiledArtifactsBootstrapPath: string;
+  readonly #extensionMounts: readonly ExtensionMountMetadata[];
+  readonly #extensionOverridePaths: ReadonlyMap<string, string>;
   readonly #outDir: string;
   readonly #queueNamespace: string;
+  readonly #inlineSourcemap: boolean;
   protected readonly config: WorkflowBundleBuilderConfig;
 
   constructor(options: WorkflowBundleBuilderOptions) {
     const dirs = [
+      resolvePackageSourceDirectoryPath("src/backcompat"),
       resolvePackageSourceDirectoryPath("src/execution"),
       resolvePackageSourceDirectoryPath("src/runtime/subagents"),
-      resolvePackageSourceDirectoryPath("src/runtime/connections/events"),
+      resolvePackageSourceDirectoryPath("src/runtime/subscriptions"),
       resolvePackageSourceDirectoryPath("src/subagents"),
       resolvePackageSourceDirectoryPath("src/tools/provided"),
     ];
@@ -76,7 +84,6 @@ export class WorkflowBundleBuilder {
     }
     this.config = {
       dirs,
-      // Keep package-version workflow ids stable across bundling targets.
       projectRoot: options.appRoot,
       workingDir: options.rootDir,
     };
@@ -86,8 +93,11 @@ export class WorkflowBundleBuilder {
       workflowModules: [],
     };
     this.#compiledArtifactsBootstrapPath = options.compiledArtifactsBootstrapPath;
+    this.#extensionMounts = options.extensionMounts ?? [];
+    this.#extensionOverridePaths = options.extensionOverridePaths ?? new Map();
     this.#outDir = options.outDir;
     this.#queueNamespace = deriveEveWorkflowQueueNamespace(options.agentName);
+    this.#inlineSourcemap = options.inlineSourcemap ?? true;
   }
 
   async build(): Promise<WorkflowArtifacts> {
@@ -95,11 +105,9 @@ export class WorkflowBundleBuilder {
 
     if (frameworkInputFiles.length === 0) {
       throw new Error(
-        `Expected framework workflow source files under eve's execution, runtime/subagents, subagents, or tools/provided source directories.`,
+        `Expected framework workflow source files under eve's backcompat, execution, runtime/subagents, subagents, or tools/provided source directories.`,
       );
     }
-
-    const tsconfigPath = await this.findTsConfigPath();
 
     await mkdir(this.#outDir, { recursive: true });
     const frameworkEntries = await this.discoverEntries(frameworkInputFiles);
@@ -109,6 +117,7 @@ export class WorkflowBundleBuilder {
     const { manifest: stepsManifest, stepTargets } = await writeNitroStepEntrypoint({
       builtinsPath: resolveWorkflowModulePath("workflow/internal/builtins"),
       discoveredEntries: mergeStepEntries(frameworkEntries, appEntries),
+      extensionMounts: this.#extensionMounts,
       outfile: stepsPath,
       projectRoot: this.transformProjectRoot,
       sideEffectFiles: [this.#compiledArtifactsBootstrapPath],
@@ -120,7 +129,6 @@ export class WorkflowBundleBuilder {
       frameworkWorkflowFiles: frameworkEntries.discoveredWorkflows,
       outfile: workflowsPath,
       stepRegistrationsPath: stepsPath,
-      tsconfigPath,
     });
 
     await this.createManifest({
@@ -149,31 +157,8 @@ export class WorkflowBundleBuilder {
     return this.config.projectRoot ?? this.config.workingDir;
   }
 
-  protected async findTsConfigPath(): Promise<string | undefined> {
-    let current = this.transformProjectRoot;
-
-    while (true) {
-      for (const filename of ["tsconfig.json", "jsconfig.json"]) {
-        const candidate = join(current, filename);
-
-        try {
-          await readFile(candidate);
-          return candidate;
-        } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-            throw error;
-          }
-        }
-      }
-
-      const parent = dirname(current);
-
-      if (parent === current) {
-        return undefined;
-      }
-
-      current = parent;
-    }
+  protected get authoredPackageRoot(): string {
+    return findAuthoredPackageRoot(this.transformProjectRoot) ?? this.transformProjectRoot;
   }
 
   protected async getInputFiles(): Promise<string[]> {
@@ -212,9 +197,9 @@ export class WorkflowBundleBuilder {
     frameworkWorkflowFiles,
     outfile,
     stepRegistrationsPath,
-    tsconfigPath,
   }: WorkflowBundleCreateWorkflowsBundleOptions): Promise<WorkflowBundleCreateWorkflowsBundleResult> {
     const manifest: WorkflowManifest = {};
+    const installedEveRoot = resolveInstalledEveRoot();
     const chunks = await mapConcurrent(
       [
         {
@@ -224,15 +209,21 @@ export class WorkflowBundleBuilder {
         },
         { label: "app", serdeFiles: [], workflowFiles: appWorkflowFiles },
       ],
-      async (layer) => {
-        const layerManifest: WorkflowManifest = {};
-        const code = await this.#buildDriverChunk({
-          ...layer,
-          manifest: layerManifest,
-          tsconfigPath,
-        });
-        return { code, manifest: layerManifest };
-      },
+      async (layer) =>
+        layer.label === "framework" && installedEveRoot !== undefined
+          ? await reuseFrameworkDriverChunk(
+              {
+                eveRoot: installedEveRoot,
+                inlineSourcemap: this.#inlineSourcemap,
+                inputFiles: [...layer.workflowFiles, ...layer.serdeFiles],
+                packageRoot: this.authoredPackageRoot,
+                projectRoot: this.transformProjectRoot,
+                workingDir: this.config.workingDir,
+              },
+              async (graphPlugin) =>
+                await this.#buildDriverChunk({ ...layer, authoredTsConfig: false, graphPlugin }),
+            )
+          : await this.#buildDriverChunk({ ...layer, authoredTsConfig: true }),
     );
     for (const chunk of chunks) mergeWorkflowManifest(manifest, chunk.manifest);
     const workflowCode = composeWorkflowDriverCode(chunks.map((chunk) => chunk.code));
@@ -247,38 +238,29 @@ export class WorkflowBundleBuilder {
     return { manifest };
   }
 
-  /**
-   * One driver layer, without registry banner or entrypoint wrapper so
-   * `composeWorkflowDriverCode` can concatenate layers. `""` when the layer has
-   * nothing to bundle, the common case for an app with no workflow tools.
-   */
   async #buildDriverChunk(options: {
+    authoredTsConfig: boolean;
+    graphPlugin?: Plugin;
     label: string;
-    manifest: WorkflowManifest;
     serdeFiles: readonly string[];
-    tsconfigPath?: string;
     workflowFiles: readonly string[];
-  }): Promise<string> {
+  }): Promise<DriverChunk> {
+    const manifest: WorkflowManifest = {};
     const workflowFiles = [...options.workflowFiles].sort();
     const workflowFileSet = new Set(workflowFiles);
     const serdeOnlyFiles = [...options.serdeFiles]
       .sort()
       .filter((filePath) => !workflowFileSet.has(filePath));
-    if (workflowFiles.length === 0 && serdeOnlyFiles.length === 0) return "";
+    if (workflowFiles.length === 0 && serdeOnlyFiles.length === 0) return { code: "", manifest };
 
     const virtualEntrySource = [
       ...workflowFiles.map((filePath) => createWorkflowImport(filePath, this.config.workingDir)),
       ...serdeOnlyFiles.map((filePath) => createWorkflowImport(filePath, this.config.workingDir)),
     ].join("\n");
+    const isAppLayer = options.label === "app";
     const interimBundle = await buildSingleRolldownChunk(`${options.label} workflow driver chunk`, {
       cwd: this.config.workingDir,
-      // Checked before the dependency-warning filter, which would otherwise
-      // drop an unresolved import raised inside node_modules.
-      onLog(
-        level: string,
-        log: { code?: string; message: string },
-        defaultHandler: BundlerDefaultLogHandler,
-      ) {
+      onLog(level, log, defaultHandler) {
         if (level === "warn" && log.code === "UNRESOLVED_IMPORT") {
           throw new Error(`Cannot build workflow bundle: ${log.message}`);
         }
@@ -289,42 +271,44 @@ export class WorkflowBundleBuilder {
       plugins: [
         createWorkflowVirtualEntryPlugin(virtualEntrySource),
         createWorkflowDriverAliasPlugin(this.config.workingDir),
-        createAuthoredRelativeExtensionResolverPlugin({
-          extensions: WORKFLOW_SOURCE_EXTENSIONS,
-        }),
-        createAuthoredAssetImportPlugin({
-          authoredSourceOnly: true,
-          // A workspace member without its own package.json shares the enclosing package.
-          packageRoot:
-            findAuthoredPackageRoot(this.transformProjectRoot) ?? this.transformProjectRoot,
-        }),
-        createAuthoredPackageTsConfigPathsPlugin({
-          appPackageRoot: this.transformProjectRoot,
-          extensions: WORKFLOW_SOURCE_EXTENSIONS,
-        }),
-        createEvePackageImportsPlugin(this.config.workingDir, { workflowCondition: true }),
         createWorkflowTransformPlugin({
-          manifest: options.manifest,
+          extensionMounts: isAppLayer ? this.#extensionMounts : undefined,
+          manifest,
           projectRoot: this.transformProjectRoot,
           sideEffectFiles: [...workflowFiles, ...serdeOnlyFiles],
           workingDir: this.config.workingDir,
         }),
-        // After the transform, so stubbed step bodies' node:* imports are already gone.
+        ...(isAppLayer
+          ? [
+              createExtensionMountPlugin(this.#extensionMounts, this.#extensionOverridePaths, {
+                bindHandles: true,
+              }),
+            ]
+          : []),
+        ...createAuthoredPlugins({
+          authoredSourceOnly: true,
+          extensions: WORKFLOW_SOURCE_EXTENSIONS,
+          packageRoot: this.authoredPackageRoot,
+        }),
+        createEvePackageImportsPlugin(this.config.workingDir),
         createWorkflowNodeBuiltinGuardPlugin(),
+        options.graphPlugin,
       ],
       resolve: {
         conditionNames: ["eve-source", "workflow"],
-        extensions: WORKFLOW_SOURCE_EXTENSIONS,
+        extensions: [...WORKFLOW_SOURCE_EXTENSIONS],
         mainFields: ["module", "main"],
       },
-      tsconfig: options.tsconfigPath ?? false,
+      tsconfig: options.authoredTsConfig
+        ? resolveAuthoredTsConfigPath(this.authoredPackageRoot)
+        : false,
       output: {
         comments: false,
         format: "cjs",
-        sourcemap: "inline",
+        sourcemap: this.#inlineSourcemap ? "inline" : false,
       },
     });
-    return interimBundle.code;
+    return { code: interimBundle.code, manifest };
   }
 
   protected async createManifest({
@@ -353,7 +337,6 @@ export class WorkflowBundleBuilder {
   }
 }
 
-/** App step modules register with the framework's server steps; driver inputs stay per-layer. */
 function mergeStepEntries(
   framework: WorkflowBundleDiscoveredEntries,
   app: AuthoredWorkflowModules,

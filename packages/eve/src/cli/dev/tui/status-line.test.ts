@@ -45,7 +45,7 @@ describe("buildStatusLine", () => {
       theme: plain,
       width: 120,
     });
-    expect(line).toBe("gpt-5.6-luna · ↯ · Vercel · acme");
+    expect(line).toBe("gpt-5.6-luna · ⚡︎ · Vercel · acme");
   });
 
   it("omits raw team IDs while the slug is unavailable", () => {
@@ -72,9 +72,9 @@ describe("buildStatusLine", () => {
   });
 
   it.each([
-    { reasoning: "high", fastMode: false, theme: plain, expected: "gpt-6-luna · high · ↯" },
-    { reasoning: "high", fastMode: true, theme: plain, expected: "gpt-6-luna · high · ↯" },
-    { reasoning: undefined, fastMode: undefined, theme: plain, expected: "gpt-6-luna · ↯" },
+    { reasoning: "high", fastMode: false, theme: plain, expected: "gpt-6-luna · high · ⚡︎" },
+    { reasoning: "high", fastMode: true, theme: plain, expected: "gpt-6-luna · high · ⚡︎" },
+    { reasoning: undefined, fastMode: undefined, theme: plain, expected: "gpt-6-luna · ⚡︎" },
     { reasoning: "high", fastMode: undefined, theme: ascii, expected: "gpt-6-luna · high · >>" },
   ])("renders intrinsic speed with reasoning: $expected (Fast mode: $fastMode)", (input) => {
     const line = buildStatusLine({
@@ -105,7 +105,7 @@ describe("buildStatusLine", () => {
       width: 120,
     });
 
-    expect(line).toBe("grok-4.5 · xhigh · ↯ · ai-gateway(oidc:my-agent)");
+    expect(line).toBe("grok-4.5 · xhigh · ⚡︎ · ai-gateway(oidc:my-agent)");
   });
 
   it("keeps authored settings visible while a dynamic model is unresolved", () => {
@@ -117,7 +117,7 @@ describe("buildStatusLine", () => {
         theme: plain,
         width: 120,
       }),
-    ).toBe("dynamic model · high · ↯");
+    ).toBe("dynamic model · high · ⚡︎");
   });
 
   it("dims the whole model segment, reasoning level and fast marker included", () => {
@@ -129,7 +129,7 @@ describe("buildStatusLine", () => {
       width: 120,
     })!;
 
-    expect(line).toContain("\x1b[2mgrok-4.5 · xhigh · ↯\x1b[22m");
+    expect(line).toContain("\x1b[2mgrok-4.5 · xhigh · ⚡︎\x1b[22m");
   });
 
   it("renders the fast marker with ASCII glyphs when unicode is unavailable", () => {
@@ -152,7 +152,7 @@ describe("buildStatusLine", () => {
         theme: plain,
         width: 120,
       }),
-    ).toBe(" ↗ vpoke.playground-vercel.tools  gpt-6-luna · high · ↯");
+    ).toBe(" ↗ vpoke.playground-vercel.tools  gpt-6-luna · high · ⚡︎");
   });
 
   it("dims the model segment", () => {
@@ -177,7 +177,6 @@ describe("buildStatusLine", () => {
     });
     expect(withProject).toBe("m · ai-gateway(oidc:my-agent)");
 
-    // OIDC without a resolved project name: bare scope.
     const noProject = buildStatusLine({
       model: "m",
       endpoint: connected,
@@ -198,9 +197,8 @@ describe("buildStatusLine", () => {
 
     const building = status("building");
     const complete = status("complete");
-    expect(Array.from(stripAnsi(complete))).toHaveLength(120);
-    expect(stripAnsi(building)).toMatch(/^gpt-6-luna · ↯ +▪ agent\/instructions\.md updating…$/u);
-    expect(stripAnsi(complete)).toMatch(/^gpt-6-luna · ↯ +✓ agent\/instructions\.md updated$/u);
+    expect(stripAnsi(building)).toMatch(/^gpt-6-luna · ⚡︎ +▪ agent\/instructions\.md updating…$/u);
+    expect(stripAnsi(complete)).toMatch(/^gpt-6-luna · ⚡︎ +✓ agent\/instructions\.md updated$/u);
     expect(visibleLength(complete)).toBe(120);
     expect(complete).not.toContain("\x1b[32m");
     expect(stripAnsi(status("complete", 20))).toBe("✓ agent/instructions");
@@ -218,7 +216,6 @@ describe("buildStatusLine", () => {
     const full = buildStatusLine({ ...input, width: 120 })!;
     expect(full.startsWith("logs: warn · ")).toBe(true);
 
-    // Narrow enough that only the leading hint survives.
     expect(buildStatusLine({ ...input, width: 13 })).toBe("logs: warn");
   });
 
@@ -270,8 +267,6 @@ describe("buildStatusLine", () => {
     const apiKey = buildStatusLine({
       model: "m",
       endpoint: { kind: "gateway", connected: true, credential: "api-key" },
-      // A linked project must NOT surface here: the key is what
-      // authenticates, and the bar reports the credential in use.
       vercel: { identity },
       theme: plain,
       width: 120,
@@ -316,14 +311,10 @@ describe("buildStatusLine", () => {
       theme,
       width: 120,
     });
-    // Only the gateway stands at the terminal's default foreground — no
-    // explicit white, no bold; the scope stays dim.
     expect(linked).toContain("ai-gateway\x1b[2m(oidc)\x1b[22m");
     expect(linked).not.toContain("\x1b[97m");
     expect(linked).not.toContain("\x1b[1mai-gateway");
 
-    // External providers render quiet — no bright token — with only the
-    // authored-endpoint mark at the default foreground.
     const external = buildStatusLine({
       endpoint: { kind: "external", provider: "codex" },
       theme,

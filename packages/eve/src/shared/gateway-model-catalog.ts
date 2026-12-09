@@ -5,12 +5,17 @@ const gatewayReasoningEffortSchema = z.object({
   values: z.array(z.string()).catch([]),
 });
 
+const gatewayReasoningToggleSchema = z.object({
+  type: z.literal("toggle"),
+});
+
 const gatewayCatalogModelSchema = z
   .object({
     id: z.string(),
     name: z.string(),
     type: z.string(),
     owned_by: z.string(),
+    context_window: z.number().int().positive().optional().catch(undefined),
     released: z.number().finite().optional().catch(undefined),
     tags: z.array(z.string()).optional().catch(undefined),
     reasoning_options: z.array(z.unknown()).optional().catch(undefined),
@@ -19,13 +24,17 @@ const gatewayCatalogModelSchema = z
       .optional()
       .catch(undefined),
   })
-  .transform(({ reasoning_options, ...model }) => ({
+  .transform(({ context_window, reasoning_options, ...model }) => ({
     ...model,
+    ...(context_window !== undefined && { contextWindow: context_window }),
     reasoningEfforts:
       reasoning_options?.flatMap((option) => {
         const result = gatewayReasoningEffortSchema.safeParse(option);
         return result.success ? result.data.values : [];
       }) ?? [],
+    toggleReasoning:
+      reasoning_options?.some((option) => gatewayReasoningToggleSchema.safeParse(option).success) ??
+      false,
   }));
 
 const gatewayCatalogSchema = z.object({ data: z.array(z.unknown()) }).transform(({ data }) =>
@@ -35,14 +44,8 @@ const gatewayCatalogSchema = z.object({ data: z.array(z.unknown()) }).transform(
   }),
 );
 
-/** One model entry from the AI Gateway catalog response. */
 export type GatewayCatalogModel = z.infer<typeof gatewayCatalogModelSchema>;
 
-/**
- * Validates a Gateway catalog response. A malformed payload throws, but a
- * malformed entry is skipped so one experimental entry shape cannot discard
- * the rest of the catalog.
- */
 export function parseGatewayModelCatalog(input: unknown): GatewayCatalogModel[] {
   const result = gatewayCatalogSchema.safeParse(input);
   if (!result.success) {

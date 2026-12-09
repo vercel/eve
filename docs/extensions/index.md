@@ -7,167 +7,7 @@ An extension is a package of eve tools, channels, connections, skills, schedules
 
 To add a ready-made extension with `eve add`, see [Add Integrations](/docs/install-integrations).
 
-## Author: create an extension
-
-### Create the package
-
-Start with the extension scaffold:
-
-```bash
-npx eve@latest extension init my-crm
-```
-
-The command creates the package with `extension/extension.ts`, TypeScript configuration, and build and publish metadata. It also installs dependencies and initializes Git. Files under `extension/` follow the same layout as an agent:
-
-```
-@acme/crm/
-  package.json
-  extension/
-    extension.ts
-    tools/search.ts
-    channels/webhook.ts
-    connections/api.ts
-    skills/triage/SKILL.md
-    schedules/sync.ts
-    subagents/reviewer/agent.ts
-    instructions.md
-    hooks/audit.ts
-    lib/http.ts
-```
-
-Each directory accepts the same static and dynamic forms as in an agent. For example, `extension/instructions.ts` works like `extension/instructions.md`, and `extension/connections/` can contain `defineDynamic(...)`. Keep shared code in `extension/lib/`.
-
-Names come from paths, so call the tool `search`, not `crm_search`. The agent's mount adds a prefix such as `crm__`; see [Mount it](#mount-it).
-
-The extension root can't declare agent configuration, instrumentation,
-[memory](/docs/memory), a sandbox, or nested extensions, because the agent that
-mounts the extension decides those. A subagent under `extension/subagents/` has
-its own agent configuration, memory, and sandbox like any other
-[declared subagent](/docs/subagents).
-
-### Add configuration and contributions
-
-`extension/extension.ts` default-exports a `defineExtension` handle. Give it a [Standard Schema](https://standardschema.dev) when the agent that mounts it provides settings:
-
-```ts title="extension/extension.ts"
-import { defineExtension } from "eve/extension";
-import { z } from "zod";
-
-export default defineExtension({
-  config: z.object({
-    apiKey: z.string(),
-    baseUrl: z.string().url().default("https://api.acme.example"),
-  }),
-});
-```
-
-Any file in the extension, including a schedule handler, can import that handle to read the validated configuration, with defaults applied:
-
-```ts title="extension/tools/search.ts"
-import { defineTool } from "eve/tools";
-import { z } from "zod";
-
-import extension from "../extension";
-
-export default defineTool({
-  description: "Search the CRM.",
-  inputSchema: z.object({ query: z.string() }),
-  async execute({ query }) {
-    const { apiKey, baseUrl } = extension.config;
-    return { query, baseUrl, authenticated: apiKey.length > 0 };
-  },
-});
-```
-
-If no configuration is needed, export `defineExtension()` and let agents re-export it directly. Config schemas must validate synchronously.
-
-`defineState` keys belong to the mount path and state name, so two mounts of the same package don't share state; see [Mount it](#mount-it).
-
-### Add a subagent
-
-Author a subagent under `extension/subagents/<id>/` with the same files as an agent's [declared subagent](/docs/subagents). Mounting the extension as `crm` exposes `extension/subagents/reviewer/` as `crm__reviewer`. The subagent's own tools, connections, skills, hooks, instructions, sandbox, and nested subagents stay inside it and keep their path-derived names. The subagent uses the extension's mount path for its state keys, but keeps its own state.
-
-Files inside the subagent can import the extension handle. A tool under `extension/subagents/reviewer/tools/` reads the configuration from the agent's `agent/extensions/crm.ts` mount. The subagent can also mount another extension under `extension/subagents/<id>/extensions/`, with configuration taken from its own extension's configuration:
-
-```ts
-// extension/subagents/reviewer/extensions/search.ts
-import search from "@acme/search";
-
-import crm from "../../../extension.js";
-
-export default search({ apiKey: crm.config.searchApiKey });
-```
-
-### Build and optionally publish
-
-The scaffold's `package.json` declares separate source and distribution roots:
-
-```jsonc title="package.json"
-{
-  "name": "my-crm",
-  "version": "0.0.0",
-  "type": "module",
-  "eve": {
-    "extension": {
-      "source": "./extension",
-      "dist": "./dist/extension",
-      "externalDependencies": ["@acme/runtime-sdk"],
-    },
-  },
-  "files": ["dist"],
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.mjs",
-    },
-    "./tools": {
-      "types": "./dist/tools/index.d.ts",
-      "default": "./dist/tools/index.mjs",
-    },
-  },
-  "scripts": {
-    "build": "eve extension build",
-    "prepare": "eve extension build",
-    "typecheck": "tsc",
-  },
-  "dependencies": {
-    "@acme/runtime-sdk": "^x",
-    "zod": "^x",
-  },
-  "devDependencies": {
-    "@types/node": "^x",
-    "eve": "x.y.z",
-    "typescript": "^x",
-  },
-  "peerDependencies": {
-    "eve": "*",
-  },
-  "engines": {
-    "node": ">=24",
-  },
-}
-```
-
-The scaffold omits `engines` when it creates a workspace package.
-
-Build the package with `eve extension build`:
-
-```bash
-eve extension build
-```
-
-`eve extension build` writes an agent-shaped `dist/extension` tree with skill assets, type declarations, and the eve version that built it. It also manages the package exports for the mount factory (`@acme/crm`) and tool definitions (`@acme/crm/tools`). Publish `dist/`; agents don't need the TypeScript source.
-
-| Package entry                        | What to put there                                                                                                                       |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `devDependencies.eve`                | An exact version, which pins the authoring API and build tools                                                                          |
-| `peerDependencies.eve`               | `*`, so the agent provides eve at runtime. eve checks the build's recorded version, not this range.                                     |
-| `dependencies`                       | Runtime packages such as `zod` or an SDK. Most are bundled into the agent. Don't add eve here.                                          |
-| `eve.extension.externalDependencies` | Packages that must keep a normal Node.js package layout at runtime, such as a native addon or an SDK that loads package-relative assets |
-
-Each package in `externalDependencies` must also appear in `dependencies`, `optionalDependencies`, or `peerDependencies`. The agent keeps it external with its complete package tree. The agent author doesn't edit `agent.ts` or install the package directly.
-
-A workspace-only extension uses the same package contract without publishing; see [Use an extension in a workspace](#use-an-extension-in-a-workspace).
+[Author: Create an Extension Package](./_parts/extensions/author-extension.md "eve:include")
 
 ## Consumer: install and mount an extension
 
@@ -281,7 +121,7 @@ Each agent chooses its own mount name and configuration. For example, `shared.ts
 
 #### Develop from source
 
-`eve dev` builds mounted workspace extensions from source before it compiles the agent. It watches each extension's source, `package.json`, and TypeScript configuration, and rebuilds only the extension you changed. If an edit fails to build, the last successful build keeps running.
+`eve dev` builds mounted workspace extensions from source before it compiles the agent, along with any workspace extensions those extensions depend on. It watches each extension's source, `package.json`, and TypeScript configuration, and rebuilds only the extension you changed. If an edit fails to build, the last successful build keeps running.
 
 `eve build`, and `withEve` during `next build`, also build these extensions from source first, and skip an extension that is already up to date. Production builds don't need the package's `prepare` script, which package managers skip for no-op installs and with `--ignore-scripts`.
 
@@ -319,7 +159,7 @@ import { disableTool } from "eve/tools";
 export default disableTool();
 ```
 
-Hooks and instruction fragments add to the agent's own, so you can't replace them. A dynamic tool wins over a static tool with the same name, so replace a dynamic tool with a dynamic definition in the same file. `disableTool()` removes either kind.
+Hooks and instruction fragments add to the agent's own, so you can't replace them. At runtime, static tools keep their names when a dynamic definition returns the same name. Configure approvals on the static definition, not on a same-named dynamic tool. `disableTool()` removes either kind.
 
 You can also override from the agent root with the prefixed name. `agent/tools/crm__search.ts` replaces the extension's `tools/search.ts`, and wins over a directory-mount override.
 
@@ -327,13 +167,77 @@ You can also override from the agent root with the prefixed name. `agent/tools/c
 
 The bundled `eve/extensions/computer-use` extension exports `computer_use` from
 `eve/extensions/computer-use/tools`. Reuse that tool definition in a same-named
-override, as with the [code extension's tools](/docs/code-extension#override-bundled-tools).
+override, as you would to customize a [built-in tool](/docs/concepts/built-in-tools).
 
 For a custom sandbox, `eve/extensions/computer-use/sandbox` exports
 `installComputerUse(sandbox)` and `startComputerUse(sandbox)`. Run the installer
 in the environment's preparation callback to install desktop packages and the
 driver; it requires an apt-based image with root or passwordless sudo. Start
 the managed display and driver after opening each session sandbox.
+
+### Accessibility-based desktop tools
+
+The experimental `@eve/agent-desktop` package provides separate tools for reading native accessibility trees, acting on element refs, and taking screenshots. Use it for desktop apps that expose accessibility information; use `eve/extensions/computer-use` for coordinate-based computer use.
+
+Install the package alongside `eve`:
+
+```bash
+pnpm add @eve/agent-desktop
+```
+
+Install agent-desktop in your [sandbox environment's](/docs/sandbox) `prepare` callback. The extension requires Ubuntu 24.04 or later, apt, and root or passwordless sudo. Include `AGENT_DESKTOP_REVALIDATION_KEY` in the environment options so the prepared template rebuilds when the package's agent-desktop version or desktop packages change:
+
+```ts title="agent/sandbox.ts"
+import { AGENT_DESKTOP_REVALIDATION_KEY, installAgentDesktop } from "@eve/agent-desktop/sandbox";
+import { defineSandbox } from "eve/sandbox";
+import { VercelSandbox } from "eve/sandbox/vercel";
+
+export const environment = VercelSandbox.environment({
+  env: { AGENT_DESKTOP_REVALIDATION_KEY },
+  prepare: async (sandbox) => {
+    await installAgentDesktop(sandbox, { extraPackages: ["gnome-calculator"] });
+  },
+});
+
+export default defineSandbox(() => environment.open());
+```
+
+Then mount it in your agent:
+
+```ts title="agent/extensions/desktop.ts"
+import desktop from "@eve/agent-desktop";
+
+export default desktop({});
+```
+
+The tools don't install anything at tool time; when agent-desktop is missing or on a different minor version, they fail with setup guidance. They start a headless desktop on display `:100` when a session needs one, so the extension can be mounted beside `eve/extensions/computer-use`, which uses `:99`. The agent gets `desktop__launch`, `desktop__snapshot`, `desktop__click`, and other namespaced tools, with instructions for the observe, act, and verify loop.
+
+Headless actions use accessibility APIs by default. Set `headed: true` only when the agent may use physical pointer and keyboard input. The tools preserve agent-desktop's retry guidance when an action fails.
+
+`@eve/agent-desktop/sandbox` also exports `startDesktop` to start the desktop eagerly after opening a session sandbox. See the [package README](https://github.com/vercel/eve/tree/main/packages/eve-agent-desktop#prepare) for setup, configuration, and tool overrides.
+
+### Browser automation
+
+The experimental `@eve/agent-browser` package provides 42 browser tools backed by agent-browser. It runs Chromium inside the agent's sandbox and adds instructions for observing pages with snapshots, acting on element refs, and checking the result.
+
+```bash
+pnpm add @eve/agent-browser
+```
+
+```ts title="agent/extensions/browser.ts"
+import browser from "@eve/agent-browser";
+
+export default browser({
+  allowedDomains: ["example.com", "*.example.com"],
+  contentBoundaries: true,
+});
+```
+
+Configure an [agent sandbox](/docs/sandbox) with real process execution, such as Vercel Sandbox or Docker. On first use, the extension installs agent-browser, Chromium, and its system libraries. System dependency installation requires apt or dnf and sudo. For prepared templates, call `installAgentBrowser` from `@eve/agent-browser/sandbox` in the environment's `prepare` callback.
+
+The filename supplies the namespace: this mount adds `browser__open`, `browser__snapshot`, `browser__click`, and the other browser tools. Core tools are listed every turn; additional inspection and interaction tools are deferred and discoverable through `eve__search`. With `contentBoundaries: true`, results retain the CLI's boundary metadata and model output includes page-content markers. Cookie, storage, and saved-auth-state commands aren't exposed to the model.
+
+See [sandbox environment preparation](/docs/sandbox#prepare-a-reusable-environment) for template setup and the [package README](https://github.com/vercel/eve/tree/main/packages/eve-agent-browser) for configuration, screenshots, version matching, and tool overrides.
 
 ### Use an extension tool result in a hook
 
@@ -380,7 +284,8 @@ Sessions saved by eve 0.68 or earlier store extension state per package, not per
 ## What to read next
 
 - [Integrations](/integrations): browse ready-to-install extensions using the Extensions filter
-- [Code extension](/docs/code-extension): mount eve-code, the coding extension that ships in `eve`, and see its benchmark results
+- [Code extension](/docs/code-extension): mount eve-code, the coding extension that ships in `eve`, and see the latest `eve` benchmark results
+- [Video generation](/docs/extensions/video): generate videos with AI SDK and AI Gateway video models, provider-agnostic storage, and sandbox output
 - [Tools](/docs/tools): static tools, approval, and tool output
 - [Dynamic capabilities](/docs/guides/dynamic-capabilities): dynamic connections, tools, skills, and instructions
 - [Instructions](/docs/instructions): static and TypeScript instructions

@@ -41,7 +41,6 @@ describe("prewarmAppSandboxes", () => {
     await prewarmAppSandboxes({
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(firstSnapshotRoot, {
-        moduleMapLoaderPath: "/tmp/eve-package/authored-module-map-loader.ts",
         sandboxAppRoot: appRoot,
       }),
       dispatch: recordPrewarmInputs(firstInputs),
@@ -51,7 +50,6 @@ describe("prewarmAppSandboxes", () => {
     await prewarmAppSandboxes({
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(secondSnapshotRoot, {
-        moduleMapLoaderPath: "/tmp/eve-package/authored-module-map-loader.ts",
         sandboxAppRoot: appRoot,
       }),
       dispatch: recordPrewarmInputs(secondInputs),

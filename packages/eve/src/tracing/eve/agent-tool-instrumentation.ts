@@ -14,12 +14,14 @@ import type {
   InstrumentationCallSettledEvent,
 } from "#instrumentation/lifecycle.js";
 import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience } from "#shared/channel-audience.js";
 import type {
   AgentActionTraceState,
   AgentTraceStateStore,
 } from "#tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
+import { connectionAuthorizationAttributes } from "#tracing/eve/connection-authorization.js";
 import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
 import type {
   AgentRun,
@@ -36,7 +38,6 @@ export interface AgentToolContext {
 
 type ToolExecution = Extract<InstrumentationExecutionOperation, { type: "tool.call" }>;
 
-/** What the SDK reported about one tool run, kept until the dispatch or the step settles it. */
 interface Execution {
   readonly attemptId: string;
   readonly idempotencyKey: string;
@@ -52,7 +53,6 @@ interface Execution {
 
 const OPEN_EXECUTIONS = 10000;
 
-/** Finds an open tool call in its turn's trace tree, in this or a later process. */
 export async function resumeTool(
   tracing: AgentRun,
   state: AgentActionTraceState,
@@ -64,12 +64,6 @@ export async function resumeTool(
   return turn?.findTool(state.callId);
 }
 
-/**
- * One `execute_tool` span per call. eve's tool loop reports the durable
- * dispatch through `tool.call.*` events; the SDK reports the run through the
- * execution context. Both name the same call ID, so they share one span. A run
- * without a dispatch closes under its step when the step ends.
- */
 export function createAgentToolInstrumentation(input: {
   readonly tracing: AgentRun;
   readonly attemptFor: (scope: InstrumentationScope) => Promise<AttemptOperation | undefined>;
@@ -93,18 +87,22 @@ export function createAgentToolInstrumentation(input: {
     )?.[1];
   }
 
-  /** Reports the call again through its parent, so a later report refines the same span. */
+  async function ownerTool(sessionId: string, turnId: string, callId: string) {
+    const state = await stateFor(sessionId, turnId, callId);
+    return state === undefined ? undefined : await resumeTool(input.tracing, state);
+  }
+
   async function reenter(state: AgentActionTraceState, report: ToolInput) {
     const turn = await input.tracing.resume({
       identity: eveTurnIdentity(state),
       context: withChannelAudience(ROOT_CONTEXT, state.channelAudience),
     });
     if (turn?.findTool(state.callId) === undefined) return undefined;
+    if (state.ownerCallId !== undefined) return turn.findTool(state.callId);
     const parent = turn.findAttempt({ stepIndex: state.stepIndex, attempt: state.attemptIndex });
     return parent === undefined ? turn.findTool(state.callId) : parent.tool(report);
   }
 
-  /** A dispatched call takes the run's timing and failure; its own terminal ends the span. */
   async function settleExecution(execution: Execution, dispatched: AgentActionTraceState) {
     const terminal = execution.terminal;
     if (terminal === undefined) return;
@@ -123,8 +121,11 @@ export function createAgentToolInstrumentation(input: {
     if (event.scope.turnId === undefined || stepIndex === undefined) return;
     let state = await input.stateStore.get("action", event.idempotencyKey);
     if (state === undefined) {
-      const parent = await input.attemptFor(event.scope);
-      if (parent === undefined) return;
+      const parent =
+        event.ownerCallId === undefined
+          ? await input.attemptFor(event.scope)
+          : await ownerTool(event.scope.sessionId, event.scope.turnId, event.ownerCallId);
+      if (parent === undefined || parent.finished) return;
       const tool = await parent.tool({
         callId: event.callId,
         name: event.toolName,
@@ -146,6 +147,7 @@ export function createAgentToolInstrumentation(input: {
         callId: event.callId,
         channelAudience: normalizeChannelAudience(event.scope.channelAudience),
         context: { ...tool.reference, isRemote: false },
+        ...(event.ownerCallId !== undefined && { ownerCallId: event.ownerCallId }),
         rootSessionId: event.scope.rootSessionId,
         sessionId: event.scope.sessionId,
         stepIndex,
@@ -166,8 +168,8 @@ export function createAgentToolInstrumentation(input: {
     try {
       const tool = await resumeTool(input.tracing, state);
       const failed = event.outcome !== "completed";
+      if (event.taskId !== undefined) tool?.attributes({ "agent.task.id": event.taskId });
       await tool?.complete({
-        // Trace schema 4 still calls an interrupted call cancelled.
         outcome: event.outcome === "interrupted" ? "cancelled" : event.outcome,
         failed,
         errorType: failed ? event.errorCode : undefined,
@@ -235,21 +237,26 @@ export function createAgentToolInstrumentation(input: {
         for (const [key, state] of await input.stateStore.entries(kind))
           if (state.sessionId === sessionId) await input.stateStore.delete(kind, key);
     },
-    // A failed attempt closes its calls in the trace tree; only the locators remain.
     async forgetAttempt(scope: InstrumentationScope) {
       for (const [key, state] of await input.stateStore.entries("action"))
         if (state.attemptId === attemptIdempotencyKey(scope))
           await input.stateStore.delete("action", key);
     },
-    /** Closes SDK runs that no dispatch claimed before their step ended. */
-    async drain(attemptId: string, failure?: { readonly error: unknown }) {
+    async drain(
+      attemptId: string,
+      failure?: {
+        readonly outcome: "failed";
+        readonly error: unknown;
+        readonly errorType?: string;
+      },
+    ) {
       for (const [key, execution] of executions) {
         if (execution.attemptId !== attemptId) continue;
         executions.delete(key);
         if ((await input.stateStore.get("action", key)) !== undefined) continue;
         const terminal = execution.terminal;
         if (failure !== undefined) {
-          await execution.tool.fail(failure.error);
+          await execution.tool.complete(failure);
           continue;
         }
         if (terminal?.durationMs !== undefined && !terminal.failed)
@@ -262,7 +269,6 @@ export function createAgentToolInstrumentation(input: {
         });
       }
     },
-    /** Runs the SDK's tool call inside its span, or calls `fallback` when it has none. */
     async runInContext<T>(
       operation: ToolExecution,
       execute: () => PromiseLike<T>,
@@ -288,10 +294,13 @@ export function createAgentToolInstrumentation(input: {
         });
         return result;
       } catch (error) {
+        const authorization = connectionAuthorizationAttributes(error);
+        if (authorization !== undefined) execution.tool.attributes(authorization);
+        const failed = !isTurnCancellation(error);
         await finishExecution(execution, {
           completedAtMs: Date.now(),
-          failed: true,
-          error: ceiling.recordOutputs ? error : undefined,
+          failed,
+          error: failed && ceiling.recordOutputs ? error : undefined,
         });
         throw error;
       }

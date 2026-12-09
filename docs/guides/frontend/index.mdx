@@ -1,9 +1,14 @@
 ---
 title: "Frontend Frameworks"
 description: "Put an eve agent behind a browser chat UI with useEveAgent."
+related:
+  - /docs/guides/frontend/use-eve-agent
+  - /docs/guides/frontend/nextjs
+  - /docs/guides/client
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
-`useEveAgent` connects a browser UI to an eve agent. It starts a session, sends messages, and streams the agent's reply into state you can render. This page uses React; [Vue](/docs/guides/frontend/use-eve-agent-vue) and [Svelte](/docs/guides/frontend/use-eve-agent-svelte) work the same way.
+`useEveAgent` connects a browser UI to an eve agent. It starts a session, sends messages, and streams the agent's reply into state you can render. This page uses React; [Vue](/docs/guides/frontend/use-eve-agent-vue), [Svelte](/docs/guides/frontend/use-eve-agent-svelte), and [Solid](/docs/guides/frontend/use-eve-agent-solid) work the same way.
 
 ## How it works
 
@@ -12,7 +17,9 @@ Your app and the agent share an origin. The browser calls the agent at `/eve/v1/
 - [Next.js](/docs/guides/frontend/nextjs)
 - [Nuxt](/docs/guides/frontend/nuxt)
 - [SvelteKit](/docs/guides/frontend/sveltekit)
+- [Solid](/docs/guides/frontend/use-eve-agent-solid)
 - [TanStack Start](/docs/guides/frontend/tanstack)
+- [Other Vite apps](/docs/guides/frontend/vite)
 
 To generate a working chat app, run `eve add channel/web`. For scripts and server code that don't render UI, use the [Client SDK](/docs/guides/client).
 
@@ -292,18 +299,9 @@ const currentActivity = activity(agent.view);
 const blocked = turn === undefined ? undefined : waiting(agent.view, turn.turnId);
 ```
 
-See [Use eve's answers](/docs/guides/frontend/use-eve-agent#use-eves-answers) for which query answers each common question, from a request's result to call timing and usage.
+See [Session views & selectors](/docs/concepts/session-views-and-selectors) for which selector answers each common session-state question, including call counts, timing, and usage. For one request's result, see [Use eve's answers](/docs/guides/frontend/use-eve-agent#use-eves-answers).
 
-For something `view` doesn't cover, read the raw `events`:
-
-```tsx
-import { useMemo } from "react";
-
-const toolCalls = useMemo(
-  () => agent.events.filter((event) => event.type === "call.requested").length,
-  [agent.events],
-);
-```
+Read raw `events` when you need event-level information that `view` doesn't cover, such as individual progress deltas or exact event ordering.
 
 ## Custom hosts and headers
 
@@ -332,11 +330,6 @@ const support = useEveAgent({ agent: "support" });
 | Nuxt           | [`eve/nuxt` module](/docs/guides/frontend/nuxt)          | [`useEveAgent` (Vue)](/docs/guides/frontend/use-eve-agent-vue)       |
 | SvelteKit      | [`eveSvelteKit` plugin](/docs/guides/frontend/sveltekit) | [`useEveAgent` (Svelte)](/docs/guides/frontend/use-eve-agent-svelte) |
 | TanStack Start | [`eveTanStack` plugin](/docs/guides/frontend/tanstack)   | [`useEveAgent` (React)](#build-a-basic-chat)                         |
+| Solid          | [`eveVite` plugin](/docs/guides/frontend/vite)           | [`useEveAgent` (Solid)](/docs/guides/frontend/use-eve-agent-solid)   |
+| Other Vite     | [`eveVite` plugin](/docs/guides/frontend/vite)           | [`useEveAgent` (React)](#build-a-basic-chat)                         |
 | Any React      | same-origin or `baseUrl`                                 | [`useEveAgent` (React)](#build-a-basic-chat)                         |
-
-## What to read next
-
-- [`useEveAgent` reference](/docs/guides/frontend/use-eve-agent): every value, option, and behavior
-- [Next.js](/docs/guides/frontend/nextjs): set up a chat app end to end
-- [Client SDK](/docs/guides/client): call the agent from scripts and server code
-- [Sessions, runs & streaming](/docs/concepts/sessions-runs-and-streaming): how sessions and the event stream work

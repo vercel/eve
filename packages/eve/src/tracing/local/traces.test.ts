@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { defaultEveAudience } from "#eve-channel/audience.js";
 import { contentFilteringProcessor } from "#tracing/eve/content-span-processor.js";
-import { localTracePolicy } from "#tracing/local/instrumentation-runtime.js";
 import {
   createLocalTracesProcessor,
   resolveLocalTracesExportPolicy,
 } from "#tracing/local/traces.js";
-import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { localTraces } from "#public/instrumentation/otel.js";
 
 vi.mock("#tracing/local/trace-span-processor.js", () => ({
@@ -36,14 +33,6 @@ function agentSpan(sessionId: string, traceId: string): unknown {
   };
 }
 
-const traceContext = (audience: "public" | "private" | "unknown") => ({
-  agentName: "weather",
-  audience,
-  channel: { kind: "http" as const },
-  environment: "development" as const,
-  principalType: "user",
-});
-
 afterEach(() => {
   vi.unstubAllEnvs();
 });
@@ -53,10 +42,8 @@ describe("createLocalTracesProcessor", () => {
     const spool = createLocalTracesProcessor({ appRoot: "/tmp/eve-local-traces-test" });
     spool.onStart(agentSpan("session-one", "a".repeat(32)), undefined);
 
-    // A subagent child owns none, so releasing it leaves the trace pinned.
     await expect(spool.releaseConversation("child-one")).resolves.toBe(false);
     await expect(spool.releaseConversation("session-one")).resolves.toBe(true);
-    // Releasing twice is not an error, it just owns nothing the second time.
     await expect(spool.releaseConversation("session-one")).resolves.toBe(false);
   });
 
@@ -112,29 +99,5 @@ describe("resolveLocalTracesExportPolicy", () => {
     } as never);
 
     expect(visibleAttributes).toEqual({});
-  });
-});
-
-describe("localTracePolicy", () => {
-  it("records an authenticated development session classified as private", () => {
-    const audience = defaultEveAudience({
-      caller: {
-        type: "principal",
-        principal: {
-          attributes: {},
-          authenticator: "vercel-oidc",
-          kind: "user",
-        },
-      },
-      channel: { kind: "http" },
-      environment: "development",
-    });
-
-    expect(audience).toBe("private");
-    expect(resolveTracePolicy(localTracePolicy, traceContext(audience))).toEqual({
-      action: "record",
-      recordInputs: true,
-      recordOutputs: true,
-    });
   });
 });

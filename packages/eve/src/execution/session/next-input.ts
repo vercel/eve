@@ -1,11 +1,11 @@
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
-import { pendingContinuation } from "#reactions/continuation.js";
+import { pendingContinuation, pendingSessionEnd } from "#definitions/continuation.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { routeSelectedDelivery } from "#execution/session/route-selected-delivery.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import type {
   ControlOrigin,
   SessionControl,
@@ -21,30 +21,27 @@ export type NextTurnInstruction =
   | { readonly kind: "prewarm"; readonly targetDeploymentId: string }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage }
   | { readonly kind: SessionControl; readonly origin?: ControlOrigin }
+  | { readonly kind: "end"; readonly hook: string }
   | { readonly kind: "closed" }
   | { readonly kind: "cancel-turn"; readonly origin?: ControlOrigin }
-  /** `session.cancel()` while no turn runs, but tasks are working. */
   | { readonly kind: "cancel-working-tasks"; readonly origin?: ControlOrigin }
   | TurnSelection;
 
-/**
- * Waits for the next input the parked owner must act on. Fully routed
- * descendant deliveries leave nothing for the parent, so the wait continues.
- */
 export async function nextTurnDelivery(input: {
   readonly inbox: SessionInboxReader &
     Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
   readonly cursor: SessionStateCursor;
   readonly hasWorkingTasks: () => boolean;
   readonly queue: SessionInputQueue;
-  /** Settles a control that changes nothing; a session that hasn't started defers it. */
   readonly ignore: (settlement: ControlSettlement) => Promise<void>;
+  readonly whileWaiting?: () => Promise<void>;
 }): Promise<NextTurnInstruction> {
   const { inbox, cursor, queue } = input;
-  // A delivery admitted while the owner was fully idle (nothing queued, nothing
-  // pumped) is the only kind that may move the session to another deployment.
   let freshSequence: number | undefined;
   while (true) {
+    const end = pendingSessionEnd(cursor.serializedContext);
+    if (end !== undefined) return { kind: "end", ...end };
+
     const selected = queue.takeNext({
       freshSequence: inbox.hasPending() ? undefined : freshSequence,
     });
@@ -53,22 +50,22 @@ export async function nextTurnDelivery(input: {
         ? { kind: selected.control }
         : { kind: selected.control, origin: selected.origin };
     if (selected?.kind === "turn") {
-      const routed = await routeSelectedDelivery(selected, cursor);
-      if (routed.kind === "cancel-turn") return routed;
+      const routed = await cursor.advance((state) =>
+        ingestDelivery({ ...state, delivery: selected.delivery }),
+      );
+      const endAfterRoute = pendingSessionEnd(cursor.serializedContext);
+      if (endAfterRoute !== undefined) return { kind: "end", ...endAfterRoute };
+      if (routed.kind === "cancel-turn") return { kind: "cancel-turn" };
       if (routed.kind === "consumed") continue;
-      return routed;
+      return { ...selected, delivery: routed.delivery };
     }
 
-    // A hook continues the turn that settled only once nothing else waits; input that starts
-    // another turn first discards it. Its idempotency key admits it once.
     if (queue.pendingCount === 0 && !inbox.hasPending()) {
       const continuation = pendingContinuation(
         cursor.serializedContext,
         latestTurnIdOf(storedProjection(readDurableSession(cursor.sessionState).state)),
       );
       if (continuation !== undefined) {
-        // Behind an awaited handover, older input is queued but unreadable: wait for it, so the
-        // continuation yields to it as it would to anything readable.
         if (inbox.awaitingHandover) {
           await inbox.whenHandoverSettled();
           continue;
@@ -82,10 +79,7 @@ export async function nextTurnDelivery(input: {
       if (targetDeploymentId !== undefined) return { kind: "prewarm", targetDeploymentId };
     }
 
-    // A delivery may already be in the pump queue by the time the owner exits
-    // its committed waiting step. It is still an idle arrival when no earlier
-    // input was admitted; the post-read `hasPending()` check below rejects a
-    // burst with later buffered input.
+    if (!inbox.hasPending()) await input.whileWaiting?.();
     const wasIdle = queue.pendingCount === 0;
     const payload = await inbox.next();
     if (payload === undefined) return { kind: "closed" };

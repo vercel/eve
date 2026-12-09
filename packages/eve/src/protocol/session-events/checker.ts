@@ -1,12 +1,3 @@
-// The stream checker: the lifecycle rules, checked line by line. Tests run it over golden streams,
-// and development runs it in the writer, so a producer mistake surfaces where it happens.
-//
-// It checks what a fact may assume about the entities it names: that they were introduced, that
-// each ends once with an outcome from its closed set, and that whatever an owner holds ends in the
-// owner's commit. It folds each fact into its own copy of the shared view and reads ownership from
-// the one tree, so its rules hold for every family alike. Facts and progress of unknown types
-// pass, as readers ignore them.
-
 import {
   FACT_CATALOG,
   isFactType,
@@ -15,16 +6,14 @@ import {
   isTerminalType,
   type Family,
 } from "./catalog.js";
+import { registerStreamLineChecker } from "./checker-hook.js";
 import type { StoredLine } from "./envelope.js";
 import type { Fact, Progress } from "./facts.js";
+import type { CallStartedData } from "./families/call.js";
 import { copyView, emptySessionView, foldReceivedEvent } from "../session-projection/fold.js";
 import type { InteractionRow, SessionView } from "../session-projection/tables.js";
-import {
-  activeTurn,
-  interactionOwner,
-  subjectTurn,
-  waiting,
-} from "../session-projection/selectors.js";
+import { activeTurn, interactionOwner, subjectTurn } from "../session-projection/selectors.js";
+import { waiting } from "../session-projection/ui-selectors.js";
 import {
   type Family as TreeFamily,
   isOpen,
@@ -34,7 +23,9 @@ import {
   rowOf,
 } from "../session-projection/tree.js";
 
+/** A way a session stream broke the event contract: where it happened, which rule, and why. */
 export interface Violation {
+  /** The position of the line that broke the rule. */
   readonly position: number;
   /** The fact's index in its commit; absent for a progress record or the whole line. */
   readonly index?: number;
@@ -43,6 +34,7 @@ export interface Violation {
   readonly message: string;
 }
 
+/** The contract rule a {@link Violation} broke. */
 export type ViolationRule =
   | "envelope"
   | "schema"
@@ -57,14 +49,15 @@ export type ViolationRule =
   | "progress"
   | "paused-on-person"
   | "serves-running-task"
-  | "batch-settles-together";
+  | "batch-settles-together"
+  | "cleared-before-start";
 
+/** Checks a session stream line by line against the event contract, reporting each {@link Violation}. */
 export interface StreamChecker {
   /** Checks the next line. Positions must increase; a repeated position is a duplicate, skipped. */
   check(line: StoredLine, position: number): readonly Violation[];
 }
 
-/** The tree's family for a catalog family; `undefined` for the session, usage, and children. */
 const TREE_FAMILY: Partial<Record<Family, TreeFamily>> = {
   call: "call",
   content: "part",
@@ -88,7 +81,6 @@ const ID_FIELDS: Readonly<Record<string, TreeFamily>> = {
   turnId: "turn",
 };
 
-/** The entities a fact names besides its own: its `…Id` fields, and keyed owners. */
 function referencesOf(data: Readonly<Record<string, unknown>>, ownId: string): Ref[] {
   const refs: Ref[] = [];
   for (const [field, value] of Object.entries(data)) {
@@ -105,11 +97,7 @@ function referencesOf(data: Readonly<Record<string, unknown>>, ownId: string): R
 
 export function createStreamChecker(
   options: {
-    /** Schema validation, from `schemas.ts`, for tests and development. */
     readonly validate?: (record: unknown, kind: "fact" | "progress") => string | undefined;
-    /** Check from a checkpoint's operational view, including retained ownership ancestors.
-     * Forgotten history cannot establish global identity uniqueness; full-stream checks can.
-     */
     readonly seed?: SessionView;
   } = {},
 ): StreamChecker {
@@ -187,7 +175,6 @@ export function createStreamChecker(
     },
   };
 
-  /** Checks one known fact against the view before it; returns what it ends, if anything. */
   function checkFact(
     fact: Fact,
     fail: (rule: ViolationRule, message: string) => void,
@@ -237,6 +224,7 @@ export function createStreamChecker(
           );
       }
     }
+    if (fact.type === "call.started") checkCleared(fact.data, fail);
     if (fact.type === "call.started" && fact.data.taskId !== undefined) {
       if (view.tasks[fact.data.taskId]?.status === "ended")
         fail(
@@ -256,7 +244,6 @@ export function createStreamChecker(
         return undefined;
       case "complete": {
         if (row !== undefined) fail("one-terminal", `${family} "${id}" completes twice.`);
-        // A part no run wrote belongs to the turn its scope names.
         const owner =
           data.runId !== undefined
             ? refOf({ runId: String(data.runId) })
@@ -265,7 +252,6 @@ export function createStreamChecker(
           fail("schema", `${family} "${id}" names no run, and its scope names no turn.`);
           return undefined;
         }
-        // The reference check above covers `data.runId`, but not a turn named only in scope.
         if (rowOf(view, owner.family, owner.id) === undefined) {
           if (data.runId === undefined)
             fail(
@@ -304,10 +290,6 @@ export function createStreamChecker(
     }
   }
 
-  /**
-   * What a line that announces a wait or decides approvals promises, checked once it folds: an
-   * announced turn waits on a person, and a person's decision settles its whole batch.
-   */
   function checkWaitPromises(
     facts: readonly Fact[],
     report: (rule: ViolationRule, message: string, at: { readonly index: number }) => void,
@@ -339,7 +321,42 @@ export function createStreamChecker(
     });
   }
 
-  /** A run's attempts go up, one `model.started` each; `model.retried` names the current one. */
+  function checkCleared(
+    data: CallStartedData,
+    fail: (rule: ViolationRule, message: string) => void,
+  ): void {
+    const { callId, clearedBy } = data;
+    const own = Object.values(view.interactions)
+      .filter(
+        (row) =>
+          row.request.kind === "approval" &&
+          row.origin === undefined &&
+          "callId" in row.subject &&
+          row.subject.callId === callId,
+      )
+      .sort((a, b) => a.introducedAt - b.introducedAt);
+    const named =
+      clearedBy !== undefined && "interactionId" in clearedBy ? clearedBy.interactionId : undefined;
+    const latest = own.at(-1);
+    if (latest === undefined) {
+      if (named !== undefined)
+        fail("cleared-before-start", `call "${callId}" names "${named}", not an approval of it.`);
+      return;
+    }
+    if (own.some((row) => row.status === "open"))
+      fail("cleared-before-start", `call "${callId}" starts while its approval is open.`);
+    else if (latest.outcome !== "accepted")
+      fail(
+        "cleared-before-start",
+        `call "${callId}" starts after its approval settled "${String(latest.outcome)}".`,
+      );
+    else if (named !== latest.interactionId)
+      fail(
+        "cleared-before-start",
+        `call "${callId}" starts cleared by ${JSON.stringify(clearedBy ?? null)}, not by its approval "${latest.interactionId}".`,
+      );
+  }
+
   function checkAttempt(fact: Fact, fail: (rule: ViolationRule, message: string) => void): void {
     if (fact.type !== "model.started" && fact.type !== "model.retried") return;
     const { attempt, runId } = fact.data;
@@ -408,4 +425,25 @@ export function createStreamChecker(
       }
     }
   }
+}
+
+export function registerStreamContractChecker(): void {
+  registerStreamLineChecker((view, line, position) => {
+    if (!("facts" in line)) return;
+    const seed =
+      view.session.status === "new" &&
+      (line.facts[0] as Fact | undefined)?.type !== "session.started"
+        ? { ...view, session: { ...view.session, status: "open" as const } }
+        : view;
+    const violations = createStreamChecker({ seed }).check(line, position);
+    if (violations.length === 0) return;
+    throw new Error(
+      `Session event contract: ${violations
+        .map(
+          (violation) =>
+            `${violation.rule} at ${violation.position}:${violation.index ?? "progress"}: ${violation.message}`,
+        )
+        .join("; ")}`,
+    );
+  });
 }

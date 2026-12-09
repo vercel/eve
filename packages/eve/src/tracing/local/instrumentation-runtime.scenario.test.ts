@@ -23,7 +23,16 @@ import {
   sessionIdempotencyKey,
   turnIdempotencyKey,
 } from "#instrumentation/lifecycle.js";
-import { installLocalInstrumentationRuntime } from "#tracing/local/instrumentation-runtime.js";
+import { installInstrumentationRuntime } from "#tracing/eve/install-instrumentation-runtime.js";
+import {
+  collectOtelPipeline,
+  managedOtelIntegration,
+  otel,
+} from "#tracing/eve/otel-declaration.js";
+import {
+  createLocalTracesProcessor,
+  resolveLocalTracesExportPolicy,
+} from "#tracing/local/traces.js";
 import {
   localTraceConversationMarker,
   localTraceIndexedMarker,
@@ -51,14 +60,19 @@ describe("local instrumentation runtime", () => {
   it("persists the agent trace hierarchy in OTLP segments", async () => {
     const appRoot = await mkdtemp(join(tmpdir(), "eve-local-traces-"));
     temporaryDirectories.push(appRoot);
-    // Resolve and cache the public API tracer before eve installs its vendored
-    // provider, matching an authored module's normal module-scope setup.
     const authoredTracer = (
       require("@opentelemetry/api") as typeof import("@opentelemetry/api")
     ).trace.getTracer("test-user");
-    const runtime = installLocalInstrumentationRuntime({
-      appRoot,
+    const runtime = installInstrumentationRuntime({
+      collected: collectOtelPipeline([
+        otel({ tracePolicy: () => true }),
+        managedOtelIntegration({
+          exportPolicy: resolveLocalTracesExportPolicy(),
+          spanProcessors: [createLocalTracesProcessor({ appRoot })],
+        }),
+      ]),
       frameworkVersion: "test",
+      providers: [],
       serviceName: "test-agent",
     });
     const scope: InstrumentationScope = instrumentationScope(
@@ -183,7 +197,6 @@ describe("local instrumentation runtime", () => {
         idempotencyKey: turnIdempotencyKey("session-1", "turn-1"),
         sessionId: "session-1",
         turnId: "turn-1",
-        // Settling the turn emits the turn span with the pre-allocated id.
         outcome: "completed",
         type: "turn.settled",
       });

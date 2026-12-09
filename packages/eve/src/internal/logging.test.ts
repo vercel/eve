@@ -8,19 +8,16 @@ import {
 } from "#compiled/@opentelemetry/api/index.js";
 import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
 
+import "#runtime/register-eve-host.js";
+import { recordErrorOnSpan } from "#tracing/eve/logging-telemetry-sink.js";
 import {
   createErrorId,
   createLogger,
   formatError,
   logError,
-  recordErrorOnSpan,
   setLogRecordSubscriber,
   type LogRecord,
 } from "#internal/logging.js";
-
-// ---------------------------------------------------------------------------
-// createErrorId
-// ---------------------------------------------------------------------------
 
 describe("createErrorId", () => {
   it("returns a unique opaque string each call", () => {
@@ -91,10 +88,6 @@ describe("span error content policy", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// formatError
-// ---------------------------------------------------------------------------
-
 describe("formatError", () => {
   it("pins name and message fields and reuses the provided errorId", () => {
     const error = new TypeError("bad input");
@@ -117,12 +110,27 @@ describe("formatError", () => {
 
     const out = formatError(outer);
 
-    // The inspect dump should carry both the outer message and the
-    // inner cause's responseBody so operators can grep either side.
     expect(out.detail).toContain("gateway wrap");
     expect(out.detail).toContain("upstream 400");
     expect(out.detail).toContain("responseBody");
     expect(out.detail).toContain("invalid input");
+  });
+
+  it("renders circular, aggregate, and oversized details within the byte budget", () => {
+    const loop: Record<string, unknown> = { label: "loop" };
+    loop.self = loop;
+    loop.payload = "é".repeat(20_000);
+    const error = new AggregateError([new Error("first child")], "batch failed", { cause: loop });
+
+    const detail = String(formatError(error).detail);
+
+    expect(detail).toContain("batch failed");
+    expect(detail).toContain("first child");
+    expect(detail).toContain("[Circular]");
+    expect(detail.endsWith("<…truncated>")).toBe(true);
+    expect(Buffer.byteLength(detail.slice(0, -"<…truncated>".length))).toBeLessThanOrEqual(
+      16 * 1024,
+    );
   });
 
   it("does not include name when the throwable is not an Error", () => {
@@ -132,10 +140,6 @@ describe("formatError", () => {
   });
 
   it("extracts name and message off plain-object throwables (post structured-clone)", () => {
-    // Workflow step boundaries strip Errors to plain objects via
-    // structured clone. `formatError` must still surface `name` so
-    // `emitTerminalSessionFailureStep` can derive a useful `code`,
-    // and `message` so the user-visible event isn't JSON-stringified.
     const out = formatError({
       name: "EveAttachmentError",
       message: "image exceeds 5 megabytes",
@@ -145,10 +149,6 @@ describe("formatError", () => {
     expect(out.message).toBe("image exceeds 5 megabytes");
   });
 });
-
-// ---------------------------------------------------------------------------
-// createLogger
-// ---------------------------------------------------------------------------
 
 describe("createLogger", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
@@ -257,10 +257,6 @@ describe("createLogger", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// EVE_LOG_LEVEL filtering
-// ---------------------------------------------------------------------------
-
 describe("level filtering", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
   let warnSpy: ReturnType<typeof vi.spyOn>;
@@ -319,10 +315,6 @@ describe("level filtering", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// logError
-// ---------------------------------------------------------------------------
-
 describe("logError", () => {
   let errorSpy: ReturnType<typeof vi.spyOn>;
 
@@ -364,5 +356,34 @@ describe("logError", () => {
         detail: expect.stringContaining("upstream"),
       },
     });
+  });
+
+  it("caps array entries when inspecting large error payloads", () => {
+    const logger = createLogger("ns");
+    const err = Object.assign(new Error("boom"), {
+      items: Array.from({ length: 150 }, (_, index) => index),
+    });
+    logError(logger, "model failed", err);
+
+    const detail = (errorSpy.mock.calls[0]?.[1] as { error?: { detail?: string } })?.error?.detail;
+    expect(detail).toContain("... 50 more");
+    expect(detail).not.toContain("149");
+  });
+
+  it("renders enumerable getters as [Getter] without invoking them", () => {
+    const logger = createLogger("ns");
+    const err = new Error("original failure");
+    Object.defineProperty(err, "detail", {
+      enumerable: true,
+      get() {
+        throw new Error("getter failed");
+      },
+    });
+
+    expect(() => logError(logger, "model failed", err)).not.toThrow();
+    const detail = (errorSpy.mock.calls[0]?.[1] as { error?: { detail?: string } })?.error?.detail;
+    expect(detail).toContain("original failure");
+    expect(detail).toContain("detail: [Getter]");
+    expect(detail).not.toContain("getter failed");
   });
 });

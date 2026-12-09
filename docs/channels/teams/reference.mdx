@@ -2,6 +2,9 @@
 title: "Microsoft Teams Reference"
 description: "Teams channel options, credentials, dispatch, Connector security, delivery, Adaptive Card human-in-the-loop, sign-ins, and attachments."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `teamsChannel` from `eve/channels/teams`. For setup and common tasks, start with [Microsoft Teams](/docs/channels/teams).
@@ -74,6 +77,48 @@ export default teamsChannel({
 });
 ```
 
+### Session operations
+
+`onMessage` also gets the session operations of the message's chat or thread on `ctx`, the same ones Slack message hooks get:
+
+```ts
+async onMessage(ctx, message) {
+  // Independent examples; a handler normally calls one.
+  await ctx.send("Run a separate turn."); // the only call that can create a session
+  await ctx.respond(answers);
+  await ctx.cancel(); // stop the running turn without sending input
+  await ctx.compact();
+  await ctx.clear(); // keep the session, drop its model history
+  await ctx.end({ reason: "Start over" });
+  const session = await ctx.resolveSession(); // pin later work to the current session ID
+  return null;
+}
+```
+
+`ctx.send()` and `ctx.respond()` use the sender's `defaultTeamsAuth` unless you pass `auth`. Each operation returns a `Delivery` receipt. `ctx.cancel()` does nothing on an idle session and throws `SessionNotActiveError` in a chat or thread without a session.
+
+A personal chat keeps one session, so a reset command is how a person starts fresh there. `ctx.end()` ends the session, including any running turn, and the next message starts a new one with fresh history, state, and sandbox. It throws `SessionNotActiveError` when no session answers, so check `ctx.isSubscribed()` first:
+
+```ts title="agent/channels/teams.ts"
+import { defaultTeamsAuth, teamsChannel } from "eve/channels/teams";
+
+export default teamsChannel({
+  async onMessage(ctx, message) {
+    if (message.from.role === "bot" || message.from.id === message.recipient.id) return null;
+    if (message.scope !== "personal" && !message.isBotMentioned) return null;
+    if (message.text.trim() === "/new") {
+      if (await ctx.isSubscribed()) await ctx.end({ reason: "Teams user requested /new" });
+      await ctx.thread.post("Started a fresh conversation.");
+      return null;
+    }
+    return { auth: defaultTeamsAuth(message) };
+  },
+  onAnswers: (_ctx, activity) => ({ auth: defaultTeamsAuth(activity) }),
+});
+```
+
+Return `null` after `ctx.end()` to treat the message as a command, or `{ auth }` to make it the first turn of the new session.
+
 ## Delivery
 
 Replies post as Markdown (`textFormat: "markdown"`), and long text is split across messages. A typing indicator shows when a turn starts and on each tool call. `thread.mentionUser()` shows the display name, or the user ID, as literal text, while the mention still targets the original user.
@@ -84,7 +129,7 @@ Outbound Connector requests need an HTTPS URL without credentials, a query strin
 
 ## Human-in-the-loop (HITL)
 
-Each approval or question (`interaction.opened`) renders as an Adaptive Card. Approval cards show the tool input in the card and in the fallback text. Buttons and options map to `Action.Submit`, selects to `Input.ChoiceSet`, and free text to `Input.Text`. Submissions don't need a mention, and each one resumes the thread recorded in its card.
+Each approval or question (`interaction.opened`) renders as an Adaptive Card. Approval cards show the tool input in the card and in the fallback text. Buttons and options map to `Action.Submit`, selects to `Input.ChoiceSet`, and free text to `Input.Text`. A select's `initialOptionId` becomes the choice set's starting value, so **Submit** sends that option unless the person changes it. Submissions don't need a mention, and each one resumes the thread recorded in its card.
 
 By default, a submission answers as the Teams user who clicked. If you set `onMessage`, also set `onAnswers` with the same policy. Otherwise eve rejects every card submission. Return `{ auth: defaultTeamsAuth(activity) }` to accept the submitting user.
 
@@ -123,22 +168,17 @@ export default teamsChannel({
 
 `teamsChannel(config)` takes these options. All are optional.
 
-| Option                | Default                                                                 | Description                                                                                                                                                                        |
-| --------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `credentials`         | `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD`, and `MICROSOFT_TENANT_ID` | From `connectTeamsCredentials(...)`, or `{ appId, appPassword, tenantId, tokenProvider, webhookVerifier }`. `TEAMS_APP_ID`, `TEAMS_APP_PASSWORD`, and `TEAMS_TENANT_ID` also work. |
-| `route`               | `/eve/v1/teams`                                                         | Messaging endpoint path.                                                                                                                                                           |
-| `api`                 | `https://login.microsoftonline.com` and the global `fetch`              | `{ loginBaseUrl, fetch }` for Connector token requests.                                                                                                                            |
-| `adaptiveCardVersion` | `"1.5"`                                                                 | Adaptive Card schema version for HITL and sign-in cards.                                                                                                                           |
-| `turnPolicy`          | `"steer"`                                                               | `"steer"` or `"queue"` for messages that arrive during a turn.                                                                                                                     |
-| `files`               | Enabled, Microsoft hosts only, up to 25 MB                              | `{ enabled, allowedHosts, uploadPolicy }`. See [Attachments](#attachments).                                                                                                        |
-| `onMessage`           | Personal chats and direct mentions                                      | `(ctx, message)` hook. Return `{ auth }` to dispatch or `null` to ignore.                                                                                                          |
-| `onAnswers`           | The submitting user, unless `onMessage` is set                          | `(ctx, activity)` hook that authorizes HITL submissions. With a custom `onMessage` and no `onAnswers`, eve rejects them.                                                           |
-| `onInvoke`            | Acknowledge with `200 OK`                                               | `(ctx, activity)` hook for invokes that aren't HITL.                                                                                                                               |
-| `events`              | eve's default handlers                                                  | Per-event handler overrides.                                                                                                                                                       |
+| Option                | Default                                                                 | Description                                                                                                                                                                                                         |
+| --------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `credentials`         | `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD`, and `MICROSOFT_TENANT_ID` | From `connectTeamsCredentials(...)`, or `{ appId, appPassword, tenantId, tokenProvider, webhookVerifier }`. `TEAMS_APP_ID`, `TEAMS_APP_PASSWORD`, and `TEAMS_TENANT_ID` also work.                                  |
+| `route`               | `/eve/v1/teams`                                                         | Messaging endpoint path.                                                                                                                                                                                            |
+| `api`                 | `https://login.microsoftonline.com` and the global `fetch`              | `{ loginBaseUrl, fetch }` for Connector token requests.                                                                                                                                                             |
+| `adaptiveCardVersion` | `"1.5"`                                                                 | Adaptive Card schema version for HITL and sign-in cards.                                                                                                                                                            |
+| `turnPolicy`          | `"steer"`                                                               | `"steer"` or `"queue"` for messages that arrive during a turn. `{ mode: "steer", principal }` also decides whether another person's message joins. See [Overlapping messages](/docs/channels#overlapping-messages). |
+| `files`               | Enabled, Microsoft hosts only, up to 25 MB                              | `{ enabled, allowedHosts, uploadPolicy }`. See [Attachments](#attachments).                                                                                                                                         |
+| `onMessage`           | Personal chats and direct mentions                                      | `(ctx, message)` hook. Return `{ auth }` to dispatch or `null` to ignore.                                                                                                                                           |
+| `onAnswers`           | The submitting user, unless `onMessage` is set                          | `(ctx, activity)` hook that authorizes HITL submissions. With a custom `onMessage` and no `onAnswers`, eve rejects them.                                                                                            |
+| `onInvoke`            | Acknowledge with `200 OK`                                               | `(ctx, activity)` hook for invokes that aren't HITL.                                                                                                                                                                |
+| `events`              | eve's default handlers                                                  | Per-event handler overrides.                                                                                                                                                                                        |
 
 The channel mounts `POST /eve/v1/teams`.
-
-## What to read next
-
-- [Channels overview](/docs/channels): what every channel shares, and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic

@@ -1,0 +1,14 @@
+allowBuilds:
+  lefthook: false
+minimumReleaseAgeExclude:
+  - "@ai-sdk/*"
+  - ai
+  - eve
+  - "@eve/*"
+  - "@vercel/*"
+ignoredOptionalDependencies:
+  - "@mongodb-js/zstd"
+  - node-liblzma
+
+overrides:
+  "vite@>=8.0.0 <8.3.7": 8.3.8

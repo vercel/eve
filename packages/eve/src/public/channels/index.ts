@@ -1,4 +1,14 @@
-export { InvalidSessionHistoryError, type SessionHistoryMessage } from "#shared/session-history.js";
+export {
+  InvalidSessionHistoryError,
+  type SessionHistoryAssistantMessage,
+  type SessionHistoryAssistantPart,
+  type SessionHistoryFilePart,
+  type SessionHistoryMessage,
+  type SessionHistoryTextPart,
+  type SessionHistoryToolPart,
+  type SessionHistoryUserMessage,
+  type SessionHistoryUserPart,
+} from "#shared/session-history.js";
 export {
   defineChannel,
   disableRoute,
@@ -16,7 +26,12 @@ export {
   type ChannelAudience,
   type AudienceCaller,
   type AudienceContext,
+  type ConversationContext,
   type ConversationEnvironment,
+  type ConversationSpace,
+  type ConversationSpaceContext,
+  type ConversationSpaceType,
+  type ConversationSpaceVisibility,
   type ChannelFrom,
   type ChannelReceiveContext,
   type ChannelResolveSession,
@@ -34,6 +49,8 @@ export {
   type ChannelContinuationOps,
   type ChannelEvents,
   type InferChannelMetadata,
+  type PrincipalPolicy,
+  type TurnMode,
   type TurnPolicy,
   type RouteDefinition,
   type RouteHandlerArgs,
@@ -57,6 +74,7 @@ export {
   type CommittedLine,
 } from "#public/definitions/channel.js";
 export { attachmentError } from "#public/channels/attachment-error.js";
+export { publicRoutePath } from "#public/channels/public-route-path.js";
 export type {
   FetchFileContext,
   FetchFileFunction,

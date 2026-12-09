@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakePrompter } from "#internal/testing/fake-prompter.js";
 import { headlessAsker, withAnswers } from "#setup/ask.js";
+import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
 import { applyDiscordSetup, prepareDiscordSetup, type DiscordSetupDeps } from "./setup.js";
@@ -11,7 +12,6 @@ const COMMAND_ANSWERS = {
   "discord-command-name": "ask",
   "discord-command-description": "Ask the eve agent",
 };
-// Answering messages asks no command questions, so none are supplied.
 const GATEWAY_ANSWERS = {
   "discord-messages": "gateway",
   "discord-bot-token": " bot-token ",
@@ -91,7 +91,6 @@ describe("Discord setup", () => {
     expect(written().get("/project/daemon/main.ts")).toContain(
       'runDiscordGatewayRelay({\n  credentials: connectDiscordCredentials("discord/agent")',
     );
-    // Setup turned the intent on, so thread follow-ups work without a mention.
     expect(effects.enableMessageContent).toHaveBeenCalledWith("bot-token");
     expect(written().get("/project/daemon/main.ts")).toContain("messageContent: true,");
     expect([...written().keys()]).toEqual(
@@ -101,13 +100,15 @@ describe("Discord setup", () => {
         "/project/daemon/.dockerignore",
       ]),
     );
+    expect(JSON.parse(written().get("/project/daemon/package.json")!)).toMatchObject({
+      dependencies: { "@vercel/connect": resolveConnectPackageVersion() },
+    });
     expect(JSON.parse(written().get("/project/vercel.json")!)).toEqual({
       daemons: {
         "discord-gateway": { entrypoint: "Dockerfile", instances: { iad1: 1 }, root: "daemon" },
       },
       framework: "eve",
     });
-    // View Channels, Send Messages, Read Message History, Create Public Threads, Send Messages in Threads.
     expect(completion.facts).toContainEqual({
       kind: "url",
       label: "Discord bot install URL",

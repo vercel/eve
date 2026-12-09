@@ -2,18 +2,20 @@ import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 
+import type { ToolDefinition } from "eve/tools";
+
+import { buildAgentGraphFromSource } from "../../../eve/dist/src/compiler/build-agent-graph.js";
 import type { CompilerDiagnostic } from "../../../eve/dist/src/compiler/diagnostics.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "../../../eve/dist/src/compiler/manifest.js";
-import { compileAgentManifest } from "../../../eve/dist/src/compiler/normalize-manifest.js";
 import { discoverAgent } from "../../../eve/dist/src/discover/discover-agent.js";
-import { bundleAuthoredModuleMapForGeneration } from "../../../eve/dist/src/internal/authored-module-loader.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
+import { declared } from "../../../eve/dist/src/runtime/types.js";
+import { toInputSchema } from "../../../eve/dist/src/tools/schema.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 let root: string;
@@ -30,7 +32,6 @@ before(async () => {
   const config = await tryReadExtensionBuildConfig(extensionRoot);
   assert.ok(config);
   await buildExtensionPackage(extensionRoot, config);
-  // Consume only the distribution, so source discovery cannot hide a packaging regression.
   await rm(join(extensionRoot, "extension"), { recursive: true });
 });
 
@@ -60,46 +61,58 @@ async function compileConsumer(name: string, gitConfig: string) {
     [],
   );
   const diagnostics: CompilerDiagnostic[] = [];
-  const manifest = await compileAgentManifest(discovered.manifest, { diagnostics });
+  const { graph } = await buildAgentGraphFromSource(discovered.manifest, { diagnostics });
   assert.deepEqual(
     diagnostics.filter((item) => item.severity === "error"),
     [],
   );
-  return { appRoot, manifest };
+  return graph.root.agent;
 }
 
 test("built extension mounts as git with only session-resolved GitHub contributions", async () => {
-  const { manifest } = await compileConsumer("git-manifest-consumer", "{}");
-  assert.ok(manifest.dynamicSkills.some((entry) => entry.slug === "git__pr"));
-  assert.ok(manifest.dynamicInstructions.some((entry) => entry.slug === "git__github"));
-  assert.ok(manifest.dynamicTools.some((entry) => entry.slug === "git__gh"));
-  assert.ok(!manifest.tools.some((tool) => tool.name.startsWith("git__")));
+  const agent = await compileConsumer("git-manifest-consumer", "{}");
+  assert.ok(declared(agent, "skill").some(({ slug }) => slug === "git__pr"));
+  assert.ok(declared(agent, "instructions").some(({ slug }) => slug === "git__github"));
+  assert.ok(declared(agent, "tool").some(({ slug }) => slug === "git__gh"));
+  assert.ok(!agent.tools.some(({ name }) => name.startsWith("git__")));
 });
 
 test("git__gh resolves an executable tool when GitHub is configured", async () => {
-  const { appRoot, manifest } = await compileConsumer(
+  const agent = await compileConsumer(
     "git-gh-consumer",
     '{ github: { connector: "github/acme-bot", authorize: () => true, async broker() {}, principalType: "app" } }',
   );
-  const resolver = manifest.dynamicTools.find((entry) => entry.slug === "git__gh");
+  const resolver = declared(agent, "tool").find(({ slug }) => slug === "git__gh");
   assert.ok(resolver);
 
-  // Evaluate the packaged resolver through the app bundle, not its source export.
-  const moduleMapPath = join(appRoot, ".eve", "compile", "module-map.mjs");
-  const { code } = await bundleAuthoredModuleMapForGeneration({ appRoot, manifest, moduleMapPath });
-  await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
-  await writeFile(moduleMapPath, code);
-  const { moduleMap } = await import(pathToFileURL(moduleMapPath).href);
-  const definition =
-    moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID].modules[resolver.sourceId].default;
-  // A defineDynamic() value is opaque; eve keeps its function under this cross-instance brand.
-  const tool = await definition[Symbol.for("eve.dynamic")]();
+  const tool = (await resolver.evaluate({} as never)) as ToolDefinition | null;
   assert.ok(tool, "gh resolved to null with github configured");
-  const input = tool.inputSchema.parse({
+  const schema = toInputSchema(tool.inputSchema);
+  assert.ok(schema);
+  const toolInput = {
     command: "gh repo view acme/project",
     description: "Read the project metadata.",
     repository: "acme/project",
-  });
-  assert.equal(tool.approval({ toolInput: input }), "not-applicable");
+  };
+  const input = await schema["~standard"].validate(toolInput);
+  assert.deepEqual(input, { value: toolInput });
+  assert.ok(typeof tool.approval === "function");
+  assert.equal(
+    await tool.approval({
+      abortSignal: new AbortController().signal,
+      callId: "manifest-gh-call",
+      getSandbox() {
+        throw new Error("gh approval should not start a sandbox");
+      },
+      session: {
+        auth: { current: null, initiator: null, steeredBy: [] },
+        id: "manifest-gh",
+        turn: { id: "manifest-gh-turn", sequence: 0 },
+      },
+      toolInput,
+      toolName: "git__gh",
+    }),
+    "not-applicable",
+  );
   assert.equal(typeof tool.execute, "function");
 });

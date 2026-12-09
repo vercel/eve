@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { assertInstalledEve, createEveHarness, eveSettings, runnerFiles } from "./eve/index.ts";
+import { RUNNER_PROTOCOL } from "./eve/runner-protocol.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+test("eve settings record the runner protocol and reasoning level", () => {
+  assert.equal(typeof RUNNER_PROTOCOL, "number");
+  assert.deepEqual(eveSettings("installed@1.5.0", "high"), {
+    eve: "installed@1.5.0",
+    reasoning: "high",
+    nodeVersion: "24.19.0",
+    runnerProtocol: RUNNER_PROTOCOL,
+  });
+  assert.deepEqual(eveSettings("prebuilt"), {
+    eve: "prebuilt",
+    nodeVersion: "24.19.0",
+    runnerProtocol: RUNNER_PROTOCOL,
+  });
+});
+
+test("eve harness passes standard benchmark env vars without EVE_DEV", () => {
+  const harness = createEveHarness({
+    agentDir: "/tmp/my-agent",
+    eve: { kind: "installed" },
+    reasoning: "high",
+  });
+  assert.equal(harness.name, "eve");
+  assert.equal(harness.contender, "my-agent");
+  const env = harness.env({
+    model: "anthropic/claude-sonnet-5.5",
+    installDir: "/installed-agent",
+    instructionPath: "/installed-agent/instruction.md",
+    taskWorkdir: "/app",
+    logsDir: "/logs/agent",
+    mcpServers: [
+      { name: "fixture", transport: "streamable-http", url: "http://fixture/mcp", args: [] },
+    ],
+  });
+  assert.equal(env.EVE_BENCH_MODEL, "anthropic/claude-sonnet-5.5");
+  assert.equal(env.EVE_BENCH_REASONING, "high");
+  assert.equal(env.EVE_BENCH_TASK_WORKDIR, "/app");
+  assert.equal(env.EVE_BENCH_O11Y_PATH, "/logs/agent/observability.ndjson");
+  assert.equal(env.EVE_BENCH_DEV_MODE, undefined);
+});
+
+test("assertInstalledEve validates node_modules/eve and reports dangling symlinks", async (t) => {
+  const app = await mkdtemp(join(tmpdir(), "eve-installed-test-"));
+  t.after(() => rm(app, { recursive: true, force: true }));
+  await mkdir(join(app, "agent"), { recursive: true });
+  await writeFile(
+    join(app, "package.json"),
+    JSON.stringify({ name: "sample", dependencies: { eve: "workspace:*" } }),
+  );
+  await mkdir(join(app, "node_modules"), { recursive: true });
+  await symlink("../../missing-eve", join(app, "node_modules/eve"));
+
+  await assert.rejects(assertInstalledEve(app), (error: Error) => {
+    assert.match(error.message, /resolved node_modules\/eve/u);
+    assert.match(
+      error.message,
+      new RegExp(resolve(app, "../missing-eve").replaceAll("/", "\\/"), "u"),
+    );
+    return true;
+  });
+
+  await rm(join(app, "node_modules/eve"));
+  await mkdir(join(app, "node_modules/eve/dist"), { recursive: true });
+  await mkdir(join(app, "node_modules/.bin"), { recursive: true });
+  await writeFile(
+    join(app, "node_modules/eve/package.json"),
+    JSON.stringify({ name: "eve", version: "1.5.0" }),
+  );
+  await writeFile(join(app, "node_modules/.bin/eve"), "#!/bin/sh\n");
+
+  const resolved = await assertInstalledEve(app);
+  assert.equal(resolved.eveVersion, "1.5.0");
+  assert.equal(resolved.eveBin, join(app, "node_modules/.bin/eve"));
+});
+
+test("eve stages every module runner.mjs imports", async () => {
+  const pending = ["runner.mjs"];
+  const imported = new Set<string>();
+  while (pending.length) {
+    const file = pending.pop()!;
+    if (imported.has(file)) continue;
+    imported.add(file);
+    const source = await readFile(join(here, "eve", file), "utf8");
+    for (const match of source.matchAll(/from\s+["']\.\/([^"']+)["']/gu)) pending.push(match[1]!);
+  }
+  assert.deepEqual([...runnerFiles].sort(), [...imported].sort());
+});

@@ -3,10 +3,42 @@ import { toolStubOutput } from "#tool-stubs/output.js";
 import { contextStorage } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
 import { ToolStubPlaybackKey, type ToolStubPlayback } from "#context/providers/tool-stubs-key.js";
+import { normalizeToolModelOutput } from "#execution/tool-port/tool-model-output.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 
-/** Tool inputs and approvals have already been checked before a stub can replace execution. */
+const stubWrappedTools = new WeakSet<HarnessToolDefinition>();
+const observedStubErrors = new WeakSet<object>();
+
+export function withToolStub(definition: HarnessToolDefinition): HarnessToolDefinition {
+  if (stubWrappedTools.has(definition)) return definition;
+  const rawExecute = definition.execute;
+  const rawToModelOutput = definition.toModelOutput;
+  if (rawExecute === undefined && rawToModelOutput === undefined) return definition;
+  const wrapped: HarnessToolDefinition = {
+    ...definition,
+    ...(rawExecute !== undefined && {
+      execute: (input: unknown, options: ToolExecuteOptions) =>
+        executeWithToolStub(definition.name, input, options, () => rawExecute(input, options)),
+    }),
+    ...(rawToModelOutput !== undefined && {
+      toModelOutput: (output, context) =>
+        observeToolOutput(definition.name, [{ callId: context.callId }], async () => {
+          const projected = await rawToModelOutput(output, context);
+          normalizeToolModelOutput({
+            output: projected,
+            toolCallId: context.callId,
+            toolName: definition.name,
+          });
+          return projected;
+        }),
+    }),
+  };
+  stubWrappedTools.add(wrapped);
+  return wrapped;
+}
+
 export function executeWithToolStub(
   tool: string,
   input: unknown,
@@ -52,7 +84,6 @@ function contextStubCall(tool: string, input: unknown, callId: string) {
   };
 }
 
-/** Record errors converting stub responses so eval verification can detect them. */
 export async function recordToolStubFailure(
   tool: string,
   callId: string | undefined,
@@ -71,7 +102,6 @@ export async function recordToolStubFailure(
     );
 }
 
-/** Record stub failures even when the caller recovers with fallback output. */
 export async function observeToolOutput<T>(
   tool: string,
   calls: readonly { readonly callId: string; readonly turnId?: string }[],
@@ -81,14 +111,19 @@ export async function observeToolOutput<T>(
   try {
     return await project();
   } catch (error) {
-    try {
-      for (const call of calls) await recordToolStubFailure(tool, call.callId, call.turnId);
-    } catch (reportingError) {
-      throw new AggregateError(
-        [error, reportingError],
-        "Tool output processing and failure reporting failed.",
-        { cause: error },
-      );
+    const alreadyObserved =
+      typeof error === "object" && error !== null && observedStubErrors.has(error);
+    if (!alreadyObserved) {
+      if (typeof error === "object" && error !== null) observedStubErrors.add(error);
+      try {
+        for (const call of calls) await recordToolStubFailure(tool, call.callId, call.turnId);
+      } catch (reportingError) {
+        throw new AggregateError(
+          [error, reportingError],
+          "Tool output processing and failure reporting failed.",
+          { cause: error },
+        );
+      }
     }
     if (recover !== undefined) return recover(error);
     throw error;

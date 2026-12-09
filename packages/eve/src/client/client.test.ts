@@ -34,7 +34,6 @@ function testBinding(
   };
 }
 
-/** A stream whose one line ends the session. */
 function endedStream(): Response {
   return new Response(
     encodeLine({
@@ -251,6 +250,14 @@ describe("Client request policy", () => {
       },
       { data: "https://files.test/note.txt", mediaType: "text/plain", type: "file" },
     ]);
+  });
+
+  it("preserves the original rejection from raw fetch", async () => {
+    const failure = new TypeError("fetch failed");
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(failure);
+    const client = new Client({ baseUrl: "https://eve.test" });
+
+    await expect(client.fetch("/custom")).rejects.toBe(failure);
   });
 
   it("includes response headers in info request errors", async () => {

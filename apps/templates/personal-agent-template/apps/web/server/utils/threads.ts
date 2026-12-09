@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { db, schema } from "@nuxthub/db";
-import type { ThreadRecord, ThreadState, ThreadSummary } from "#eve/types/thread";
+import type { EveSessionCursor, ThreadRecord, ThreadState, ThreadSummary } from "#eve/types/thread";
 import { truncateThreadTitle } from "#eve/types/thread";
 
 const LIST_LIMIT = 50;
@@ -23,15 +23,11 @@ function serializeThreadState(state: ThreadState | undefined) {
 }
 
 function mergeThreadState(incoming: ThreadState): ThreadState {
-  const session = incoming.session;
+  const { inbox, sessionId, streamIndex } = incoming.session;
+  const session: EveSessionCursor = { sessionId, streamIndex };
+  if (inbox) session.inbox = inbox;
 
-  return {
-    session: {
-      sessionId: session.sessionId,
-      streamIndex: session.streamIndex,
-    },
-    events: incoming.events,
-  };
+  return { session, events: incoming.events, history: incoming.history };
 }
 
 function rowToSummary(row: typeof schema.threads.$inferSelect): ThreadSummary {
@@ -105,15 +101,18 @@ export async function updateThreadForUser(
     return undefined;
   }
 
+  const updates: { updatedAt: Date; title?: string; state?: string | null } = {
+    updatedAt: new Date(),
+  };
+  if (patch.title !== undefined) {
+    updates.title = truncateThreadTitle(patch.title);
+  }
+  if (patch.state !== undefined) {
+    updates.state = serializeThreadState(mergeThreadState(patch.state));
+  }
   await db
     .update(schema.threads)
-    .set({
-      updatedAt: new Date(),
-      ...(patch.title !== undefined ? { title: truncateThreadTitle(patch.title) } : {}),
-      ...(patch.state !== undefined
-        ? { state: serializeThreadState(mergeThreadState(patch.state)) }
-        : {}),
-    })
+    .set(updates)
     .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)));
 
   return getThreadForUser(userId, id);

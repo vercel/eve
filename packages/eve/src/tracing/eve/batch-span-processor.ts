@@ -1,11 +1,8 @@
 import { TraceFlags, context, createContextKey } from "#compiled/@opentelemetry/api/index.js";
 import type { SpanExporter, SpanProcessor } from "./otel-configuration.js";
 
-// This is the Symbol.for-backed key used by @opentelemetry/core's
-// suppressTracing(), without pulling that package into eve's runtime.
 const SUPPRESS_TRACING_KEY = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
 
-/** The OpenTelemetry specification's defaults for a batching processor. */
 const DEFAULTS = {
   exportTimeoutMillis: 30_000,
   maxExportBatchSize: 512,
@@ -13,7 +10,6 @@ const DEFAULTS = {
   scheduledDelayMillis: 5_000,
 } as const;
 
-/** Exposed for tests; authors get the defaults. */
 interface BatchSpanProcessorOptions {
   readonly diagnostic?: (
     message: string,
@@ -25,17 +21,50 @@ interface BatchSpanProcessorOptions {
   readonly scheduledDelayMillis?: number;
 }
 
-/**
- * Buffers ended spans and hands them to one exporter in batches.
- *
- * eve owns this rather than taking `@opentelemetry/sdk-trace-base` as a runtime
- * dependency: an exporter needs exactly one thing done for it, and the
- * dependency would arrive with the whole SDK behind it.
- *
- * A full queue drops the newest span rather than growing without bound. An
- * exporter that has stopped draining is already losing telemetry; taking the
- * agent's memory with it would turn that into an outage.
- */
+type BatchProcessorState =
+  | {
+      readonly status: "running";
+      readonly buffer: unknown[];
+      readonly timer: ReturnType<typeof setTimeout> | undefined;
+      readonly pending: Promise<void>;
+    }
+  | { readonly status: "stopped"; readonly shutdownPromise: Promise<void> };
+
+type BatchProcessorEvent =
+  | { readonly type: "schedule-timer"; readonly timer: ReturnType<typeof setTimeout> }
+  | { readonly type: "clear-timer" }
+  | { readonly type: "set-pending"; readonly pending: Promise<void> }
+  | { readonly type: "shutdown"; readonly shutdownPromise: Promise<void> };
+
+function transitionBatchProcessor(
+  state: BatchProcessorState,
+  event: BatchProcessorEvent,
+): BatchProcessorState {
+  switch (event.type) {
+    case "schedule-timer":
+      if (state.status !== "running") {
+        throw new Error(`Cannot schedule span drain timer in "${state.status}" state.`);
+      }
+      if (state.timer !== undefined) {
+        throw new Error("Span drain timer is already scheduled.");
+      }
+      return { ...state, timer: event.timer };
+    case "clear-timer":
+      if (state.status !== "running") return state;
+      if (state.timer !== undefined) clearTimeout(state.timer);
+      return { ...state, timer: undefined };
+    case "set-pending":
+      if (state.status !== "running") {
+        throw new Error(`Cannot schedule span drain in "${state.status}" state.`);
+      }
+      return { ...state, pending: event.pending };
+    case "shutdown":
+      if (state.status === "stopped") return state;
+      if (state.timer !== undefined) clearTimeout(state.timer);
+      return { status: "stopped", shutdownPromise: event.shutdownPromise };
+  }
+}
+
 export function batchSpanProcessor(
   exporter: SpanExporter,
   options: BatchSpanProcessorOptions = {},
@@ -50,32 +79,31 @@ export function batchSpanProcessor(
   const maxQueueSize = options.maxQueueSize ?? DEFAULTS.maxQueueSize;
   const scheduledDelayMillis = options.scheduledDelayMillis ?? DEFAULTS.scheduledDelayMillis;
 
-  let buffer: unknown[] = [];
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // Exports are chained rather than raced so a flush cannot interleave two
-  // batches into the same exporter.
-  let pending: Promise<void> = Promise.resolve();
-  let stopped = false;
+  let state: BatchProcessorState = {
+    status: "running",
+    buffer: [],
+    timer: undefined,
+    pending: Promise.resolve(),
+  };
 
   function cancelTimer(): void {
-    if (timer === undefined) return;
-    clearTimeout(timer);
-    timer = undefined;
+    state = transitionBatchProcessor(state, { type: "clear-timer" });
   }
 
   function scheduleDrain(): void {
-    if (timer !== undefined) return;
-    timer = setTimeout(() => {
-      timer = undefined;
+    if (state.status !== "running" || state.timer !== undefined) return;
+    const timer = setTimeout(() => {
+      if (state.status !== "running") return;
+      state = transitionBatchProcessor(state, { type: "clear-timer" });
       void drain();
     }, scheduledDelayMillis);
-    // Buffered spans must not be the reason a process stays alive; `shutdown`
-    // is what settles them.
     timer.unref?.();
+    state = transitionBatchProcessor(state, { type: "schedule-timer", timer });
   }
 
   function drain(): Promise<void> {
-    return waitForExporter(pendingDrain(), "span export").then(() => undefined);
+    if (state.status !== "running") return Promise.resolve();
+    return waitForExporter(pendingDrain(state), "span export").then(() => undefined);
   }
 
   async function exportBatch(batch: readonly unknown[]): Promise<void> {
@@ -96,16 +124,14 @@ export function batchSpanProcessor(
         }
       });
     } catch (error: unknown) {
-      // A destination that cannot take spans is not a reason to fail the turn
-      // that produced them.
       report("span export failed", { error });
     }
   }
 
   return {
     async forceFlush() {
-      if (stopped) return;
-      const drained = await waitForExporter(pendingDrain(), "span export");
+      if (state.status !== "running") return;
+      const drained = await waitForExporter(pendingDrain(state), "span export");
       if (!drained || exporter.forceFlush === undefined) return;
       await waitForExporter(
         settleExporter("exporter flush", exporter.forceFlush),
@@ -113,42 +139,50 @@ export function batchSpanProcessor(
       );
     },
     onEnd(span) {
-      if (stopped) return;
+      if (state.status !== "running") return;
       if (!isSampled(span)) return;
-      if (buffer.length >= maxQueueSize) return;
+      if (state.buffer.length >= maxQueueSize) return;
 
-      buffer.push(span);
-      if (buffer.length >= maxExportBatchSize) {
+      state.buffer.push(span);
+      if (state.buffer.length >= maxExportBatchSize) {
         void drain();
         return;
       }
       scheduleDrain();
     },
     onStart() {},
-    async shutdown() {
-      stopped = true;
-      const draining = pendingDrain();
-      const drained = await waitForExporter(draining, "span export");
-      if (!drained) {
-        void draining.then(() => settleExporter("exporter shutdown", exporter.shutdown));
-        return;
-      }
-      await waitForExporter(
-        settleExporter("exporter shutdown", exporter.shutdown),
-        "exporter shutdown",
-      );
+    shutdown() {
+      if (state.status === "stopped") return state.shutdownPromise;
+      const draining = pendingDrain(state);
+      const shutdownPromise = (async () => {
+        const drained = await waitForExporter(draining, "span export");
+        if (!drained) {
+          void draining.then(() => settleExporter("exporter shutdown", exporter.shutdown));
+          return;
+        }
+        await waitForExporter(
+          settleExporter("exporter shutdown", exporter.shutdown),
+          "exporter shutdown",
+        );
+      })();
+      state = transitionBatchProcessor(state, { type: "shutdown", shutdownPromise });
+      return shutdownPromise;
     },
   };
 
-  function pendingDrain(): Promise<void> {
+  function pendingDrain(
+    running: Extract<BatchProcessorState, { readonly status: "running" }>,
+  ): Promise<void> {
     cancelTimer();
-    pending = pending.then(async () => {
+    const { buffer } = running;
+    const next = running.pending.then(async () => {
       while (buffer.length > 0) {
         const batch = buffer.splice(0, maxExportBatchSize);
         await exportBatch(batch);
       }
     });
-    return pending;
+    state = transitionBatchProcessor(state, { type: "set-pending", pending: next });
+    return next;
   }
 
   async function waitForExporter(operation: Promise<void>, name: string): Promise<boolean> {

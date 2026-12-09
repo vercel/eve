@@ -1,22 +1,18 @@
-import { isLinuxDockerDaemonAvailableSync } from "#execution/sandbox/bindings/local.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#public/sandbox/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
+import type { JustBashSandboxCreateOptions } from "#public/sandbox/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
   SandboxSessionGoneError,
   type SandboxConnection,
+  type SandboxIdleTimeoutOption,
   type SandboxJson,
   type SandboxProvider,
   type SandboxProviderImplementation,
-  type SandboxSessionContext,
-  type SandboxSessionEndOptions,
 } from "#public/sandbox/provider.js";
 import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
-import { withAdoptedSandboxSessionStates, withSessionEndArtifact } from "#sandbox/state.js";
-import { DockerSandbox } from "#sandbox/providers/docker.js";
-import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { VercelSandbox } from "#sandbox/providers/vercel.js";
+import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { isObject } from "#shared/guards.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type {
@@ -25,8 +21,13 @@ import type {
 } from "#shared/sandbox-network-policy.js";
 import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session-error.js";
 
-export interface DefaultSandboxEnvironmentOptions {
-  readonly docker?: DockerSandboxEnvironmentOptions;
+/**
+ * Options for a `DefaultSandbox` environment: a shared `prepare` and `idleTimeoutMs`, plus
+ * per-provider options for Vercel Sandbox, Docker, and just-bash, applied to whichever provider
+ * is selected.
+ */
+export interface DefaultSandboxEnvironmentOptions extends SandboxIdleTimeoutOption {
+  readonly docker?: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">;
   readonly justBash?: {
     readonly autoInstall?: boolean;
     readonly prepare?: (sandbox: SandboxSession) => Promise<void> | void;
@@ -56,7 +57,6 @@ type DefaultSandboxPreparedArtifact =
 type DefaultSandboxSessionState = {
   readonly provider: SelectedProvider;
   readonly state: SandboxJson;
-  /** The selected provider's state protocol when it recorded `state`. */
   readonly stateProtocolVersion: number;
 };
 
@@ -95,38 +95,42 @@ export const DefaultSandbox: SandboxProvider<
         "DefaultSandbox justBash settings support autoInstall and prepare only. Use JustBashSandbox.environment({ experimental }) for customCommands or filesystem.",
       );
     }
-    // Created on first use, so a hosted bundle never constructs the local providers it prunes.
-    const providers = new Map<SelectedProvider, ReturnType<typeof getSandboxEnvironmentRuntime>>();
+    const providers = new Map<
+      SelectedProvider,
+      Promise<ReturnType<typeof getSandboxEnvironmentRuntime>>
+    >();
     const provider = (name: SelectedProvider) => {
       let runtime = providers.get(name);
       if (runtime === undefined) {
-        runtime = getSandboxEnvironmentRuntime(createEnvironment(name, options));
+        runtime = createEnvironment(name, options)
+          .then((env) => getSandboxEnvironmentRuntime(env))
+          .catch((error) => {
+            providers.delete(name);
+            throw error;
+          });
         providers.set(name, runtime);
       }
       return runtime;
     };
 
-    function requireProvider(name: SelectedProvider, kind: "session" | "tool-session") {
-      const inner = provider(name);
+    async function requireProvider(name: SelectedProvider, kind: "session" | "tool-session") {
+      const inner = await provider(name);
       if (kind === "tool-session" && inner.implementation.toolSessions !== true) {
         throw new ToolSessionSandboxUnsupportedError(name);
       }
       return inner;
     }
 
-    // Routes to the provider that recorded the state, or else the one this build selected.
-    async function endSession(
-      context: SandboxSessionContext,
-      state: DefaultSandboxSessionState | null,
-      artifact: DefaultSandboxPreparedArtifact | undefined,
-      endOptions: SandboxSessionEndOptions,
-    ) {
-      const name = state?.provider ?? artifact?.provider ?? null;
-      if (name === null) return;
-      const inner = provider(name);
+    async function recordedProvider(state: SandboxJson | null, artifact: SandboxJson | undefined) {
+      const recorded = isDefaultSandboxSessionState(state) ? state : null;
+      const name =
+        recorded?.provider ??
+        (isDefaultSandboxPreparedArtifact(artifact) ? artifact.provider : null);
+      if (name === null) return undefined;
+      const inner = await provider(name);
       const innerState =
-        state?.stateProtocolVersion === inner.stateProtocolVersion ? state.state : null;
-      await inner.implementation.onSessionEnd(context, innerState, endOptions);
+        recorded?.stateProtocolVersion === inner.stateProtocolVersion ? recorded.state : null;
+      return { implementation: inner.implementation, state: innerState };
     }
 
     const implementation: SandboxProviderImplementation<
@@ -135,19 +139,28 @@ export const DefaultSandbox: SandboxProvider<
       DefaultSandboxSessionState,
       NetworkPolicyExtensions
     > = {
-      onSessionEnd: (context, state, endOptions) =>
-        endSession(context, state, undefined, endOptions),
+      async onSessionEnd(context, state, endOptions) {
+        const inner = await recordedProvider(state, undefined);
+        await inner?.implementation.onSessionEnd(context, inner.state, endOptions);
+      },
+      async onSessionIdle(context, state, idleOptions) {
+        const inner = await recordedProvider(state, undefined);
+        await inner?.implementation.onSessionIdle?.(context, inner.state, idleOptions);
+      },
       async prepare(context) {
-        const name = selectProvider();
+        const name = await selectProvider();
         if (name === null) {
           context.log(NO_PROVIDER_MESSAGE);
           return { provider: null };
         }
-        return { artifact: await provider(name).implementation.prepare(context), provider: name };
+        return {
+          artifact: await (await provider(name)).implementation.prepare(context),
+          provider: name,
+        };
       },
       async start(context, openOptions, artifact) {
         if (artifact.provider === null) throw new Error(NO_PROVIDER_MESSAGE);
-        const inner = requireProvider(artifact.provider, context.kind);
+        const inner = await requireProvider(artifact.provider, context.kind);
         const result = await inner.implementation.start(
           context,
           innerOpenOptions(artifact.provider, openOptions),
@@ -168,7 +181,7 @@ export const DefaultSandbox: SandboxProvider<
             `The session's ${state.provider} sandbox cannot resume because this build selected ${artifact.provider ?? "no provider"}.`,
           );
         }
-        const inner = requireProvider(state.provider, context.kind);
+        const inner = await requireProvider(state.provider, context.kind);
         if (state.stateProtocolVersion !== inner.stateProtocolVersion) {
           throw new SandboxSessionGoneError(
             `The session's ${state.provider} sandbox state uses protocol ${state.stateProtocolVersion}, not ${inner.stateProtocolVersion}.`,
@@ -178,22 +191,13 @@ export const DefaultSandbox: SandboxProvider<
           await inner.implementation.resume(context, artifact.artifact, state.state),
         );
       },
-      // `requireProvider` rejects a keyed call when the selected provider cannot keep its sandbox.
       toolSessions: true,
     };
 
-    withSessionEndArtifact(implementation, async (context, state, { artifact, reason }) => {
-      await endSession(
-        context,
-        isDefaultSandboxSessionState(state) ? state : null,
-        isDefaultSandboxPreparedArtifact(artifact) ? artifact : undefined,
-        { reason },
-      );
+    withRecordedSandboxProvider(implementation, recordedProvider, (state) => {
+      const recorded = isDefaultSandboxSessionState(state) ? state : null;
+      return recorded === null || recorded.provider !== "just-bash";
     });
-    // Sessions saved before DefaultSandbox recorded its own state hold the state
-    // of the provider it picked. Remove this once eve stops resuming sessions
-    // saved by releases before it, at the next sandbox state reset like eve 0.64's.
-    // `resume` treats a protocol the inner provider no longer speaks as gone.
     return withAdoptedSandboxSessionStates(implementation, (record) => {
       const name = record.providerName;
       if (!isSelectedProvider(name)) return undefined;
@@ -206,24 +210,40 @@ export const DefaultSandbox: SandboxProvider<
   },
 });
 
-function selectProvider(): SelectedProvider | null {
+async function selectProvider(): Promise<SelectedProvider | null> {
   if (process.env.VERCEL?.trim()) return "vercel";
+  const { isLinuxDockerDaemonAvailableSync } = await import("#execution/sandbox/bindings/local.js");
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
   return isEveDevEnvironment() ? "just-bash" : null;
 }
 
-// eve runs the authored `prepare` itself through `ctx.populate()`, so the inner environments omit it.
-function createEnvironment(
+async function createEnvironment(
   name: SelectedProvider,
   options: Omit<DefaultSandboxEnvironmentOptions, "prepare">,
 ) {
   switch (name) {
-    case "docker":
-      return DockerSandbox.environment(options.docker ?? {});
-    case "just-bash":
-      return JustBashSandbox.environment(options.justBash ?? {});
+    case "docker": {
+      const { createDockerSandboxProvider, DOCKER_PROVIDER_NAME } =
+        await import("#execution/sandbox/bindings/local.js");
+      return defineSandboxProvider({
+        name: DOCKER_PROVIDER_NAME,
+        environment: (dockerOptions: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">) =>
+          createDockerSandboxProvider(dockerOptions),
+      }).environment(options.docker ?? {});
+    }
+    case "just-bash": {
+      const { createJustBashSandboxProvider, JUST_BASH_PROVIDER_NAME } =
+        await import("#execution/sandbox/bindings/local.js");
+      return defineSandboxProvider({
+        name: JUST_BASH_PROVIDER_NAME,
+        environment: (justBashOptions: JustBashSandboxCreateOptions) =>
+          createJustBashSandboxProvider(justBashOptions),
+      }).environment(options.justBash ?? {});
+    }
     case "vercel":
-      return VercelSandbox.environment(options.vercel ?? {});
+      return (await import("#sandbox/providers/vercel.js")).VercelSandbox.environment(
+        options.vercel ?? {},
+      );
   }
 }
 
@@ -238,7 +258,6 @@ function innerOpenOptions(
   return undefined;
 }
 
-/** Gives a just-bash connection the `setNetworkPolicy` the other providers have. */
 function withNetworkPolicy(connection: SandboxConnection<object>) {
   const extensions: object = connection.extensions ?? {};
   if (typeof Reflect.get(extensions, "setNetworkPolicy") === "function") {

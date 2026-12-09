@@ -1,23 +1,7 @@
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 
-const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"] as const;
-type ShutdownSignal = (typeof SHUTDOWN_SIGNALS)[number];
-
-/**
- * Bounds sandbox shutdown so a wedged provider cannot keep the server
- * process alive past the supervisor's kill grace (`eve start` waits
- * 20s before SIGKILL).
- */
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;
-
-let installed = false;
-
-interface SandboxShutdownProcess {
-  readonly env: Record<string, string | undefined>;
-  exit(code?: number): void;
-  once(event: ShutdownSignal, listener: () => void): unknown;
-}
 
 interface NitroAppLike {
   readonly hooks?: {
@@ -25,15 +9,6 @@ interface NitroAppLike {
   };
 }
 
-/**
- * Reports whether this server process owns sandbox shutdown.
- *
- * - `eve dev` workers are excluded: the dev CLI parent already stops
- *   dev-tagged sandboxes when the dev server closes.
- * - Vercel serverless instances are excluded: instance recycling is not
- *   a server stop, and persistent session sandboxes must keep serving
- *   later invocations.
- */
 export function shouldInstallSandboxShutdown(env: Record<string, string | undefined>): boolean {
   if (isEveDevEnvironment()) {
     return false;
@@ -47,10 +22,6 @@ export function shouldInstallSandboxShutdown(env: Record<string, string | undefi
   return true;
 }
 
-/**
- * Stops all tracked sandboxes, bounded by
- * {@link SANDBOX_SHUTDOWN_TIMEOUT_MS}. Never throws.
- */
 export async function runSandboxShutdown(log: (message: string) => void): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>((resolve) => {
@@ -68,46 +39,23 @@ export async function runSandboxShutdown(log: (message: string) => void): Promis
   }
 }
 
-function exitCodeForSignal(signal: ShutdownSignal): number {
-  return signal === "SIGINT" ? 130 : 143;
-}
-
-/**
- * Wires sandbox shutdown into the server lifecycle: the nitro `close`
- * hook plus SIGINT/SIGTERM, since the node-server preset installs no
- * signal handling of its own. Exposed for tests; the plugin default
- * export applies it to the real `process`.
- */
-export function installSandboxShutdownHandlers(input: {
+export function installSandboxShutdown(input: {
+  readonly env: Record<string, string | undefined>;
   readonly log: (message: string) => void;
   readonly nitroApp?: NitroAppLike;
-  readonly process: SandboxShutdownProcess;
 }): void {
-  if (!shouldInstallSandboxShutdown(input.process.env)) {
+  if (!shouldInstallSandboxShutdown(input.env)) {
     return;
   }
-
   input.nitroApp?.hooks?.hook("close", async () => {
     await runSandboxShutdown(input.log);
   });
-
-  for (const signal of SHUTDOWN_SIGNALS) {
-    input.process.once(signal, () => {
-      void runSandboxShutdown(input.log).finally(() => {
-        input.process.exit(exitCodeForSignal(signal));
-      });
-    });
-  }
 }
 
 export default function sandboxShutdownPlugin(nitroApp?: NitroAppLike): void {
-  if (installed) {
-    return;
-  }
-  installed = true;
-  installSandboxShutdownHandlers({
+  installSandboxShutdown({
+    env: process.env,
     log: (message) => console.error(message),
     nitroApp,
-    process,
   });
 }

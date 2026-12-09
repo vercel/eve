@@ -51,6 +51,27 @@ To turn off the token-usage limit, including one inherited from a parent agent, 
 - Export the built-in tool definitions `askQuestion`, `noReply`, and `sleep` directly instead of calling `askQuestion()`, `noReply()`, or `sleep()`.
 - `grep` lists matching files by default. Set `outputMode: "content"` when the caller needs the matching lines. See [Built-in tools](/docs/concepts/built-in-tools#grep).
 
+## Replace `agentWithModel`
+
+`eve/tools/agent` exports no `agentWithModel`. Replace `export { agentWithModel as default } from "eve/tools/agent"` with `agent({ models })`, and list the models the built-in `agent` tool may run a root-copy task on. The model can choose only those keys.
+
+```ts title="agent/tools/agent.ts"
+import { agent } from "eve/tools/agent";
+
+export default agent({
+  models: {
+    "openai/gpt-6-sol": "Difficult reasoning and engineering tasks",
+    "openai/gpt-6-luna": "Routine tasks where fast completion matters",
+  },
+});
+```
+
+A string entry is the description, and its key is the AI Gateway model ID. See [`agent`](/docs/concepts/built-in-tools#agent) for object entries and the tool's input.
+
+## Keep tool names unique across static and dynamic tools
+
+A static tool keeps its name when a dynamic tool returns the same name, and eve logs an error for the dynamic tool. To change a tool for some sessions only, define it only in the dynamic file, and return the usual version to the other sessions. See [Dynamic tool conflicts](/docs/guides/dynamic-capabilities#conflicts).
+
 ## Choose one sandbox layout and install your tools
 
 If both `agent/sandbox.ts` and `agent/sandbox/` exist, move the definition to `agent/sandbox/sandbox.ts`. A standalone `agent/sandbox.ts` still works. See [Sandbox layout](/docs/sandbox#define-an-environment).
@@ -77,6 +98,7 @@ Expect the sandbox template to rebuild once after the upgrade. See [Docker sandb
 | `MessageResponse`, `MessageResult`                                                       | `Delivery`, `DeliveryResult` from `eve/sessions`                          |
 | `StreamOptions`, `GetEventStreamOptions`                                                 | `SessionStreamOptions` from `eve/sessions`                                |
 | `SpanProcessor`, `SpanExporter`, `SpanProcessorOrName` from OpenTelemetry                | `eve/instrumentation/otel`                                                |
+| `grep` from `eve/extensions/code/tools`                                                  | `grep` from `eve/tools/grep`                                              |
 | `eve/self-modification/config`, `eve/setup`, `eve/setup/scaffold`                        | No public replacement                                                     |
 
 The `agents/<name>/` workspace layout and `withEve` from `eve/vercel` are stable. `JustBashSandbox`, `autoInstall`, and `prepare` stay on `eve/sandbox/just-bash`, but `customCommands` and `filesystem` move under `experimental`:
@@ -138,7 +160,38 @@ export default git({
 });
 ```
 
-See [Control access with `authorize`](/docs/code-extension#control-access-with-authorize).
+Implement `brokerGitHubLease` in `agent/lib/github.ts` to merge lease rules onto your base network policy; see [Install credential leases with `broker`](/docs/code-extension#install-credential-leases-with-broker). See [Control access with `authorize`](/docs/code-extension#control-access-with-authorize) for access rules.
+
+## Remove the code extension's `worker` option
+
+The code extension adds no `code__worker` subagent, and `code()` rejects a `worker` option. Remove `worker` from your code extension mount. To hand a slice of work to a child agent, use the built-in `agent` tool. If an `agent/tools/agent.ts` override disables that tool so delegation goes to `code__worker`, delete the override.
+
+```ts title="agent/extensions/code.ts"
+import code from "eve/extensions/code";
+
+export default code({
+  vercel: { connector: "vercel/acme-bot" },
+  worker: { model: "openai/gpt-5.6-terra-fast", reasoning: "high" }, // [!code --]
+});
+```
+
+## Replace the code extension's `apply_patch` tool
+
+The code extension no longer adds `code__apply_patch`. Every agent gets the default [`edit_file`](/docs/concepts/built-in-tools#edit_file) tool, which takes `path` and a list of `{ oldText, newText }` edits instead of a patch. Move an override of the old tool, whether `agent/tools/code__apply_patch.ts` or `agent/extensions/code/tools/apply_patch.ts`, to `agent/tools/edit_file.ts` and spread `editFile` from `eve/tools/edit_file`. A wrapper that reads `input.patch` needs to read `input.path` and `input.edits` instead. A mount with another file name, such as `agent/extensions/coding.ts`, used the `coding__apply_patch` name; move it the same way.
+
+An override that only disables the old tool fails `eve build` with `disables a slot with no lower-precedence source`. To keep the agent from editing files, disable `edit_file` instead:
+
+```ts title="agent/tools/edit_file.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
+```
+
+## Add a `grep` tool to code extension agents
+
+The code extension adds no `code__grep` tool, and the `eve/extensions/code/tools` entry point is removed. To give the agent a structured search tool, run `eve add tool/grep`. It writes `agent/tools/grep.ts`, which re-exports the default tool from `eve/tools/grep`. Import `grep` from `eve/tools/grep` wherever your code imported it from `eve/extensions/code/tools`.
+
+An `agent/tools/code__grep.ts` file that only disables the old tool fails `eve build` with `disables a slot with no lower-precedence source`. Delete that file.
 
 ## Workflow imports
 
@@ -151,7 +204,7 @@ import { start, getRun, resumeHook } from "workflow/api"; // [!code --]
 import { start, getRun, resumeHook } from "eve/workflow/api"; // [!code ++]
 ```
 
-`eve/workflow` exports `createHook`, `createWebhook`, `sleep`, `FatalError`, `RetryableError`, and `getWorkflowMetadata`. `eve/workflow/api` exports `start`, `getRun`, and `resumeHook`. Other Workflow SDK subpaths, helpers, and options aren't available, and these exports use eve's own types:
+`eve/workflow` exports `createHook`, `createWebhook`, `sleep`, `FatalError`, `RetryableError`, `getWorkflowMetadata`, and `getStepMetadata`. `eve/workflow/api` exports `start`, `getRun`, and `resumeHook`. Other Workflow SDK subpaths, helpers, and options aren't available, and these exports use eve's own types:
 
 - `getHookByToken` is removed. Pass a deterministic `token` to `createHook({ token })`, then resume the hook with `resumeHook(token, payload)`, which resolves to `void`.
 - `start(workflow, args?)` takes a `"use workflow"` function, not a source string. It takes no options such as `deploymentId` or `world`, because eve runs the workflow on the agent's own queue and deployment.

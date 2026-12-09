@@ -16,10 +16,16 @@ import type {
 import { type Answer, parseAnswers, type StrictAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachInputText } from "#internal/input-text.js";
 
 /** Options for sending a message from a channel-local continuation address. */
 export type ChannelSendOptions<TState = undefined> = SessionSendOptions & {
+  /**
+   * What the person typed or said, when `message` wraps it for the model, such as with a speaker
+   * prefix. A pending question or approval resolves against this text instead of `message`. The
+   * model still reads `message`.
+   */
+  readonly answerText?: string;
   readonly state?: Partial<TState>;
 };
 
@@ -83,7 +89,92 @@ export interface ChannelReceiveContext<TState = undefined> {
   readonly resolveSession: ChannelResolveSession;
 }
 
-/** Creates request-scoped channel operations backed by continuation dispatch. */
+/** Options for a message send already bound to one conversation. Omit `auth` to use the person who triggered the hook. */
+export type BoundChannelSendOptions<TState = undefined> = Omit<
+  ChannelSendOptions<TState>,
+  "auth" | "state"
+> & {
+  readonly auth?: SessionAuthContext | null;
+};
+
+/** Options for an input response already bound to one conversation. Omit `auth` to use the person who triggered the hook. */
+export type BoundChannelRespondOptions<TState = undefined> = Omit<
+  ChannelRespondOptions<TState>,
+  "auth"
+> & {
+  readonly auth?: SessionAuthContext | null;
+};
+
+/** Operations on whichever session currently owns one conversation, already bound to its address. */
+export interface BoundChannelSessionOperations<TState = undefined> {
+  /** Starts or resumes a turn with a user message, creating a session when none owns the conversation. */
+  send(message: MessageContent, options?: BoundChannelSendOptions<TState>): Promise<Delivery>;
+  /** Answers pending input requests. Never creates a session. */
+  respond<const TResponses extends readonly Answer[]>(
+    answers: StrictAnswers<TResponses>,
+    options?: BoundChannelRespondOptions<TState>,
+  ): Promise<Delivery>;
+  /** Cooperatively cancels the active turn, or only `turnId` when given, without creating a session. */
+  cancel(options?: { readonly turnId?: string }): Promise<Delivery>;
+  /** Queues context compaction without creating a session. */
+  compact(): Promise<Delivery>;
+  /** Cancels a running turn and every working task, then clears model-message history in place. */
+  clear(): Promise<Delivery>;
+  /** Retires the current session without creating a replacement. The next message starts a new one. */
+  end(options?: { readonly reason?: string }): Promise<Delivery>;
+  /** Snapshots the session that currently owns the conversation, or `undefined` when none does. */
+  resolveSession(): Promise<Session | undefined>;
+}
+
+export function bindChannelSessionOperations<TState>(input: {
+  readonly address: string;
+  readonly defaultAuth: SessionAuthContext | null;
+  readonly from: ChannelFrom<TState>;
+  readonly resolveSession: ChannelResolveSession;
+  readonly respondState?: (
+    state: Partial<TState> | undefined,
+    auth: SessionAuthContext | null,
+  ) => Partial<TState> | undefined;
+  readonly state: TState;
+}): BoundChannelSessionOperations<TState> {
+  const source = input.from(input.address);
+  const auth = (value: SessionAuthContext | null | undefined) =>
+    value === undefined ? input.defaultAuth : value;
+
+  return {
+    async send(message, options = {}) {
+      return await source.send(message, {
+        ...options,
+        auth: auth(options.auth),
+        state: input.state,
+      });
+    },
+    async respond(answers, options = {}) {
+      const responder = auth(options.auth);
+      return await source.respond(answers, {
+        ...options,
+        auth: responder,
+        state: input.respondState?.(options.state, responder) ?? options.state,
+      });
+    },
+    async cancel(options) {
+      return await source.cancel(options);
+    },
+    async compact() {
+      return await source.compact();
+    },
+    async clear() {
+      return await source.clear();
+    },
+    async end(options) {
+      return await source.end(options);
+    },
+    async resolveSession() {
+      return await input.resolveSession(input.address);
+    },
+  };
+}
+
 export function createChannelOperations<TState = undefined>(input: {
   readonly adapter: ChannelAdapter<any>;
   readonly channelName: string;
@@ -98,8 +189,6 @@ export function createChannelOperations<TState = undefined>(input: {
       const bound = channelAddress(address);
       const source: ChannelSource<TState> = {
         async send(message, options) {
-          // Deliver hooks read per-delivery state (such as the message author)
-          // from the payload, as they do for `respond()`.
           return await bound.deliver(
             attachInputText(
               {
@@ -109,7 +198,7 @@ export function createChannelOperations<TState = undefined>(input: {
                 outputSchema: options.outputSchema,
                 state: (options as { readonly state?: TState }).state,
               },
-              readInputText(options),
+              options.answerText,
             ),
             options,
           );

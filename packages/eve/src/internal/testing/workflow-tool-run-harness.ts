@@ -1,4 +1,4 @@
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
+import type { AgentToolSpec } from "#agent-graph/spec.js";
 import { type TestRuntime, createTestRuntime } from "#internal/testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
@@ -37,38 +37,32 @@ export function buildWorkflowToolSerializedContext(input: {
   };
 }
 
-/**
- * Registers one fixture workflow as an authored tool. The fixture module
- * passed through the test tier's client transform, so `execute` is the stub
- * the real pipeline produces: a function carrying its `workflowId`.
- */
 export async function createWorkflowToolRuntime(input: {
   readonly agentName: string;
+  readonly channels?: Readonly<Record<string, unknown>>;
+  readonly endsTurn?: WorkflowExecuteToolDefinition["endsTurn"];
   readonly execute: (...args: never[]) => unknown;
+  readonly hooks?: Readonly<Record<string, unknown>>;
   readonly inputSchema?: ResolvedToolDefinition["inputSchema"];
-  /** Other authored modules, such as hooks, compiled next to the tool. */
-  readonly modules?: readonly ProgrammaticAgentModule[];
   readonly toolName: string;
+  readonly tools?: Readonly<Record<string, AgentToolSpec>>;
 }): Promise<TestRuntime> {
   return await createTestRuntime({
     agent: { name: input.agentName },
-    modules: [
-      ...(input.modules ?? []),
-      {
-        logicalPath: `tools/${input.toolName}.ts`,
-        loadNamespace: async () => ({
-          default: defineWorkflowTool({
-            description: `Deploys a service (${input.toolName}).`,
-            execute: input.execute as WorkflowExecuteToolDefinition["execute"],
-            inputSchema: serializeInputSchema(input.inputSchema ?? DEPLOY_INPUT_SCHEMA) ?? {},
-          }),
-        }),
-      },
-    ],
+    ...(input.channels !== undefined && { channels: input.channels }),
+    ...(input.hooks !== undefined && { hooks: input.hooks }),
+    tools: {
+      ...input.tools,
+      [input.toolName]: defineWorkflowTool({
+        description: `Deploys a service (${input.toolName}).`,
+        endsTurn: input.endsTurn,
+        execute: input.execute as WorkflowExecuteToolDefinition["execute"],
+        inputSchema: serializeInputSchema(input.inputSchema ?? DEPLOY_INPUT_SCHEMA) ?? {},
+      }),
+    },
   });
 }
 
-/** Polls one run until it reaches a terminal status, returning that status. */
 export async function waitForWorkflowToolRunTerminal(
   runId: string,
   timeout = 15_000,

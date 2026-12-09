@@ -1,11 +1,6 @@
-/**
- * Minimal GitHub REST/GraphQL wrapper used by the GitHub channel.
- *
- * eve exposes channel-owned helper types and functions instead of leaking a
- * third-party SDK through public channel APIs.
- */
-
 import {
+  createGitHubAppJwt,
+  hasGitHubInstallationAuth,
   resolveGitHubInstallationToken,
   type GitHubAuthApiOptions,
   type GitHubChannelCredentials,
@@ -26,7 +21,6 @@ export type GitHubApiMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
  */
 export interface GitHubApiOptions extends GitHubAuthApiOptions {}
 
-/** Options for {@link GitHubHandle.request}. */
 interface GitHubRequestOptions {
   readonly auth?: boolean;
   readonly headers?: Readonly<Record<string, string>>;
@@ -65,7 +59,6 @@ export class GitHubApiError extends Error {
   }
 }
 
-/** Body accepted by GitHub comment-writing helpers. */
 interface GitHubCommentBody {
   readonly body: string;
 }
@@ -101,10 +94,6 @@ interface GitHubResourceInput {
   readonly repo: string;
 }
 
-/**
- * Calls a GitHub REST API path with installation-token auth by default. Pass
- * `options.auth: false` for unauthenticated reads.
- */
 export async function callGitHubApi<T = unknown>(input: {
   readonly api?: GitHubApiOptions;
   readonly body?: GitHubJsonObject;
@@ -153,7 +142,6 @@ export async function callGitHubApi<T = unknown>(input: {
   return { body, ok: response.ok, status: response.status };
 }
 
-/** Creates an issue or PR timeline comment. */
 export async function createGitHubIssueComment(
   input: GitHubResourceInput & {
     readonly body: string | GitHubCommentBody;
@@ -173,7 +161,6 @@ export async function createGitHubIssueComment(
   return toPostedComment(response.body);
 }
 
-/** Replies to an inline pull-request review comment thread. */
 export async function createGitHubReviewCommentReply(
   input: GitHubResourceInput & {
     readonly body: string | GitHubCommentBody;
@@ -194,7 +181,6 @@ export async function createGitHubReviewCommentReply(
   return toPostedComment(response.body);
 }
 
-/** Minimal pull-request metadata returned by {@link getGitHubPullRequest}. */
 export interface GitHubPullRequestDetails {
   readonly additions: number | undefined;
   readonly author: GitHubPullRequestUser | undefined;
@@ -213,21 +199,18 @@ export interface GitHubPullRequestDetails {
   readonly title: string;
 }
 
-/** Minimal pull-request author metadata. */
 export interface GitHubPullRequestUser {
   readonly id: number;
   readonly login: string;
   readonly type: string;
 }
 
-/** Minimal pull-request branch metadata. */
 export interface GitHubPullRequestRefDetails {
   readonly ref: string | undefined;
   readonly repoFullName: string | undefined;
   readonly sha: string | undefined;
 }
 
-/** Fetches pull-request metadata for context injection and checkout resolution. */
 export async function getGitHubPullRequest(
   input: GitHubResourceInput & {
     readonly pullRequestNumber: number;
@@ -245,7 +228,6 @@ export async function getGitHubPullRequest(
   return toPullRequestDetails(response.body);
 }
 
-/** Minimal pull-request file metadata returned by {@link listGitHubPullRequestFiles}. */
 export interface GitHubPullRequestFile {
   readonly additions: number | undefined;
   readonly changes: number | undefined;
@@ -255,7 +237,6 @@ export interface GitHubPullRequestFile {
   readonly status: string | undefined;
 }
 
-/** Lists files changed by a pull request. */
 export async function listGitHubPullRequestFiles(
   input: GitHubResourceInput & {
     readonly perPage?: number;
@@ -275,7 +256,6 @@ export async function listGitHubPullRequestFiles(
   return response.body.map(toPullRequestFile);
 }
 
-/** Lists files changed between two commits (three-dot compare). */
 export async function listGitHubCompareFiles(
   input: GitHubResourceInput & {
     readonly baseSha: string;
@@ -292,7 +272,6 @@ export async function listGitHubCompareFiles(
   return (response.body.files ?? []).map(toPullRequestFile);
 }
 
-/** Creates a reaction on a GitHub issue or review comment. */
 export function createGitHubReaction(
   input: GitHubResourceInput & {
     readonly commentId: number;
@@ -316,7 +295,6 @@ export function createGitHubReaction(
   });
 }
 
-/** Fetches repository metadata, primarily to resolve `repository.id` for receive(). */
 export async function getGitHubRepository(
   input: GitHubResourceInput & { readonly auth?: boolean },
 ): Promise<{ readonly id: number; readonly defaultBranch: string | undefined }> {
@@ -325,13 +303,51 @@ export async function getGitHubRepository(
     credentials: input.credentials,
     installationId: input.installationId,
     method: "GET",
-    options: { auth: input.auth ?? input.installationId !== undefined },
+    options: { auth: input.auth ?? hasGitHubInstallationAuth(input) },
     path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}`,
   });
   const body = isObject(response.body) ? response.body : {};
   const id = typeof body.id === "number" ? body.id : 0;
   const defaultBranch = typeof body.default_branch === "string" ? body.default_branch : undefined;
   return { defaultBranch, id };
+}
+
+export async function getGitHubAppWebhookEvents(input: {
+  readonly api?: GitHubApiOptions;
+  readonly appSlug: () => Promise<string | undefined>;
+  readonly credentials?: GitHubChannelCredentials;
+}): Promise<readonly string[]> {
+  let response: GitHubApiResponse;
+  if (input.credentials?.installationToken !== undefined) {
+    const appSlug = await input.appSlug();
+    if (appSlug === undefined) {
+      throw new Error(
+        "githubChannel: the App's slug is required to read its webhook events. Set credentials.appSlug or GITHUB_APP_SLUG.",
+      );
+    }
+    response = await callGitHubApi({
+      api: input.api,
+      credentials: input.credentials,
+      method: "GET",
+      path: `/apps/${encodePath(appSlug)}`,
+    });
+  } else {
+    const jwt = await createGitHubAppJwt({
+      appId: input.credentials?.appId,
+      privateKey: input.credentials?.privateKey,
+    });
+    response = await callGitHubApi({
+      api: input.api,
+      method: "GET",
+      options: { auth: false, headers: { authorization: `Bearer ${jwt}` } },
+      path: "/app",
+    });
+  }
+  const events = isObject(response.body) ? response.body.events : undefined;
+  if (!Array.isArray(events) || !events.every((event) => typeof event === "string")) {
+    throw new Error("githubChannel: GitHub's App response did not list its webhook events.");
+  }
+  return events;
 }
 
 function normalizeCommentBody(body: string | GitHubCommentBody): GitHubJsonObject {

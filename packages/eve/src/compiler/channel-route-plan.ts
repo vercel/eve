@@ -1,31 +1,56 @@
 import type {
-  CompiledChannelDefinition,
-  CompiledChannelPreflightDefinition,
-  CompiledChannelRoutePlan,
-  CompiledShadowedChannelRoute,
-} from "#compiler/manifest.js";
-import type { AgentModuleBinding, AgentSourceDescriptor } from "#compiler/source-graph.js";
+  ChannelPreflightRoute,
+  ChannelRouteDescriptor,
+  ChannelRoutePlan,
+  ShadowedChannelRoute,
+} from "#compiler/host-metadata.js";
+import type {
+  AgentModuleBinding,
+  AgentSourceDescriptor,
+  AgentSourceOwner,
+} from "#compiler/source-graph.js";
 import {
   createChannelRouteShadowedDiagnostic,
   type CompilerDiagnostic,
 } from "#compiler/diagnostics.js";
-import { HOST_HTTP_INVENTORY } from "#framework/host-inventory.js";
+import {
+  findReservedEveNamespaceCollision,
+  HOST_HTTP_INVENTORY,
+  isRootEveChannel,
+} from "#framework/host-inventory.js";
+import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 export function createCompiledChannelRoutePlan(input: {
-  readonly bindings: Readonly<Record<string, AgentModuleBinding>>;
-  readonly channels: readonly CompiledChannelDefinition[];
+  readonly bindings?: Readonly<Record<string, AgentModuleBinding>>;
+  readonly channels: readonly ChannelRouteDescriptor[];
   readonly diagnostics?: CompilerDiagnostic[];
   readonly nodeId: string;
-  readonly sources: Readonly<Record<string, AgentSourceDescriptor>>;
-}): CompiledChannelRoutePlan {
-  const effective: CompiledChannelDefinition[] = [];
-  const shadowed: CompiledShadowedChannelRoute[] = [];
+  readonly ownerKinds?: Readonly<Record<string, AgentSourceOwner["kind"]>>;
+  readonly sources?: Readonly<Record<string, AgentSourceDescriptor>>;
+}): ChannelRoutePlan {
+  const effective: ChannelRouteDescriptor[] = [];
+  const shadowed: ShadowedChannelRoute[] = [];
 
   for (const channel of input.channels) {
     const reserved = HOST_HTTP_INVENTORY.find((host) => routesOverlap(channel, host));
     if (reserved !== undefined) {
       throw new Error(
         `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} overlaps reserved ${reserved.method} ${reserved.path}.`,
+      );
+    }
+    const ownerKind =
+      input.ownerKinds?.[channel.sourceId] ?? input.sources?.[channel.sourceId]?.owner.kind;
+    const namespaceCollision = findReservedEveNamespaceCollision(channel.urlPath, {
+      allowEveProtocol: isRootEveChannel(channel, ownerKind),
+    });
+    if (namespaceCollision !== undefined) {
+      if (namespaceCollision.kind === "dynamic") {
+        throw new Error(
+          `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} uses a dynamic segment in the reserved "${EVE_ROUTE_PREFIX}/<namespace>" position. Put custom routes under a static namespace such as "${EVE_ROUTE_PREFIX}/<your-channel>/...".`,
+        );
+      }
+      throw new Error(
+        `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} uses reserved eve namespace "${EVE_ROUTE_PREFIX}/${namespaceCollision.namespace}". Put custom routes under "${EVE_ROUTE_PREFIX}/<your-channel>/...".`,
       );
     }
     const winner = effective.find((candidate) => routesOverlap(channel, candidate));
@@ -37,6 +62,9 @@ export function createCompiledChannelRoutePlan(input: {
       throw new Error(
         `compile/channel-route-duplicate: source "${channel.sourceId}" emits ${channel.method} ${channel.urlPath} more than once.`,
       );
+    }
+    if (input.sources === undefined || input.bindings === undefined) {
+      continue;
     }
     const binding = input.bindings[channel.sourceId];
     const source = input.sources[channel.sourceId];
@@ -70,9 +98,7 @@ export function createCompiledChannelRoutePlan(input: {
   };
 }
 
-function derivePreflights(
-  effective: readonly CompiledChannelDefinition[],
-): CompiledChannelPreflightDefinition[] {
+function derivePreflights(effective: readonly ChannelRouteDescriptor[]): ChannelPreflightRoute[] {
   const corsRoutes = effective.filter(
     (channel) => channel.method !== "WEBSOCKET" && channel.cors !== undefined,
   );
@@ -91,14 +117,14 @@ function derivePreflights(
     }
   }
 
-  const byPath = new Map<string, CompiledChannelDefinition[]>();
+  const byPath = new Map<string, ChannelRouteDescriptor[]>();
   for (const channel of corsRoutes) {
     const identity = normalizeRoutePattern(channel.urlPath);
     const routes = byPath.get(identity) ?? [];
     routes.push(channel);
     byPath.set(identity, routes);
   }
-  const preflights: CompiledChannelPreflightDefinition[] = [];
+  const preflights: ChannelPreflightRoute[] = [];
   for (const routes of byPath.values()) {
     const first = routes[0]!;
     const normalizedCors = JSON.stringify(first.cors);
@@ -126,12 +152,7 @@ function derivePreflights(
   return preflights;
 }
 
-/**
- * A WebSocket upgrade arrives as a GET, so a path with both routes is served
- * by one handler registered at the GET route, whose parameter names the
- * WebSocket handler then receives.
- */
-function rejectWebSocketParameterMismatches(effective: readonly CompiledChannelDefinition[]): void {
+function rejectWebSocketParameterMismatches(effective: readonly ChannelRouteDescriptor[]): void {
   for (const websocket of effective.filter((route) => route.method === "WEBSOCKET")) {
     const pattern = normalizeRoutePattern(websocket.urlPath);
     const get = effective.find(
@@ -153,7 +174,7 @@ function parameterNames(path: string): string[] {
     .map((segment) => segment.replace(/^:|^\[|\]$/g, ""));
 }
 
-function routesOverlap(
+export function routesOverlap(
   left: { readonly method: string; readonly urlPath: string },
   right: { readonly method: string; readonly path?: string; readonly urlPath?: string },
 ): boolean {
@@ -167,7 +188,7 @@ function methodsOverlap(left: string, right: string): boolean {
   return left === "ALL" || right === "ALL" || left === right;
 }
 
-function routePatternsOverlap(left: string, right: string): boolean {
+export function routePatternsOverlap(left: string, right: string): boolean {
   const leftSegments = splitRoute(left);
   const rightSegments = splitRoute(right);
   if (leftSegments.length !== rightSegments.length) return false;
@@ -179,7 +200,6 @@ function routePatternsOverlap(left: string, right: string): boolean {
   );
 }
 
-/** A route's identity for matching: `/items/:id` and `/items/:itemId` are one route. */
 export function normalizeRoutePattern(path: string): string {
   return splitRoute(path)
     .map((segment) => (isParameter(segment) ? ":" : segment))

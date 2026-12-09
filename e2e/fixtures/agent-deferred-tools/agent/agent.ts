@@ -118,13 +118,21 @@ function respond(request: MockModelRequest): MockModelResponse | string {
 }
 
 const config = e2eAgentConfig({ mock: respond });
-
-export default defineAgent({
+const baseConfig = {
   ...config,
-  // Measure Anthropic cache reuse through its native provider (see cache-after-discovery.eval.ts).
-  ...(typeof config.model === "string" && config.model.startsWith("anthropic/")
-    ? { modelOptions: { providerOptions: { gateway: { only: ["anthropic"] } } } }
-    : {}),
-  reasoning: "high",
-  limits: { sessionUsage: ({ window }) => window.inputTokens - window.cacheReadTokens >= 300_000 },
-});
+  reasoning: "high" as const,
+  limits: {
+    sessionUsage: ({ window }: { window: { inputTokens: number; cacheReadTokens: number } }) =>
+      window.inputTokens - window.cacheReadTokens >= 300_000,
+  },
+};
+
+// Measure Anthropic cache reuse through its native provider (see cache-after-discovery.eval.ts).
+export default defineAgent(
+  typeof config.model === "string" && config.model.startsWith("anthropic/")
+    ? {
+        ...baseConfig,
+        modelOptions: { providerOptions: { gateway: { only: ["anthropic"] } } },
+      }
+    : baseConfig,
+);
