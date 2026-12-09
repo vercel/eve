@@ -212,3 +212,26 @@ test("readTraces reads a trace too large to return whole by turn", async () => {
   assert.equal(chunks[1]!.searchParams.has("turnTo"), false);
   assert.ok(seen.every((url) => url.pathname === "/api/observability/agent-runs"));
 });
+
+test("readTraces retries a rate-limited or unavailable trace read once", async () => {
+  const attempts = new Map<string, number>();
+  const request = requestFixture((url) => {
+    const id = url.searchParams.get("runId")!;
+    const attempt = (attempts.get(id) ?? 0) + 1;
+    attempts.set(id, attempt);
+    if (id === "busy" && attempt === 1)
+      return new Response("", { status: 429, headers: { "retry-after": "0.01" } });
+    if (id === "down") return new Response("", { status: 503 });
+    return Response.json(trace([failingTurn]));
+  });
+  const c = config({ telemetry: { traces: { maxRuns: 2, concurrency: 1 } } });
+  const insights = await readTraces(
+    c,
+    [run("busy", { createdAt: 2 }), run("down", { createdAt: 1 })],
+    { from: 1, to: 2 },
+    request,
+  );
+  assert.deepEqual(Object.fromEntries(attempts), { busy: 2, down: 2 });
+  assert.equal(insights.coverage.read, 1);
+  assert.deepEqual(insights.coverage.reasons, ["1× HTTP 503"]);
+});

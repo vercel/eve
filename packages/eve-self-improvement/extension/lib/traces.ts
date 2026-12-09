@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { credential, digest, type Config } from "./config.js";
 import { errorIdentifier as code } from "./classify.js";
 import type { Finding, Run, TraceInsights, Window } from "./types.js";
@@ -7,6 +8,7 @@ const toolName = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 const word = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const BURST = 8;
 const MAX_TURN_CHUNKS = 20;
+const MAX_RETRY_DELAY_MS = 5_000;
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json | undefined =>
@@ -270,11 +272,22 @@ export async function readTraces(
       ...params,
     }))
       url.searchParams.set(key, value);
-    return request(url, {
-      headers: { authorization: `Bearer ${token}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
+    const send = () =>
+      request(url, {
+        headers: { authorization: `Bearer ${token}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+    const response = await send();
+    if (response.status !== 429 && response.status !== 503) return response;
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const wait = Math.min(
+      MAX_RETRY_DELAY_MS,
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000,
+    );
+    if (Date.now() + wait >= stopAt) return response;
+    await delay(wait);
+    return send();
   };
   const runParams = (run: Run) => ({
     runId: run.id,
@@ -290,6 +303,7 @@ export async function readTraces(
     const turns: unknown[] = [];
     let metadata: unknown;
     for (const raw of chunks) {
+      if (Date.now() >= stopAt) break;
       const chunk = record(raw);
       const turnIds = list(chunk?.turnIds).filter((id) => typeof id === "string");
       if (
