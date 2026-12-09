@@ -9,7 +9,9 @@ import { createCoreSession } from "#embed/core-session.js";
 import { sqlite } from "#embed/core-sqlite.js";
 import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
 import { createFencedActorRuntime } from "#execution/core-actors/fenced-actor.js";
+import { parseSessionRecord, sessionStorageKey } from "#execution/core-actors/session-record.js";
 import { createSqliteStorage } from "#execution/core-actors/sqlite-storage.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import { createScriptedModel } from "#internal/testing/scripted-model.js";
 import { defineState } from "#public/definitions/state.js";
 import { defineTool } from "#tools/definition.js";
@@ -267,9 +269,10 @@ describe("FencedActor with node:sqlite persistence", () => {
     }
   });
 
-  it("replays parent and subagent event streams across SQLite close and reopen", async () => {
+  it("replays parent and subagent streams, including a terminal commit interrupted before draining", async () => {
     const dir = mkdtempSync(join(tmpdir(), "eve-fenced-stream-"));
     const dbPath = join(dir, "streams.sqlite");
+    const sessionId = "sqlite-stream-1";
 
     const makeAgent = () => ({
       instructions: "Coordinator.",
@@ -299,17 +302,35 @@ describe("FencedActor with node:sqlite persistence", () => {
     try {
       const session1 = createCoreSession({
         agent: makeAgent(),
-        sessionId: "sqlite-stream-1",
+        sessionId,
         storage: sqlite(dbPath),
       });
       const first = await session1.send("First turn");
       expect(first.settledTurn?.output).toBe("First reply with subagent note.");
       session1.close();
 
+      const disk = sqlite(dbPath);
+      const cut = new Error("Worker stopped after committing the terminal record");
+      let crashed = false;
       const session2 = createCoreSession({
         agent: makeAgent(),
-        sessionId: "sqlite-stream-1",
-        storage: sqlite(dbPath),
+        sessionId,
+        storage: {
+          ...disk,
+          async cas(key, version, value) {
+            if (crashed) throw cut;
+            const result = await disk.cas(key, version, value);
+            if (
+              result.ok &&
+              key === sessionStorageKey(sessionId) &&
+              storedProjection(parseSessionRecord(value).state).view.session.status === "ended"
+            ) {
+              crashed = true;
+              throw cut;
+            }
+            return result;
+          },
+        },
       });
       const parentBeforeSecond: string[] = [];
       for await (const event of session2.stream({ follow: false })) {
@@ -329,22 +350,28 @@ describe("FencedActor with node:sqlite persistence", () => {
 
       const second = await session2.send("Second turn");
       expect(second.settledTurn?.output).toBe("Second reply.");
-      const ended = await session2.end("finished");
-      expect(ended.exit?.kind).toBe("ended");
-      session2.close();
+      try {
+        await expect(session2.end("finished")).rejects.toThrow(cut);
+      } finally {
+        session2.close();
+      }
 
       const session3 = createCoreSession({
         agent: makeAgent(),
-        sessionId: "sqlite-stream-1",
+        sessionId,
         storage: sqlite(dbPath),
       });
-      const allTypes: string[] = [];
-      for await (const event of session3.stream({ follow: false })) {
-        allTypes.push(event.type);
+      try {
+        const allTypes: string[] = [];
+        for await (const event of session3.stream({ follow: false })) allTypes.push(event.type);
+        expect(allTypes.filter((type) => type === "turn.settled")).toHaveLength(2);
+        expect(allTypes.at(-1)).toBe("session.ended");
+        expect(await session3.storage.get(`lines:${sessionId}/closed`)).toMatchObject({
+          value: "closed",
+        });
+      } finally {
+        session3.close();
       }
-      expect(allTypes.filter((type) => type === "turn.settled")).toHaveLength(2);
-      expect(allTypes.at(-1)).toBe("session.ended");
-      session3.close();
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }

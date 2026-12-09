@@ -5,6 +5,7 @@ import type { HostPorts } from "#execution/core-host.js";
 import { createCoreActorRuntime } from "#execution/core-actors/core-subagents.js";
 import type {
   ActorDeliverResult,
+  FencedActorConfig,
   FencedActorRuntime,
 } from "#execution/core-actors/fenced-actor.js";
 import {
@@ -15,11 +16,8 @@ import {
 import { loadHistoryChunks } from "#execution/core-actors/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#execution/core-actors/storage.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { eventsOf } from "#harness/publication.js";
 import type { SessionPublication } from "#harness/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { encodeLineBytes } from "#protocol/session-events/envelope.js";
-import { linesOf } from "#protocol/session-lines.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 
 export type CoreSessionStreamOptions = StoredEventStreamOptions;
@@ -42,6 +40,7 @@ export interface CoreSessionOptions {
   readonly onEvent?: (
     publication: SessionPublication,
     messages?: readonly import("ai").ModelMessage[],
+    context?: Parameters<NonNullable<FencedActorConfig["onEvent"]>>[3],
   ) => Promise<void> | void;
 }
 
@@ -87,23 +86,14 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
     continuations: options.continuations,
     hostPorts: options.hostPorts,
     leaseMs: options.leaseMs,
+    lines,
     now,
-    onEvent: async (sid, publication, messages) => {
-      const events = eventsOf(publication);
-      try {
-        if (events.length > 0) {
-          const at = new Date(now()).toISOString();
-          for (const line of linesOf(events, at)) {
-            await lines.append(sid, encodeLineBytes(line));
-          }
-          if (events.some((event) => event.type === "session.ended")) {
-            await lines.close(sid);
-          }
-        }
-      } finally {
-        if (sid === sessionId) await options.onEvent?.(publication, messages);
-      }
-    },
+    onEvent:
+      options.onEvent === undefined
+        ? undefined
+        : (sid, publication, messages, context) => {
+            if (sid === sessionId) return options.onEvent?.(publication, messages, context);
+          },
     storage,
   });
 
@@ -171,10 +161,7 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
       if (!(await runtime.stopTasks(sessionId))) return await stillRunning();
       const result = await runtime.end(sessionId, reason);
       await runtime.stopTasks(sessionId);
-      if (result.exit?.kind === "ended") {
-        await lines.close(sessionId).catch(() => undefined);
-        if (ownsStorage) storage.close?.();
-      }
+      if (result.exit?.kind === "ended" && ownsStorage) storage.close?.();
       return result;
     },
     async history() {

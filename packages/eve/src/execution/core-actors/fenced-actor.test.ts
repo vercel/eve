@@ -94,9 +94,15 @@ describe("FencedActor + chunked SessionRecord", () => {
     const interactionId = first.openInteractionIds[0]!;
 
     const core2 = makeAgent();
+    const beforeViews: (string | undefined)[] = [];
     const actor2 = createFencedActorRuntime({
       agent: core2.agent,
       capabilities: { requestInput: true },
+      onEvent(_sessionId, publication, _messages, context) {
+        if (Array.isArray(publication)) {
+          beforeViews.push(context?.beforeView.interactions[interactionId]?.status);
+        }
+      },
       resolveModel: core2.resolveModel,
       storage,
       tools: core2.tools,
@@ -116,6 +122,7 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(second.status).toBe("idle");
     expect(second.fence).toBe(2);
     expect(second.settledTurn?.output).toBe("Done on call 2 (visits=1)");
+    expect(beforeViews[0]).toBe("open");
 
     const record = await actor2.getRecord("sess-mem-1");
     expect(record?.historyChunkIds.length).toBeGreaterThan(0);
@@ -492,6 +499,61 @@ describe("FencedActor + chunked SessionRecord", () => {
     }
   });
 
+  it("persists cancel from a restarted runtime that shares the lease holder's ownerId", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      const storage = createMemoryStorage();
+      let toolEntered!: () => void;
+      let releaseTool!: () => void;
+      const entered = new Promise<void>((r) => (toolEntered = r));
+      const gate = new Promise<void>((r) => (releaseTool = r));
+      const core = createCoreAgent({
+        instructions: "Export reports.",
+        model: createScriptedModel([
+          { toolCall: { id: "slow-1", input: {}, name: "slow_export" } },
+          "Export finished.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        name: "restarted-exporter",
+        tools: {
+          slow_export: defineTool({
+            description: "Export a large report.",
+            execute: async () => {
+              toolEntered();
+              await gate;
+              return { exported: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+      const actor = () =>
+        createFencedActorRuntime({
+          agent: core.agent,
+          leaseMs: 300,
+          ownerId: "stable-owner",
+          resolveModel: core.resolveModel,
+          storage,
+          tools: core.tools,
+        });
+      const original = actor();
+      const restarted = actor();
+
+      const running = original.deliver("sess-restart", { message: "Export the report" });
+      await entered;
+      expect((await restarted.cancel("sess-restart"))?.status).toBe("running");
+      expect((await restarted.getRecord("sess-restart"))?.cancelRequested).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      releaseTool();
+      const done = await running;
+      expect(done.cancelled).toBe(true);
+      expect(done.settledTurn).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an admitted input queued and releases the lease when its commit fails to write", async () => {
     const base = createMemoryStorage();
     let failChunkWrite = true;
@@ -760,47 +822,69 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(answered?.settledTurn?.output).toBe("Invoice sent.");
   });
 
-  it("reports a cancel it cannot apply when another owner holds the lease, without touching storage", async () => {
-    const storage = createMemoryStorage();
-    const clock = 1_000;
-    const core = createCoreAgent({
-      model: createScriptedModel(["Hi."]).model,
-      modelContextWindowTokens: 128_000,
-      name: "remote-cancel",
-    });
-    const actorFor = (ownerId: string) =>
-      createFencedActorRuntime({
-        agent: core.agent,
-        now: () => clock,
-        ownerId,
-        resolveModel: core.resolveModel,
-        storage,
-        tools: core.tools,
+  it.each(["cancel", "steer"] as const)(
+    "applies a remote %s during the owner's heartbeat",
+    async (action) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const entered = Promise.withResolvers<AbortSignal | undefined>();
+      const release = Promise.withResolvers<void>();
+      const storage = createMemoryStorage();
+      let calls = 0;
+      const core = createCoreAgent({
+        model: createScriptedModel(async ({ abortSignal }) => {
+          calls += 1;
+          if (calls === 1) {
+            abortSignal?.addEventListener("abort", () => release.resolve(), { once: true });
+            entered.resolve(abortSignal);
+            await release.promise;
+          }
+          return `Reply ${calls}.`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        name: "remote-control",
       });
-    await actorFor("owner-A").deliver("sess-remote", { message: "Hello" });
-    const entry = await storage.get("session:sess-remote");
-    await storage.cas(
-      "session:sess-remote",
-      entry!.version,
-      JSON.stringify({
-        ...JSON.parse(entry!.value),
-        leaseExpiresAt: clock + 10_000,
-        ownerId: "owner-A",
-      }),
-    );
-    const before = await storage.get("session:sess-remote");
+      const actorFor = (ownerId: string) =>
+        createFencedActorRuntime({
+          agent: core.agent,
+          leaseMs: 300,
+          now: () => 1_000,
+          ownerId,
+          resolveModel: core.resolveModel,
+          storage,
+          tools: core.tools,
+        });
+      const owner = actorFor("owner-A");
+      const remote = actorFor("owner-B");
+      const sessionId = "sess-remote";
+      const first = owner.deliver(sessionId, { message: "Hello" });
+      try {
+        const signal = await entered.promise;
+        if (action === "cancel") await remote.cancel(sessionId);
+        else {
+          const queued = await remote.deliver(sessionId, { message: "Updated request" });
+          expect(queued.queuedOnly).toBe(true);
+        }
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(signal?.aborted).toBe(true);
 
-    const result = await actorFor("owner-B").cancel("sess-remote");
-
-    expect(result?.queuedOnly).toBe(false);
-    expect(result?.cancelled).toBeUndefined();
-    expect(result?.status).toBe("running");
-    const after = await storage.get("session:sess-remote");
-    expect(JSON.parse(after!.value)).toMatchObject({
-      ...JSON.parse(before!.value),
-      cancelRequested: true,
-    });
-  });
+        const result = await first;
+        if (action === "cancel") {
+          expect(result).toMatchObject({ cancelled: true, exit: { kind: "settled" } });
+          expect((await owner.getRecord(sessionId))?.cancelRequested).toBeUndefined();
+          await expect(remote.deliver(sessionId, { message: "Next turn" })).resolves.toMatchObject({
+            settledTurn: { output: "Reply 2." },
+          });
+        } else {
+          expect(result.settledTurn?.output).toBe("Reply 2.");
+        }
+      } finally {
+        release.resolve();
+        await first.catch(() => undefined);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("deletes the history chunks a commit wrote before a later chunk write failed", async () => {
     const base = createMemoryStorage();

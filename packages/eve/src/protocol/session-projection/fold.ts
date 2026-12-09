@@ -140,7 +140,11 @@ export function foldReceivedEvent(
 ): void {
   const state = view as MutableView;
   const line = event.meta?.position?.line ?? state.position;
-  if (line < state.position) return;
+  const trailing =
+    isProgressType(event.type) &&
+    line === state.position - 1 &&
+    (event.meta?.position?.index ?? 0) > 0;
+  if (line < state.position && !trailing) return;
   const into = previews as MutablePreviews | undefined;
   if (isFactType(event.type))
     foldFact(state, into, event, { at: event.meta?.at ?? "", position: line });

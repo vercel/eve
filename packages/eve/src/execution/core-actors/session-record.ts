@@ -29,6 +29,9 @@ export interface SessionRecord {
   readonly retiredChunkIds?: readonly string[];
   readonly pendingInputs: readonly HarnessStepInput[];
   readonly deliveredIds?: readonly string[];
+  readonly nextLineSeq?: number;
+  readonly pendingLines?: readonly { readonly seq: number; readonly encoded: string }[];
+  readonly linesClosed?: boolean;
   readonly turnSteps?: { readonly turnId: string; readonly steps: number };
   readonly updatedAt: number;
 }
@@ -56,7 +59,11 @@ export function deriveSessionStatus(
 }
 
 function hasQueuedWork(record: SessionRecord): boolean {
-  return record.pendingInputs.length > 0 || record.hasRunnableWork === true;
+  return (
+    record.pendingInputs.length > 0 ||
+    record.hasRunnableWork === true ||
+    record.cancelRequested === true
+  );
 }
 
 export function isSessionDue(record: SessionRecord, now: number): boolean {

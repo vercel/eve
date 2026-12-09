@@ -4,6 +4,7 @@ import {
   emptyPreviews,
   emptySessionView,
   foldLine,
+  foldReceivedEvent,
   type FoldOptions,
   type ReceivedEvent,
 } from "./fold.js";
@@ -22,12 +23,17 @@ export function foldEvents<TEvent extends ReceivedEvent>(
     const group = events.slice(start, end);
     const last = group.at(-1)!;
     if (last.meta.endOfLine === false) return events.slice(start);
-    const first = group[0]!;
-    const stored: StoredLine =
-      group.length === 1 && isProgressType(first.type)
-        ? { progress: first }
-        : { at: first.meta.at, facts: group };
-    foldLine(view, stored, line, options);
+    const trailing = (event: TEvent) => isProgressType(event.type) && event.meta.position.index > 0;
+    const committed = group.filter((event) => !trailing(event));
+    const first = committed[0];
+    if (first !== undefined) {
+      const stored: StoredLine =
+        committed.length === 1 && isProgressType(first.type)
+          ? { progress: first }
+          : { at: first.meta.at, facts: committed };
+      foldLine(view, stored, line, options);
+    }
+    for (const event of group.filter(trailing)) foldReceivedEvent(view, event, options.previews);
     start = end;
   }
   return [];
