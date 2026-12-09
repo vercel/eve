@@ -6,7 +6,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { compileAgent } from "#compiler/compile-agent.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createSession } from "#embed/session.js";
-import { createInProcessRuntime } from "#execution/in-process/runtime.js";
+import { createLocalRuntime } from "#execution/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
@@ -97,7 +97,7 @@ describe("loadAgent", () => {
 
     const compiled = await requestsOf(async () => {
       await compileAgent({ startPath: app.appRoot });
-      const runtime = createInProcessRuntime({
+      const runtime = createLocalRuntime({
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
       });
       try {

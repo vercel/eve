@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
-} from "#execution/in-process/code-workflows.js";
+} from "#execution/local/code-workflows.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";

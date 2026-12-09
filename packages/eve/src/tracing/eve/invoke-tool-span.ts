@@ -13,7 +13,7 @@ import {
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger, formatError } from "#internal/logging.js";
-import { applyLiveDeliveryAudienceCeiling } from "#shared/forwarded-trace-policy.js";
+import { applyLiveDeliveryAudienceCeiling } from "#shared/trace-policy.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import {
   otelTelemetry,

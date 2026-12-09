@@ -1,20 +1,8 @@
-export interface Crossing {
-  readonly carried: unknown;
-}
-
-export interface StepBoundary {
-  send(value: unknown): Promise<Crossing>;
-  receive(crossing: Crossing): Promise<unknown>;
-}
+import type { Crossing, StepBoundary } from "#execution/workflow-host/step-boundary.js";
 
 export const structuredCloneBoundary: StepBoundary = {
   send: async (value) => ({ carried: structuredClone(value) }),
   receive: async ({ carried }) => structuredClone(carried),
-};
-
-export const passThroughBoundary: StepBoundary = {
-  send: async (carried) => ({ carried }),
-  receive: async ({ carried }) => carried,
 };
 
 export async function received<T>(boundary: StepBoundary, crossing: Crossing): Promise<T> {

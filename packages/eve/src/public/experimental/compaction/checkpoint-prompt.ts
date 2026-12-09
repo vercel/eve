@@ -133,7 +133,9 @@ function renderCompactionMessageContent(
   conversationTextLimit?: number,
 ): string {
   if (typeof message.content === "string") {
-    return renderConversationText(message.content, conversationTextLimit);
+    return conversationTextLimit === undefined
+      ? message.content.trim()
+      : capText(message.content, conversationTextLimit);
   }
 
   return message.content
@@ -149,17 +151,21 @@ function renderCompactionContentPart(
   part: ModelMessageContentPart,
   conversationTextLimit?: number,
 ): string {
+  const payloadLimit =
+    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
   switch (part.type) {
     case "text":
-      return renderConversationText(part.text, conversationTextLimit);
-    case "reasoning":
-      return "";
+      return conversationTextLimit === undefined
+        ? part.text.trim()
+        : capText(part.text, conversationTextLimit);
     case "file":
       return renderAttachedFileStub(part.filename, part.mediaType);
-    case "tool-call":
-      return renderTranscriptToolCall(part, conversationTextLimit);
+    case "tool-call": {
+      const input = renderPayload(part.input, payloadLimit);
+      return input ? `Called ${part.toolName} with ${input}` : `Called ${part.toolName}`;
+    }
     case "tool-result":
-      return renderTranscriptToolResult(part, conversationTextLimit);
+      return renderTranscriptToolResult(part, payloadLimit);
     default:
       return "";
   }
@@ -168,21 +174,10 @@ function renderCompactionContentPart(
 export const TRANSCRIPT_PAYLOAD_LIMIT = 2_000;
 const COMPACT_PAYLOAD_LIMIT = 280;
 
-function renderTranscriptToolCall(
-  part: { toolName: string; input?: unknown },
-  conversationTextLimit?: number,
-): string {
-  const limit =
-    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
-  return renderToolCall(part, limit);
-}
-
 function renderTranscriptToolResult(
   part: ToolResultPart & { readonly isError?: boolean },
-  conversationTextLimit?: number,
+  limit: number,
 ): string {
-  const limit =
-    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
   const outputType =
     part.output !== null && typeof part.output === "object" ? part.output.type : undefined;
   const isError =
@@ -278,56 +273,32 @@ function contentFileName(part: object): string | undefined {
   return typeof filename === "string" ? filename : undefined;
 }
 
-function renderToolCall(part: { toolName: string; input?: unknown }, limit: number): string {
-  const input = renderPayload(part.input, limit);
-  return input ? `Called ${part.toolName} with ${input}` : `Called ${part.toolName}`;
-}
-
 function renderPayload(value: unknown, limit: number): string {
-  if (value === undefined) return "";
-  return capPayload(JSON.stringify(value) ?? "", limit);
+  return value === undefined ? "" : capPayload(JSON.stringify(value) ?? "", limit);
 }
 
 function renderAttachedFileStub(filename: string | undefined, mediaType: string): string {
   return `Attached file ${filename ?? "attachment"} (${mediaType})`;
 }
 
-function renderConversationText(value: string, limit?: number): string {
-  return limit === undefined ? value.trim() : capText(value, limit);
-}
-
 export function sliceUtf16Safe(value: string, limit: number): string {
-  if (limit <= 0) {
-    return "";
-  }
-  if (value.length <= limit) {
-    return value;
-  }
+  if (limit <= 0) return "";
+  if (value.length <= limit) return value;
   let end = limit;
   const last = value.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
   return value.slice(0, end);
 }
 
 export function clipMiddleUtf16Safe(value: string, limit: number): string {
-  if (value.length <= limit) {
-    return value;
-  }
-  const kept = limit - elisionMarker(value.length).length;
+  if (value.length <= limit) return value;
+  const marker = (omitted: number) => ` … [${omitted} chars omitted] … `;
+  const kept = limit - marker(value.length).length;
   const head = sliceUtf16Safe(value, Math.ceil(kept * 0.6));
   let tailStart = value.length - (kept - head.length);
   const first = value.charCodeAt(tailStart);
-  if (first >= 0xdc00 && first <= 0xdfff) {
-    tailStart += 1;
-  }
-  const tail = value.slice(tailStart);
-  return `${head}${elisionMarker(tailStart - head.length)}${tail}`;
-}
-
-function elisionMarker(omitted: number): string {
-  return ` … [${omitted} chars omitted] … `;
+  if (first >= 0xdc00 && first <= 0xdfff) tailStart += 1;
+  return `${head}${marker(tailStart - head.length)}${value.slice(tailStart)}`;
 }
 
 function capPayload(value: string, limit: number): string {
@@ -336,9 +307,7 @@ function capPayload(value: string, limit: number): string {
 
 function capText(value: string, limit: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
-  if (normalized.length <= limit) {
-    return normalized;
-  }
-
-  return `${sliceUtf16Safe(normalized, limit).trimEnd()}…`;
+  return normalized.length <= limit
+    ? normalized
+    : `${sliceUtf16Safe(normalized, limit).trimEnd()}…`;
 }

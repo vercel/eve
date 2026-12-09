@@ -14,7 +14,8 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#internal/testing/events.js";
-import type { StepAttempt, StepFaults } from "#execution/in-process/step-attempts.js";
+import type { StepAttempt } from "#internal/testing/workflow-emulator/step-attempts.js";
+import type { StepFaults } from "#internal/testing/workflow-emulator/step-faults.js";
 import { startTestSession } from "#internal/testing/test-session-hosts.js";
 import {
   deployServiceBody,

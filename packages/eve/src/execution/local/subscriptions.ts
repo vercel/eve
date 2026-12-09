@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { createActorTimers } from "#execution/local/actor.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
@@ -11,21 +12,17 @@ import {
   sourceRef,
   type OpenedSubscription,
   type SubscriptionBinding,
-  type SubscriptionEvent,
   type SubscriptionOccurrence,
-  type SubscriptionSourceRef,
 } from "#runtime/subscriptions/state.js";
 
-interface ActiveSubscriptionEntry {
+interface ActiveEntry {
   readonly binding: SubscriptionBinding;
   readonly bundle: CompiledBundle;
   readonly opened: OpenedSubscription;
-  timer?: ReturnType<typeof setTimeout>;
+  cancelTimer?: () => void;
 }
 
-function channelKeyIndex(channelName: string, key: string): string {
-  return `${channelName}\0${key}`;
-}
+const channelKey = (channelName: string, key: string) => `${channelName}\0${key}`;
 
 function makeContext(binding: SubscriptionBinding, bundle: CompiledBundle): ContextContainer {
   const ctx = new ContextContainer();
@@ -38,51 +35,44 @@ export function createInProcessSubscriptionOwners(): {
   readonly owners: SubscriptionOwners & { retireSession(sessionId: string): Promise<void> };
   readonly close: () => void;
 } {
-  const entries = new Map<string, ActiveSubscriptionEntry>();
+  const entries = new Map<string, ActiveEntry>();
   const byChannelKey = new Map<string, Set<string>>();
+  const timers = createActorTimers();
 
-  const removeEntry = (bindingId: string): ActiveSubscriptionEntry | undefined => {
+  const removeEntry = (bindingId: string): ActiveEntry | undefined => {
     const entry = entries.get(bindingId);
     if (entry === undefined) return undefined;
     entries.delete(bindingId);
-    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    entry.cancelTimer?.();
     if (entry.binding.source.kind === "channel") {
-      const idx = channelKeyIndex(entry.binding.source.name, entry.opened.key);
+      const idx = channelKey(entry.binding.source.name, entry.opened.key);
       const ids = byChannelKey.get(idx);
-      if (ids !== undefined) {
-        ids.delete(bindingId);
-        if (ids.size === 0) byChannelKey.delete(idx);
-      }
+      ids?.delete(bindingId);
+      if (ids?.size === 0) byChannelKey.delete(idx);
     }
     return entry;
   };
 
   const deliverToEntry = async (
-    entry: ActiveSubscriptionEntry,
+    entry: ActiveEntry,
     occurrence: SubscriptionOccurrence,
     source: Parameters<SubscriptionOwners["emit"]>[3],
   ): Promise<void> => {
-    const { binding, bundle } = entry;
-    const event: SubscriptionEvent = {
-      ...occurrence,
-      origin: {
-        compiledArtifactsSource: source,
-        deploymentId: "in-process",
-      },
-    };
-    const ctx = makeContext(binding, bundle);
+    const ctx = makeContext(entry.binding, entry.bundle);
     await contextStorage.run(ctx, () =>
-      subscriptionSource(binding.source.kind).deliver({ binding, ctx, event }),
+      subscriptionSource(entry.binding.source.kind).deliver({
+        binding: entry.binding,
+        ctx,
+        event: {
+          ...occurrence,
+          origin: { compiledArtifactsSource: source, deploymentId: "in-process" },
+        },
+      }),
     );
   };
 
   const owners: SubscriptionOwners = {
-    async deliver(
-      bindingId: string,
-      from: SubscriptionSourceRef,
-      occurrence: SubscriptionOccurrence,
-      source,
-    ): Promise<boolean> {
+    async deliver(bindingId, from, occurrence, source) {
       const entry = entries.get(bindingId);
       if (entry === undefined) return false;
       const owner = sourceRef(entry.binding.source);
@@ -90,31 +80,20 @@ export function createInProcessSubscriptionOwners(): {
       await deliverToEntry(entry, occurrence, source);
       return true;
     },
-
-    async emit(
-      channelName: string,
-      key: string,
-      occurrence: SubscriptionOccurrence,
-      source,
-    ): Promise<boolean> {
-      const ids = byChannelKey.get(channelKeyIndex(channelName, key));
+    async emit(channelName, key, occurrence, source) {
+      const ids = byChannelKey.get(channelKey(channelName, key));
       if (ids === undefined || ids.size === 0) return false;
       const matched = [...ids]
         .map((id) => entries.get(id))
-        .filter((entry): entry is ActiveSubscriptionEntry => entry !== undefined);
-      for (const entry of matched) {
-        await deliverToEntry(entry, occurrence, source);
-      }
+        .filter((e): e is ActiveEntry => e !== undefined);
+      for (const entry of matched) await deliverToEntry(entry, occurrence, source);
       return matched.length > 0;
     },
-
-    async find(bindingId: string) {
+    async find(bindingId) {
       const entry = entries.get(bindingId);
-      if (entry === undefined) return undefined;
-      return { binding: entry.binding, opened: entry.opened };
+      return entry === undefined ? undefined : { binding: entry.binding, opened: entry.opened };
     },
-
-    async retire(bindingId: string): Promise<boolean> {
+    async retire(bindingId) {
       const entry = removeEntry(bindingId);
       if (entry === undefined) return false;
       const ctx = makeContext(entry.binding, entry.bundle);
@@ -127,11 +106,7 @@ export function createInProcessSubscriptionOwners(): {
       );
       return true;
     },
-
-    async start(
-      binding: SubscriptionBinding,
-      bundle: CompiledBundle,
-    ): Promise<OpenedSubscription | undefined> {
+    async start(binding, bundle) {
       const existing = entries.get(binding.id);
       if (existing !== undefined) return existing.opened;
       const ctx = makeContext(binding, bundle);
@@ -145,61 +120,36 @@ export function createInProcessSubscriptionOwners(): {
       if ("error" in outcome) {
         throw Object.assign(new Error(outcome.error), { status: outcome.status });
       }
-      const entry: ActiveSubscriptionEntry = {
-        binding,
-        bundle,
-        opened: outcome.opened,
-        timer: undefined,
-      };
+      const entry: ActiveEntry = { binding, bundle, opened: outcome.opened };
       entries.set(binding.id, entry);
       if (outcome.opened.expiresAt !== null) {
-        const expiresAtMs = Date.parse(outcome.opened.expiresAt);
-        const MAX_TIMEOUT_MS = 2_147_483_647;
-        const scheduleExpiry = (): void => {
-          const remaining = expiresAtMs - Date.now();
-          if (remaining <= 0) {
-            void owners.retire(binding.id);
-            return;
-          }
-          const t = setTimeout(
-            remaining > MAX_TIMEOUT_MS ? scheduleExpiry : () => void owners.retire(binding.id),
-            Math.min(remaining, MAX_TIMEOUT_MS),
-          );
-          t.unref?.();
-          entry.timer = t;
-        };
-        scheduleExpiry();
+        entry.cancelTimer = timers.schedule(Date.parse(outcome.opened.expiresAt), () => {
+          void owners.retire(binding.id);
+        });
       }
       if (binding.source.kind === "channel") {
-        const idx = channelKeyIndex(binding.source.name, outcome.opened.key);
+        const idx = channelKey(binding.source.name, outcome.opened.key);
         let ids = byChannelKey.get(idx);
-        if (ids === undefined) {
-          ids = new Set();
-          byChannelKey.set(idx, ids);
-        }
+        if (ids === undefined) byChannelKey.set(idx, (ids = new Set()));
         ids.add(binding.id);
       }
       return outcome.opened;
     },
   };
 
-  const ownersWithSessionRetire = Object.assign(owners, {
-    async retireSession(sessionId: string): Promise<void> {
-      const ids = [...entries.values()]
-        .filter((entry) => entry.binding.sessionId === sessionId)
-        .map((entry) => entry.binding.id);
-      await Promise.all(ids.map((id) => owners.retire(id)));
-    },
-  });
-
   return {
     close() {
-      for (const entry of entries.values()) {
-        if (entry.timer !== undefined) clearTimeout(entry.timer);
-      }
+      timers.dispose();
       entries.clear();
       byChannelKey.clear();
     },
-    owners: ownersWithSessionRetire,
+    owners: Object.assign(owners, {
+      async retireSession(sessionId: string) {
+        const ids = [...entries.values()]
+          .filter((e) => e.binding.sessionId === sessionId)
+          .map((e) => e.binding.id);
+        await Promise.all(ids.map((id) => owners.retire(id)));
+      },
+    }),
   };
 }

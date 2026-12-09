@@ -16,7 +16,7 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import type { StepFaults } from "#execution/in-process/step-attempts.js";
+import type { StepFaults } from "#internal/testing/workflow-emulator/step-faults.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";

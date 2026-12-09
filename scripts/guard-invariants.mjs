@@ -218,7 +218,7 @@
  *             owner-boot,checkpoint,step-state-delta}.ts`), the inbox
  *             (`execution/session-inbox/inbox.ts`), the host registry and tool
  *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
- *             test host (`execution/in-process/`) import none of
+ *             test host (`execution/local/`) import none of
  *             rule 61's specifiers, nor `#execution/workflow-runtime.js`, nor
  *             Workflow's side of a port (`#execution/workflow-host/*`,
  *             `#execution/session/workflow-host.js`,
@@ -252,6 +252,8 @@
  *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
  *             `async` modifiers, `await` expressions, `Promise`, and
  *             `PromiseLike` references in all kernel production files.
+ *   rule 72 — `public/server/` routes session operations through the active
+ *             host runtime, not direct imports of Workflow session modules.
  *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
  *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
  *

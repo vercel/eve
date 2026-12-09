@@ -3,7 +3,7 @@ import { getWritable } from "#compiled/@workflow/core/index.js";
 import {
   readInProcessMatchedStubRules,
   readInProcessStubFailure,
-} from "#execution/in-process/tool-stubs.js";
+} from "#execution/local/tool-stubs.js";
 import { getRun, resumeHook } from "#internal/workflow/runtime.js";
 import type { StubRequest } from "#execution/tool-stubs/playback.js";
 import {

@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { isRetriedStep, registerHost } from "#execution/hosts.js";
 import { NonRetryableError } from "#shared/run-errors.js";
-import { createStepAttempts, type StepFaults } from "./step-attempts.js";
+import { createStepAttempts } from "#internal/testing/workflow-emulator/step-attempts.js";
+import { createFaultedStepAttempts, type StepFaults } from "./step-faults.js";
 
 async function runStep(
   faults: StepFaults | undefined,
   throws: (attempt: number) => unknown = () => undefined,
 ) {
-  const attempts = createStepAttempts(faults);
+  const attempts = faults === undefined ? createStepAttempts() : createFaultedStepAttempts(faults);
   const release = registerHost({
     deliver: async () => undefined,
     runEnded: () => undefined,
@@ -99,7 +100,7 @@ describe("in-process step attempts", () => {
   });
 
   it("fails every write of an attempt after the one `failWrite` picks", async () => {
-    const attempts = createStepAttempts({ failWrite: (_step, chunk) => chunk[0] === 2 });
+    const attempts = createFaultedStepAttempts({ failWrite: (_step, chunk) => chunk[0] === 2 });
     const written: number[] = [];
     const stream = new WritableStream<Uint8Array>({
       write: (chunk) => void written.push(chunk[0]!),
@@ -115,7 +116,7 @@ describe("in-process step attempts", () => {
   });
 
   it("names a step's attempt only while it enters", async () => {
-    const attempts = createStepAttempts(undefined);
+    const attempts = createStepAttempts();
     const read = await attempts.enter(2, async () => {
       const entering = attempts.current();
       await Promise.resolve();

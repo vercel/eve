@@ -5,7 +5,7 @@ import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
-} from "#execution/in-process/code-workflows.js";
+} from "#execution/local/code-workflows.js";
 import { memoryDefinition, memoryToolsDefinition } from "#memory/definition.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";

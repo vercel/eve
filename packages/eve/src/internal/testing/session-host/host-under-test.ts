@@ -4,10 +4,13 @@ import { vi } from "vitest";
 import type { Runtime } from "#channel/types.js";
 import { forgetSessionLive } from "#definitions/state.js";
 import { forgetRunnableOwnerRun } from "#execution/session-inbox/runnable-owner.js";
-import type { StepFaults } from "#execution/in-process/step-attempts.js";
+import {
+  createFaultedStepAttempts,
+  type StepFaults,
+} from "#internal/testing/workflow-emulator/step-faults.js";
 import { workflowToolRunWorkflowReference } from "#execution/workflow-references.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import type { StoredWait } from "#internal/testing/local-world-database.js";
 import { currentTestWorld } from "#internal/testing/workflow-test-world.js";
 import { cancelRun } from "#internal/workflow/runtime.js";
@@ -97,7 +100,9 @@ async function makeInProcessHost(setup: HostSetup = {}): Promise<HostUnderTest> 
     { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
     {
       callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL,
-      ...(setup.faults !== undefined && { stepFaults: inProcessFaults(setup.faults, failed) }),
+      ...(setup.faults !== undefined && {
+        stepAttempts: createFaultedStepAttempts(inProcessFaults(setup.faults, failed)),
+      }),
     },
   );
   let started = 0;

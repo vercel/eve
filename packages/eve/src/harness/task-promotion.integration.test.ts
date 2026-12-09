@@ -8,7 +8,7 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";

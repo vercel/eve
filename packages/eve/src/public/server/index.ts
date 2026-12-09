@@ -2,13 +2,7 @@ import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { controlCommand, type SessionControlOptions } from "#channel/types.js";
-import { readSessionEventHistory, streamSessionEvents } from "#execution/session-event-stream.js";
-import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
-import {
-  assertFollowableSession,
-  dispatchWorkflowSessionCommand,
-} from "#execution/workflow-runtime.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { activeServerSessionRuntime } from "#execution/default-session-runtime.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionReader } from "#shared/session.js";
@@ -19,14 +13,6 @@ export type { PrewarmSessionResult };
 export interface SessionEndOptions extends SessionControlOptions {
   /** Optional explanation for ending the session. */
   readonly reason?: string;
-}
-
-async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (hosted !== undefined && hosted.length > 0) return hosted;
-  const world = await getWorld();
-  if (world.capabilities?.deploymentAffinity !== true) return undefined;
-  return (await world.getDeploymentId?.())?.trim() || undefined;
 }
 
 /**
@@ -47,8 +33,22 @@ export const sessions = {
     return {
       id: sessionId,
       async *stream(options) {
-        if (options?.follow !== false) await assertFollowableSession(sessionId);
-        yield* streamSessionEvents(sessionId, options);
+        const runtime = await activeServerSessionRuntime();
+        const readable = await runtime.getEventStream(sessionId, options);
+        const reader = readable.getReader();
+        const onAbort = () => void reader.cancel(options?.signal?.reason).catch(() => {});
+        options?.signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          while (!options?.signal?.aborted) {
+            const next = await reader.read();
+            if (next.done) return;
+            yield next.value;
+          }
+        } finally {
+          options?.signal?.removeEventListener("abort", onAbort);
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
       },
     };
   },
@@ -60,8 +60,9 @@ export const sessions = {
    * an ID from a request.
    */
   async end(sessionId: string, options?: SessionEndOptions): Promise<Delivery> {
+    const runtime = await activeServerSessionRuntime();
     const command = controlCommand({ kind: "reset", reason: options?.reason }, options);
-    const result = await dispatchWorkflowSessionCommand({ command, sessionId });
+    const result = await runtime.dispatchSession({ command, sessionId });
     if (result.status !== "reset") {
       throw new SessionNotActiveError();
     }
@@ -70,11 +71,11 @@ export const sessions = {
       sessionId: endedSessionId,
       deliveryId: command.deliveryId,
       createStream: async function* (read) {
-        yield* deliveryEvents(
-          readSessionEventHistory(endedSessionId, undefined, read?.signal),
-          command.deliveryId,
-          read?.signal,
-        );
+        const history = await runtime.getEventStream(endedSessionId, {
+          follow: false,
+          signal: read?.signal,
+        });
+        yield* deliveryEvents(history, command.deliveryId, read?.signal);
       },
     });
   },
@@ -85,6 +86,13 @@ export const sessions = {
    * caller may prewarm the session before passing an ID from a request.
    */
   async prewarm(sessionId: string): Promise<PrewarmSessionResult> {
-    return await prewarmWorkflowSession(sessionId, await resolveCurrentPrewarmDeploymentId());
+    const runtime = await activeServerSessionRuntime();
+    if (runtime.prewarmSession !== undefined) {
+      return await runtime.prewarmSession(sessionId);
+    }
+    return await runtime.dispatchSession({
+      command: { kind: "prewarm" },
+      sessionId,
+    });
   },
 };

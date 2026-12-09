@@ -71,14 +71,12 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(runSpy).not.toHaveBeenCalled();
     if (large.status !== "completed") throw new Error(`expected completed: ${large.status}`);
     if (huge.status !== "completed") throw new Error(`expected completed: ${huge.status}`);
-    const largePath =
-      /^\[stdout truncated: showing last \d+ of 5000 lines; full output: (\S+)\]\n/u.exec(
-        large.stdout,
-      )?.[1];
-    const hugePath =
-      /^\[stdout truncated: showing last \d+ of 9000 lines; full output: (\S+)\]\n/u.exec(
-        huge.stdout,
-      )?.[1];
+    const largePath = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
+      large.stdout,
+    )?.[1];
+    const hugePath = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
+      huge.stdout,
+    )?.[1];
     expect(largePath).toBeDefined();
     expect(hugePath).toBeDefined();
     try {
@@ -291,7 +289,7 @@ describe("executeBashOnSandbox with a real shell", () => {
     if (result.status !== "completed") return;
     expect(result.exitCode).toBe(124);
     expect(result.truncated).toBe(true);
-    const path = /^\[stdout truncated: showing last \d+ of \d+ lines; full output: (\S+)\]\n/u.exec(
+    const path = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
       result.stdout,
     )?.[1];
     expect(path).toBeDefined();
@@ -325,7 +323,7 @@ describe("executeBashOnSandbox with a real shell", () => {
     if (polled.status !== "completed") return;
     try {
       expect(polled.result.truncated).toBe(true);
-      expect(polled.result.stdout).toContain("showing last 2000 of 2001 lines; full output:");
+      expect(polled.result.stdout).toContain("showing last 2000 lines; full output:");
       expect(existsSync(join(handoff.directory, "stdout"))).toBe(true);
     } finally {
       await rm(handoff.directory, { force: true, recursive: true });

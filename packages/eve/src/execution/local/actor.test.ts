@@ -2,46 +2,18 @@ import { isHookConflictError } from "#execution/hook-ownership.js";
 import { describe, expect, it } from "vitest";
 
 import type { SessionCommand } from "#channel/types.js";
-import { createSessionInbox } from "#execution/session-inbox/inbox.js";
-import { createMemoryInboxRegistry } from "./inbox-transport.js";
-import { createMemoryLineStore } from "./line-store.js";
-import { structuredCloneBoundary } from "./step-boundary.js";
+import { createSessionInbox, type SessionInboxPayload } from "#execution/session-inbox/inbox.js";
+import { batchedDeliveries } from "#internal/testing/workflow-emulator/deliveries.js";
+import { createActorMailbox } from "./actor.js";
+
+const cross = async <T>(value: T): Promise<T> => structuredClone(value);
 
 const send = (text: string): SessionCommand => ({ kind: "send", payload: { message: text } });
 
-async function chunksOf(stream: ReadableStream<Uint8Array>): Promise<string[]> {
-  const decoder = new TextDecoder();
-  const chunks: string[] = [];
-  for await (const chunk of stream) chunks.push(decoder.decode(chunk));
-  return chunks;
-}
-
-describe("the in-process line store", () => {
-  it("keeps each line as written, and follows a stream until its writer closes it", async () => {
-    const store = createMemoryLineStore();
-    const writer = store.open("session-alice").getWriter();
-    const encoder = new TextEncoder();
-    const buffer = encoder.encode("alice\n");
-    await writer.write(buffer);
-    buffer.set(encoder.encode("bob!!\n"));
-    await expect(store.tail("session-alice")).resolves.toBe(0);
-
-    const following = chunksOf(store.readable("session-alice"));
-    await writer.write(encoder.encode("carol\n"));
-    await writer.close();
-
-    await expect(following).resolves.toEqual(["alice\n", "carol\n"]);
-    await expect(chunksOf(store.readable("session-alice", -1))).resolves.toEqual(["carol\n"]);
-    await expect(store.assertReadable("session-bob")).rejects.toThrow(
-      'Session "session-bob" has no stream here.',
-    );
-  });
-});
-
-describe("the in-process inbox transport", () => {
+describe("the actor mailbox", () => {
   it("delivers to the session that holds an address, in order", async () => {
-    const registry = createMemoryInboxRegistry(structuredCloneBoundary);
-    const inbox = createSessionInbox(registry.transportFor("session-alice"));
+    const registry = createActorMailbox({ cross });
+    const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await expect(registry.deliver("alice", send("before"))).resolves.toBeUndefined();
 
     await inbox.claimSessionHook("alice");
@@ -59,9 +31,9 @@ describe("the in-process inbox transport", () => {
   });
 
   it("refuses an address another session holds", async () => {
-    const registry = createMemoryInboxRegistry(structuredCloneBoundary);
-    const alice = createSessionInbox(registry.transportFor("session-alice"));
-    const bob = createSessionInbox(registry.transportFor("session-bob"));
+    const registry = createActorMailbox({ cross });
+    const alice = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
+    const bob = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-bob"));
     await alice.claimSessionHook("shared");
     const conflict = await bob.claimSessionHook("shared").catch((error: unknown) => error);
     expect(isHookConflictError(conflict)).toBe(true);
@@ -71,8 +43,8 @@ describe("the in-process inbox transport", () => {
   });
 
   it("hands each delivery over at once by default", async () => {
-    const registry = createMemoryInboxRegistry(structuredCloneBoundary);
-    const inbox = createSessionInbox(registry.transportFor("session-alice"));
+    const registry = createActorMailbox({ cross });
+    const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await inbox.claimSessionHook("alice");
     const next = inbox.next();
     await registry.deliver("alice", send("first"));
@@ -81,8 +53,8 @@ describe("the in-process inbox transport", () => {
   });
 
   it("holds batched deliveries until the next macrotask, then hands them over in order", async () => {
-    const registry = createMemoryInboxRegistry(structuredCloneBoundary, { deliveries: "batched" });
-    const inbox = createSessionInbox(registry.transportFor("session-alice"));
+    const registry = createActorMailbox({ cross, deliveries: batchedDeliveries() });
+    const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await inbox.claimSessionHooks(["alice", "alice-commands"]);
     const compact: SessionCommand = { deliveryId: "compact-1", kind: "compact" };
     const clear: SessionCommand = { deliveryId: "clear-1", kind: "clear" };
@@ -98,8 +70,8 @@ describe("the in-process inbox transport", () => {
   });
 
   it("ends every reader when the registry closes", async () => {
-    const registry = createMemoryInboxRegistry(structuredCloneBoundary);
-    const inbox = createSessionInbox(registry.transportFor("session-alice"));
+    const registry = createActorMailbox({ cross });
+    const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await inbox.claimSessionHook("alice");
     const next = inbox.next();
     registry.closeAll();
