@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { ContextContainer, createFallbackScopeStorage } from "./container.js";
+import {
+  ContextContainer,
+  contextScopeValue,
+  contextStorage,
+  createFallbackScopeStorage,
+  withContextScopeValue,
+} from "./container.js";
 
 describe("createFallbackScopeStorage", () => {
   it("fails closed when two concurrent async sessions overlap", async () => {
@@ -137,5 +143,17 @@ describe("createFallbackScopeStorage", () => {
 
     expect(observed).toEqual([sink, ["call-1", true]]);
     expect(fallback.getStore()).toBeUndefined();
+  });
+
+  it("preserves outer contextScopeValue entries across nested contextStorage.run calls", async () => {
+    const key = Symbol("preserved-host-scope");
+    const ctx = new ContextContainer();
+    const observed = await withContextScopeValue(key, "outer-port", async () =>
+      contextStorage.run(ctx, async () => {
+        await Promise.resolve();
+        return contextScopeValue<string>(key);
+      }),
+    );
+    expect(observed).toBe("outer-port");
   });
 });
