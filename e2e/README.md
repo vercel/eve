@@ -252,7 +252,7 @@ matrices from the registry:
   weight because they build and deploy more than once.
 
 The short model name identifies the leg in logs; the full ID selects the
-provider model. Numbered job names, such as `e2e-local (shard 03/16)`, identify
+provider model. Numbered job names, such as `e2e-local (shard 03/10)`, identify
 shards by position. Vercel jobs with one fixture use the fixture name.
 The stable aggregate checks, `e2e-local` and `e2e-vercel`, fail if any required
 shard fails. The Postgres world suite reports through `Vercel CI`. Require the
