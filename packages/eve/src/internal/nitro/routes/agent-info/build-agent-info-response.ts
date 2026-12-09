@@ -1,18 +1,17 @@
-import type {
-  CompiledAgentManifest,
-  CompiledAgentNodeManifest,
-  CompiledAgentResources,
-} from "#compiler/manifest.js";
-import { compiledOf, ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
-import type { AgentSourceOwner, CompiledModuleBinding } from "#compiler/source-graph.js";
 import type { AgentInfoResult, AgentInfoSource } from "#client/agent-info-schema.js";
-import type { AgentInfoManifestData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
+import type { HostBuildMetadata, HostNodeMetadata } from "#compiler/host-metadata.js";
+import type { AgentSourceOwner, CompiledModuleBinding } from "#compiler/source-graph.js";
+import type { AgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import {
   type GatewayCredentialPresence,
   resolveModelEndpointStatus,
 } from "#internal/resolve-model-endpoint-status.js";
 import type { ChatGptAuthState } from "#public/models/openai/chatgpt/token-broker.js";
+import type { ResolvedRuntimeAgentNode } from "#runtime/graph.js";
+import { declared } from "#runtime/types.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";
+import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
 
 export type AgentInfoResponse = AgentInfoResult;
 
@@ -26,72 +25,77 @@ function toChatGptEndpoint(state: ChatGptAuthState | undefined) {
 }
 
 export function buildAgentInfoResponse(
-  data: AgentInfoManifestData,
+  data: AgentInfoData,
   input: {
     readonly mode: "development" | "production";
     readonly gatewayCredentials: GatewayCredentialPresence;
     readonly chatgptAuth?: ChatGptAuthState;
   },
 ): AgentInfoResponse {
-  const { manifest } = data;
-  const configSource = toModuleSource(manifest, manifest.config.source);
+  const { graph, hostMetadata } = data;
+  const rootNode = graph.root;
+  const rootAgent = rootNode.agent;
+  const rootConfig = rootAgent.config!;
+  const rootMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
+  const configSource = toModuleSource(rootMeta, rootConfig.source!);
   if (configSource.binding === undefined) {
-    throw new Error(`Compiled config source "${manifest.config.source.sourceId}" has no binding.`);
+    throw new Error(`Compiled config source "${rootConfig.source!.sourceId}" has no binding.`);
   }
-  const composition = collectCompositionDiagnostics(manifest);
-  const remoteAgents = collectRemoteAgents(manifest);
+  const composition = collectCompositionDiagnostics(hostMetadata);
+  const remoteAgents = collectRemoteAgents(hostMetadata);
+  const routing = rootMeta.modelRouting ?? rootConfig.modelRouting;
 
   return {
     agent: {
-      agentRoot: manifest.agentRoot,
-      appRoot: manifest.appRoot,
+      agentRoot: rootAgent.metadata.agentRoot,
+      appRoot: rootAgent.metadata.appRoot,
       config: { ...configSource, binding: configSource.binding },
-      description: manifest.config.description,
+      description: rootConfig.description,
       model:
-        manifest.config.dynamicModel === undefined
+        rootConfig.dynamicModel === undefined
           ? {
-              contextWindowTokens: manifest.config.model.contextWindowTokens,
+              contextWindowTokens: rootConfig.model.contextWindowTokens,
               endpoint: resolveModelEndpointStatus(
-                manifest.config.model.routing,
+                routing!,
                 input.gatewayCredentials,
                 toChatGptEndpoint(input.chatgptAuth),
               ),
-              id: manifest.config.model.id,
-              providerOptions: projectProviderOptionsForInfo(manifest.config.model.providerOptions),
-              reasoning: manifest.config.reasoning,
-              routing: manifest.config.model.routing,
+              id: rootConfig.model.id,
+              providerOptions: projectProviderOptionsForInfo(rootConfig.model.providerOptions),
+              reasoning: rootConfig.reasoning,
+              routing: routing!,
               source:
-                manifest.config.model.source === undefined
+                rootConfig.model.source === undefined
                   ? undefined
-                  : toModuleSource(manifest, manifest.config.model.source),
+                  : toModuleSource(rootMeta, rootConfig.model.source),
             }
           : {
-              reasoning: manifest.config.reasoning,
+              reasoning: rootConfig.reasoning,
               routing: {
                 kind: "dynamic",
-                resolver: renderDynamicResolver(manifest, {
-                  ...manifest.config.dynamicModel,
+                resolver: renderDynamicResolver(rootMeta, {
+                  ...rootConfig.dynamicModel,
                   slug: "model",
                 }),
               },
             },
-      name: manifest.config.name,
+      name: rootConfig.name,
       nodeId: ROOT_COMPILED_AGENT_NODE_ID,
     },
     capabilities: { devRoutes: input.mode === "development" },
     channels: {
-      routes: manifest.channelRoutes.effective.map((route) => ({
-        ...toModuleSource(manifest, route),
+      routes: rootMeta.channelRoutes.effective.map((route) => ({
+        ...toModuleSource(rootMeta, route),
         adapterKind: route.adapterKind,
         method: route.method,
         name: route.name,
         urlPath: route.urlPath,
       })),
-      shadowed: [...manifest.channelRoutes.shadowed],
+      shadowed: [...rootMeta.channelRoutes.shadowed],
     },
     composition,
-    connections: manifest.connections.map((connection) => ({
-      ...toModuleSource(manifest, connection),
+    connections: rootAgent.connections.map((connection) => ({
+      ...toModuleSource(rootMeta, connection),
       connectionName: connection.connectionName,
       description: connection.description,
       hasApproval: false,
@@ -101,31 +105,31 @@ export function buildAgentInfoResponse(
       url: connection.url,
     })),
     diagnostics: {
-      discoveryErrors: manifest.diagnosticsSummary.errors,
-      discoveryWarnings: manifest.diagnosticsSummary.warnings,
+      discoveryErrors: hostMetadata.diagnosticsSummary.errors,
+      discoveryWarnings: hostMetadata.diagnosticsSummary.warnings,
     },
-    hooks: compiledOf(manifest, "hook").map((hook) => ({
-      ...toModuleSource(manifest, hook),
-      eventNames: [...(hook.eventNames ?? [])],
+    hooks: declared(rootAgent, "hook").map((hook) => ({
+      ...toModuleSource(rootMeta, hook),
+      eventNames: Object.keys(hook.events),
       slug: hook.slug,
     })),
     instructions: {
-      dynamic: compiledOf(manifest, "instructions").map((resolver) =>
-        renderDynamicResolver(manifest, resolver),
+      dynamic: declared(rootAgent, "instructions").map((resolver) =>
+        renderDynamicResolver(rootMeta, resolver),
       ),
-      static: manifest.instructions.map((definition) => ({
-        ...toOwnedSource(manifest, definition),
+      static: rootAgent.instructions.map((definition) => ({
+        ...toOwnedSource(rootMeta, definition),
         content: definition.content,
         name: definition.name,
         role: definition.role,
       })),
     },
-    kernelEffects: projectPreparedKernelEffects(manifest),
+    kernelEffects: projectPreparedKernelEffects(rootNode),
     kind: "eve-agent-info",
-    memories: compiledOf(manifest, "memory").map((memory) => ({
-      ...toModuleSource(manifest, memory),
+    memories: declared(rootAgent, "memory").map((memory) => ({
+      ...toModuleSource(rootMeta, memory),
       description: memory.description,
-      slot: memory.slug,
+      slot: memory.slot,
     })),
     mode: input.mode,
     remoteAgents: {
@@ -133,13 +137,13 @@ export function buildAgentInfoResponse(
       total: remoteAgents.length,
     },
     sandbox: {
-      ...toModuleSource(manifest, manifest.sandbox),
-      provider: manifest.sandbox.providerName,
-      environmentExportName: manifest.sandbox.environmentExportName,
-      revisionHash: manifest.sandbox.revisionHash,
+      ...toModuleSource(rootMeta, rootAgent.sandbox),
+      provider: rootAgent.sandbox.providerName,
+      environmentExportName: rootAgent.sandbox.environmentExportName,
+      revisionHash: rootAgent.sandbox.revisionHash,
     },
-    schedules: manifest.schedules.map((schedule) => ({
-      ...toOwnedSource(manifest, schedule),
+    schedules: (rootAgent.schedules ?? []).map((schedule) => ({
+      ...toOwnedSource(rootMeta, schedule),
       cron: schedule.cron,
       ...(schedule.timezone !== undefined && { timezone: schedule.timezone }),
       hasRun: schedule.hasRun,
@@ -147,11 +151,11 @@ export function buildAgentInfoResponse(
       name: schedule.name,
     })),
     skills: {
-      dynamic: compiledOf(manifest, "skill").map((resolver) =>
-        renderDynamicResolver(manifest, resolver),
+      dynamic: declared(rootAgent, "skill").map((resolver) =>
+        renderDynamicResolver(rootMeta, resolver),
       ),
-      static: manifest.skills.map((skill) => ({
-        ...toOwnedSource(manifest, skill),
+      static: rootAgent.skills.map((skill) => ({
+        ...toOwnedSource(rootMeta, skill),
         description: skill.description,
         license: skill.license,
         markdown: skill.content,
@@ -160,49 +164,59 @@ export function buildAgentInfoResponse(
       })),
     },
     subagents: {
-      local: manifest.subagents.map((subagent) => {
+      local: hostMetadata.subagents.map((subagent) => {
+        const subNode = graph.nodesByNodeId.get(subagent.nodeId)!;
+        const subMeta = hostMetadata.nodes[subagent.nodeId]!;
         const projected = {
-          ...toOwnedSource(manifest, subagent),
+          ...toOwnedSource(rootMeta, subagent),
           description: subagent.description,
           entryPath: subagent.entryPath,
           name: subagent.name,
           nodeId: subagent.nodeId,
           parentNodeId: subagent.parentNodeId,
           rootPath: subagent.rootPath,
-          summary: summarizeNode(subagent.agent),
+          summary: summarizeNode(subNode, subMeta),
         };
         if (subagent.configResolver === undefined) return projected;
         return {
           ...projected,
-          configResolver: renderDynamicResolver(subagent.agent, {
+          configResolver: renderDynamicResolver(subMeta, {
             ...subagent.configResolver,
             slug: "config",
           }),
         };
       }),
-      total: manifest.subagents.length,
+      total: hostMetadata.subagents.length,
     },
     tools: {
-      dynamic: compiledOf(manifest, "tool").map((resolver) =>
-        renderDynamicResolver(manifest, resolver),
+      dynamic: declared(rootAgent, "tool").map((resolver) =>
+        renderDynamicResolver(rootMeta, resolver),
       ),
-      static: manifest.tools.map((tool) => ({
-        ...toModuleSource(manifest, tool),
-        description: tool.description,
-        hasAuth: false,
-        hasExecute: tool.hasExecute,
-        hasModelOutputProjection: tool.hasModelOutputProjection,
-        hasOutputSchema: tool.outputSchema !== undefined,
-        inputSchema: tool.inputSchema,
-        name: tool.name,
-        outputSchema: tool.outputSchema,
-        requiresApproval: tool.requiresApproval,
-      })),
+      static: rootAgent.tools.map((tool) => {
+        const hasExecute =
+          tool.execute !== undefined ||
+          tool.behavior?.handling?.kind === "workflow-tool" ||
+          tool.behavior?.handling?.kind === "dispatch";
+        const serializedOutput = serializeOutputSchema(tool.outputSchema);
+        return {
+          ...toModuleSource(rootMeta, tool),
+          description: tool.description,
+          hasAuth: false,
+          hasExecute,
+          hasModelOutputProjection:
+            tool.hasModelOutputProjection ?? tool.toModelOutput !== undefined,
+          hasOutputSchema: serializedOutput !== undefined,
+          inputSchema: serializeInputSchema(tool.inputSchema) ?? null,
+          name: tool.name,
+          outputSchema: serializedOutput,
+          requiresApproval: tool.approval !== undefined,
+        };
+      }),
     },
     version: 5,
     workspace: {
-      resourceRoot: manifest.workspaceResourceRoot,
-      rootEntries: [...manifest.workspaceResourceRoot.rootEntries],
+      resourceRoot: rootAgent.workspaceResourceRoot,
+      rootEntries: [...rootAgent.workspaceResourceRoot.rootEntries],
     },
   };
 }
@@ -214,24 +228,8 @@ function projectProviderOptionsForInfo(
   return { gateway: { serviceTier: "priority" } };
 }
 
-function toModuleSource(
-  node: CompiledAgentNodeManifest | CompiledAgentResources,
-  source: {
-    readonly exportName?: string;
-    readonly logicalPath: string;
-    readonly sourceId: string;
-    readonly sourceKind: string;
-  },
-): AgentInfoSource {
-  const binding = node.bindings[source.sourceId];
-  if (binding === undefined) {
-    throw new Error(`Compiled source "${source.sourceId}" has no binding.`);
-  }
-  return sourceProjection(source, binding.owner, binding);
-}
-
-function toOwnedSource(
-  node: CompiledAgentNodeManifest | CompiledAgentResources,
+function toSource(
+  node: HostNodeMetadata,
   source: {
     readonly exportName?: string;
     readonly logicalPath: string;
@@ -239,12 +237,14 @@ function toOwnedSource(
     readonly sourceId: string;
     readonly sourceKind: string;
   },
+  requireBinding = true,
 ): AgentInfoSource {
   const binding = node.bindings[source.sourceId];
-  const owner = binding?.owner ?? source.owner;
-  if (owner === undefined) {
-    throw new Error(`Compiled source "${source.sourceId}" has no owner.`);
+  if (requireBinding && binding === undefined) {
+    throw new Error(`Compiled source "${source.sourceId}" has no binding.`);
   }
+  const owner = binding?.owner ?? source.owner;
+  if (owner === undefined) throw new Error(`Compiled source "${source.sourceId}" has no owner.`);
   return sourceProjection(source, owner, binding);
 }
 
@@ -258,41 +258,38 @@ function sourceProjection(
   owner: AgentSourceOwner,
   binding?: CompiledModuleBinding,
 ): AgentInfoSource {
-  const projected = {
+  const sourceKind =
+    source.sourceKind === "markdown" ||
+    source.sourceKind === "module" ||
+    source.sourceKind === "skill-package"
+      ? source.sourceKind
+      : (() => {
+          throw new Error(`Unsupported compiled source kind "${source.sourceKind}".`);
+        })();
+  return {
+    ...(binding !== undefined && {
+      binding: { backing: binding.backing, logicalPath: binding.logicalPath, owner: binding.owner },
+    }),
+    ...(source.exportName !== undefined && { exportName: source.exportName }),
     logicalPath: source.logicalPath,
     owner,
     sourceId: source.sourceId,
-    sourceKind: toAgentInfoSourceKind(source.sourceKind),
+    sourceKind,
   };
-  const publicBinding =
-    binding === undefined
-      ? undefined
-      : {
-          backing: binding.backing,
-          logicalPath: binding.logicalPath,
-          owner: binding.owner,
-        };
-  if (binding !== undefined && source.exportName !== undefined) {
-    return { ...projected, binding: publicBinding!, exportName: source.exportName };
-  }
-  if (binding !== undefined) return { ...projected, binding: publicBinding! };
-  if (source.exportName !== undefined) return { ...projected, exportName: source.exportName };
-  return projected;
 }
 
-function toAgentInfoSourceKind(sourceKind: string): AgentInfoSource["sourceKind"] {
-  switch (sourceKind) {
-    case "markdown":
-    case "module":
-    case "skill-package":
-      return sourceKind;
-    default:
-      throw new Error(`Unsupported compiled source kind "${sourceKind}".`);
-  }
-}
+const toModuleSource = (
+  node: HostNodeMetadata,
+  source: Parameters<typeof toSource>[1],
+): AgentInfoSource => toSource(node, source, true);
 
-function renderDynamicResolver(
-  node: CompiledAgentNodeManifest | CompiledAgentResources,
+const toOwnedSource = (
+  node: HostNodeMetadata,
+  source: Parameters<typeof toSource>[1],
+): AgentInfoSource => toSource(node, source, false);
+
+const renderDynamicResolver = (
+  node: HostNodeMetadata,
   resolver: {
     readonly exportName?: string;
     readonly logicalPath: string;
@@ -300,28 +297,23 @@ function renderDynamicResolver(
     readonly sourceId: string;
     readonly sourceKind: "module";
   },
-) {
+) => ({ ...toModuleSource(node, resolver), slug: resolver.slug });
+
+function summarizeNode(node: ResolvedRuntimeAgentNode, meta: HostNodeMetadata) {
   return {
-    ...toModuleSource(node, resolver),
-    slug: resolver.slug,
+    channels: meta.channelRoutes.effective.length,
+    connections: node.agent.connections.length,
+    hooks: declared(node.agent, "hook").length,
+    instructions: node.agent.instructions.length,
+    memories: declared(node.agent, "memory").length,
+    schedules: (node.agent.schedules ?? []).length,
+    skills: node.agent.skills.length,
+    tools: node.agent.tools.length,
   };
 }
 
-function summarizeNode(node: CompiledAgentNodeManifest | CompiledAgentResources) {
-  return {
-    channels: node.channelRoutes.effective.length,
-    connections: node.connections.length,
-    hooks: compiledOf(node, "hook").length,
-    instructions: node.instructions.length,
-    memories: compiledOf(node, "memory").length,
-    schedules: node.schedules.length,
-    skills: node.skills.length,
-    tools: node.tools.length,
-  };
-}
-
-function collectRemoteAgents(manifest: CompiledAgentManifest) {
-  return [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap((node) =>
+function collectRemoteAgents(hostMetadata: HostBuildMetadata) {
+  return Object.values(hostMetadata.nodes).flatMap((node) =>
     node.remoteAgents.map((remote) => ({
       ...sourceProjection(remote, remote.owner, remote.binding),
       description: remote.description,
@@ -333,8 +325,8 @@ function collectRemoteAgents(manifest: CompiledAgentManifest) {
   );
 }
 
-function collectCompositionDiagnostics(manifest: CompiledAgentManifest) {
-  const entries = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap(
+function collectCompositionDiagnostics(hostMetadata: HostBuildMetadata) {
+  const entries = Object.values(hostMetadata.nodes).flatMap(
     (node) => node.sourceComposition.entries,
   );
   const projected = entries.map((entry) => {
@@ -356,10 +348,10 @@ function collectCompositionDiagnostics(manifest: CompiledAgentManifest) {
 }
 
 function projectPreparedKernelEffects(
-  manifest: CompiledAgentManifest,
+  node: ResolvedRuntimeAgentNode,
 ): AgentInfoResponse["kernelEffects"] {
   const effects: AgentInfoResponse["kernelEffects"][number][] = [];
-  for (const tool of manifest.tools) {
+  for (const tool of node.agent.tools) {
     const behavior = tool.behavior;
     const handling = behavior?.handling;
     if (behavior === undefined || handling === undefined) continue;

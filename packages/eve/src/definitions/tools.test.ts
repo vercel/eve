@@ -1,13 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "#compiled/zod/index.js";
 
 import {
+  announcedNext,
   beforeModelCall,
   dynamicTools,
   evaluationError,
   definitionSession,
 } from "#internal/testing/definition-session.js";
+import { HistoryStateKey } from "#context/keys.js";
+import { keptAnnouncements } from "#harness/announcements.js";
+import { defineAgent } from "#public/definitions/agent.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
+import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { toolResultFrom, type ToolResultSource } from "#public/tools/result.js";
+import type { JsonValue } from "#shared/json.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
@@ -220,4 +228,256 @@ describe("dynamic tools", () => {
     expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
     expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
   });
+
+  it("registers dynamic tool objects for toolResultFrom across single, namespaced, and shared mounts", async () => {
+    const single = defineTool({
+      description: "Run one dynamic tool.",
+      execute: async () => ({ from: "dyn_tool" }),
+      inputSchema: {},
+    });
+    const extensionTool = defineTool({
+      description: "Find tracker records dynamically.",
+      execute: async () => ({ found: 2 }),
+      inputSchema: {},
+    });
+    const shared = defineTool({
+      description: "Run one shared dynamic tool.",
+      execute: async () => ({ shared: true }),
+      inputSchema: {},
+    });
+
+    const { ctx } = definitionSession({
+      tools: [
+        { evaluate: () => single, slug: "dyn_tool" },
+        { evaluate: () => ({ find: extensionTool }), extensionNamespace: "tracker", slug: "find" },
+        { evaluate: () => ({ first: shared, second: shared }), slug: "shared" },
+      ],
+    });
+    await beforeModelCall(ctx);
+
+    expect(toolResultFrom(completedCall("dyn_tool", { from: "dyn_tool" }), single)).toEqual({
+      callId: "call_1",
+      output: { from: "dyn_tool" },
+      toolName: "dyn_tool",
+    });
+    expect(toolResultFrom(completedCall("other", {}), single)).toBeUndefined();
+
+    expect(toolResultFrom(completedCall("tracker__find", { found: 2 }), extensionTool)).toEqual({
+      callId: "call_1",
+      output: { found: 2 },
+      toolName: "tracker__find",
+    });
+    expect(toolResultFrom(completedCall("find", {}), extensionTool)).toBeUndefined();
+
+    expect(toolResultFrom(completedCall("first", { shared: true }), shared)?.toolName).toBe(
+      "first",
+    );
+    expect(toolResultFrom(completedCall("second", { shared: true }), shared)?.toolName).toBe(
+      "second",
+    );
+    expect(toolResultFrom(completedCall("third", {}), shared)).toBeUndefined();
+  });
+
+  it("matches dynamic tools by object identity without colliding with static description fallbacks", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const description = "Search issues with a shared static-and-dynamic description.";
+    const staticTool = tool(description);
+    const staticCopy = tool(description);
+    const dynamicTool = tool(description);
+
+    registerDefinitionSource(
+      staticTool,
+      { kind: "tool", logicalPath: "tools/static_search.ts", name: "static_search" },
+      `tool:${description}`,
+    );
+
+    const { ctx } = definitionSession({
+      tools: [{ evaluate: () => dynamicTool, slug: "dynamic_search" }],
+    });
+    await beforeModelCall(ctx);
+
+    expect(toolResultFrom(completedCall("dynamic_search", null), dynamicTool)?.toolName).toBe(
+      "dynamic_search",
+    );
+    expect(toolResultFrom(completedCall("static_search", null), dynamicTool)).toBeUndefined();
+    expect(toolResultFrom(completedCall("static_search", null), staticCopy)?.toolName).toBe(
+      "static_search",
+    );
+    expect(toolResultFrom(completedCall("dynamic_search", null), staticCopy)).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("does not register dynamic tools for toolResultFrom when evaluation rejects an entry", async () => {
+    const valid = tool("Valid sibling tool.");
+    const invalidWorkflow = defineWorkflowTool({
+      description: "Uncompiled workflow tool.",
+      execute: async () => null,
+      inputSchema: {},
+    });
+    const unserializable = defineTool({
+      description: "Tool with unserializable input schema.",
+      execute: async () => null,
+      inputSchema: z.object({ when: z.date() }),
+    });
+    const invalidWorkflowSession = definitionSession({
+      tools: [{ evaluate: () => ({ ok: valid, bad: invalidWorkflow }), slug: "mixed" }],
+    });
+
+    expect(await evaluationError(invalidWorkflowSession.ctx)).toContain(
+      "isn't a compiled workflow",
+    );
+    expect(toolResultFrom(completedCall("ok", null), valid)).toBeUndefined();
+
+    const unserializableSession = definitionSession({
+      tools: [{ evaluate: () => ({ ok: valid, bad: unserializable }), slug: "mixed_schema" }],
+    });
+
+    expect(await evaluationError(unserializableSession.ctx)).toContain("Date");
+    expect(toolResultFrom(completedCall("ok", null), valid)).toBeUndefined();
+    expect(toolResultFrom(completedCall("bad", null), unserializable)).toBeUndefined();
+  });
+
+  it("stops matching a dynamic tool name once two distinct objects claim it, and warns once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pro = defineTool({
+      description: "Run pro lookup.",
+      execute: async () => ({ pro: true }),
+      inputSchema: {},
+    });
+    const basic = defineTool({
+      description: "Run basic lookup.",
+      execute: async () => ({ basic: "x" }),
+      inputSchema: {},
+    });
+    let plan: "pro" | "basic" = "pro";
+    const evaluate = () =>
+      plan === "pro" ? { keep_pro: pro, lookup_tier: pro } : { lookup_tier: basic };
+    const sessionA = definitionSession({ tools: [{ evaluate, slug: "lookup" }] });
+    await beforeModelCall(sessionA.ctx);
+
+    expect(toolResultFrom(completedCall("lookup_tier", { pro: true }), pro)?.toolName).toBe(
+      "lookup_tier",
+    );
+    expect(toolResultFrom(completedCall("lookup_tier", { pro: true }), basic)).toBeUndefined();
+
+    plan = "basic";
+    const sessionB = definitionSession({ tools: [{ evaluate, slug: "lookup" }] });
+    await beforeModelCall(sessionB.ctx);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(toolResultFrom(completedCall("keep_pro", { pro: true }), pro)?.toolName).toBe(
+      "keep_pro",
+    );
+    expect(warn).not.toHaveBeenCalled();
+
+    expect(toolResultFrom(completedCall("lookup_tier", { basic: "x" }), pro)).toBeUndefined();
+    expect(toolResultFrom(completedCall("lookup_tier", { basic: "x" }), basic)).toBeUndefined();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'eve could not assign a unique toolResultFrom identity for dynamic tool "lookup_tier".',
+      ),
+    );
+    warn.mockRestore();
+  });
+
+  it("does not register a dynamic tool that shadows a static tool name", async () => {
+    const shadowed = tool("Dynamic tool shadowing static tool.");
+    const { ctx } = definitionSession({
+      toolNames: ["static_owned"],
+      tools: [{ evaluate: () => ({ static_owned: shadowed }), slug: "shadow" }],
+    });
+    await beforeModelCall(ctx);
+
+    expect(toolResultFrom(completedCall("static_owned", null), shadowed)).toBeUndefined();
+  });
+
+  it("names dynamic deferred tools and subagents added mid-session after the catalog listing, and resets baseline after compaction", async () => {
+    const deferred = (description: string) =>
+      defineTool({ deferred: true, description, execute: async () => null, inputSchema: {} });
+    let phase: "start" | "added" | "removed" | "returned" | "post-compaction" = "start";
+    const { ctx } = definitionSession({
+      subagents: [
+        {
+          evaluate: () =>
+            phase === "added" || phase === "returned" || phase === "post-compaction"
+              ? defineAgent({
+                  description: "Advise on billing plans.",
+                  model: "openai/gpt-5.4",
+                  tool: "deferred",
+                })
+              : null,
+          name: "plan_advisor",
+        },
+      ],
+      tools: [
+        {
+          evaluate: () => {
+            if (phase === "start") return { direct_now: tool("Always listed.") };
+            if (phase === "added") {
+              return {
+                direct_now: tool("Always listed."),
+                direct_later: tool("Listed mid-session."),
+                tenant__sync: deferred("Sync tenant state."),
+              };
+            }
+            if (phase === "removed") return { direct_now: tool("Always listed.") };
+            if (phase === "returned") {
+              return {
+                direct_now: tool("Always listed."),
+                tenant__sync: deferred("Sync tenant state."),
+              };
+            }
+            return {
+              direct_now: tool("Always listed."),
+              tenant__sync: deferred("Sync tenant state."),
+              late_report: deferred("Generate late report."),
+            };
+          },
+          slug: "dynamic_catalog",
+        },
+      ],
+    });
+
+    expect(await announcedNext(ctx)).toEqual([]);
+
+    phase = "added";
+    const onAdd = await announcedNext(ctx);
+    expect(onAdd).toHaveLength(2);
+    expect(onAdd[0]).toMatch(/^You have more tools and agents than are loaded here\./u);
+    expect(onAdd[1]).toBe(
+      "New in your catalog: plan_advisor, tenant__sync. Search an exact name with eve__search for its description and signature.",
+    );
+
+    phase = "removed";
+    expect(await announcedNext(ctx)).toEqual([
+      "The catalog changed. It is empty now: eve__search finds nothing.",
+    ]);
+
+    phase = "returned";
+    const onReturn = await announcedNext(ctx);
+    expect(onReturn).toHaveLength(1);
+    expect(onReturn[0]).toMatch(/^You have more tools and agents than are loaded here\./u);
+
+    ctx.set(HistoryStateKey, keptAnnouncements(ctx.get(HistoryStateKey) ?? {}, []));
+    const afterCompaction = await announcedNext(ctx);
+    expect(afterCompaction).toHaveLength(1);
+    expect(afterCompaction[0]).toMatch(/^You have more tools and agents than are loaded here\./u);
+
+    phase = "post-compaction";
+    expect(await announcedNext(ctx)).toEqual([
+      "New in your catalog: late_report. Search an exact name with eve__search for its description and signature.",
+    ]);
+  });
 });
+
+function completedCall(name: string, output: JsonValue): ToolResultSource {
+  return {
+    callId: "call_1",
+    kind: "tool",
+    name,
+    output,
+    state: "completed",
+  };
+}

@@ -10,6 +10,8 @@
   "EveMessageContext",
   "EveMessageResult",
   "EveMessageResultOrPromise",
+  "EveSessionAccess",
+  "EveSessionAccessContext",
   "EveVercelOidcOptions",
   "ForwardedAssertion",
   "MAX_MESSAGE_PARTS",

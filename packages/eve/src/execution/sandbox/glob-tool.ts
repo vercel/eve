@@ -30,7 +30,7 @@ export async function executeGlobOnSandbox(
   const effectiveLimit = Math.min(Math.max(1, args.limit ?? DEFAULT_GLOB_LIMIT), MAX_GLOB_LIMIT);
 
   const command = buildGlobCommand({ normalizedPath, pattern: args.pattern });
-  const result = await runInternalCommand(sandbox, { command });
+  const result = await runInternalCommand(sandbox, { command, readOnly: true });
 
   if (
     (result.exitCode !== 0 && result.exitCode !== 1) ||

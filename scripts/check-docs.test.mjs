@@ -116,6 +116,39 @@ test("rejects ambiguous relative links that resolve to different pages on disk v
   );
 });
 
+test("validates _parts/ includes and rejects relative or broken links inside partials", () => {
+  withFixture(
+    {
+      "meta.json": JSON.stringify({ pages: ["guide", "other"] }),
+      "other.md": page("Other", "Other page."),
+      "guide.md": page(
+        "Guide",
+        '[Valid part](./_parts/guide/ok.md "eve:include")\n\n[Bad part](./_parts/guide/bad.md "eve:include")',
+      ),
+      "_parts/guide/ok.md": "## OK\n\nSee [Other](/docs/other).\n",
+      "_parts/guide/bad.md": "## Bad\n\nSee [Relative](./other) and [Missing](/docs/nope).\n",
+      "_parts/guide/orphan.md": "## Orphan\n",
+    },
+    (dir) => {
+      const { failures } = validateDocs(dir, { checkChannelHub: false, checkReadme: false });
+      assert.ok(
+        failures.some(
+          (f) =>
+            f.file === "_parts/guide/bad.md" && f.issue.includes("relative link inside _parts/"),
+        ),
+      );
+      assert.ok(
+        failures.some((f) => f.file === "_parts/guide/bad.md" && f.issue.includes("/docs/nope")),
+      );
+      assert.ok(
+        failures.some(
+          (f) => f.file === "_parts/guide/orphan.md" && f.issue.includes("orphaned _parts/"),
+        ),
+      );
+    },
+  );
+});
+
 test("rejects broken JSX href links outside fenced code blocks", () => {
   withFixture(
     {
@@ -130,6 +163,26 @@ test("rejects broken JSX href links outside fenced code blocks", () => {
       assert.equal(failures.length, 1);
       assert.equal(failures[0].file, "use-cases.mdx");
       assert.match(failures[0].issue, /\/docs\/missing-page/);
+    },
+  );
+});
+
+test("validates related and prerequisites frontmatter paths", () => {
+  withFixture(
+    {
+      "meta.json": JSON.stringify({ pages: ["tools", "skills"] }),
+      "skills.mdx": page("Skills", "Skill docs."),
+      "tools.mdx": page(
+        "Tools",
+        "Tool docs.",
+        "related:\n  - /docs/skills\n  - /docs/missing\nprerequisites: [/docs/skills, /docs/nope]\n",
+      ),
+    },
+    (dir) => {
+      const { failures } = validateDocs(dir, { checkChannelHub: false, checkReadme: false });
+      assert.equal(failures.length, 2);
+      assert.ok(failures.some((f) => f.file === "tools.mdx" && f.issue.includes("/docs/missing")));
+      assert.ok(failures.some((f) => f.file === "tools.mdx" && f.issue.includes("/docs/nope")));
     },
   );
 });

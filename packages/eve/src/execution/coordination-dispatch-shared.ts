@@ -20,7 +20,7 @@ import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext } from "#context/serialize.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { assertUniqueCoordinationCallIds } from "#harness/coordination.js";
+import { assertUniqueCoordinationCallIds } from "#execution/tool-port/coordination.js";
 import {
   activeTurnId,
   runtimeWait,
@@ -52,7 +52,7 @@ export interface CoordinationDispatchResult {
   readonly pending: PendingDispatch;
 }
 
-import type { PendingDispatch } from "#harness/session-machine/transitions.js";
+import type { PendingDispatch } from "#harness/session-machine/host-transitions.js";
 export type { PendingDispatch };
 
 export interface PreparedCoordinationDispatch<PlanEntry = RuntimeWorkflowTaskRequest> {

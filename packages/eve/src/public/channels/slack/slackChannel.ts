@@ -1706,7 +1706,7 @@ async function handleEventPost(input: {
   if (payload.kind === "app_mention" || payload.kind === "direct_message") {
     const kind = payload.kind;
     const message = slackMessageFromWebhookPayload(payload, installationTeamId);
-    if (message !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
       const specialized = kind === "app_mention" ? config.onAppMention : config.onDirectMessage;
       const handler = specialized ?? config.onMessage;
       if (handler !== undefined) dispatch = dispatchMessage(kind, message, handler);
@@ -1715,7 +1715,7 @@ async function handleEventPost(input: {
   }
 
   const edit = parseMessageEditEvent(envelope);
-  if (edit !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, edit.message)) {
+  if (edit !== null && !isIgnoredSlackMessage({ appId, botUserId }, edit.message)) {
     const dispatchEdit = (handler: NonNullable<SlackChannelConfig["onMessageEdited"]>) => () =>
       dispatchSlackMessage({
         ...dispatchInput(slackEditKind(edit, botUserId), edit.message),
@@ -1729,7 +1729,7 @@ async function handleEventPost(input: {
   const onMessage = config.onMessage;
   if (dispatch === null && onMessage !== undefined) {
     const message = parseMessageEvent(envelope);
-    if (message !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
       if (botUserId === undefined || !message.text.includes(`<@${botUserId}`)) {
         dispatch = dispatchMessage("channel_message", message, onMessage);
       }
@@ -1757,7 +1757,7 @@ async function handleEventPost(input: {
     if (
       message !== null &&
       message.author?.isBot === false &&
-      !isSelfAuthoredSlackMessage({ appId, botUserId }, message) &&
+      !isIgnoredSlackMessage({ appId, botUserId }, message) &&
       !isSlackCodeChannelOriginContext(message.raw) &&
       (botUserId === undefined || !message.text.includes(`<@${botUserId}`))
     ) {
@@ -1801,11 +1801,17 @@ function isDuplicateEvent(
   return false;
 }
 
-function isSelfAuthoredSlackMessage(
+const SLACK_SYSTEM_USER_IDS: ReadonlySet<string> = new Set(["USLACK", "USLACKBOT"]);
+
+function isIgnoredSlackMessage(
   identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
   message: SlackMessage,
 ): boolean {
-  if (identity.botUserId !== undefined && message.author?.userId === identity.botUserId) {
+  const userId = message.author?.userId;
+  if (
+    userId !== undefined &&
+    (userId === identity.botUserId || SLACK_SYSTEM_USER_IDS.has(userId))
+  ) {
     return true;
   }
 
@@ -2127,21 +2133,22 @@ async function dispatchSlackEvent(input: {
           typeof input.envelope.event.user === "string" ? input.envelope.event.user : undefined,
         ),
       }),
-    send: async (message, options) =>
-      await receiveOnSlack(
+    send: async (message, options) => {
+      const baseContext = {
+        from: input.from,
+        api: input.api,
+        codeChannels: input.codeChannels,
+        credentials: input.credentials,
+        installationTeamId: input.installationTeamId,
+        teamId,
+      };
+      return await receiveOnSlack(
         { ...toSessionSendOptions(options), target: options.target, message },
-        {
-          from: input.from,
-          api: input.api,
-          codeChannels: input.codeChannels,
-          credentials: input.credentials,
-          installationTeamId: input.installationTeamId,
-          teamId,
-          ...(typeof input.envelope.event.user === "string"
-            ? { triggeringUserId: input.envelope.event.user }
-            : {}),
-        },
-      ),
+        typeof input.envelope.event.user === "string"
+          ? { ...baseContext, triggeringUserId: input.envelope.event.user }
+          : baseContext,
+      );
+    },
     slack: buildSlackWorkspaceHandle({
       api: input.api,
       botToken: input.credentials?.botToken,

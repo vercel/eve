@@ -65,4 +65,14 @@ describe("the eve dev startup prompt's module graph", () => {
     expect(graph.has("cli/dev/tui/startup.ts")).toBe(false);
     expect([...graph].filter((id) => FULL_TUI.includes(id))).toEqual([]);
   });
+
+  it("keeps eager ai/zod imports out of tools/schema and harness imports out of scoped-authorization", () => {
+    const schemaGraph = staticGraph("tools/schema.ts");
+    expect(
+      [...schemaGraph].filter((id) => id === "ai" || id === "zod" || id.includes("/zod/")),
+    ).toEqual([]);
+
+    const authGraph = staticGraph("runtime/connections/scoped-authorization.ts");
+    expect([...authGraph].filter((id) => id.startsWith("harness/"))).toEqual([]);
+  });
 });

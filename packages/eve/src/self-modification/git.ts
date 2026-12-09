@@ -1,9 +1,13 @@
 import type { SandboxSession } from "eve/sandbox";
 
 import { gitHubGitBrokerNetworkPolicy } from "#shared/git.js";
+import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 type NetworkPolicySandboxSession = SandboxSession & {
-  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
+  setNetworkPolicy(
+    policy: SandboxNetworkPolicy,
+    options?: VercelSandboxNetworkPolicyOptions,
+  ): Promise<void>;
 };
 
 import { SELF_MODIFICATION_BASELINE_NETWORK_POLICY } from "./network-policy.js";
@@ -20,14 +24,14 @@ export async function withBrokeredGitHubCredential<T>(
     | { readonly ok: true; readonly value: T }
     | { readonly error: unknown; readonly ok: false };
   try {
-    await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token));
+    await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token), { persist: false });
     outcome = { ok: true, value: await operation() };
   } catch (error) {
     outcome = { error, ok: false };
   }
 
   try {
-    await sandbox.setNetworkPolicy(SELF_MODIFICATION_BASELINE_NETWORK_POLICY);
+    await sandbox.setNetworkPolicy(SELF_MODIFICATION_BASELINE_NETWORK_POLICY, { persist: false });
   } catch (revocationError) {
     throw new Error("Could not revoke the brokered GitHub credential from the sandbox.", {
       cause: outcome.ok ? revocationError : new AggregateError([outcome.error, revocationError]),

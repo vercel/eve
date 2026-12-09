@@ -1,10 +1,12 @@
 import { type WriteFileInput, executeWriteFileOnSandbox } from "#execution/sandbox/write-file.js";
-import { toolOutput, type ToolModelOutput } from "#tools/model-output.js";
+import { toolOutput } from "#tools/model-output-builders.js";
+import type { ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
-import { defineJsonSchema, prepareJsonSchema } from "#tools/schema.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 import { prepareFilePathAlias } from "./file-path-alias.js";
+import { prepareJsonSchema } from "./prepare-json-schema.js";
 
 /** Input to the provided `write_file` tool: the file path and its full new content. */
 export interface WriteFileToolInput {

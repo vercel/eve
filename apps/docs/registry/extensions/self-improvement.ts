@@ -14,5 +14,4 @@ export default selfImprovement({
     analyst: "openai/gpt-6.1-sol-fast",
     maintainer: "openai/gpt-6.1-sol",
   },
-  cron: "0 10 * * *",
 });

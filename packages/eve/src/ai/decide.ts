@@ -1,7 +1,8 @@
-import { recordUsage } from "#harness/usage-sink.js";
-import { extractGatewayCostUsd } from "#harness/model-call/usage.js";
-import type { DecisionOptions, DecisionQuestion, DecisionResult } from "#ai/decision-types.js";
+import "#runtime/register-eve-host.js";
 import { decideWithTracing } from "#instrumentation/decide.js";
+import { recordUsage } from "#harness/usage-sink.js";
+import { extractGatewayCostUsd } from "#execution/model-port/call/usage.js";
+import type { DecisionOptions, DecisionQuestion, DecisionResult } from "#ai/decision-types.js";
 
 export type DecisionPurpose = "model-selection" | "tool-approval" | "agent-routing" | "custom";
 

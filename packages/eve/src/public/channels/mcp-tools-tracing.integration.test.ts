@@ -156,20 +156,21 @@ function callRequest(
           name,
         }
       : { _meta: meta, arguments: { text: SENTINEL }, name };
+  const headers: Record<string, string> = {
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+    host: "agent.example",
+  };
+  if (era === "2026") {
+    headers["mcp-method"] = "tools/call";
+    headers["mcp-name"] = name;
+    headers["mcp-protocol-version"] = MCP_PROTOCOL_VERSION;
+  } else {
+    headers["mcp-protocol-version"] = LEGACY_PROTOCOL_VERSION;
+  }
   return new Request("https://agent.example/eve/v1/mcp", {
     body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "tools/call", params }),
-    headers: {
-      accept: "application/json, text/event-stream",
-      "content-type": "application/json",
-      host: "agent.example",
-      ...(era === "2026"
-        ? {
-            "mcp-method": "tools/call",
-            "mcp-name": name,
-            "mcp-protocol-version": MCP_PROTOCOL_VERSION,
-          }
-        : { "mcp-protocol-version": LEGACY_PROTOCOL_VERSION }),
-    },
+    headers,
     method: "POST",
   });
 }

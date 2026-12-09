@@ -39,6 +39,22 @@ describe("just-bash persisted identities", () => {
     expect(customized).toEqual(plain);
   });
 
+  it("keys templates by enabled interpreters and keeps the default key", async () => {
+    const appRoot = await createScratchDirectory("eve-just-bash-interpreter-keys-");
+
+    const plain = await createProvider().prepare({ appRoot });
+    const disabled = await createProvider({ javascript: false, python: false }).prepare({
+      appRoot,
+    });
+    const python = await createProvider({ python: true }).prepare({ appRoot });
+    const javascript = await createProvider({ javascript: true }).prepare({ appRoot });
+
+    expect(disabled).toEqual(plain);
+    expect(
+      new Set([plain, python, javascript].map((artifact) => JSON.stringify(artifact))).size,
+    ).toBe(3);
+  });
+
   it("records the same session root and state as earlier releases", async () => {
     const appRoot = await createScratchDirectory("eve-just-bash-session-state-");
     const provider = createProvider();

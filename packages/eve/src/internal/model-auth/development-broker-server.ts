@@ -7,7 +7,9 @@ import { resolveModelApiKey } from "./api-key.js";
 import { resolveGatewayModelCredential } from "./gateway-credential.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
+  DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
   DEVELOPMENT_MODEL_REJECTED_HEADER,
+  isMissingModelCredentialError,
   type DevelopmentModelCredential,
 } from "./development-broker-protocol.js";
 
@@ -51,9 +53,15 @@ export async function handleDevelopmentModelCredentialRequest(
       };
     }
     return Response.json(credential, { headers });
-  } catch {
+  } catch (error) {
     return Response.json(
-      { error: "The model connection is unavailable. Run /login to reconnect." },
+      {
+        error: "The model connection is unavailable. Run /login to reconnect.",
+        ...(provider === "gateway" &&
+          isMissingModelCredentialError(error) && {
+            reason: DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
+          }),
+      },
       { status: 503, headers },
     );
   }

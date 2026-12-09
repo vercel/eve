@@ -22,7 +22,6 @@ import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
 } from "#public/schedules/providers/vercel.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";
 import {
@@ -50,12 +49,15 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       const queue = expectScheduleQueueMessage(message);
       const application = queue.payload.eve.application;
       const collection = queue.payload.eve.collection;
-      const source = resolveNitroCompiledArtifactsSource(config);
-      const [bundle, manifest] = await Promise.all([
-        getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
-        loadCompiledManifest({ compiledArtifactsSource: source }),
-      ]);
-      if (manifest.config.name !== application)
+      const inProcess = config.kind === "development" ? config.inProcess : undefined;
+      const overrideBundle = inProcess?.getAgent().compiled;
+      const source =
+        overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
+      const bundle =
+        overrideBundle !== undefined
+          ? overrideBundle
+          : await getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source });
+      if (bundle.resolvedAgent.config?.name !== application)
         throw new PermanentScheduleMessageError("Schedule application does not match this agent.");
       if (
         !queue.namespace.startsWith("eve-") ||
@@ -65,7 +67,6 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       let definition: DynamicSchedulesDefinition<unknown>;
       try {
         definition = await loadScheduleCollectionDefinition(bundle, collection, {
-          manifest,
           providerKind: "vercel",
         });
       } catch (error) {
@@ -92,9 +93,12 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
         }
         await dispatchScheduledOccurrence({
           bundle,
-          runtime: createWorkflowRuntime({
-            compiledArtifactsSource: bundle.compiledArtifactsSource,
-          }),
+          runtime:
+            inProcess?.runtime ??
+            createWorkflowRuntime({
+              compiledArtifactsSource:
+                bundle.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
+            }),
           collection,
           definition,
           occurrence,

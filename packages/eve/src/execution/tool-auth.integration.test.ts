@@ -1,19 +1,16 @@
 // @linux-only: tool authorization logic
 import { describe, expect, it } from "vitest";
 
+import { buildApprovalResponseAuth, createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import {
-  buildApprovalResponseAuth,
-  createToolExecuteWithAuth,
-  handleApprovalResponsePolicyError,
-} from "#execution/tool-auth.js";
-import { evictScopedToken, resolveScopedToken } from "#runtime/connections/scoped-authorization.js";
+  evictScopedToken,
+  handleAuthorizationError,
+  resolveScopedToken,
+} from "#runtime/connections/scoped-authorization.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import {
-  CallbackBaseUrlKey,
-  PendingAuthorizationResultKey,
-  isAuthorizationSignal,
-} from "#harness/authorization.js";
+import { PendingAuthorizationResultKey, isAuthorizationSignal } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -180,7 +177,7 @@ describe("approval response authorization", () => {
           scope: "candidate-1",
         }).getToken(provider);
       } catch (error) {
-        return await handleApprovalResponsePolicyError(error);
+        return await handleAuthorizationError(error);
       }
       throw new Error("expected authorization to be required");
     });

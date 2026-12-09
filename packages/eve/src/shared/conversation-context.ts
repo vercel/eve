@@ -3,7 +3,7 @@ import { ContextKey } from "#context/key.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
+import type { ForwardedTraceAssertion } from "#shared/trace-policy.js";
 
 /** Where the agent is running: local development, a preview deployment, or production. */
 export type ConversationEnvironment = "development" | "preview" | "production";

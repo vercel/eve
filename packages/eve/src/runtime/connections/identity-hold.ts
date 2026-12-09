@@ -1,20 +1,12 @@
-import {
-  type AlsContext,
-  contextScopeValue,
-  contextStorage,
-  withContextScopeValue,
-} from "#context/container.js";
-import { SteeredByKey } from "#context/keys.js";
+import { type AlsContext, contextStorage } from "#context/container.js";
+import { isInModelCallScope, withModelCall } from "#context/model-call-scope.js";
+import { isTurnSteered } from "#context/turn-authority.js";
 import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
 
-const MODEL_CALL = Symbol.for("eve.modelCall");
-
-export function withModelCall<T>(fn: () => T): T {
-  return withContextScopeValue(MODEL_CALL, true, fn);
-}
+export { withModelCall };
 
 export function steeredModelCall(ctx: AlsContext | undefined = contextStorage.getStore()): boolean {
-  return contextScopeValue(MODEL_CALL) === true && (ctx?.get(SteeredByKey) ?? []).length > 0;
+  return isInModelCallScope() && isTurnSteered(ctx);
 }
 
 export function turnSteeredMessage(subject: string): string {

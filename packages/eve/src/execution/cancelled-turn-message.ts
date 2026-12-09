@@ -1,4 +1,4 @@
-import { stageAttachmentsToSandbox } from "#harness/attachment-staging.js";
+import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
 import {
   createFrameworkUserMessage,
   createUserMessage,

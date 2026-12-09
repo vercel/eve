@@ -5,13 +5,8 @@ import { announceWaiting } from "#harness/session-machine/waiting.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { copyView, emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
-import {
-  activeTurn,
-  activity,
-  idle,
-  openWork,
-  waiting,
-} from "#protocol/session-projection/selectors.js";
+import { activeTurn, openWork } from "#protocol/session-projection/selectors.js";
+import { activity, idle, waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
 function rng(seed: number) {

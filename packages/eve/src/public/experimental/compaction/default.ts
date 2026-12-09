@@ -1,159 +1,54 @@
-import type { ModelMessage } from "ai";
-
 import { createLogger } from "#internal/logging.js";
-import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
-import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import {
   type CompactionContext,
   DEFAULT_COMPACTION_THRESHOLD,
-  estimateRatioOf,
-  summaryRatioOf,
-  isRecompacting,
+  nativeCompactionOf,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-import {
-  assertThreshold,
-  belowThreshold,
-  budgetAgainstWindow,
-  budgetAt,
-  type CompactionBudget,
-  historyBudget,
-} from "./budget.js";
-import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
-import {
-  type CompactionStage,
-  compactMessages,
-  extractPreviousCheckpoint,
-} from "./default-engine.js";
+import { textCompaction, type TextCompactionOptions } from "./text.js";
 
 const log = createLogger("harness.compaction");
 
-const RECENT_WINDOW_SIZE = 10;
-
-function thresholdClearingTrigger(threshold: number): number {
-  return Math.max(1, threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS);
-}
-
-/** What `defaultCompaction()` can change. */
-export interface DefaultCompactionOptions {
-  /** The model that writes the summary, when it isn't the turn's model. */
-  readonly model?: PublicAgentStaticModelDefinition;
-  /** Added to eve's checkpoint prompt, such as what the summary must keep word for word. */
-  readonly instructions?: string;
-  /** The fraction of the context window at which it compacts. Defaults to 0.9. */
-  readonly threshold?: number;
-}
+/** The options of `defaultCompaction()`, the same as `textCompaction()` takes. */
+export type DefaultCompactionOptions = TextCompactionOptions;
 
 /**
- * eve's text compaction, which writes a summary any model can read: it caps oversized tool results in older history, and
- * summarizes the older history if capping doesn't fit.
+ * eve's default compaction, what runs when an agent sets none and what `below()` runs. On a model
+ * with its own compaction (OpenAI's) it uses that, and it falls back to `textCompaction()` when
+ * the model's call fails. On any other model, or when `model` or `instructions` are set, it runs
+ * `textCompaction()`.
  *
  * ```ts
  * experimental: {
- *   compaction: defaultCompaction({
- *     model: "openai/gpt-5-mini",
- *     instructions: "Keep every ticket ID exactly as written.",
- *   }),
+ *   harness: defineHarness({ compact: defaultCompaction({ threshold: 0.8 }) }),
  * },
  * ```
  */
 export function defaultCompaction(
   options: DefaultCompactionOptions = {},
 ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
+  const text = textCompaction(options);
   const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
-  assertThreshold(fraction);
-
-  const compactWithin = async (
-    ctx: CompactionContext,
-    budget: CompactionBudget,
-  ): Promise<readonly StoredHistoryMessage[] | undefined> => {
-    if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
-    const { history } = ctx;
-    const ratio = estimateRatioOf(ctx);
-    const own = (messages: readonly StoredHistoryMessage[]) => ctx.estimate(messages) / ratio;
-    const fitted = historyBudget(budget, {
-      estimateRatio: ratio,
-      fixedTokens: ctx.fixedTokens / ratio,
-      summaryRatio: summaryRatioOf(ctx),
-    });
-    const reactive = ctx.overflow && !ctx.requested;
-    const { messages } = await compactMessages(
-      history as ModelMessage[],
-      {
-        estimate: (messages) => own(messages as StoredHistoryMessage[]),
-        lastStage:
-          isRecompacting(ctx) && !ctx.requested ? stageOfPreviousResult(history) : undefined,
-        recentWindowSize: RECENT_WINDOW_SIZE,
-        target: reactive
-          ? Math.max(1, Math.min(fitted.target, Math.floor(ctx.tokens * 0.5)))
-          : fitted.target,
-        threshold: thresholdClearingTrigger(fitted.threshold),
-      },
-      async (prompt) => {
-        const { text } = await ctx.call({
-          messages: prompt.messages as StoredHistoryMessage[],
-          model: options.model,
-          system:
-            options.instructions === undefined
-              ? prompt.system
-              : `${prompt.system}\n\n${options.instructions}`,
-        });
-        if (text.trim().length === 0) {
-          throw new Error("The compaction model returned an empty summary.");
-        }
-        return text;
-      },
-      ctx.requested || ctx.overflow,
-      !ctx.requested,
-      reactive
-        ? Math.max(
-            1,
-            Math.min(thresholdClearingTrigger(fitted.threshold), Math.floor(own(history) * 0.75)),
-          )
-        : undefined,
-    );
-    return messages as StoredHistoryMessage[];
-  };
+  const summarizesAsText = options.model !== undefined || options.instructions !== undefined;
 
   return async (ctx) => {
-    const window = ctx.model.contextWindowTokens;
-    const own = budgetAt(window, fraction);
-    const scope = { sessionId: ctx.session.id };
+    const native = nativeCompactionOf(ctx);
+    if (summarizesAsText || native === undefined) return await text(ctx);
+    let kept: readonly StoredHistoryMessage[] | undefined;
     try {
-      return await compactWithin(ctx, own);
+      kept = await native.compact(ctx, fraction);
     } catch (error) {
-      if (!(error instanceof CompactionOverLimitError)) throw error;
-      if (ctx.requested) throw error;
-      if (window === undefined) {
-        log.warn(
-          `${error.message} eve doesn't know this model's context window, so it sends the request as it is. Set \`modelContextWindowTokens\` in \`agent.ts\` to compact against it.`,
-          scope,
-        );
-        return undefined;
-      }
-      if (window > own.threshold) {
-        log.warn(
-          `${error.message} eve compacts against the model's ~${window}-token context window instead.`,
-          scope,
-        );
-        try {
-          return await compactWithin(ctx, budgetAgainstWindow(window));
-        } catch (overWindow) {
-          if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
-        }
-      }
-      throw new CompactionOverLimitError(
-        `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
-      );
+      if (ctx.abortSignal.aborted) throw error;
+      log.warn("The model's own compaction failed, so eve summarizes the history as text", {
+        sessionId: ctx.session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return await native.keepRecord(text)(ctx);
     }
+    if (kept === undefined && (ctx.overflow || ctx.requested)) {
+      return await native.keepRecord(text)(ctx);
+    }
+    return kept;
   };
-}
-
-function stageOfPreviousResult(
-  history: readonly StoredHistoryMessage[],
-): CompactionStage | undefined {
-  const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history as ModelMessage[]);
-  if (previousCheckpoint === undefined) return undefined;
-  return conversation.some((message) => message.role === "tool") ? "tail" : "text-tail";
 }

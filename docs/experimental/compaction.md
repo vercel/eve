@@ -3,13 +3,14 @@ title: "Experimental Compaction Strategies"
 description: "Replace how eve compacts the history, and decide when it runs."
 ---
 
-`experimental: { compaction }` on `defineAgent` replaces how eve compacts the agent's history. The API is experimental and can change in any release. A strategy decides when the history is due and what to keep. eve's own compaction stays available inside it as `below()`, and it keeps using the agent's [`compaction`](../agent-config#compaction) block (`model`, `threshold`).
+A `compact` stage on [`experimental.harness`](./harness) replaces how eve compacts the agent's history. The API is experimental and can change in any release. A strategy decides when the history is due and what to keep. eve's own compaction, `defaultCompaction()`, stays available inside it as `below()`, and it keeps using the agent's [`compaction`](../agent-config#compaction) block (`model`, `threshold`).
 
 A strategy is one function that decides whether the history is due and, if it is, rewrites it. eve asks it before every model call, including a retry, and when a client calls `session.compact()`. When the provider rejects a request as longer than the model's context window, eve asks again with `ctx.overflow` set and retries the call once. The strategy receives the stored history and returns the history to keep, or `undefined` to keep it as it is.
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
 import { type CompactionStrategy } from "eve/experimental/compaction";
+import { defineHarness } from "eve/experimental/harness";
 
 /** Summarizes every turn before the latest user message, which it keeps word for word, at 80% of the window. */
 const keepLatestTurn: CompactionStrategy = async (ctx) => {
@@ -35,7 +36,7 @@ const keepLatestTurn: CompactionStrategy = async (ctx) => {
 
 export default defineAgent({
   model: "anthropic/claude-opus-5.5",
-  experimental: { compaction: keepLatestTurn },
+  experimental: { harness: defineHarness({ compact: keepLatestTurn }) },
 });
 ```
 
@@ -59,12 +60,12 @@ When the strategy throws or returns a history that fails the checks in [What eve
 
 The strategy decides from what `ctx` tells it. `ctx.tokens` is the next request's input tokens, including instructions, tools and recalled memory. `ctx.requested` is `true` only for `session.compact()`, and `ctx.overflow` is `true` only on the retry after a context-overflow error. Compact whatever the size when either is set. Otherwise return `undefined` while `ctx.tokens` is under the budget the strategy chose, and the history as it is when nothing needs to change. A strategy that rewrites on every call rewrites once more after each compaction, and in development and tests eve fails the strategy when it changes what it returned.
 
-Without a strategy, eve runs the same compaction as `below()`, and retries the call once when the provider rejects a request as too long.
+Without a strategy, eve runs the same compaction as `below()` and `defaultCompaction()`, and retries the call once when the provider rejects a request as too long.
 
 ## What a strategy reads
 
 - `ctx.history` is a copy of the stored history that the strategy may change.
-- `ctx.call({ messages, model?, system?, providerOptions? })` calls a model and returns `{ messages, text }`. eve sends exactly `messages`, with no recalled memory, client context or announcements. `system` defaults to the agent's instructions, and `model` to the turn's model. The call declares no tools. eve bills the call to the compaction. A request longer than the model's context window rejects with `CompactionOverflowError`, which a strategy can catch before it drops part of what it sent and calls again.
+- `ctx.call({ messages, model?, system?, providerOptions?, tools?, promptCache? })` calls a model and returns `{ messages, text, finishReason }`, where `finishReason` is `"length"` when the model ran out of output tokens. eve sends exactly `messages`, with no recalled memory, client context or announcements. `system` defaults to the agent's instructions, and `model` to the turn's model. The call declares no tools unless `tools` is `"turn"`, which sends the turn's tools. It doesn't use the turn's prompt cache unless `promptCache` is `"turn"`, which sends the turn's cache key and keeps the provider caching options of the turn. eve bills the call to the compaction. A request longer than the model's context window rejects with `CompactionOverflowError`, which a strategy can catch before it drops part of what it sent and calls again.
 - `ctx.requested` and `ctx.overflow` say why eve asks when it isn't an ordinary model call. Both are `false` for an ordinary call, and never both `true`.
 - `ctx.model` is the session model's `provider` and `modelId` as the AI SDK names them, with its `contextWindowTokens` and `maxOutputTokens`.
 - `ctx.tokens` is the next request's input tokens, as the provider counted the last request plus eve's estimate of what joined the history since. `ctx.estimate(messages)` is the estimate of a message list in the provider's units: a quarter of its serialized bytes plus media, scaled by the ratio eve measured between its own estimate and the provider's count. `ctx.fixedTokens` is what the request holds besides the history, in the same units.
@@ -72,12 +73,24 @@ Without a strategy, eve runs the same compaction as `below()`, and retries the c
 
 ## What eve checks
 
-eve checks every result before it applies it, for every strategy. A result fails the compaction, and leaves the history as it was, when it drops a tool call's result or a call, puts a checkpoint after other messages, returns no messages from a history that had some, removes a user message's `kind`, or doesn't fit within the model's context window beside the instructions, tools and recall. In development and tests, a strategy that compacts what it already returned fails too. A failure leaves the history as it was.
+eve checks every result before it applies it, for every strategy. A result fails the compaction, and leaves the history as it was, when it drops a tool call's result or a call, puts a checkpoint after other messages (a checkpoint goes first, or right after the provider-opaque items that open the history), returns no messages from a history that had some, removes a user message's `kind`, or doesn't fit within the model's context window beside the instructions, tools and recall. In development and tests, a strategy that compacts what it already returned fails too. A failure leaves the history as it was.
 
 What the model answers next is up to the strategy. Keep the turn's latest user message, or carry it in the summary and add a message, such as an `"execution.continuation"`, that tells the model to go on.
 
 ## Built-in strategies
 
-`defaultCompaction({ model?, instructions?, threshold? })` is eve's text compaction as a helper, and what `below()` runs with the agent's `compaction` options. It caps oversized tool results in older history, and summarizes the older history when capping doesn't fit. `model` writes the summary with another model, `instructions` adds to eve's checkpoint prompt, and `threshold` is the fraction of the window at which it compacts, 0.9 by default. It counts the checkpoint prompt it adds, so it starts before the conversation alone reaches the threshold.
+`defaultCompaction({ model?, instructions?, threshold? })` is what eve runs when an agent sets no strategy, and what `below()` runs. On an OpenAI Responses model it compacts with OpenAI's compaction and, if that call fails, summarizes the history as text. On any other model it summarizes as text. Setting `model` or `instructions`, or the agent's `compaction.model`, makes it summarize as text on every model. `threshold` is the fraction of the window at which it compacts, 0.9 by default.
+
+`textCompaction({ model?, instructions?, threshold? })` always summarizes as text, on OpenAI models too. It caps oversized tool results in older history, and summarizes the older history when capping doesn't fit. `model` writes the summary with another model, and `instructions` adds to eve's checkpoint prompt. It counts the checkpoint prompt it adds, so it starts before the conversation alone reaches the threshold.
 
 `withoutInjected(history)` removes the messages eve adds to every request (memory, instructions and state) and the previous checkpoint, its marker and its summary, from a history you send. eve adds memory, instructions and state again after the compaction but not the old checkpoint, so a strategy that wants the old summary to carry on puts it in the new one.
+
+## Compaction on OpenAI models
+
+On OpenAI Responses models (`openai("gpt-...")`, or `"openai/gpt-..."` through AI Gateway), OpenAI does the compacting with the default compaction, which is what `below()` runs. eve sends the turn's request with `compaction_trigger`, and OpenAI returns an encrypted compaction record. That record becomes the history and goes out with every later request, so the model keeps its working state instead of a summary of it. There's nothing to configure. To use text summaries anyway, set `compaction.model`, or set the harness `compact` stage to `textCompaction()`.
+
+The compaction request reuses the turn's prompt cache key, so it reads the cache the turn already built. It holds the stored history, memory and injected messages in it included, but not the client context and announcements eve adds to each request, which come back after. If the call fails or returns no record, eve logs a warning and summarizes only what came after the last record.
+
+With `store: false`, OpenAI rejects input that has no user message, so when nothing from the user follows the record, eve sends `Continue.` after it. With `store: true`, eve points to the record by id. With `store: false`, it sends the record inline, so the session still resumes after OpenAI's retention window.
+
+Only OpenAI can read the record. Through AI Gateway, requests that carry it are limited to `gateway.only: ["openai"]`, and if your `gateway.only` leaves out `openai`, they fail with an error that says so. A model that can't read the record, like Codex or an OpenAI-compatible endpoint, gets the history without it and logs a warning on each request.

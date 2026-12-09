@@ -1,32 +1,26 @@
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
+import { createAgentEntryData } from "#compiler/agent-entry.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import { compiledAgentManifestSchema } from "#compiler/manifest-schema.js";
 import {
   stringifyEsmImportSpecifier,
   stringifyNitroDataImportSpecifier,
 } from "#internal/application/import-specifier.js";
 import { modelMetadataSchema } from "#internal/model-catalog.js";
-import type { BundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import {
+  resolveInstalledPackageInfo,
   resolvePackageCompiledFilePath,
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
-import { buildPackageUserAgent } from "#internal/user-agent.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
 import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
 import {
   prepareAuthoredRuntimeModules,
   type PreparedAuthoredRuntimeModules,
 } from "#internal/authored-runtime-modules.js";
-import {
-  readMaterializedAuthoredModuleIndex,
-  type MaterializedInstrumentation,
-} from "#internal/materialized-authored-modules.js";
 import { type InstrumentationLayout } from "#internal/instrumentation-layout.js";
-import { usesParentDevelopmentWorkflowWorld } from "#internal/workflow/development-world-protocol.js";
 import { resolveWorkflowWorldImport } from "#internal/workflow/world-target.js";
 import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "#internal/nitro/host/build-deployment-id.js";
 
@@ -53,31 +47,31 @@ export async function writeCompiledArtifactsFiles(input: {
   outDir: string;
 }): Promise<GeneratedCompiledArtifactsFiles> {
   const bootstrapPath = join(input.outDir, "compiled-artifacts-bootstrap.mjs");
-  const moduleMapPath = join(input.outDir, "compiled-artifacts-module-map.mjs");
+  const agentEntryPath = join(input.outDir, "compiled-artifacts-agent-entry.mjs");
   const instrumentationPluginPath = join(input.outDir, "compiled-artifacts-instrumentation.mjs");
   const workflowWorldPluginPath = join(input.outDir, "compiled-artifacts-workflow-world.mjs");
   const dataPath = await writeCompiledArtifactsData(input);
   const prepared = await prepareAuthoredRuntimeModules({
+    agentEntryPath: input.compileResult.paths.agentEntryPath,
     appRoot: input.compileResult.project.appRoot,
-    manifest: input.compileResult.manifest,
-    moduleMapPath: input.compileResult.paths.moduleMapPath,
-    hostBundled: true,
+    graph: input.compileResult.graph,
+    hostMetadata: input.compileResult.hostMetadata,
   });
 
-  await writeFile(moduleMapPath, prepared.moduleMapCode);
+  await writeFile(agentEntryPath, prepared.agentEntryCode);
   await writeFile(
     bootstrapPath,
     createCompiledArtifactsBootstrapSource({
+      agentEntryImportPath: agentEntryPath,
       dataPath,
       installModulePath: resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts"),
-      moduleMapImportPath: moduleMapPath,
     }),
   );
   await writeFile(
     workflowWorldPluginPath,
     createWorkflowWorldPluginSource({
       compiledArtifactsBootstrapPath: bootstrapPath,
-      configuredWorld: input.compileResult.manifest.config.experimental?.workflow?.world,
+      configuredWorld: input.compileResult.hostMetadata.workflowWorld,
       defaultWorld: input.defaultWorkflowWorld,
     }),
   );
@@ -96,7 +90,7 @@ export async function writeCompiledArtifactsFiles(input: {
   await writeFile(
     instrumentationPluginPath,
     createInstrumentationPluginSource({
-      agentName: input.compileResult.manifest.config.name,
+      agentName: input.compileResult.hostMetadata.agentName,
       layout: instrumentationLayout,
     }),
   );
@@ -124,11 +118,11 @@ export async function writeCompiledArtifactsData(input: {
   await writeFile(
     dataPath,
     JSON.stringify({
-      manifest: compiledAgentManifestSchema.parse(input.compileResult.manifest),
+      agentEntryData: createAgentEntryData(input.compileResult),
       metadata: input.compileResult.metadata,
       modelMetadata,
       sandboxPreparedArtifacts,
-    } satisfies Omit<BundledCompiledArtifacts, "moduleMap">),
+    }),
   );
   return dataPath;
 }
@@ -154,112 +148,28 @@ function instrumentationSourcePathsOf(layout: InstrumentationLayout): readonly s
   return Object.values(layout.modulePathsBySlot);
 }
 
-export async function writeDevelopmentCompiledArtifactsFiles(input: {
-  readonly authoredWorkflowModules?: AuthoredWorkflowModules;
-  readonly compileResult: CompileAgentResult;
-  readonly outDir: string;
-  readonly runtimeAppRoot: string;
-}): Promise<GeneratedCompiledArtifactsFiles> {
-  const bootstrapPath = join(input.outDir, "compiled-artifacts-bootstrap.mjs");
-  const instrumentationPluginPath = join(input.outDir, "compiled-artifacts-instrumentation.mjs");
-  const workflowWorldPluginPath = join(input.outDir, "compiled-artifacts-workflow-world.mjs");
-  const materializedIndex = await readMaterializedAuthoredModuleIndex(input.runtimeAppRoot);
-
-  if (materializedIndex === undefined) {
-    throw new Error(`Development generation at "${input.runtimeAppRoot}" is not materialized.`);
-  }
-
-  await mkdir(input.outDir, { recursive: true });
-  await writeFile(
-    bootstrapPath,
-    createDevelopmentCompiledArtifactsBootstrapSource(input.compileResult.manifest.config.name),
-  );
-  await writeFile(
-    workflowWorldPluginPath,
-    createDevelopmentWorkflowWorldPluginSource({
-      compiledArtifactsBootstrapPath: bootstrapPath,
-      configuredWorld: input.compileResult.manifest.config.experimental?.workflow?.world,
-    }),
-  );
-
-  const generatedArtifacts: GeneratedCompiledArtifactsFiles = {
-    authoredWorkflowModules: input.authoredWorkflowModules,
-    bootstrapPath,
-    workflowWorldPluginPath,
-  };
-
-  if (materializedIndex.instrumentation !== undefined) {
-    const layout = await copyMaterializedInstrumentation({
-      instrumentation: materializedIndex.instrumentation,
-      outDir: input.outDir,
-      runtimeAppRoot: input.runtimeAppRoot,
-    });
-
-    await writeFile(
-      instrumentationPluginPath,
-      createInstrumentationPluginSource({
-        agentName: input.compileResult.manifest.config.name,
-        layout,
-      }),
-    );
-    generatedArtifacts.instrumentationPluginPath = instrumentationPluginPath;
-    generatedArtifacts.instrumentationLayout = generatedInstrumentationLayout(layout);
-    generatedArtifacts.instrumentationSourcePaths = instrumentationSourcePathsOf(layout);
-  }
-
-  return generatedArtifacts;
-}
-
 function generatedInstrumentationLayout(
   layout: InstrumentationLayout,
 ): GeneratedInstrumentationLayout {
   return { kind: "directory", slots: Object.keys(layout.modulePathsBySlot) };
 }
 
-async function copyMaterializedInstrumentation(input: {
-  readonly instrumentation: MaterializedInstrumentation;
-  readonly outDir: string;
-  readonly runtimeAppRoot: string;
-}): Promise<InstrumentationLayout> {
-  const compileRoot = join(input.runtimeAppRoot, ".eve", "compile");
-  const copyOne = async (sourceId: string, modulePath: string): Promise<string> => {
-    const destination = join(input.outDir, `compiled-artifacts-instrumentation-${sourceId}.mjs`);
-    await copyFile(join(compileRoot, modulePath), destination);
-    return destination;
-  };
-
-  const modulePathsBySlot: Record<string, string> = {};
-  for (const [slot, modulePath] of Object.entries(input.instrumentation.modulePathsBySlot)) {
-    modulePathsBySlot[slot] = await copyOne(slot, modulePath);
-  }
-  return { kind: "directory", modulePathsBySlot };
-}
-
-function createDevelopmentCompiledArtifactsBootstrapSource(agentName: string): string {
-  return [
-    "// Generated by eve. Do not edit by hand.",
-    `import { installEveWorkflowQueueNamespace } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/internal/workflow/queue-namespace.ts"))};`,
-    "",
-    `installEveWorkflowQueueNamespace(${JSON.stringify(agentName)});`,
-    "",
-  ].join("\n");
-}
-
 function createCompiledArtifactsBootstrapSource(input: {
+  agentEntryImportPath: string;
   dataPath: string;
   installModulePath: string;
-  moduleMapImportPath: string;
 }): string {
   return [
     "// Generated by eve. Do not edit by hand.",
     `import data from ${stringifyNitroDataImportSpecifier("text", input.dataPath)};`,
-    `import moduleMap from ${stringifyEsmImportSpecifier(input.moduleMapImportPath)};`,
+    `import { createAgentEntry } from ${stringifyEsmImportSpecifier(input.agentEntryImportPath)};`,
     `import { installBundledCompiledArtifacts } from ${stringifyEsmImportSpecifier(input.installModulePath)};`,
     `import { installEveWorkflowQueueNamespace } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/internal/workflow/queue-namespace.ts"))};`,
     "",
-    "const artifacts = JSON.parse(data);",
-    "installEveWorkflowQueueNamespace(artifacts.manifest.config.name);",
-    "installBundledCompiledArtifacts({ ...artifacts, moduleMap });",
+    "const { agentEntryData, ...artifacts } = JSON.parse(data);",
+    "const agentEntry = createAgentEntry(agentEntryData);",
+    "installEveWorkflowQueueNamespace(agentEntry.agentName);",
+    "installBundledCompiledArtifacts({ ...artifacts, agentEntry });",
     "",
   ].join("\n");
 }
@@ -310,9 +220,10 @@ const workflowWorld = await workflowWorldModule.createWorld({
     const moduleImportSpecifier = resolvePackageCompiledFilePath(
       `src/compiled/${packageName}/index.js`,
     );
+    const { name, version } = resolveInstalledPackageInfo();
     const createWorldSource = `
 const workflowWorld = await workflowWorldModule.createWorld({
-  headers: { "User-Agent": ${JSON.stringify(buildPackageUserAgent())} },
+  headers: { "User-Agent": ${JSON.stringify(`${name}/${version}`)} },
 });`.trimStart();
     return {
       moduleImportSpecifier,
@@ -351,30 +262,6 @@ export function createWorkflowWorldPluginSource(input: {
     `installWorkflowDeploymentId(${JSON.stringify(BUILD_DEPLOYMENT_ID_PLACEHOLDER)});`,
     wiring.createWorldSource,
     `await installWorkflowWorld({ packageName: ${JSON.stringify(input.configuredWorld)}, world: workflowWorld });`,
-    "",
-  ].join("\n");
-}
-
-export function createDevelopmentWorkflowWorldPluginSource(input: {
-  compiledArtifactsBootstrapPath: string;
-  configuredWorld: AgentWorkflowWorldDefinition | undefined;
-}): string {
-  if (!usesParentDevelopmentWorkflowWorld(input.configuredWorld)) {
-    return createWorkflowWorldPluginSource({
-      ...input,
-      defaultWorld: "local",
-    });
-  }
-  const developmentWorldImportSpecifier = resolvePackageSourceFilePath(
-    "src/internal/workflow/development-world-client.ts",
-  );
-  return [
-    "// Generated by eve. Do not edit by hand.",
-    `import ${stringifyEsmImportSpecifier(input.compiledArtifactsBootstrapPath)};`,
-    `import { createDevelopmentWorkflowWorld } from ${stringifyEsmImportSpecifier(developmentWorldImportSpecifier)};`,
-    `import { installWorkflowWorld } from ${stringifyEsmImportSpecifier(resolveInstallWorldImportSpecifier())};`,
-    "",
-    "await installWorkflowWorld({ world: createDevelopmentWorkflowWorld() });",
     "",
   ].join("\n");
 }

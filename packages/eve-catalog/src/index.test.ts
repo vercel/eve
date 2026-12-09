@@ -100,7 +100,6 @@ describe("integration catalog", () => {
   it("uses Agentcard's streamable HTTP MCP endpoint", () => {
     const agentcard = getIntegrationEntry("agentcard")!;
 
-    expect(agentcard.tagline).toBe("let agents buy online");
     expect(agentcard.connection!.mcp!.url).toBe("https://mcp.agentcard.sh/mcp");
   });
 

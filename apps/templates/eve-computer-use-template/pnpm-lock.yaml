@@ -189,7 +189,7 @@ importers:
         version: 1.38.2
       '@vercel/functions':
         specifier: 3.10.5
-        version: 3.10.5(ws@8.22.0)
+        version: 3.10.5(ws@8.23.1)
       '@vercel/sandbox':
         specifier: 3.9.0
         version: 3.9.0
@@ -212,8 +212,8 @@ importers:
         specifier: 19.2.8
         version: 19.2.8(react@19.2.8)
       ws:
-        specifier: 8.22.0
-        version: 8.22.0
+        specifier: 8.23.1
+        version: 8.23.1
       zod:
         specifier: ^4.4.3
         version: 4.6.7
@@ -1301,8 +1301,8 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  ws@8.22.0:
-    resolution: {integrity: sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1726,11 +1726,11 @@ snapshots:
 
   '@vercel/detect-agent@1.2.5': {}
 
-  '@vercel/functions@3.10.5(ws@8.22.0)':
+  '@vercel/functions@3.10.5(ws@8.23.1)':
     dependencies:
       '@vercel/oidc': 4.0.5
     optionalDependencies:
-      ws: 8.22.0
+      ws: 8.23.1
 
   '@vercel/oidc@3.2.0': {}
 
@@ -2202,7 +2202,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  ws@8.22.0: {}
+  ws@8.23.1: {}
 
   xdg-app-paths@5.1.0:
     dependencies:

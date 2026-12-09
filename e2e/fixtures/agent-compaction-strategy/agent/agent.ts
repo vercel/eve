@@ -2,6 +2,7 @@ import { e2eAgentConfig } from "@eve-e2e/config";
 import { defineAgent, type DefinedAgent } from "eve";
 import type { CompactionStrategy, StoredHistoryMessage } from "eve/experimental/compaction";
 import { mockModel } from "eve/evals";
+import { defineHarness } from "eve/experimental/harness";
 
 /** Added to eve's summary prompt by the strategy, so the mock knows it's writing the summary. */
 const SUMMARY_INSTRUCTIONS = "Keep Alice's project code word exactly as written.";
@@ -78,7 +79,7 @@ const agent: DefinedAgent = defineAgent({
   modelContextWindowTokens: CONTEXT_WINDOW_TOKENS,
   experimental: {
     ...base.experimental,
-    compaction: keepLatestTurn,
+    harness: defineHarness({ compact: keepLatestTurn }),
   },
 });
 

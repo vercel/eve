@@ -53,7 +53,7 @@ export async function openIndependent(
   };
 }
 
-export function installCommand(manifest: any): string {
+export function installCommand(manifest: any, directory = ".", packageName?: string): string {
   const manager = manifest.packageManager;
   if (
     typeof manager !== "string" ||
@@ -65,7 +65,16 @@ export function installCommand(manifest: any): string {
   const [name, integrityVersion] = manager.split("@");
   const version = integrityVersion.split("+")[0];
   if (name === "npm") return `npx --yes npm@${version} ci`;
-  if (name === "pnpm") return `npx --yes pnpm@${version} install --frozen-lockfile`;
+  if (name === "pnpm") {
+    const pkg = (packageName ?? (typeof manifest.name === "string" ? manifest.name : "")).trim();
+    if (
+      directory !== "." &&
+      pkg &&
+      /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i.test(pkg)
+    )
+      return `npx --yes pnpm@${version} --filter ${quote(`${pkg}...`)} install --frozen-lockfile`;
+    return `npx --yes pnpm@${version} install --frozen-lockfile`;
+  }
   return `corepack yarn@${version} install --immutable`;
 }
 export function validationCommands(c: Config, baselineManifest: any): string[] {
@@ -137,7 +146,10 @@ export function createHostedRunner(c: Config, git = new GitHub(c)): HostedRunner
           git.manifest(candidate.head),
           git.manifest(candidate.base),
         ]);
-        const commands = [installCommand(manifest), ...validationCommands(c, baseline)];
+        const commands = [
+          installCommand(manifest, c.repository.directory, baseline.name),
+          ...validationCommands(c, baseline),
+        ];
         const checks: Check[] = [];
         const workingDirectory =
           c.repository.directory === "."

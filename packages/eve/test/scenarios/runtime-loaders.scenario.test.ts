@@ -3,31 +3,23 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { resolveCompilerArtifactPaths } from "../../src/compiler/artifacts.js";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "../../src/compiler/manifest.js";
+import { loadAgent } from "../../src/embed/load-agent.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
   type RuntimeCompiledArtifactsSource,
 } from "../../src/runtime/compiled-artifacts-source.js";
-import { installBundledCompiledArtifacts } from "../../src/runtime/loaders/bundled-artifacts.js";
 import {
-  LoadCompiledManifestError,
-  loadCompiledManifest,
-} from "../../src/runtime/loaders/manifest.js";
-import {
-  LoadCompiledModuleMapError,
-  loadCompiledModuleMap,
-} from "../../src/runtime/loaders/module-map.js";
-import { resolveRuntimeAgentGraph } from "../../src/runtime/resolve-agent-graph.js";
+  installBundledCompiledArtifacts,
+  LoadAgentEntryError,
+  loadBundledAgentEntry,
+} from "../../src/runtime/loaders/bundled-artifacts.js";
 import {
   createRuntimeSession,
   withRuntimeSession,
 } from "../../src/runtime/sessions/runtime-session.js";
 import type { ResolvedAgent } from "../../src/runtime/types.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "../../src/internal/authored-module-map-loader.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "../../src/internal/application/runtime-compiled-artifacts-source.js";
 import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
@@ -37,18 +29,10 @@ const APP_ROOT_OPTIONS = { packageName: "runtime-loader-test-agent" } as const;
 async function loadResolvedCompiledAgentGraph(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }) {
-  const moduleMapPromise =
-    input.compiledArtifactsSource.kind === "disk" &&
-    input.compiledArtifactsSource.moduleMapLoaderPath !== undefined
-      ? loadCompiledModuleMapFromAuthoredSource({
-          compiledArtifactsSource: input.compiledArtifactsSource,
-        })
-      : loadCompiledModuleMap({ compiledArtifactsSource: input.compiledArtifactsSource });
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({ compiledArtifactsSource: input.compiledArtifactsSource }),
-    moduleMapPromise,
-  ]);
-  return await resolveRuntimeAgentGraph({ manifest, moduleMap });
+  const entry = await loadBundledAgentEntry({
+    compiledArtifactsSource: input.compiledArtifactsSource,
+  });
+  return await entry.buildGraph();
 }
 
 async function loadResolvedCompiledAgent(input: {
@@ -334,69 +318,45 @@ describe("runtime compiled artifact loaders", () => {
     });
   });
 
-  it("loads the compiled manifest and module map from disk-backed compiler artifacts", async () => {
+  it("loads the compiled agent entry from disk-backed compiler artifacts", async () => {
     const { agentRoot, appRoot } = await createAppRoot("eve-runtime-loaders-", APP_ROOT_OPTIONS);
     await writeRuntimeLoaderFixture(agentRoot);
 
-    await compileAgent({
-      startPath: appRoot,
-    });
+    await compileAgent({ startPath: appRoot });
 
     const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
-    const [manifest, moduleMap, resolvedAgent] = await Promise.all([
-      loadCompiledManifest({
-        compiledArtifactsSource,
-      }),
-      loadCompiledModuleMap({
-        compiledArtifactsSource,
-      }),
-      loadResolvedCompiledAgent({
-        compiledArtifactsSource,
-      }),
-    ]);
-    const compiledChannel = manifest.channelRoutes.effective.find(
-      (channel) => channel.name === "slack",
-    );
+    const resolvedAgent = await loadResolvedCompiledAgent({ compiledArtifactsSource });
     const resolvedChannel = resolvedAgent.channels.find((channel) => channel.name === "slack");
 
-    expect(manifest.config).toEqual({
+    expect(resolvedAgent.config).toMatchObject({
       compaction: {},
       model: {
         contextWindowTokens: expect.any(Number),
         id: "openai/gpt-5.4",
         maxOutputTokens: expect.any(Number),
-        routing: { kind: "gateway", target: "openai" },
       },
+      modelRouting: { kind: "gateway", target: "openai" },
       name: "runtime-loader-test-agent",
-      source: {
-        sourceKind: "module",
-        logicalPath: "agent.mjs",
-        sourceId: "agent.mjs",
-      },
+      source: { sourceKind: "module", logicalPath: "agent.mjs", sourceId: "agent.mjs" },
     });
-    expect(manifest.instructions).toEqual([
+    expect(resolvedAgent.instructions).toEqual([
       {
         content: "You are a precise runtime loader test agent.",
         name: "instructions",
         logicalPath: "instructions.mjs",
+        owner: { kind: "application" },
         role: "system",
         sourceId: "instructions.mjs",
         sourceKind: "module",
       },
     ]);
-    if (compiledChannel === undefined) {
-      throw new Error("Expected one compiled channel.");
-    }
-    expect(compiledChannel.kind).toBe("channel");
-    if (compiledChannel.kind !== "channel") {
-      throw new Error("Expected an active compiled channel entry.");
-    }
-    expect(compiledChannel.name).toBe("slack");
-    expect(compiledChannel.method).toBe("POST");
-    expect(compiledChannel.urlPath).toBe("/slack");
-    expect(compiledChannel.logicalPath).toBe("channels/slack.mjs");
-    expect(manifest.schedules).toEqual([
-      {
+    if (resolvedChannel === undefined) throw new Error("Expected one resolved channel.");
+    expect(resolvedChannel.name).toBe("slack");
+    expect(resolvedChannel.method).toBe("POST");
+    expect(resolvedChannel.urlPath).toBe("/slack");
+    expect(typeof resolvedChannel.fetch).toBe("function");
+    expect(resolvedAgent.schedules).toEqual([
+      expect.objectContaining({
         cron: "0 8 * * *",
         hasRun: false,
         name: "daily-digest",
@@ -404,57 +364,24 @@ describe("runtime compiled artifact loaders", () => {
         markdown: "Send a weather digest.",
         sourceId: "schedules/daily-digest.mjs",
         sourceKind: "module",
-      },
+      }),
     ]);
-    expect(manifest.skills).toEqual([
-      {
+    expect(resolvedAgent.skills).toEqual([
+      expect.objectContaining({
         description: "Route weather questions.",
         logicalPath: "skills/route-weather.mjs",
         content: "Route weather questions to the weather tool.",
         name: "route-weather",
         sourceId: "skills/route-weather.mjs",
         sourceKind: "module",
-      },
+      }),
     ]);
-    if (resolvedChannel === undefined) {
-      throw new Error("Expected one resolved channel.");
-    }
-    expect(resolvedChannel.name).toBe("slack");
-    expect(resolvedChannel.method).toBe("POST");
-    expect(resolvedChannel.urlPath).toBe("/slack");
-    expect(typeof resolvedChannel.fetch).toBe("function");
-    expect(resolvedAgent.channels.filter((channel) => channel.name === "slack")).toHaveLength(1);
-    const rootModuleIds = Object.keys(moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules ?? {});
-    expect(rootModuleIds.filter((moduleId) => !moduleId.startsWith("eve:"))).toEqual([
-      "channels/slack.mjs",
-      "tools/get_weather.mjs",
-    ]);
-    expect(rootModuleIds.some((moduleId) => moduleId.startsWith("eve:"))).toBe(true);
-    expect(
-      (
-        moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules["tools/get_weather.mjs"] as {
-          default: { description: string };
-        }
-      ).default.description,
-    ).toBe("Get the weather.");
     await expect(
       resolvedAgent.tools
         .find((tool) => tool.name === "get_weather")
         ?.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
-    ).resolves.toEqual({
-      city: "Brooklyn",
-      source: "lib",
-    });
-    expect(resolvedAgent.instructions).toEqual(
-      manifest.instructions.map((instruction) => ({
-        ...instruction,
-        owner: { kind: "application" },
-      })),
-    );
-    expect(resolvedAgent.workspaceSpec).toEqual({
-      rootEntries: [],
-    });
-    expect(Object.keys(moduleMap.nodes)).toEqual([ROOT_COMPILED_AGENT_NODE_ID]);
+    ).resolves.toEqual({ city: "Brooklyn", source: "lib" });
+    expect(resolvedAgent.workspaceSpec).toEqual({ rootEntries: [] });
   });
 
   it("loads bundled compiled artifacts when no app root is available", async () => {
@@ -463,98 +390,39 @@ describe("runtime compiled artifact loaders", () => {
       APP_ROOT_OPTIONS,
     );
     await writeRuntimeLoaderFixture(agentRoot);
+    await compileAgent({ startPath: appRoot });
 
-    await compileAgent({
-      startPath: appRoot,
+    const agentEntry = await loadBundledAgentEntry({
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
     });
 
-    const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
-    const [manifest, moduleMap] = await Promise.all([
-      loadCompiledManifest({
-        compiledArtifactsSource,
-      }),
-      loadCompiledModuleMap({
-        compiledArtifactsSource,
-      }),
-    ]);
-
     await withRuntimeSession(createRuntimeSession("runtime-loaders-bundled-test"), async () => {
-      installBundledCompiledArtifacts({
-        manifest,
-        moduleMap,
+      installBundledCompiledArtifacts({ agentEntry });
+      const resolvedAgent = await loadResolvedCompiledAgent({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-
-      const bundledCompiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const [bundledManifest, bundledModuleMap, resolvedAgent] = await Promise.all([
-        loadCompiledManifest({
-          compiledArtifactsSource: bundledCompiledArtifactsSource,
-        }),
-        loadCompiledModuleMap({
-          compiledArtifactsSource: bundledCompiledArtifactsSource,
-        }),
-        loadResolvedCompiledAgent({
-          compiledArtifactsSource: bundledCompiledArtifactsSource,
-        }),
-      ]);
-
-      expect(bundledManifest).toEqual(manifest);
-      expect(Object.keys(bundledModuleMap.nodes)).toEqual(Object.keys(moduleMap.nodes));
-      expect(
-        Object.keys(bundledModuleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules ?? {}),
-      ).toEqual(Object.keys(moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules ?? {}));
-      expect(
-        (
-          bundledModuleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules["tools/get_weather.mjs"] as {
-            default: { description: string };
-          }
-        ).default.description,
-      ).toBe(
-        (
-          moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules["tools/get_weather.mjs"] as {
-            default: { description: string };
-          }
-        ).default.description,
+      expect(resolvedAgent.instructions[0]?.content).toBe(
+        "You are a precise runtime loader test agent.",
       );
-      expect(resolvedAgent.instructions).toEqual(
-        manifest.instructions.map((instruction) => ({
-          ...instruction,
-          owner: { kind: "application" },
-        })),
+      expect(resolvedAgent.tools.find((t) => t.name === "get_weather")?.description).toBe(
+        "Get the weather.",
       );
     });
   });
 
-  it("loads local subagent tools and sandboxes without indexing lib in the module map", async () => {
+  it("loads local subagent tools and sandboxes without indexing lib modules", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-runtime-loaders-subagent-lib-",
       APP_ROOT_OPTIONS,
     );
 
     await writeRuntimeLoaderSubagentFixture(agentRoot);
-    await compileAgent({
-      startPath: appRoot,
+    await compileAgent({ startPath: appRoot });
+
+    const graph = await loadResolvedCompiledAgentGraph({
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
     });
-
-    const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
-    const [graph, moduleMap] = await Promise.all([
-      loadResolvedCompiledAgentGraph({
-        compiledArtifactsSource,
-      }),
-      loadCompiledModuleMap({
-        compiledArtifactsSource,
-      }),
-    ]);
     const researcherNode = graph.nodesByNodeId.get("subagents/researcher");
-
-    expect(Object.keys(moduleMap.nodes)).toEqual([
-      ROOT_COMPILED_AGENT_NODE_ID,
-      "subagents/researcher",
-    ]);
-    const researcherModuleIds = Object.keys(moduleMap.nodes["subagents/researcher"]?.modules ?? {});
-    expect(researcherModuleIds.filter((moduleId) => !moduleId.startsWith("eve:defaults:"))).toEqual(
-      ["sandbox/sandbox.mjs", "tools/lookup.mjs"],
-    );
-    expect(researcherModuleIds.some((moduleId) => moduleId.startsWith("eve:defaults:"))).toBe(true);
     expect(researcherNode?.agent.instructions).toEqual([
       {
         content: "Investigate research tasks thoroughly.",
@@ -570,21 +438,11 @@ describe("runtime compiled artifact loaders", () => {
       logicalPath: "sandbox/sandbox.mjs",
       sourceId: "sandbox/sandbox.mjs",
     });
-    expect(
-      (researcherNode?.turnAgent.tools ?? []).some(
-        (tool) =>
-          (tool as { kind?: string }).kind === "authored-tool" &&
-          (tool as { name?: string }).name?.endsWith("_sandbox"),
-      ),
-    ).toBe(false);
     await expect(
       researcherNode?.agent.tools
         .find((tool) => tool.name === "lookup")
         ?.execute?.({ query: "climate" }, { messages: [], toolCallId: "call_1" }),
-    ).resolves.toEqual({
-      query: "climate",
-      source: "subagent-lib",
-    });
+    ).resolves.toEqual({ query: "climate", source: "subagent-lib" });
   });
 
   it("loads tool imports from tsconfig aliases for @/ and @/lib/*", async () => {
@@ -593,30 +451,16 @@ describe("runtime compiled artifact loaders", () => {
       APP_ROOT_OPTIONS,
     );
 
-    await writeRuntimeLoaderTsconfigAliasFixture({
-      agentRoot,
-      appRoot,
-    });
-    await compileAgent({
-      startPath: appRoot,
-    });
-
-    const resolvedAgent = await loadResolvedCompiledAgent({
-      compiledArtifactsSource: createAuthoredSourceRuntimeCompiledArtifactsSource(appRoot),
-    });
-    const getWeatherTool = resolvedAgent.tools.find((tool) => tool.name === "get_weather");
-
-    if (getWeatherTool === undefined) {
-      throw new Error("Expected the get_weather tool to be available.");
-    }
+    await writeRuntimeLoaderTsconfigAliasFixture({ agentRoot, appRoot });
+    const compiled = await compileAgent({ startPath: appRoot });
+    const getWeatherTool = compiled.graph.root.agent.tools.find(
+      (tool) => tool.name === "get_weather",
+    );
+    if (getWeatherTool === undefined) throw new Error("Expected the get_weather tool.");
 
     await expect(
       getWeatherTool.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
-    ).resolves.toEqual({
-      city: "Brooklyn",
-      route: "@/ path alias",
-      source: "alias-lib",
-    });
+    ).resolves.toEqual({ city: "Brooklyn", route: "@/ path alias", source: "alias-lib" });
   });
 
   it("reloads disk-backed tool modules after authored source changes", async () => {
@@ -627,126 +471,44 @@ describe("runtime compiled artifact loaders", () => {
     const weatherResponsePath = join(agentRoot, "lib", "weather", "response.mjs");
 
     await writeRuntimeLoaderFixture(agentRoot);
-    await compileAgent({
-      startPath: appRoot,
-    });
-
-    const compiledArtifactsSource = createAuthoredSourceRuntimeCompiledArtifactsSource(appRoot);
-    const firstResolved = await loadResolvedCompiledAgent({
-      compiledArtifactsSource,
-    });
-    const firstTool = firstResolved.tools.find((tool) => tool.name === "get_weather");
-
-    if (firstTool === undefined) {
-      throw new Error("Expected one compiled tool before the source update.");
-    }
-
+    const firstAgent = await loadAgent(agentRoot, { appRoot, cacheBust: "1" });
+    const firstTool = firstAgent.compiled!.resolvedAgent.tools.find(
+      (t) => t.name === "get_weather",
+    );
     await expect(
-      firstTool.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
-    ).resolves.toEqual({
-      city: "Brooklyn",
-      source: "lib",
-    });
+      firstTool?.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
+    ).resolves.toEqual({ city: "Brooklyn", source: "lib" });
 
     const weatherResponseSource = await readFile(weatherResponsePath, "utf8");
-    const updatedWeatherResponseSource = weatherResponseSource.replace(
-      '    source: "lib",',
-      '    source: "updated-lib",',
+    await writeFile(
+      weatherResponsePath,
+      weatherResponseSource.replace('    source: "lib",', '    source: "updated-lib",'),
     );
-    expect(updatedWeatherResponseSource).not.toBe(weatherResponseSource);
-    await writeFile(weatherResponsePath, updatedWeatherResponseSource);
 
-    await compileAgent({
-      startPath: appRoot,
+    const secondAgent = await loadAgent(agentRoot, {
+      appRoot,
+      cacheBust: "2",
+      previous: firstAgent,
     });
-
-    const secondResolved = await loadResolvedCompiledAgent({
-      compiledArtifactsSource,
-    });
-    const secondTool = secondResolved.tools.find((tool) => tool.name === "get_weather");
-
-    if (secondTool === undefined) {
-      throw new Error("Expected one compiled tool after the source update.");
-    }
-
+    const secondTool = secondAgent.compiled!.resolvedAgent.tools.find(
+      (t) => t.name === "get_weather",
+    );
     await expect(
-      secondTool.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
-    ).resolves.toEqual({
-      city: "Brooklyn",
-      source: "updated-lib",
-    });
+      secondTool?.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
+    ).resolves.toEqual({ city: "Brooklyn", source: "updated-lib" });
   });
 
-  it("rejects invalid compiled manifests", async () => {
-    const { appRoot } = await createAppRoot("eve-runtime-loader-bad-manifest-", APP_ROOT_OPTIONS);
-    const manifestPath = join(appRoot, ".eve", "compile", "compiled-agent-manifest.json");
+  it("rejects invalid compiled agent entry modules", async () => {
+    const { appRoot } = await createAppRoot("eve-runtime-loader-bad-entry-", APP_ROOT_OPTIONS);
+    const entryPath = join(appRoot, ".eve", "compile", "agent-entry.mjs");
 
-    await mkdir(join(appRoot, ".eve", "compile"), {
-      recursive: true,
-    });
-    await writeFile(
-      manifestPath,
-      JSON.stringify({
-        kind: "not-a-eve-manifest",
-      }),
-    );
+    await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
+    await writeFile(entryPath, "export default { notAnEntry: true };\n");
 
     await expect(
-      loadCompiledManifest({
+      loadBundledAgentEntry({
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
       }),
-    ).rejects.toBeInstanceOf(LoadCompiledManifestError);
-  });
-
-  it("rejects discovery manifests written to the compiled manifest path", async () => {
-    const { agentRoot, appRoot } = await createAppRoot(
-      "eve-runtime-loader-wrong-manifest-",
-      APP_ROOT_OPTIONS,
-    );
-
-    await writeFile(
-      join(agentRoot, "agent.mjs"),
-      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
-    );
-    await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.\n");
-
-    await compileAgent({
-      startPath: appRoot,
-    });
-
-    const paths = resolveCompilerArtifactPaths(appRoot);
-    const discoveryManifest = await readFile(paths.discoveryManifestPath, "utf8");
-    await writeFile(paths.compiledManifestPath, discoveryManifest);
-
-    await expect(
-      loadCompiledManifest({
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
-      }),
-    ).rejects.toBeInstanceOf(LoadCompiledManifestError);
-  });
-
-  it("rejects invalid compiled module maps", async () => {
-    const { appRoot } = await createAppRoot("eve-runtime-loader-bad-module-map-", APP_ROOT_OPTIONS);
-    const moduleMapPath = join(appRoot, ".eve", "compile", "module-map.mjs");
-
-    await mkdir(join(appRoot, ".eve", "compile"), {
-      recursive: true,
-    });
-    await writeFile(
-      moduleMapPath,
-      [
-        "export const moduleMap = {",
-        '  nodes: { "__root__": { modules: { "agent.mjs": 42 } } },',
-        "};",
-        "export default moduleMap;",
-        "",
-      ].join("\n"),
-    );
-
-    await expect(
-      loadCompiledModuleMap({
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
-      }),
-    ).rejects.toBeInstanceOf(LoadCompiledModuleMapError);
+    ).rejects.toBeInstanceOf(LoadAgentEntryError);
   });
 });

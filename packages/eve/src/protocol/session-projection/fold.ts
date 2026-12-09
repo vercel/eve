@@ -117,40 +117,6 @@ export interface ReceivedEvent {
   };
 }
 
-export function foldEvents<TEvent extends ReceivedEvent>(
-  view: SessionView,
-  events: readonly TEvent[],
-  options: FoldOptions & { readonly previews?: SessionPreviews } = {},
-): readonly TEvent[] {
-  let start = 0;
-  while (start < events.length) {
-    const line = events[start]!.meta.position.line;
-    let end = start + 1;
-    while (end < events.length && events[end]!.meta.position.line === line) end += 1;
-    const group = events.slice(start, end);
-    const last = group.at(-1)!;
-    if (last.meta.endOfLine === false) return events.slice(start);
-    const first = group[0]!;
-    const stored: StoredLine =
-      group.length === 1 && isProgressType(first.type)
-        ? { progress: first }
-        : { at: first.meta.at, facts: group };
-    foldLine(view, stored, line, options);
-    start = end;
-  }
-  return [];
-}
-
-export function viewOfEvents(events: readonly ReceivedEvent[]): {
-  readonly view: SessionView;
-  readonly previews: SessionPreviews;
-} {
-  const view = emptySessionView();
-  const previews = emptyPreviews();
-  foldEvents(view, events, { previews });
-  return { previews, view };
-}
-
 export function copyView(view: SessionView): SessionView {
   return {
     ...view,
@@ -174,7 +140,11 @@ export function foldReceivedEvent(
 ): void {
   const state = view as MutableView;
   const line = event.meta?.position?.line ?? state.position;
-  if (line < state.position) return;
+  const trailing =
+    isProgressType(event.type) &&
+    line === state.position - 1 &&
+    (event.meta?.position?.index ?? 0) > 0;
+  if (line < state.position && !trailing) return;
   const into = previews as MutablePreviews | undefined;
   if (isFactType(event.type))
     foldFact(state, into, event, { at: event.meta?.at ?? "", position: line });
@@ -389,9 +359,19 @@ function foldSpecifics(
       view.runs[runId] = { ...view.runs[runId]!, step };
       return;
     }
-    case "model.settled":
-      if (previews !== undefined) dropRunPreviews(view, previews, fact.data.runId);
+    case "model.settled": {
+      const { outcome, runId } = fact.data;
+      if (previews !== undefined) dropRunPreviews(view, previews, runId);
+      if (outcome !== "abandoned") return;
+      const owner = view.runs[runId]?.owner;
+      const turn = owner !== undefined && "turnId" in owner ? view.turns[owner.turnId] : undefined;
+      if (turn === undefined || turn.status === "settled") return;
+      if (turn.reply?.some((id) => view.parts[id]?.runId === runId)) {
+        const { reply: _dropped, ...rest } = turn;
+        view.turns[turn.turnId] = rest;
+      }
       return;
+    }
     case "call.requested":
     case "call.settled":
       if (previews !== undefined) delete previews.calls[fact.data.callId];
@@ -454,7 +434,9 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
       if (preview !== undefined) {
         previews.parts[partId] = { ...preview, text: preview.text + delta };
       } else if (kind !== undefined) {
-        previews.parts[partId] = { kind, partId, runId: progress.scope?.runId, text: delta };
+        const runId = progress.scope?.runId;
+        if (runId !== undefined && view.runs[runId]?.status === "settled") return;
+        previews.parts[partId] = { kind, partId, runId, text: delta };
       }
       return;
     }
@@ -465,7 +447,9 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
       if (preview !== undefined) {
         previews.calls[callId] = { ...preview, input: preview.input + delta };
       } else if (name !== undefined) {
-        const announced: CallPreview = { callId, input: delta, name, runId: progress.scope?.runId };
+        const runId = progress.scope?.runId;
+        if (runId !== undefined && view.runs[runId]?.status === "settled") return;
+        const announced: CallPreview = { callId, input: delta, name, runId };
         previews.calls[callId] = kind === undefined ? announced : { ...announced, kind };
       }
       return;
@@ -584,17 +568,20 @@ function withholdLarge(view: MutableView, row: SessionView["calls"][string]): vo
   const outputSize = size(row.output);
   if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) return;
   const { input, output, ...rest } = row;
-  view.calls[row.callId] = {
-    ...rest,
-    ...(inputSize <= MAX_KEPT_VALUE_LENGTH
-      ? { input }
-      : { inputRef: { size: inputSize, mediaType: "application/json" } }),
-    ...(outputSize <= MAX_KEPT_VALUE_LENGTH
-      ? output === undefined
-        ? {}
-        : { output }
-      : { outputRef: { size: outputSize, mediaType: "application/json" } }),
-  };
+  const next: {
+    -readonly [K in keyof SessionView["calls"][string]]: SessionView["calls"][string][K];
+  } = { ...rest };
+  if (inputSize <= MAX_KEPT_VALUE_LENGTH) {
+    next.input = input;
+  } else {
+    next.inputRef = { size: inputSize, mediaType: "application/json" };
+  }
+  if (outputSize <= MAX_KEPT_VALUE_LENGTH) {
+    if (output !== undefined) next.output = output;
+  } else {
+    next.outputRef = { size: outputSize, mediaType: "application/json" };
+  }
+  view.calls[row.callId] = next;
 }
 
 function addUsage(a: Usage | undefined, b: Usage): Usage {

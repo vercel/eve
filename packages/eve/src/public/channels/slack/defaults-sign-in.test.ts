@@ -93,6 +93,23 @@ describe("showSlackSignIn", () => {
     expect(state.pendingAuthDirectMessages).toEqual({
       int_0: { channelId: "D777", ts: "1700000000.000201" },
     });
+    const dmActions = (
+      sent[0]?.blocks as Array<{ type?: string; elements?: Array<Record<string, unknown>> }>
+    )?.find((block) => block.type === "actions");
+    expect(dmActions?.elements?.[0]).not.toHaveProperty("action_id");
+  });
+
+  it("tags the ephemeral Connect button so clicking it removes the ephemeral prompt", async () => {
+    const { channel, thread } = context({ threadTs: "1700000000.000001" });
+
+    await showSlackSignIn(signIn, channel);
+
+    expect(thread.postEphemeral).toHaveBeenCalledTimes(1);
+    const ephemeral = thread.postEphemeral.mock.calls[0]?.[1];
+    const actions = (
+      ephemeral?.blocks as Array<{ type?: string; elements?: Array<Record<string, unknown>> }>
+    )?.find((block) => block.type === "actions");
+    expect(actions?.elements?.[0]).toMatchObject({ action_id: "eve_sign_in:connect" });
   });
 
   it("sends one DM when the same sign-in opens again", async () => {

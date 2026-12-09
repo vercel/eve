@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { defaultEveAudience } from "#eve-channel/audience.js";
 import { contentFilteringProcessor } from "#tracing/eve/content-span-processor.js";
-import { localTracePolicy } from "#tracing/local/instrumentation-runtime.js";
 import {
   createLocalTracesProcessor,
   resolveLocalTracesExportPolicy,
 } from "#tracing/local/traces.js";
-import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { localTraces } from "#public/instrumentation/otel.js";
 
 vi.mock("#tracing/local/trace-span-processor.js", () => ({
@@ -35,14 +32,6 @@ function agentSpan(sessionId: string, traceId: string): unknown {
     spanContext: () => ({ traceId }),
   };
 }
-
-const traceContext = (audience: "public" | "private" | "unknown") => ({
-  agentName: "weather",
-  audience,
-  channel: { kind: "http" as const },
-  environment: "development" as const,
-  principalType: "user",
-});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -110,29 +99,5 @@ describe("resolveLocalTracesExportPolicy", () => {
     } as never);
 
     expect(visibleAttributes).toEqual({});
-  });
-});
-
-describe("localTracePolicy", () => {
-  it("records an authenticated development session classified as private", () => {
-    const audience = defaultEveAudience({
-      caller: {
-        type: "principal",
-        principal: {
-          attributes: {},
-          authenticator: "vercel-oidc",
-          kind: "user",
-        },
-      },
-      channel: { kind: "http" },
-      environment: "development",
-    });
-
-    expect(audience).toBe("private");
-    expect(resolveTracePolicy(localTracePolicy, traceContext(audience))).toEqual({
-      action: "record",
-      recordInputs: true,
-      recordOutputs: true,
-    });
   });
 });

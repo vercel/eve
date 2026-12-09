@@ -226,7 +226,39 @@ describe("SessionHandoff", () => {
     candidateEnded.resolve();
 
     await expect(outcome).resolves.toEqual({ kind: "retained", reason: "activation-failed" });
-    expect(inbox.claimSessionHooks).toHaveBeenCalledWith(TOKENS, { force: true });
+    expect(inbox.claimSessionHooks).toHaveBeenCalledWith(["channel:current"], { force: true });
+    expect(inbox.claimSessionHook).toHaveBeenCalledWith("eve:session:session-1:inbox", {
+      force: true,
+    });
+  });
+
+  it("arms the boot deadline and reclaims hooks when a candidate takes an alias then stalls", async () => {
+    const deadline = Promise.withResolvers<void>();
+    const claimedTokens = [...TOKENS];
+    sleepMock.mockReturnValueOnce(deadline.promise);
+    const inbox = createInbox({ claimedTokens });
+    installActivation();
+    leaseHolder = "candidate-1";
+    startSuccessorStepMock.mockResolvedValue(STARTED);
+    const outcome = createHandoff(inbox).tryTransfer(selection("deployment-b"), state());
+
+    await vi.waitFor(() => expect(arrivals).toHaveLength(1));
+    expect(sleepMock).not.toHaveBeenCalled();
+    now = 30_000;
+    claimedTokens.splice(1, 1);
+    arrivals.shift()!();
+    await vi.waitFor(() => expect(sleepMock).toHaveBeenCalledWith(5 * 60_000 - 30_000));
+
+    deadline.resolve();
+    await vi.waitFor(() => expect(watchedRuns).toEqual(["candidate-1"]));
+    endedRuns.add("candidate-1");
+    candidateEnded.resolve();
+
+    await expect(outcome).resolves.toEqual({ kind: "retained", reason: "activation-failed" });
+    expect(inbox.claimSessionHooks).toHaveBeenCalledWith(["channel:current"], { force: true });
+    expect(inbox.claimSessionHook).toHaveBeenCalledWith("eve:session:session-1:inbox", {
+      force: true,
+    });
   });
 
   it("counts input accepted during the start step and wins the lease from a candidate that never boots", async () => {
@@ -505,6 +537,7 @@ function createHandoff(inbox: SessionInboxHandle): SessionHandoff {
 function createInbox(
   input: {
     readonly awaitingHandover?: boolean;
+    readonly claimedTokens?: readonly string[];
     readonly takenOver?: boolean;
     readonly unread?: SessionInboxPayload[];
     readonly whenTakenOver?: Promise<void>;
@@ -518,7 +551,9 @@ function createInbox(
     whenHandoverSettled: () => new Promise<void>(() => {}),
     claimSessionHook: vi.fn(async () => {}),
     claimSessionHooks: vi.fn(async () => {}),
-    claimedTokens: TOKENS,
+    get claimedTokens() {
+      return [...(input.claimedTokens ?? TOKENS)];
+    },
     ownerRunId: () => "owner-1",
     takeLeading: () => [],
     dispose: vi.fn(async () => {}),

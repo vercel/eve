@@ -6,6 +6,7 @@ import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { defineMountedState, defineState } from "#public/definitions/state.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
 import {
   ChannelKey,
   compiledBundleOf,
@@ -13,7 +14,7 @@ import {
 } from "#runtime/sessions/runtime-context-keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import * as manifestLoader from "#runtime/loaders/manifest.js";
+import * as manifestLoader from "#runtime/loaders/bundled-artifacts.js";
 
 const BaseKey = new ContextKey<string>("test.deserialize.base");
 const DerivedKey = new ContextKey<string>("test.deserialize.derived", {
@@ -42,8 +43,8 @@ describe("deserializeContext", () => {
 describe("state layout admission", () => {
   it("rejects reserved mount names in an unmarked legacy context", async () => {
     const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
-    const deserialize = vi
-      .spyOn(SessionAgentKey.codec!, "deserialize")
+    const resolve = vi
+      .spyOn(runtimeContextKeys, "resolveSessionAgent")
       .mockResolvedValue(fromCompiledBundle(bundle));
     try {
       new ContextKey("eve:mount.v1:extensions%2Freserved:requests");
@@ -54,25 +55,25 @@ describe("state layout admission", () => {
         }),
       ).rejects.toThrow("Incompatible context state layout");
     } finally {
-      deserialize.mockRestore();
+      resolve.mockRestore();
     }
   });
 
   it("moves legacy extension state to the one mount that still defines it", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
     const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
     const mount = (mountId: string) =>
-      ({ mountId, packageName: "@acme/crm" }) as (typeof manifest.extensionMounts)[number];
+      ({ mountId, packageName: "@acme/crm" }) as (typeof hostMetadata.extensionMounts)[number];
     let mounts = [mount("extensions/crm")];
-    const deserialize = vi
-      .spyOn(SessionAgentKey.codec!, "deserialize")
+    const resolve = vi
+      .spyOn(runtimeContextKeys, "resolveSessionAgent")
       .mockImplementation(async () => {
         for (const { mountId } of mounts) defineMountedState(mountId, "requests", () => 0);
         return fromCompiledBundle(bundle);
       });
     const loadManifest = vi
-      .spyOn(manifestLoader, "loadCompiledManifest")
-      .mockImplementation(async () => ({ ...manifest, extensionMounts: mounts }));
+      .spyOn(manifestLoader, "loadHostMetadata")
+      .mockImplementation(async () => ({ ...hostMetadata, extensionMounts: mounts }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const restored = await deserializeContext({
@@ -81,7 +82,7 @@ describe("state layout admission", () => {
         "acme-crm.requests": 4,
       });
       expect([...restored.entries()].map(([key, value]) => [key.name, value])).toEqual([
-        ["eve.bundle", fromCompiledBundle(bundle)],
+        [SessionAgentKey.name, fromCompiledBundle(bundle)],
         ["eve:mount.v1:extensions%2Fcrm:requests", 4],
       ]);
       expect(warn).toHaveBeenCalledWith(
@@ -93,25 +94,25 @@ describe("state layout admission", () => {
         deserializeContext({ "eve.bundle": {}, "acme-crm.requests": 4 }),
       ).rejects.toThrow('Incompatible context state layout for key "acme-crm.requests"');
     } finally {
-      deserialize.mockRestore();
+      resolve.mockRestore();
       loadManifest.mockRestore();
       warn.mockRestore();
     }
   });
 
   it("drops removed legacy application state but refuses unknown framework state", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
     const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
     const name = "test.legacy.app-owned";
-    const deserialize = vi
-      .spyOn(SessionAgentKey.codec!, "deserialize")
+    const resolve = vi
+      .spyOn(runtimeContextKeys, "resolveSessionAgent")
       .mockImplementation(async () => {
         defineState(name, () => 0);
         return fromCompiledBundle(bundle);
       });
     const loadManifest = vi
-      .spyOn(manifestLoader, "loadCompiledManifest")
-      .mockResolvedValue(manifest);
+      .spyOn(manifestLoader, "loadHostMetadata")
+      .mockResolvedValue(hostMetadata);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const restored = await deserializeContext({
@@ -120,7 +121,10 @@ describe("state layout admission", () => {
         "test.legacy.removed": { phase: "none" },
       });
       expect(compiledBundleOf(restored)).toBe(bundle);
-      expect([...restored.entries()].map(([key]) => key.name)).toEqual(["eve.bundle", name]);
+      expect([...restored.entries()].map(([key]) => key.name)).toEqual([
+        SessionAgentKey.name,
+        name,
+      ]);
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining("dropping unknown context key"),
         expect.objectContaining({ key: "test.legacy.removed" }),
@@ -129,7 +133,7 @@ describe("state layout admission", () => {
         deserializeContext({ "eve.bundle": {}, "eve.unmigrated": "none" }),
       ).rejects.toThrow('Incompatible context state layout for key "eve.unmigrated"');
     } finally {
-      deserialize.mockRestore();
+      resolve.mockRestore();
       loadManifest.mockRestore();
       warn.mockRestore();
     }
@@ -137,8 +141,8 @@ describe("state layout admission", () => {
 
   it("drops an unknown application key in a current-layout checkpoint", async () => {
     const bundle = { compiledArtifactsSource: { kind: "bundled" } } as CompiledBundle;
-    const deserialize = vi
-      .spyOn(SessionAgentKey.codec!, "deserialize")
+    const resolve = vi
+      .spyOn(runtimeContextKeys, "resolveSessionAgent")
       .mockResolvedValue(fromCompiledBundle(bundle));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -154,7 +158,7 @@ describe("state layout admission", () => {
         expect.objectContaining({ key: "test.renamed.app-owned" }),
       );
     } finally {
-      deserialize.mockRestore();
+      resolve.mockRestore();
       warn.mockRestore();
     }
   });

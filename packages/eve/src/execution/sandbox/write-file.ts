@@ -25,6 +25,7 @@ export async function executeWriteFileOnSandbox(
 
   const probe = await runInternalCommand(sandbox, {
     command: `test -e ${shellQuote(resolvedPath)}`,
+    readOnly: true,
   });
   const existed = probe.exitCode === 0;
   await sandbox.writeTextFile({ content, path: resolvedPath });

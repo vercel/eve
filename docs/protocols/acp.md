@@ -50,7 +50,7 @@ ACP clients receive:
 - independent concurrent ACP sessions;
 - session closure and process cleanup.
 
-When the development server rebuilds, work already running finishes on its original build. The next turn uses the newest successful build.
+When the development server reloads changed files, in-flight steps finish on the version they started with, and the next step or turn uses the latest reload.
 
 ## Security and capability limits
 

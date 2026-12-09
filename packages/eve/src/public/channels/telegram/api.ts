@@ -76,13 +76,7 @@ export interface TelegramMessageBody {
 
 export const TELEGRAM_MESSAGE_TEXT_MAX_LENGTH = 4096;
 
-/**
- * Builds the channel-local continuation token.
- *
- * Private chats use only `chatId`; group and forum-topic sessions add
- * `messageThreadId` and `conversationId` so multiple bot conversations in the
- * same chat do not collapse into one session.
- */
+/** Builds a continuation token for a chat, optionally scoped to a topic or explicit proactive conversation. */
 export function telegramContinuationToken(input: {
   readonly chatId: number | string;
   readonly conversationId?: number | string;

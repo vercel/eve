@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeliverHookPayload, SessionAuthContext } from "#channel/types.js";
 import { nextTurnDelivery } from "#execution/session/next-input.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
-import { routeDeliverToChildren } from "#execution/route-child-delivery.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import type {
   SessionInbox,
   SessionInboxHandle,
@@ -17,8 +17,8 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
 }));
-vi.mock("../route-child-delivery.js", () => ({
-  routeDeliverToChildren: vi.fn(),
+vi.mock("#execution/session/ingest-delivery.js", () => ({
+  ingestDelivery: vi.fn(),
 }));
 vi.mock("#definitions/continuation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#definitions/continuation.js")>()),
@@ -26,7 +26,7 @@ vi.mock("#definitions/continuation.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
-  vi.mocked(routeDeliverToChildren).mockReset();
+  vi.mocked(ingestDelivery).mockReset();
   vi.mocked(pendingContinuation).mockReset();
 });
 
@@ -158,11 +158,11 @@ describe("nextTurnDelivery", () => {
     await expect(nextTurnDelivery(input)).resolves.toEqual({ hook: "finish-job", kind: "end" });
   });
 
-  it("returns end when routeSelectedDelivery ends the session before starting the routed turn", async () => {
+  it("returns end when ingestDelivery ends the session before starting the routed turn", async () => {
     const inbox = createMockInbox([messageRead("parent follow-up")]);
-    vi.mocked(routeDeliverToChildren).mockResolvedValueOnce({
-      kind: "continue",
-      remainder: { kind: "deliver", payloads: [{ message: "parent follow-up" }] },
+    vi.mocked(ingestDelivery).mockResolvedValueOnce({
+      kind: "queue",
+      delivery: { kind: "deliver", payloads: [{ message: "parent follow-up" }] },
       stateDelta: {
         serializedContext: {
           kind: "value",
@@ -241,6 +241,22 @@ describe("nextTurnDelivery", () => {
       },
     });
     expect(input.queue.pendingCount).toBe(0);
+  });
+
+  it("hands the next turn a queued follow-up together with its superseded-task note", async () => {
+    const followUp: DeliverHookPayload = {
+      kind: "deliver",
+      payloads: [{ message: "Skip the deploy and say hello." }],
+    };
+    const input = batchingInputFor([]);
+    const admitted = input.queue.enqueueDelivery(followUp)!;
+    input.queue.replaceDelivery(admitted.sequence, followUp, "Subagent task deploy was stopped.");
+
+    await expect(nextTurnDelivery(input)).resolves.toMatchObject({
+      context: ["Subagent task deploy was stopped."],
+      delivery: followUp,
+      kind: "turn",
+    });
   });
 
   it("reports a sole conversation delivery with its single admission", async () => {
@@ -381,21 +397,20 @@ describe("nextTurnDelivery", () => {
   it("carries retired proxy state through fully routed parked deliveries", async () => {
     const retiredState = { ...sessionState, hasProxyInputRequests: false };
     const inbox = createMockInbox([messageRead("child response"), messageRead("parent turn")]);
-    vi.mocked(routeDeliverToChildren)
+    vi.mocked(ingestDelivery)
       .mockResolvedValueOnce({
-        kind: "continue",
-        remainder: undefined,
+        kind: "consumed",
         stateDelta: { sessionState: { kind: "value", value: retiredState } },
       })
       .mockResolvedValueOnce({
-        kind: "continue",
-        remainder: { kind: "deliver", payloads: [{ message: "parent turn" }] },
+        kind: "queue",
+        delivery: { kind: "deliver", payloads: [{ message: "parent turn" }] },
         stateDelta: {},
       });
 
     const next = await nextTurnDelivery(waitInput(inbox));
 
-    expect(vi.mocked(routeDeliverToChildren).mock.calls[1]?.[0].sessionState).toBe(retiredState);
+    expect(vi.mocked(ingestDelivery).mock.calls[1]?.[0].sessionState).toBe(retiredState);
     expect(next).toMatchObject({
       delivery: { payloads: [{ message: "parent turn" }] },
       kind: "turn",
@@ -433,9 +448,9 @@ function authenticatedDelivery(message: string, auth: SessionAuthContext): Deliv
 
 function batchingInputFor(bufferedDeliveries: DeliverHookPayload[]) {
   const input = waitInput(createMockInbox([]));
-  vi.mocked(routeDeliverToChildren).mockImplementation(async ({ delivery }) => ({
-    kind: "continue",
-    remainder: delivery,
+  vi.mocked(ingestDelivery).mockImplementation(async ({ delivery }) => ({
+    kind: "queue",
+    delivery: delivery,
     stateDelta: {},
   }));
   return { ...input, queue: queueOf(...bufferedDeliveries) };

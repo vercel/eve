@@ -19,8 +19,8 @@ import {
 } from "#internal/testing/catalog-fixtures.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
 
-import { writeDefinitionsState } from "#definitions/state.js";
-import { evaluateStepValues } from "#definitions/step.js";
+import { writeDefinitionsState } from "#definitions/cached-slot.js";
+import { evaluateStepValues } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";

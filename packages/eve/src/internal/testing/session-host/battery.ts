@@ -23,6 +23,7 @@ import {
 } from "#internal/testing/workflow-tool-fixtures.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { defineMemory } from "#public/memory/index.js";
+import { sessions } from "#public/server/index.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 
 import type { StoredWait } from "#internal/testing/local-world-database.js";
@@ -505,6 +506,27 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
               expect(SessionStrandedError.is(byId)).toBe(true);
               expect((byId as SessionStrandedError).owner.eveVersion).toBeUndefined();
 
+              const followed: unknown[] = [];
+              const followError = await (async () => {
+                for await (const event of sessions
+                  .attach(first.sessionId)
+                  .stream({ signal: AbortSignal.timeout(1_000) })) {
+                  followed.push(event);
+                }
+                return undefined;
+              })().catch((error: unknown) => error);
+              expect(SessionStrandedError.is(followError)).toBe(true);
+              expect((followError as SessionStrandedError).owner.eveVersion).toBeUndefined();
+              expect(followed).toEqual([]);
+
+              const history: unknown[] = [];
+              for await (const event of sessions
+                .attach(first.sessionId)
+                .stream({ follow: false })) {
+                history.push(event);
+              }
+              expect(history.length).toBeGreaterThan(0);
+
               const next = await (
                 await thread.send("Alice continues the thread.", { auth: null })
               ).result();
@@ -590,26 +612,21 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
           });
           await withHost(
             {
-              modules: [
-                {
-                  loadNamespace: async () => ({
-                    default: defineMemory({
-                      provider: {
-                        recall: {
-                          "turn.started": async (context) => {
-                            if (context.turn.sequence === 0) return null;
-                            throw Object.assign(new Error("This operation was aborted"), {
-                              name: "AbortError",
-                            });
-                          },
-                        },
+              memory: {
+                "failing-recall": defineMemory({
+                  provider: {
+                    recall: {
+                      "turn.started": async (context) => {
+                        if (context.turn.sequence === 0) return null;
+                        throw Object.assign(new Error("This operation was aborted"), {
+                          name: "AbortError",
+                        });
                       },
-                      scope: "test",
-                    }),
-                  }),
-                  logicalPath: "memory/failing-recall.ts",
-                },
-              ],
+                    },
+                  },
+                  scope: "test",
+                }),
+              },
               name: agentName,
               respond: () => textStreamResult("Noted."),
             },
