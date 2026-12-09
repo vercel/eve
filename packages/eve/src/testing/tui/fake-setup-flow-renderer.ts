@@ -1,4 +1,4 @@
-import type { SetupFlowRenderer } from "../setup-flow.js";
+import type { SetupFlowRenderer } from "#cli/dev/tui/setup-flow.js";
 
 export function createFakeSetupFlowRenderer(
   overrides: Partial<SetupFlowRenderer> = {},

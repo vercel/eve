@@ -3,15 +3,15 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { defineEvalConfig } from "../../src/evals/define-eval-config.js";
-import { defineEval } from "../../src/evals/define-eval.js";
+import { defineEvalConfig } from "#evals/define-eval-config.js";
+import { defineEval } from "#evals/define-eval.js";
 
-import { runCli } from "../../src/cli/run.js";
+import { runCli } from "#cli/run.js";
 import {
   shutdownActiveSandboxConnections,
   trackActiveSandboxConnection,
-} from "../../src/sandbox/runtime/active-connections.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+} from "#sandbox/runtime/active-connections.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const mockedEvalDependencies = vi.hoisted(() => ({
   createDevelopmentServer: vi.fn(),
@@ -21,21 +21,21 @@ const mockedEvalDependencies = vi.hoisted(() => ({
   resolveEvalTargetHandle: vi.fn(),
 }));
 
-vi.mock("../../src/evals/runner/discover.js", () => ({
+vi.mock("#evals/runner/discover.js", () => ({
   discoverAndImportEvals: mockedEvalDependencies.discoverAndImportEvals,
   discoverEvalConfig: mockedEvalDependencies.discoverEvalConfig,
 }));
 
-vi.mock("../../src/evals/runner/execute-eval.js", () => ({
+vi.mock("#evals/runner/execute-eval.js", () => ({
   executeEval: mockedEvalDependencies.executeEval,
 }));
 
-vi.mock("../../src/evals/target.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/evals/target.js")>()),
+vi.mock("#evals/target.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#evals/target.js")>()),
   resolveEvalTargetHandle: mockedEvalDependencies.resolveEvalTargetHandle,
 }));
 
-vi.mock("../../src/cli/dev/in-process-dev.js", () => ({
+vi.mock("#cli/dev/in-process-dev.js", () => ({
   createInProcessDevelopmentServer: mockedEvalDependencies.createDevelopmentServer,
 }));
 
@@ -151,9 +151,9 @@ describe("eve eval environment loading", () => {
       { ...evaluation, id: "first" },
       { ...evaluation, id: "second" },
     ]);
-    const { executeEval } = await vi.importActual<
-      typeof import("../../src/evals/runner/execute-eval.js")
-    >("../../src/evals/runner/execute-eval.js");
+    const { executeEval } = await vi.importActual<typeof import("#evals/runner/execute-eval.js")>(
+      "#evals/runner/execute-eval.js",
+    );
     mockedEvalDependencies.executeEval.mockImplementation(executeEval);
 
     await fixture.run();

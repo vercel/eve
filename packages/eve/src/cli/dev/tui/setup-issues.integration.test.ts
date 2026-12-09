@@ -9,7 +9,7 @@ import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
 
 import { EveTUIRunner, type AgentTUIRenderer } from "./runner.js";
 import { detectSetupIssues } from "./setup-issues.js";
-import { createFakeSetupFlowRenderer } from "./test/fake-setup-flow-renderer.js";
+import { createFakeSetupFlowRenderer } from "#testing/tui/fake-setup-flow-renderer.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
