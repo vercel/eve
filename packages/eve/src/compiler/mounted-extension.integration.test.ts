@@ -889,7 +889,7 @@ describe("nested extension mounts", () => {
 });
 
 describe("extension mounted on the root agent and an application subagent", () => {
-  it.fails("builds when a subagent tool imports a package helper outside the extension source", async () => {
+  it("builds when a subagent tool imports a package helper outside the extension source", async () => {
     const app = await createAppRoot("eve-package-helper-two-mounts-", {
       files: {
         "agent/agent.mjs":

@@ -216,7 +216,7 @@ describe("extension-scope plugin (bundled)", () => {
     expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).value).toBe(1);
   });
 
-  it.fails("resolves a package helper outside the source root when the package is mounted twice", async () => {
+  it("resolves a package helper outside the source root when the package is mounted twice", async () => {
     const { sourceRoot } = scratchModule("export const value = 1;");
     const packageRoot = join(sourceRoot, "..");
     writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "@acme/test" }));
