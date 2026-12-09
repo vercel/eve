@@ -22,6 +22,7 @@ import {
 } from "eve/internal/channels";
 
 import {
+  configuredSyncEntries,
   matchesBoard,
   resolveBoards,
   resolveWakeBoard,
@@ -76,6 +77,7 @@ import {
   checkQueueScope,
   coversChannel,
   findWatchRecord,
+  syncBoardRegistration,
   type BoardWatchRecord,
 } from "./watches.ts";
 
@@ -223,6 +225,53 @@ export function createBoardChannel(
     }
     return Response.json({ ok: true }, { status: 202 });
   };
+  const syncRegistered = new Map<string, Promise<unknown>>();
+  const ensureSyncRegistered = (target: ResolvedBoardConfig, deployment: BoardClient) => {
+    const entries = configuredSyncEntries(target.sync);
+    if (entries === undefined) return Promise.resolve();
+    const cacheKey = `${target.key}\n${target.registrationRouteBase}\n${JSON.stringify(entries)}`;
+    let pending = syncRegistered.get(cacheKey);
+    if (pending === undefined) {
+      pending = syncBoardRegistration({
+        boardKey: target.key,
+        client: deployment,
+        routeBase: target.registrationRouteBase,
+        sync: entries,
+        watchChannel: target.watchChannel,
+      }).catch((error: unknown) => {
+        syncRegistered.delete(cacheKey);
+        throw error;
+      });
+      syncRegistered.set(cacheKey, pending);
+    }
+    return pending;
+  };
+
+  const resolveRouteTarget = async (
+    named: boolean,
+    boardKey: string | undefined,
+  ): Promise<{ readonly target: ResolvedBoardConfig } | { readonly error: Response }> => {
+    if (named && boardKey === undefined) {
+      return {
+        error: Response.json({ error: "Unknown board.", ok: false }, { status: 404 }),
+      } as const;
+    }
+    const target = await resolveWakeBoard(settings(), boardKey).catch((error: unknown) => {
+      logError("board wake-up failed", error, { board: boardKey ?? null });
+      return undefined;
+    });
+    if (target === undefined) {
+      const error =
+        !named && resolveBoards(settings()).fallback === undefined
+          ? "Board key is required."
+          : "Unknown board.";
+      return {
+        error: Response.json({ error, ok: false }, { status: 404 }),
+      } as const;
+    }
+    return { target } as const;
+  };
+
   const wakeHandler =
     (named: boolean) =>
     async (
@@ -237,27 +286,68 @@ export function createBoardChannel(
         readonly waitUntil: (promise: Promise<unknown>) => void;
       },
     ) => {
-      const boardKey = named ? params?.board : undefined;
-      if (named && boardKey === undefined) {
-        return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
-      }
-      const target = await resolveWakeBoard(settings(), boardKey).catch((error: unknown) => {
-        logError("board wake-up failed", error, { board: boardKey ?? null });
-        return undefined;
-      });
-      if (target === undefined) {
-        const error =
-          !named && resolveBoards(settings()).fallback === undefined
-            ? "Board key is required."
-            : "Unknown board.";
-        return Response.json({ error, ok: false }, { status: 404 });
-      }
-      return wakeTarget(target, from, waitUntil);
+      const resolved = await resolveRouteTarget(named, named ? params?.board : undefined);
+      if ("error" in resolved) return resolved.error;
+      return wakeTarget(resolved.target, from, waitUntil);
     };
+
+  const webhookHandler =
+    (named: boolean) =>
+    async (
+      request: Request,
+      {
+        params,
+      }: {
+        readonly params?: Readonly<Record<string, string>>;
+      },
+    ) => {
+      const syncKey = params?.key;
+      if (syncKey === undefined) {
+        return Response.json({ error: "Unknown sync entry.", ok: false }, { status: 404 });
+      }
+      const resolved = await resolveRouteTarget(named, named ? params?.board : undefined);
+      if ("error" in resolved) return resolved.error;
+      const { target } = resolved;
+      if (target.sync === undefined || !Object.hasOwn(target.sync, syncKey)) {
+        return Response.json({ error: "Unknown sync entry.", ok: false }, { status: 404 });
+      }
+      const { deployment } = boardClients(target);
+      await ensureSyncRegistered(target, deployment);
+      return await deployment.handleWebhook(request);
+    };
+
+  const watchersHandler =
+    (named: boolean) =>
+    async (
+      _request: Request,
+      {
+        params,
+      }: {
+        readonly params?: Readonly<Record<string, string>>;
+      },
+    ) => {
+      const resolved = await resolveRouteTarget(named, named ? params?.board : undefined);
+      if ("error" in resolved) return resolved.error;
+      const { target } = resolved;
+      const { deployment } = boardClients(target);
+      const registration = await syncBoardRegistration({
+        boardKey: target.key,
+        client: deployment,
+        routeBase: target.registrationRouteBase,
+        sync: configuredSyncEntries(target.sync),
+        watchChannel: target.watchChannel,
+      });
+      return Response.json(registration ?? { ok: true });
+    };
+
   const handleShorthandWake = wakeHandler(false);
   const routes = [
     POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
     POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
+    POST<BoardChannelState>(`${routeBase}/webhooks/:key`, webhookHandler(false)),
+    POST<BoardChannelState>(`${routeBase}/:board/webhooks/:key`, webhookHandler(true)),
+    POST<BoardChannelState>(`${routeBase}/watchers`, watchersHandler(false)),
+    POST<BoardChannelState>(`${routeBase}/:board/watchers`, watchersHandler(true)),
     ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
       ? [POST<BoardChannelState>(LEGACY_BOARD_WAKE_ROUTE, handleShorthandWake)]
       : []),
@@ -464,6 +554,7 @@ export async function drainMatches(
     watchChannel,
   };
   const wait = options.wait ?? 0;
+  const hasSync = configuredSyncEntries(target.sync) !== undefined;
   let dispatched = 0;
   for (let pull = 0; pull < MAX_PULLS_PER_WAKE; pull += 1) {
     const matches = await deployment
@@ -472,10 +563,50 @@ export async function drainMatches(
         if (boardErrorCode(error) === "no_registration") return [];
         throw error;
       });
-    for (const match of matches) if (await handleMatch(wake, match)) dispatched += 1;
+    for (const match of matches) {
+      if (match.watcher === "@sync") {
+        if (await handleSyncMatch(deployment, match, hasSync)) dispatched += 1;
+        continue;
+      }
+      if (await handleMatch(wake, match)) dispatched += 1;
+    }
     if (wait > 0 || matches.length === 0) break;
   }
+  if (hasSync) {
+    await deployment
+      .pullSyncInbox()
+      .then((ran) => {
+        dispatched += ran;
+      })
+      .catch((error) => logError("board sync inbox pull failed", error, { board: target.key }));
+  }
   return dispatched;
+}
+
+async function handleSyncMatch(
+  deployment: BoardClient,
+  match: BoardMatch,
+  hasSync: boolean,
+): Promise<boolean> {
+  if (!hasSync) {
+    await deployment
+      .ack(match, { skip: true })
+      .catch((ackError) => logError("board ack failed", ackError, { match: match.id }));
+    return false;
+  }
+  try {
+    await deployment.deliverSync(match);
+    await deployment.ack(match);
+    return true;
+  } catch (error) {
+    const outcome = {
+      error: `eve couldn't deliver this sync match (error id ${logError("board sync delivery failed", error, { match: match.id })})`,
+    };
+    await deployment
+      .ack(match, outcome)
+      .catch((ackError) => logError("board ack failed", ackError, { match: match.id }));
+    return false;
+  }
 }
 
 async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {

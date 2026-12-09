@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { SyncProvider } from "@vercel/board/sync";
 import { publicRoutePath } from "eve/channels";
 
 import { DEFAULT_BOARD_KEY, DEFAULT_WATCH_CHANNEL } from "./boards.ts";
@@ -20,6 +21,7 @@ import {
   type BoardRegistration,
   type BoardRegistrationInput,
   type BoardSettings,
+  type BoardSyncEntry,
 } from "./client.ts";
 import {
   BOARD_WAKE_ROUTE,
@@ -142,7 +144,11 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
 export type BoardClientConfig = Pick<
   BoardSettings,
   "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
-> & { readonly ensure?: boolean };
+> & {
+  readonly ensure?: boolean;
+  readonly registrationRouteBase?: string;
+  readonly sync?: Readonly<Record<string, SyncProvider>>;
+};
 
 export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;
@@ -411,22 +417,50 @@ function registrationDestinationChanged(
   );
 }
 
+function mergeSyncEntries(
+  held: readonly BoardSyncEntry[] | undefined,
+  configured: readonly BoardSyncEntry[] | undefined,
+): readonly BoardSyncEntry[] | undefined {
+  if (configured === undefined || configured.length === 0) return held;
+  const byKey = new Map<string, BoardSyncEntry>();
+  for (const entry of held ?? []) byKey.set(entry.key, entry);
+  for (const entry of configured) byKey.set(entry.key, entry);
+  return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+function sameSyncEntries(
+  a: readonly BoardSyncEntry[] | undefined,
+  b: readonly BoardSyncEntry[] | undefined,
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  return left.every(
+    (entry, index) => entry.key === right[index]?.key && entry.platform === right[index]?.platform,
+  );
+}
+
 async function writeRegistration(input: {
   readonly client: BoardClient;
+  readonly forceIfMissing?: boolean;
   readonly held?: BoardRegistration;
   readonly routeBase?: string;
+  readonly sync?: readonly BoardSyncEntry[];
   change(watch: Record<string, { readonly tail: string }>): boolean;
 }): Promise<BoardRegistration | undefined> {
   const { client } = input;
   const held = "held" in input ? input.held : await heldRegistration(client);
   const watch = { ...held?.watch };
   const watchChanged = input.change(watch);
+  const sync = mergeSyncEntries(held?.sync, input.sync);
+  const syncChanged = !sameSyncEntries(held?.sync, sync);
   const deployed = isVercelDeployment();
   const desired = deployed
     ? registrationWhere(await client.discovery(), input.routeBase)
     : undefined;
   const destinationChanged = desired !== undefined && registrationDestinationChanged(held, desired);
-  if (!watchChanged && !destinationChanged) return held;
+  const needsInitial = input.forceIfMissing === true && held === undefined;
+  if (!watchChanged && !syncChanged && !destinationChanged && !needsInitial) return held;
   const where =
     desired ??
     (held !== undefined
@@ -439,7 +473,7 @@ async function writeRegistration(input: {
   try {
     return await client.register({
       ...where,
-      ...(held?.sync !== undefined && { sync: held.sync }),
+      ...(sync !== undefined && sync.length > 0 && { sync }),
       watch,
     });
   } catch (error) {
@@ -454,7 +488,9 @@ async function writeRegistration(input: {
 async function updateRegistration(input: {
   readonly boardKey?: string;
   readonly client: BoardClient;
+  readonly forceIfMissing?: boolean;
   readonly routeBase?: string;
+  readonly sync?: readonly BoardSyncEntry[];
   readonly watchChannel: string;
   change(watch: Record<string, { readonly tail: string }>): boolean;
 }): Promise<BoardRegistration | undefined> {
@@ -464,6 +500,20 @@ async function updateRegistration(input: {
     input.boardKey ?? DEFAULT_BOARD_KEY,
     () => writeRegistration(input),
   );
+}
+
+export async function syncBoardRegistration(input: {
+  readonly boardKey?: string;
+  readonly client: BoardClient;
+  readonly routeBase?: string;
+  readonly sync?: readonly BoardSyncEntry[];
+  readonly watchChannel: string;
+}): Promise<BoardRegistration | undefined> {
+  return await updateRegistration({
+    ...input,
+    forceIfMissing: input.sync !== undefined && input.sync.length > 0,
+    change: () => false,
+  });
 }
 
 function watchContent(
@@ -495,6 +545,7 @@ export interface BoardWatchWriteInput {
   readonly instructions: string;
   readonly action: BoardWatchAction;
   readonly routeBase?: string;
+  readonly sync?: readonly BoardSyncEntry[];
 }
 
 export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
@@ -515,6 +566,7 @@ export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWat
       boardKey: input.boardKey,
       client,
       routeBase: input.routeBase,
+      sync: input.sync,
       watchChannel: input.watchChannel,
       change(watch) {
         if (watch[id] === undefined && Object.keys(watch).length >= MAX_WATCHES) {
@@ -579,6 +631,7 @@ export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWat
           client,
           held,
           routeBase: input.routeBase,
+          sync: input.sync,
           change(watch) {
             if (watch[id]?.tail === tail) return false;
             watch[id] = { tail };
@@ -642,6 +695,7 @@ export async function removeWatch(input: {
   readonly watchChannel: string;
   readonly id: string;
   readonly routeBase?: string;
+  readonly sync?: readonly BoardSyncEntry[];
 }): Promise<{ readonly id: string; readonly removed: boolean }> {
   const { client, id } = input;
   assertWatchId(id);
@@ -650,6 +704,7 @@ export async function removeWatch(input: {
     boardKey: input.boardKey,
     client,
     routeBase: input.routeBase,
+    sync: input.sync,
     watchChannel: input.watchChannel,
     change(watch) {
       removed = watch[id] !== undefined;

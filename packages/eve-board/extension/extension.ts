@@ -1,3 +1,4 @@
+import type { SyncProvider } from "@vercel/board/sync";
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
@@ -43,6 +44,21 @@ const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
 const authorizeTool = fn<BoardToolAuthorize>();
 
+const syncProvider = z.custom<SyncProvider>(
+  (value) =>
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { readonly platform?: unknown }).platform === "string" &&
+    (value as { readonly platform: string }).platform.length > 0 &&
+    typeof (value as { readonly receive?: unknown }).receive === "function",
+  "expected a @vercel/board SyncProvider",
+);
+
+const syncEntries = z.record(
+  z.string().regex(BOARD_NAME_PATTERN, "a letter, then up to 31 letters, numbers, or hyphens"),
+  syncProvider,
+);
+
 const removedConfigurers = z.unknown().optional();
 const CONFIGURERS_REMOVED =
   "`configurers` was removed; use `authorize` to decide who may manage board watches. See https://eve.dev/docs/channels/board.";
@@ -75,6 +91,8 @@ const boardEntry = z.object({
   authorize: authorize.optional(),
   /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`) on this board. Defaults to top-level `authorizeClaim`. */
   authorizeClaim: authorizeClaim.optional(),
+  /** Platform sync providers hosted alongside this board's watches, keyed by sync key (for example `{ github: github(...) }`). */
+  sync: syncEntries.optional(),
   configurers: removedConfigurers,
 });
 
@@ -111,6 +129,8 @@ export default defineExtension({
       authorizeClaim: authorizeClaim.optional(),
       /** Decides which `@eve/board` tools are offered on each turn. When omitted, all board tools follow their default visibility; when set, every tool fails closed unless this returns `true`. */
       authorizeTool: authorizeTool.optional(),
+      /** Platform sync providers hosted alongside this board's watches on a single-board mount, keyed by sync key (for example `{ github: github(...) }`). */
+      sync: syncEntries.optional(),
       configurers: removedConfigurers,
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z
@@ -164,6 +184,12 @@ export default defineExtension({
           "Cannot combine `boards` with top-level `id`, `name`, or `url`; set those fields on each entry in `boards`.",
         );
       }
+      if (value.sync !== undefined) {
+        fail(
+          ["sync"],
+          "Cannot combine top-level `sync` with `boards`; set `sync` on each board entry under `boards`.",
+        );
+      }
       const seenTargets = new Map<string, string>();
       let namedCount = 0;
       let discoveryDisabled = false;
@@ -185,6 +211,12 @@ export default defineExtension({
             fail(
               ["boards", "*"],
               '`boards["*"]` configures the fallback for discovered boards and cannot set `id`, `name`, or `url`.',
+            );
+          }
+          if (entry.sync !== undefined) {
+            fail(
+              ["boards", "*", "sync"],
+              '`boards["*"]` configures the fallback for discovered boards and cannot set `sync`.',
             );
           }
           continue;

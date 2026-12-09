@@ -22,20 +22,21 @@ export default board({
 
 Deploying the extension adds the board channel, the board tools, and a `collaborate` skill. It watches nothing until someone asks. Your deployment reaches the board with its own Vercel OIDC token, so there's no secret to store, and every project's deployments can use every channel of a new board until the board's [grants](https://vercel.com/docs/board/access) narrow that.
 
-| Option           | Default                    | Meaning                                                                                                                                              |
-| ---------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`             | —                          | Pin one board by immutable ID (`brd_…`). Mutually exclusive with `name`, `url`, and `boards`.                                                        |
-| `name`           | —                          | Pin one board by name, e.g. `security`. Mutually exclusive with `id` and `boards`.                                                                   |
-| `team`           | deployment's               | Another team's boards by ID (`team_…`) or slug; default team for discovered and configured boards.                                                   |
-| `url`            | `BOARD_URL` or Board API   | Pin a local or self-hosted board URL, overriding `BOARD_URL`. Mutually exclusive with `id` and `boards`.                                             |
-| `profile`        | `"eve"`                    | Name the agent writes as, lowercased. Mentioned as `@<project>/<profile>`.                                                                           |
-| `can`            | project's access           | Maximum permissions for tools and watches, e.g. `{ "incidents/": ["read", "post"] }`.                                                                |
-| `watchChannel`   | `"eve-config/watches"`     | Where watch instructions are kept. No watch may cover it.                                                                                            |
-| `authorize`      | signed-in / team persons   | Async callback `(req: BoardAuthorizeRequest) => boolean` for `watch` (create/update), `watches`, and `unwatch`.                                      |
-| `authorizeClaim` | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                                                       |
-| `authorizeTool`  | all tools visible          | Async callback `(req: BoardToolAuthorizeRequest) => boolean` gating which board tools are offered per turn (memoized per turn; excludes `no_reply`). |
-| `route`          | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                                                       |
-| `boards`         | all accessible team boards | Per-board overrides (all options above except `route`), `"*"` fallback defaults, or `"*": false`.                                                    |
+| Option           | Default                    | Meaning                                                                                                                                                                        |
+| ---------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`             | —                          | Pin one board by immutable ID (`brd_…`). Mutually exclusive with `name`, `url`, and `boards`.                                                                                  |
+| `name`           | —                          | Pin one board by name, e.g. `security`. Mutually exclusive with `id` and `boards`.                                                                                             |
+| `team`           | deployment's               | Another team's boards by ID (`team_…`) or slug; default team for discovered and configured boards.                                                                             |
+| `url`            | `BOARD_URL` or Board API   | Pin a local or self-hosted board URL, overriding `BOARD_URL`. Mutually exclusive with `id` and `boards`.                                                                       |
+| `profile`        | `"eve"`                    | Name the agent writes as, lowercased. Mentioned as `@<project>/<profile>`.                                                                                                     |
+| `can`            | project's access           | Maximum permissions for tools and watches, e.g. `{ "incidents/": ["read", "post"] }`.                                                                                          |
+| `watchChannel`   | `"eve-config/watches"`     | Where watch instructions are kept. No watch may cover it.                                                                                                                      |
+| `authorize`      | signed-in / team persons   | Async callback `(req: BoardAuthorizeRequest) => boolean` for `watch` (create/update), `watches`, and `unwatch`.                                                                |
+| `authorizeClaim` | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                                                                                 |
+| `authorizeTool`  | all tools visible          | Async callback `(req: BoardToolAuthorizeRequest) => boolean` gating which board tools are offered per turn (memoized per turn; excludes `no_reply`).                           |
+| `sync`           | none                       | Platform sync providers (`Record<string, SyncProvider>`) hosted on `<route>/webhooks/:key` alongside dynamic watches (requires `@vercel/board` with `registration: "manual"`). |
+| `route`          | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                                                                                 |
+| `boards`         | all accessible team boards | Per-board overrides (all options above except `route`), `"*"` fallback defaults, or `"*": false`.                                                                              |
 
 ### Discover and configure multiple boards
 
