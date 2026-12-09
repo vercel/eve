@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAgentToolModels } from "#tools/agent-models.js";
 
+import { SessionStrandedError } from "#channel/session-stranded-error.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
@@ -541,14 +542,26 @@ describe("commands to a session that opened without waiting", () => {
     );
   });
 
-  it("fails a message to a session that ended", async () => {
+  it("fails a message to a session that ended without retrying", async () => {
     mocks.dispatch.mockResolvedValue({ status: "session_not_active" });
     mocks.resolveSessionInbox.mockRejectedValue(new HookNotFoundError("child-continuation"));
 
-    await expect(sendAgentSessionMessageStep(message)).rejects.toThrow(
+    const sending = sendAgentSessionMessageStep(message);
+    await expect(sending).rejects.toBeInstanceOf(NonRetryableError);
+    await expect(sending).rejects.toThrow(
       'Agent "reviewer" can no longer receive messages; its session ended.',
     );
     expect(mocks.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("fails a message to a stranded session without retrying", async () => {
+    mocks.dispatch.mockRejectedValue(new SessionStrandedError({}, "Owner deployment deleted."));
+
+    const sending = sendAgentSessionMessageStep(message);
+    await expect(sending).rejects.toBeInstanceOf(NonRetryableError);
+    await expect(sending).rejects.toThrow(
+      'Agent "reviewer" can no longer receive messages: Owner deployment deleted.',
+    );
   });
 });
 

@@ -30,6 +30,8 @@ import {
   notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
 } from "#hosts/workflow/subagents/parent-notification.js";
+import { readSubagentSessionEndedTarget } from "#subagents/adapter-state.js";
+import { resumeHookStep } from "#hosts/workflow/tools/resume-hook-step.js";
 
 export type SessionTerminalOutcome =
   | { readonly kind: "done"; readonly action: TurnOutcome & { readonly kind: "done" } }
@@ -179,6 +181,15 @@ export async function finalizeSession(
         sessionId,
         settled: notification,
       });
+    }
+  } else {
+    const owner = readSubagentSessionEndedTarget(serializedContext);
+    if (owner !== undefined) {
+      await resumeHookStep(
+        owner.token,
+        { kind: "agent-session-ended", sessionId, sessionKey: owner.sessionKey },
+        { ifPresent: true },
+      );
     }
   }
   return entryResult(outcome, settled);
