@@ -60,9 +60,7 @@ export interface StartedWorkflowBody {
   readonly asks: WorkflowToolRunAsks;
   close(): Promise<void>;
   readonly control: WorkflowBodyControl;
-  readonly markAgentSessionEnded: (sessionKey: string) => void;
   readonly outcome: Promise<WorkflowToolRunOutcome>;
-  readonly settledCallIds?: () => readonly string[];
   readonly usage: RunUsageTally;
 }
 
@@ -141,7 +139,6 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
       await agentSessions.close();
     },
     control: signals,
-    markAgentSessionEnded: agentSessions.markEnded,
     outcome: executeCallBody(
       input,
       ctx,

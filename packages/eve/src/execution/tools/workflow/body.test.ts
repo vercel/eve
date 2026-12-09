@@ -13,11 +13,7 @@ vi.mock("#execution/tools/workflow/ask.js", async (importOriginal) => ({
   ask: mocks.ask,
 }));
 vi.mock("#execution/agent-sessions/session.js", () => ({
-  createAgentSessions: () => ({
-    close: async () => {},
-    markEnded: () => false,
-    open: mocks.openAgent,
-  }),
+  createAgentSessions: () => ({ close: async () => {}, open: mocks.openAgent }),
 }));
 
 const agentContext = {

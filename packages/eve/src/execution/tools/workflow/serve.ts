@@ -69,7 +69,7 @@ interface PendingReceive {
 
 const FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID = `workflow//${EVE_PACKAGE_NAME}//agentModelsServeWorkflow`;
 
-function isAgentServeWorkflow(workflowId: string): boolean {
+function usesInWorkflowAbort(workflowId: string): boolean {
   if (workflowId === agentToolServeWorkflowReference.workflowId) return true;
   const modelsId =
     readWorkflowFunctionId(agentModelsServeWorkflow) ?? FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID;
@@ -150,8 +150,6 @@ class WorkflowServeCalls implements WorkflowBodyControl {
   private pendingReceive: PendingReceive | undefined;
   private stretch: AbortControl | undefined;
   private unwindingCancel = false;
-  private completeOnIdle = false;
-  private finished = false;
   private endedBy: Error | undefined;
   private replies: Promise<void> = Promise.resolve();
 
@@ -161,7 +159,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     this.runSession = input.session;
     this.owner = input.owner;
     this.toolName = input.toolName;
-    this.inWorkflowAbort = isAgentServeWorkflow(input.workflowId);
+    this.inWorkflowAbort = usesInWorkflowAbort(input.workflowId);
     this.run = this.inWorkflowAbort ? new InWorkflowAbortSignal() : new AbortController();
     this.seenCallIds = new Set([input.callId]);
     this.first = this.serve({
@@ -223,10 +221,6 @@ class WorkflowServeCalls implements WorkflowBodyControl {
       this.take(next);
       return Promise.resolve(next.call);
     }
-    if (this.completeOnIdle && this.waiting.length === 0) {
-      this.finished = true;
-      return Promise.reject(AGENT_TASK_SESSION_ENDED);
-    }
     this.pendingReceive = createPendingReceive();
     return this.pendingReceive.promise;
   }
@@ -239,12 +233,6 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     this.asks.withdrawAll();
     const previous = this.replies;
     this.replies = previous.then(() => this.deliverReply(settled, output));
-    this.maybeCompleteOnIdle();
-  }
-
-  completeWhenIdle(): void {
-    this.completeOnIdle = true;
-    this.maybeCompleteOnIdle();
   }
 
   assertWaiting(): void {
@@ -252,15 +240,6 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     throw new Error(
       `ctx.ask() needs a call waiting for a result, but tool "${this.toolName}" already replied to every call it received.`,
     );
-  }
-
-  finish(): void {
-    this.finished = true;
-    this.pendingReceive = undefined;
-  }
-
-  waitingCallIds(): readonly string[] {
-    return this.waiting.map((served) => served.from.callId);
   }
 
   async flush(): Promise<void> {
@@ -280,7 +259,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
   }
 
   private accept(call: WorkflowToolRunCall): void {
-    if (this.finished || this.endedBy !== undefined || this.seenCallIds.has(call.callId)) return;
+    if (this.endedBy !== undefined || this.seenCallIds.has(call.callId)) return;
     this.seenCallIds.add(call.callId);
     const served = this.serve(call);
     const pending = this.pendingReceive;
@@ -304,24 +283,6 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     this.stretch = undefined;
     this.waiting = [];
     this.arrived = [];
-    this.maybeCompleteOnIdle();
-  }
-
-  private maybeCompleteOnIdle(): void {
-    if (
-      !this.completeOnIdle ||
-      this.finished ||
-      this.endedBy !== undefined ||
-      this.waiting.length > 0 ||
-      this.arrived.length > 0 ||
-      this.pendingReceive === undefined
-    ) {
-      return;
-    }
-    const pending = this.pendingReceive;
-    this.pendingReceive = undefined;
-    this.finished = true;
-    pending.reject(AGENT_TASK_SESSION_ENDED);
   }
 
   private end(reason: Error): void {
@@ -396,21 +357,14 @@ export function startServeBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const agentSessions = createAgentSessions(run, calls.usage);
   const ctx = createServeContext(input, calls, agentSessions.open);
   attachWorkflowToolRunContext(ctx, run);
-  const agentServe = isAgentServeWorkflow(input.workflowId);
   return {
     asks: calls.asks,
     close: agentSessions.close,
     control: calls,
-    markAgentSessionEnded: (sessionKey) => {
-      if (agentSessions.markEnded(sessionKey) && agentServe) calls.completeWhenIdle();
-    },
     outcome: executeServeBody(input, calls, ctx),
-    settledCallIds: () => calls.waitingCallIds(),
     usage: calls.usage,
   };
 }
-
-const AGENT_TASK_SESSION_ENDED = new Error("Agent session ended while idle.");
 
 async function executeServeBody(
   input: WorkflowBodyInput,
@@ -427,12 +381,8 @@ async function executeServeBody(
         : await serveStub(input.host.toolStubs, target.scope, target.tool, receive, ctx);
     outcome = { output: toWorkflowOutput(input, output), status: "completed" };
   } catch (error) {
-    outcome =
-      error === AGENT_TASK_SESSION_ENDED
-        ? { output: null, status: "completed" }
-        : toFailedOutcome(error, calls.runSignal);
+    outcome = toFailedOutcome(error, calls.runSignal);
   }
-  calls.finish();
   await calls.flush();
   return outcome;
 }

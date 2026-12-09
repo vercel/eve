@@ -40,10 +40,7 @@ import { captureTurnEvents } from "#internal/testing/events.js";
 import { getWorld, start } from "#internal/workflow/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
-import {
-  readSessionEventHistory,
-  readSessionEventStream,
-} from "#execution/session-event-stream.js";
+import { readSessionEventHistory } from "#execution/session-event-stream.js";
 import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
 import { failure } from "#protocol/session-projection/ui-selectors.js";
 import { defineAgent } from "#public/definitions/agent.js";
@@ -376,7 +373,6 @@ async function withSession(
     readonly channel?: Channel<any>;
     readonly hooks?: Readonly<Record<string, HookDefinition>>;
     readonly parent?: SessionParent;
-    readonly sessionTimeoutMs?: number | false;
     readonly sessionUsage?: SessionUsageLimit;
     readonly host?: TestSessionHostKind;
   },
@@ -391,13 +387,8 @@ async function withSession(
         ...(options.modelCallsPerStep !== undefined && {
           experimental: { workflow: { modelCallsPerStep: options.modelCallsPerStep } },
         }),
-        ...((options.sessionTimeoutMs !== undefined || options.sessionUsage !== undefined) && {
-          limits: {
-            ...(options.sessionTimeoutMs !== undefined && {
-              sessionTimeoutMs: options.sessionTimeoutMs,
-            }),
-            ...(options.sessionUsage !== undefined && { sessionUsage: options.sessionUsage }),
-          },
+        ...(options.sessionUsage !== undefined && {
+          limits: { sessionUsage: options.sessionUsage },
         }),
       }),
       name,
@@ -443,7 +434,6 @@ async function withSession(
     const run = await startTestSession(options.host ?? "in-process", {
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
-      ...(options.sessionTimeoutMs !== undefined && { sessionTimeoutMs: false }),
       input: { message: options.message },
       serializedContext: {
         ...buildSerializedContext({
@@ -3338,87 +3328,6 @@ describe("deliveries a child session reads", () => {
     expect(ofType(events, "delivery.settled").map((event) => event.data)).toContainEqual(
       expect.objectContaining({ deliveryId: followUp, outcome: "ignored" }),
     );
-  });
-
-  it("ends the parent task when an idle child expires on its own sessionTimeoutMs", async () => {
-    let turnTwoTasksNote: string | undefined;
-    let firstTaskId = "";
-    const { events } = await withSession(
-      "edge-child-idle-timeout",
-      {
-        host: "workflow",
-        message: "Ask the child to greet Alice.",
-        sessionTimeoutMs: 50,
-        model: scriptedModel((_prompt, raw) => {
-          const prompt = JSON.stringify(raw);
-          const first = raw.find((message) => message.role === "user");
-          if (JSON.stringify(first?.content).includes("CHILD:")) {
-            return "Child replied.";
-          }
-          const called = (callId: string) => prompt.includes(`"toolCallId":"${callId}"`);
-          if (!called("call_one")) {
-            return [
-              { input: { message: "CHILD: hello" }, toolCallId: "call_one", toolName: "agent" },
-            ];
-          }
-          if (!called("call_wait")) {
-            return [{ input: {}, toolCallId: "call_wait", toolName: "eve__task_wait" }];
-          }
-          if (!prompt.includes("Continue the earlier child task.")) {
-            return "Child finished turn 1.";
-          }
-          if (turnTwoTasksNote === undefined) {
-            const note = raw.findLast(
-              (message) =>
-                message.role === "user" && JSON.stringify(message.content).includes("[Tasks]"),
-            );
-            turnTwoTasksNote = note === undefined ? undefined : JSON.stringify(note.content);
-          }
-          if (!called("call_two")) {
-            return [
-              {
-                input: { message: "CHILD: hello again", taskId: firstTaskId },
-                toolCallId: "call_two",
-                toolName: "agent",
-              },
-            ];
-          }
-          return "Child task already ended.";
-        }),
-        tools: [],
-      },
-      async (session) => {
-        await session.next("turn 1");
-        firstTaskId = ofType(session.events(), "task.started")[0]!.data.taskId;
-        const childSessionId = ofType(session.events(), "child.opened")[0]!.data.sessionId;
-        const childReader = readSessionEventStream(childSessionId).getReader();
-        try {
-          for (let next = await childReader.read(); !next.done; next = await childReader.read()) {
-            if (next.value.type === "session.ended") break;
-          }
-        } finally {
-          childReader.releaseLock();
-        }
-        await session.until(
-          "task ended after child timeout",
-          (event) => event.type === "task.ended" && event.data.taskId === firstTaskId,
-        );
-        await session.send("Continue the earlier child task.");
-        await session.next("turn 2");
-      },
-    );
-
-    expect(ofType(events, "task.ended")).toMatchObject([
-      { data: { outcome: "completed", taskId: firstTaskId } },
-    ]);
-    expect(turnTwoTasksNote).toBeDefined();
-    expect(turnTwoTasksNote).not.toContain("<idle>");
-    expect(
-      ofType(events, "call.settled").find((event) => event.data.callId === "call_two")?.data,
-    ).toMatchObject({
-      error: { code: "UNKNOWN_TASK" },
-      outcome: "rejected",
-    });
   });
 });
 

@@ -125,9 +125,7 @@ export async function runWorkflowToolRun(
   }
   if (outcome !== undefined) {
     const usage = started.usage.total();
-    const callIds = outcome.status === "completed" ? started.settledCallIds?.() : undefined;
     await owner.handleMessage({
-      ...(callIds !== undefined && { callIds }),
       from: createWorkflowBodyRef(run),
       kind: "outcome",
       result: outcome,
@@ -149,10 +147,6 @@ async function reportTaskStarted(
 
 function applyControlMessage(started: StartedWorkflowBody, message: unknown): void {
   if (!isWorkflowToolRunControlMessage(message)) return;
-  if (message.kind === "agent-session-ended") {
-    started.markAgentSessionEnded(message.sessionKey);
-    return;
-  }
   if (isWorkflowToolRunAskDecision(message)) {
     started.asks.settle(message);
     return;

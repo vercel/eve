@@ -319,26 +319,4 @@ describe("delegated agent usage", () => {
       details: { total: { inputTokens: 1_000 } },
     });
   });
-
-  it("fails calls that never reached a serve task when the task completes while idle", async () => {
-    publishedFacts.length = 0;
-    const alice = sessionWithTask({ name: "reviewer", ownInputTokens: 100 });
-    const { from } = alice;
-    await alice.execution.handleWorkflowMessage({
-      callIds: [],
-      from,
-      kind: "outcome",
-      result: { output: null, status: "completed" },
-    });
-
-    const settled = publishedFacts.find((event) => event.type === "call.settled");
-    expect(settled).toMatchObject({
-      data: { callId: from.callId, outcome: "failed" },
-      type: "call.settled",
-    });
-    const task = readTaskTable(committed(alice.cursor).state).tasks[0];
-    expect(task?.calls).toEqual([]);
-    expect(task?.run).toBeUndefined();
-    expect(task?.results).toMatchObject([{ status: "failed" }]);
-  });
 });
