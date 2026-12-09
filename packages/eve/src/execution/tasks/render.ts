@@ -121,7 +121,13 @@ export function renderTaskWaitResult(result: TaskWaitResult, waitedMs: number): 
       if (result.working.length === 0) {
         return `${opening} Read the message and answer it; the ${TASKS_NOTE_LABEL} note shows whether ${result.awaiting.length === 1 ? "that task still waits" : "those tasks still wait"}.`;
       }
-      return `${opening} Read the message, answer it if it asks you something, and decide whether it changes this work: ${interruptChoices(result.working.length)}`;
+      const body = `${opening} Read the message, answer it if it asks you something, and decide whether it changes this work: ${interruptChoices(result.working.length)}`;
+      if (result.awaiting.length === 0) return body;
+      const waitingSubject =
+        result.awaiting.length === 1
+          ? "the waiting task still waits"
+          : "the waiting tasks still wait";
+      return `${body} The ${TASKS_NOTE_LABEL} note shows whether ${waitingSubject}.`;
     }
   }
 }

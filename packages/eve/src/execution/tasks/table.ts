@@ -143,6 +143,10 @@ function unansweredTaskRequests(
   );
 }
 
+function formatRequestKind(kind: InteractionRow["request"]["kind"]): string {
+  return kind === "budget" ? "session-limit" : kind;
+}
+
 export function taskRequestKinds(
   view: SessionView,
   table: TaskTable,
@@ -154,7 +158,9 @@ export function taskRequestKinds(
       (a, b) => a.introducedAt - b.introducedAt,
     );
     if (unanswered.length === 0) continue;
-    kinds.set(record.id, [...new Set(unanswered.map((row) => row.request.kind))]);
+    kinds.set(record.id, [
+      ...new Set(unanswered.map((row) => formatRequestKind(row.request.kind))),
+    ]);
   }
   return kinds;
 }
@@ -216,6 +222,14 @@ export function isTaskAvailable(
 
 export function tasksWithResults(table: TaskTable): readonly TaskRecord[] {
   return table.tasks.filter((record) => record.results.length > 0);
+}
+
+export function taskPauseWake(
+  table: TaskTable,
+  interrupted: boolean,
+): "settled" | "interrupt" | undefined {
+  if (tasksWithResults(table).length > 0 || workingTasks(table).length === 0) return "settled";
+  return interrupted ? "interrupt" : undefined;
 }
 
 export function taskWaitResult(

@@ -21,8 +21,10 @@ import { renderTaskWaitResult } from "#execution/tasks/render.js";
 import {
   answerTaskCancel,
   cancelWorkingTasks,
+  sessionTaskTable,
   sessionTaskWaitResult,
 } from "#execution/tasks/session.js";
+import { taskPauseWake } from "#execution/tasks/table.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
@@ -333,10 +335,10 @@ export class SessionExecution {
         if (steering !== undefined) return steering;
       }
       if (paused.on === "tasks") {
-        const ready = sessionTaskWaitResult(this.input.cursor, { interrupted, timedOut: false });
-        if (ready !== undefined) {
+        const wake = taskPauseWake(sessionTaskTable(this.input.cursor), interrupted);
+        if (wake !== undefined) {
           const input = this.withSteering(turn, {});
-          return ready.status === "settled" ? { taskWake: true, input } : input;
+          return wake === "settled" ? { taskWake: true, input } : input;
         }
       }
       const runtimeResults = await calls?.ready(interrupted);

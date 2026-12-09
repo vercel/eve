@@ -9,6 +9,7 @@ import {
   retireIdleResumableTasks,
   settleTaskCalls,
   taskCancelResult,
+  taskPauseWake,
   taskRequestKinds,
   tasksAwaitingPerson,
   tasksWithResults,
@@ -461,7 +462,7 @@ describe("taskRequestKinds", () => {
         int_tool: {
           interactionId: "int_tool",
           introducedAt: 5,
-          request: { kind: "question", prompt: "Continue?" },
+          request: { kind: "budget", prompt: "Continue past limit?" },
           startedAt: T0,
           status: "open",
           subject: { callId: "call_tool" },
@@ -470,7 +471,7 @@ describe("taskRequestKinds", () => {
     });
     expect(Object.fromEntries(taskRequestKinds(view, workingTable()))).toEqual({
       task_a: ["approval", "question"],
-      task_tool: ["question"],
+      task_tool: ["session-limit"],
     });
   });
 
@@ -551,5 +552,14 @@ describe("taskWaitResult", () => {
       status: "timeout",
       working: [],
     });
+  });
+});
+
+describe("taskPauseWake", () => {
+  it("wakes on interrupt or when no tasks remain working without reading interactions", () => {
+    const table = workingTable();
+    expect(taskPauseWake(table, false)).toBeUndefined();
+    expect(taskPauseWake(table, true)).toBe("interrupt");
+    expect(taskPauseWake({ tasks: [] }, false)).toBe("settled");
   });
 });

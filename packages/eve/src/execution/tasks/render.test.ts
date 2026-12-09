@@ -132,7 +132,19 @@ describe("renderTaskWaitResult", () => {
       "A new message arrived, so the wait ended after 14ms; 2 tasks were waiting on the person's answers: agent-x (approval), agent-y (question). Read the message and answer it; the [Tasks] note shows whether those tasks still wait.",
     );
     expect(renderTaskWaitResult({ status: "interrupt", awaiting, working: ["b"] }, 14)).toBe(
-      "A new message arrived, so the wait ended after 14ms; 1 task is still working and 1 task was waiting on the person's answer: agent-x (approval). Read the message, answer it if it asks you something, and decide whether it changes this work: keep the task, call an agent again with its taskId to correct it, or stop a task with eve__task_cancel.",
+      "A new message arrived, so the wait ended after 14ms; 1 task is still working and 1 task was waiting on the person's answer: agent-x (approval). Read the message, answer it if it asks you something, and decide whether it changes this work: keep the task, call an agent again with its taskId to correct it, or stop a task with eve__task_cancel. The [Tasks] note shows whether the waiting task still waits.",
+    );
+    expect(
+      renderTaskWaitResult(
+        {
+          status: "interrupt",
+          awaiting: [...awaiting, { id: "agent-y", waitingOn: ["question"] }],
+          working: ["b"],
+        },
+        14,
+      ),
+    ).toBe(
+      "A new message arrived, so the wait ended after 14ms; 1 task is still working and 2 tasks were waiting on the person's answers: agent-x (approval), agent-y (question). Read the message, answer it if it asks you something, and decide whether it changes this work: keep the task, call an agent again with its taskId to correct it, or stop a task with eve__task_cancel. The [Tasks] note shows whether the waiting tasks still wait.",
     );
   });
 
