@@ -288,11 +288,19 @@ async function packScenarioEveTarball(): Promise<string> {
     );
   }
 
-  const [entryStat, manifestStat] = await Promise.all([
+  const stagedPackageRoot = join(packageRoot, ".package");
+  const [entryStat, manifestStat, stagedManifestStat, stagedRootStat] = await Promise.all([
     stat(prebuiltEntryPath),
     stat(join(packageRoot, "package.json")),
+    stat(join(stagedPackageRoot, "package.json")).catch(() => undefined),
+    stat(stagedPackageRoot).catch(() => undefined),
   ]);
-  const stamp = `${Math.trunc(entryStat.mtimeMs)}-${Math.trunc(manifestStat.mtimeMs)}`;
+  const stamp = [
+    Math.trunc(entryStat.mtimeMs),
+    Math.trunc(manifestStat.mtimeMs),
+    Math.trunc(stagedManifestStat?.mtimeMs ?? 0),
+    Math.trunc(stagedRootStat?.mtimeMs ?? 0),
+  ].join("-");
   const sharedRoot = join(tmpdir(), "eve-scenario-cache", `shared-${stamp}`);
   await mkdir(sharedRoot, { recursive: true });
 

@@ -30,7 +30,7 @@ export default defineConfig({
         extends: true,
         test: {
           ...SCENARIO_TEST_OPTIONS,
-          globalSetup: ["./test/setup/sandbox-image.ts", ...SCENARIO_TARBALL_GLOBAL_SETUP],
+          globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: FRAMEWORK_SCENARIO_FILES,
           name: "framework-builds",
         },
@@ -39,7 +39,7 @@ export default defineConfig({
         extends: true,
         test: {
           ...SCENARIO_TEST_OPTIONS,
-          globalSetup: ["./test/setup/sandbox-image.ts", ...SCENARIO_TARBALL_GLOBAL_SETUP],
+          globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: PRODUCTION_BUILD_SCENARIO_FILES,
           name: "production-build",
         },
@@ -48,7 +48,7 @@ export default defineConfig({
         extends: true,
         test: {
           ...SCENARIO_TEST_OPTIONS,
-          globalSetup: ["./test/setup/sandbox-image.ts", ...SCENARIO_TARBALL_GLOBAL_SETUP],
+          globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: PACKAGING_SCENARIO_FILES,
           name: "packaging",
         },
