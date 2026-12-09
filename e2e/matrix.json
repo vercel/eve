@@ -13,7 +13,6 @@
         "agent-cancellation",
         "agent-channels",
         "agent-memory",
-        "agent-schedules",
         "agent-session-timeout",
         "agent-subagents",
         "agent-tools-hitl",
