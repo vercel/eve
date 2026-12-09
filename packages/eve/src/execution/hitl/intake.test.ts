@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { withCoreHost } from "#execution/core-host.js";
+import { withCoreHost } from "#context/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,

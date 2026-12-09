@@ -14,7 +14,7 @@ import type {
 import { eveCliBanner, EVE_WORDMARK } from "#cli/banner.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
-import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
+import { createLogger, isLogLevelEnabled } from "#context/logging.js";
 import { resolveInitAgentSettings } from "#shared/default-agent-model.js";
 import type { NodeEngineOverride } from "#setup/node-engine.js";
 import {

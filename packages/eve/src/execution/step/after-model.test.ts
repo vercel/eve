@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { resolveCoreHost } from "#execution/core-host.js";
+import { resolveCoreHost } from "#context/core-host.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";

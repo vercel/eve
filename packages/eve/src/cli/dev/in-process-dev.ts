@@ -21,7 +21,7 @@ import type { LocalRuntime } from "#hosts/local/runtime.js";
 import type { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import { readEnvironmentPort } from "#internal/nitro/host/start-production-server.js";
 import type {

@@ -43,8 +43,8 @@ vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   resumeHook: mocks.resumeHook,
 }));
-vi.mock("#internal/logging.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/logging.js")>()),
+vi.mock("#context/logging.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#context/logging.js")>()),
   logError: mocks.logError,
 }));
 vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => ({

@@ -5,7 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
-import { decodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
+import { decodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import { pngBytes } from "#testing/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { readFile } from "#tools/provided/read-file.js";

@@ -44,7 +44,7 @@ import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-can
 import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
-import { coreHost, resolvedCoreHost, type BackgroundDispatch } from "#execution/core-host.js";
+import { coreHost, resolvedCoreHost, type BackgroundDispatch } from "#context/core-host.js";
 import {
   admitAnswers,
   approvalMemory,
@@ -78,7 +78,7 @@ import {
   attachClientContext,
   preserveClientContext,
   readClientContext,
-} from "#internal/client-context.js";
+} from "#shared/client-context.js";
 
 async function applyEndingSignIns(
   ctx: StepRuntime["ctx"],

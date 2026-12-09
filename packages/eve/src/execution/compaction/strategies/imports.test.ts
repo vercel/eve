@@ -7,9 +7,9 @@ import { describe, expect, it } from "vitest";
 const directory = dirname(fileURLToPath(import.meta.url));
 
 const INTERNAL_ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  "checkpoint-prompt.ts": ["#internal/attachments/sandbox-refs.js"],
-  "default.ts": ["#internal/logging.js"],
-  "text.ts": ["#internal/logging.js"],
+  "checkpoint-prompt.ts": ["#shared/attachments/sandbox-refs.js"],
+  "default.ts": ["#context/logging.js"],
+  "text.ts": ["#context/logging.js"],
 };
 
 describe("what the shipped compaction strategies import", () => {

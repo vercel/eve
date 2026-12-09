@@ -15,7 +15,7 @@ import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import { decisionToTraceContentCeiling, resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 import { parseJsonObject } from "#shared/json.js";

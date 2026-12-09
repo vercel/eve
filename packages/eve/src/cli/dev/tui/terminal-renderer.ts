@@ -86,7 +86,7 @@ import type {
 } from "./types.js";
 import type { AgentInfoResult } from "#client/index.js";
 import { initialPromptPlaceholder } from "./prompt-placeholder.js";
-import type { LogRecord } from "#internal/logging.js";
+import type { LogRecord } from "#context/logging.js";
 import {
   parseDevRebuildLogLine,
   type DevRebuildLogUpdate,
@@ -127,7 +127,7 @@ import { TraceViewerSession } from "./traces/trace-viewer-session.js";
 import { buildStatusLine, type DevBuildStatus } from "./status-line.js";
 import { isLogVisible, nextLogDisplayMode } from "./log-display-mode.js";
 import { setConsoleRecordSubscriber, type ConsoleRecord } from "../console-records.js";
-import type { LogLevel } from "#internal/logging.js";
+import type { LogLevel } from "#context/logging.js";
 import { format } from "node:util";
 import { createTheme, detectUnicode, type Theme } from "./theme.js";
 import {

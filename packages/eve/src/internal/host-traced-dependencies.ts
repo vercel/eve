@@ -1,5 +1,5 @@
 import type { HostBuildMetadata } from "#compiler/host-metadata.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 export const OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME: Readonly<Record<string, string>> = {
   "just-bash": "just-bash",

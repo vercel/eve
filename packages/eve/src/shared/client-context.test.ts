@@ -7,7 +7,7 @@ import {
   omitClientContext,
   preserveClientContext,
   readClientContext,
-} from "#internal/client-context.js";
+} from "#shared/client-context.js";
 
 describe("ephemeral client context", () => {
   it("treats clientContext-only inputs as non-waking", () => {

@@ -13,7 +13,7 @@ import {
   withInstrumentationDecision,
   withoutInstrumentationContent,
 } from "#instrumentation/content-policy.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import { traceContentCeilingToDecision } from "#shared/trace-policy.js";
 import { intersectInstrumentationDecisions } from "#shared/trace-policy.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";

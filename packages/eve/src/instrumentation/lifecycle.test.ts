@@ -33,7 +33,7 @@ const traceContext = (
   principalType: "anonymous",
 });
 
-vi.mock("#internal/logging.js", () => ({
+vi.mock("#context/logging.js", () => ({
   createLogger: () => ({ debug: logDebug, warn: logWarn }),
   formatError: (error: unknown) => error,
 }));

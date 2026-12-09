@@ -4,7 +4,7 @@ import { z } from "#compiled/zod/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { resolveCoreHost } from "#execution/core-host.js";
+import { resolveCoreHost } from "#context/core-host.js";
 import { runNextStage } from "#execution/harness-next.js";
 import type { SessionStore, StepRuntime } from "#execution/step-session.js";
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";

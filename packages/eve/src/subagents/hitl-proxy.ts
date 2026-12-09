@@ -8,7 +8,7 @@ import type { Relay, WorkflowAskRoute } from "#harness/hitl/relays.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { Answer } from "#shared/input.js";
 import { answerFromText } from "#channel/resolve-text.js";
-import { inputTextKey, readAnswerText } from "#internal/input-text.js";
+import { inputTextKey, readAnswerText } from "#shared/input-text.js";
 import { DENY_OPTION_ID } from "#shared/input.js";
 
 export interface RoutedChildDelivery {

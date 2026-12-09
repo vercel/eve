@@ -1,6 +1,6 @@
 import { createPublicKey, verify } from "node:crypto";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("discord.verify");
 

@@ -7,7 +7,7 @@ import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
 } from "#hosts/fenced/durable-tools.js";
-import { resolveCoreHost } from "#execution/core-host.js";
+import { resolveCoreHost } from "#context/core-host.js";
 import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";

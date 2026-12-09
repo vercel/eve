@@ -10,7 +10,7 @@ import { validateHarnessModelMessages } from "#harness/messages.js";
 import { admitControl, settleDelivery } from "#harness/session-machine/deliveries.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 
 const log = createLogger("harness.tool-loop");

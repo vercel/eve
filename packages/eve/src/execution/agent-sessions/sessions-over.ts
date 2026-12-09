@@ -19,7 +19,7 @@ import {
 } from "#execution/agent-sessions/start.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 
 const log = createLogger("execution.agent-sessions");

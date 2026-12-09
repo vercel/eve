@@ -1,5 +1,5 @@
 import { replyTextOf } from "#channel/reply.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { SLACK_MARKDOWN_TEXT_MAX_LENGTH, truncateMessageText } from "#channels/slack/limits.js";
 import { reportUndeliveredReply } from "#channels/undelivered-reply.js";
 import type {

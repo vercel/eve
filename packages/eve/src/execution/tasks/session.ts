@@ -3,7 +3,7 @@ import { pendingSessionEnd } from "#definitions/continuation.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
-import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
+import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { renderTaskCancelResult, renderUnknownCancelTaskError } from "#execution/tasks/render.js";
 import { cancelTasksStep, type TaskRunMessage } from "#hosts/workflow/tasks/steps.js";
 import {

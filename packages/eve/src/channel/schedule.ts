@@ -18,7 +18,7 @@ import type {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { PermanentScheduleMessageError } from "#schedules/internal/verify-delivery.js";
 import type {
   ScheduleDefinition,

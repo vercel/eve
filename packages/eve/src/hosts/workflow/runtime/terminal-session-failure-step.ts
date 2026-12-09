@@ -2,7 +2,7 @@ import { errorInfoOf } from "#harness/facts.js";
 import { publishTerminalSessionEvent } from "#execution/publish-session-events.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { summarizeFailure } from "#execution/failure-summary.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 

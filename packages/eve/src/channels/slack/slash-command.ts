@@ -1,6 +1,6 @@
 import { type parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { buildSlackWorkspaceHandle } from "#channels/slack/api.js";
 import type {
   SlackChannelConfig,

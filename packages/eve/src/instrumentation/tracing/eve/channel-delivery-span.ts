@@ -4,7 +4,7 @@ import { contextStorage, type AlsContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
 
 interface DeliveryAttempt {

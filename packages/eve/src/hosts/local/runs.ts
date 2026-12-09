@@ -16,7 +16,7 @@ import {
   type StartWorkflowToolRun,
 } from "#hosts/workflow/tools/start.js";
 import type { WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
 import { lookupCodeWorkflow } from "./code-workflows.js";

@@ -1,7 +1,7 @@
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { activeSessionRuntime } from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,

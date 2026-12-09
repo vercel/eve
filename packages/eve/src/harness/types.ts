@@ -167,7 +167,7 @@ export interface KernelConfig {
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;
   readonly handleEvent?: HandleEventFn;
-  readonly hostPorts?: import("#execution/core-host.js").HostPorts;
+  readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
   readonly signInCompletions?: SignInCompletions;

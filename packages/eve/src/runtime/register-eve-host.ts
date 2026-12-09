@@ -6,7 +6,7 @@ import {
   stageHistoryAttachments,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
-import { registerCoreHost } from "#execution/core-host.js";
+import { registerCoreHost } from "#context/core-host.js";
 import { settleEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
 import { credentialedModel } from "#execution/model-port/call/credential.js";
 import {

@@ -14,7 +14,7 @@ import {
   isDynamicModelSelectionError,
   type StepSource,
 } from "#definitions/harness/stack.js";
-import { resolvedCoreHost, type ResolvedCoreHost } from "#execution/core-host.js";
+import { resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
 import { inspectContinuations } from "#execution/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
@@ -47,8 +47,8 @@ import type {
   StepInstrumentation,
   StepResult,
 } from "#harness/types.js";
-import { hasWakingTurnInput } from "#internal/client-context.js";
-import { createErrorId, createLogger } from "#internal/logging.js";
+import { hasWakingTurnInput } from "#shared/client-context.js";
+import { createErrorId, createLogger } from "#context/logging.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";

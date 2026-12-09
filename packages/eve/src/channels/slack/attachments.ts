@@ -3,7 +3,7 @@ import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/m
 import type { FetchFileContext, FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { readLimitedBytes } from "#internal/attachments/limited-read.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   resolveSlackBotToken,
   THREAD_REFRESH_LIMIT,

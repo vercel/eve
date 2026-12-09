@@ -4,7 +4,7 @@ import { findPendingAuthorization } from "#channel/pending-authorization.js";
 import type { Session } from "#channel/session.js";
 import type { SignIn } from "#channel/sign-in.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { DiscordMessageBody } from "#channels/discord/api.js";
 import { DISCORD_COMPONENT_TYPE } from "#channels/discord/hitl.js";
 

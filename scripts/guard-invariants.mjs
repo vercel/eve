@@ -273,6 +273,8 @@
  *   rule 82 — All `public/**` and UI framework entries only re-export from their
  *             owning domain, and internal production code outside the Rule 44/45
  *             public-contract domains does not import `#public/*`.
+ *   rule 83 — `harness/` stays below the runtime/host layers: its value imports
+ *             cannot reach `execution/`, `internal/`, `runtime/`, or `hosts/`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

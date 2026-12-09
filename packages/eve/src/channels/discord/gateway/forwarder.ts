@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { DiscordGatewayDispatch } from "#channels/discord/gateway/connection.js";
 import { sleep } from "#channels/discord/gateway/connection.js";
 

@@ -2,7 +2,7 @@ import { JsonTraceSerializer } from "#compiled/@opentelemetry/otlp-transformer/i
 import { TraceFlags } from "#compiled/@opentelemetry/api/index.js";
 import type { SpanExporter, SpanProcessor } from "./otel-configuration.js";
 
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 
 const VERCEL_REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
 const log = createLogger("tracing.vercel-runtime-span-exporter");

@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { DiscordChannelCredentials } from "#channels/discord/discordChannel.js";
 import { verifyDiscordRequest } from "#channels/discord/verify.js";
 

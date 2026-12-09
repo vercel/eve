@@ -8,7 +8,7 @@ import {
   CallbackBaseUrlKey,
   consumeAuthorizationResult,
   getHookUrl,
-} from "#harness/authorization-attempts.js";
+} from "#execution/hitl/authorization-attempts.js";
 import {
   withSignIns,
   signInAttemptKey,

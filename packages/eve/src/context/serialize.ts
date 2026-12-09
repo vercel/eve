@@ -1,8 +1,8 @@
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { resolveKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { coreHost } from "#execution/core-host.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { coreHost } from "#context/core-host.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   readAgentReference,
   SessionAgentKey,

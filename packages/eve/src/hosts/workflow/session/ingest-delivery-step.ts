@@ -26,7 +26,7 @@ import { cancelTasks } from "#hosts/workflow/tasks/steps.js";
 import type { TaskRecord } from "#execution/tasks/table.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const log = createLogger("execution.session.ingest-delivery");

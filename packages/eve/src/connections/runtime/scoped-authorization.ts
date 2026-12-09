@@ -323,7 +323,7 @@ export async function completeScopedAuthorization(
   const ctx: AlsContext = loadContext();
   const [{ SignInCompletedKey }, { consumeAuthorizationResult }] = await Promise.all([
     import("#harness/authorization.js"),
-    import("#harness/authorization-attempts.js"),
+    import("#execution/hitl/authorization-attempts.js"),
   ]);
   const report = ctx.get(SignInCompletedKey);
   const owner: object = report ?? ctx;
@@ -425,7 +425,7 @@ async function startScopedAuthorization(
 
   const [{ requestAuthorization }, { createAuthorizationAttempt }] = await Promise.all([
     import("#harness/authorization.js"),
-    import("#harness/authorization-attempts.js"),
+    import("#execution/hitl/authorization-attempts.js"),
   ]);
   const attempt = createAuthorizationAttempt(scope);
   if (attempt === undefined) return undefined;

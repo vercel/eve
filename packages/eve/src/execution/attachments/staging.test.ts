@@ -11,7 +11,7 @@ import {
   withConnectionFastPaths,
   type ConnectionFastPaths,
 } from "#sandbox/runtime/internal-shell.js";
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import { pngBytes } from "#testing/media-fixtures.js";
 import { type MockSandbox, mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";

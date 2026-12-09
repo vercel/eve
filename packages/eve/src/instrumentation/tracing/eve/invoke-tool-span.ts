@@ -12,7 +12,7 @@ import {
 } from "#instrumentation/lifecycle.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import { applyLiveDeliveryAudienceCeiling } from "#shared/trace-policy.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import {

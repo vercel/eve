@@ -5,7 +5,7 @@ import {
   getWritable,
 } from "#compiled/@workflow/core/index.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
-import { consumeAuthorizationResult } from "#harness/authorization-attempts.js";
+import { consumeAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import { getRun } from "#hosts/workflow/runtime/runtime.js";
 import {
   completeScopedAuthorization,

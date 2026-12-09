@@ -1,6 +1,6 @@
 import { AI_GATEWAY_MODELS_URL, vercelGatewayFetch } from "#internal/gateway.js";
 import { readJsonBody } from "#internal/http/json-body.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { lookupCatalogModelBySlug, type ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {

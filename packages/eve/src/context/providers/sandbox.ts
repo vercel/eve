@@ -19,7 +19,7 @@ import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-k
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { FrameworkContextProvider } from "#context/provider.js";
 import type { SessionPrewarmer } from "#context/prewarm.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("context.sandbox");
 

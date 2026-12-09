@@ -12,7 +12,7 @@ import {
   resolveScopedToken,
   type ScopedAuthorization,
 } from "#connections/runtime/scoped-authorization.js";
-import { hasPendingAuthorizationResult } from "#harness/authorization-attempts.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import { holdCallerIdentity, withModelCall } from "#connections/runtime/identity-hold.js";
 
 export function createAuthorizationContext(input: {

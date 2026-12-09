@@ -22,7 +22,7 @@ import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { MCP_PROTOCOL_VERSION } from "#channels/mcp/streamable-http-server.js";
 import {
   attachAgentInfoRouteResponse,

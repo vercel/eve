@@ -21,7 +21,7 @@ import {
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   buildTeamsTurnMessage,
   collectTeamsFileParts,

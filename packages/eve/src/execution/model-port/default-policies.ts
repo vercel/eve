@@ -8,7 +8,7 @@ import {
 import { nextMaxOutputTokensOverride, recoveryLayer } from "#execution/model-port/call/recovery.js";
 import { retryTransientError } from "#execution/model-port/call/retry.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.tool-loop");
 

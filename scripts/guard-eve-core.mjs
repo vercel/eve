@@ -98,7 +98,7 @@ const BANNED_PREFIXES = [
   "harness/session-machine/host-transitions.ts",
   "kernel/relay.ts",
   "kernel/interrupted-batch.ts",
-  "harness/authorization-attempts.ts",
+  "execution/hitl/authorization-attempts.ts",
   "shared/authorization-callback-url.ts",
   "shared/ulid.ts",
   "connections/",

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { JsonTraceSerializer } from "#compiled/@opentelemetry/otlp-transformer/index.js";
 import type { SpanProcessor } from "#compiled/@vercel/otel/index.js";
 
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 import { indexLocalTraceConversation } from "#instrumentation/tracing/local/trace-discovery-index.js";
 

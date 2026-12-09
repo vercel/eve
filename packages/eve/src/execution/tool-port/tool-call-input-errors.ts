@@ -3,7 +3,7 @@ import type { ToolSet, TypedToolCall, TypedToolError } from "ai";
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   type RuntimeActionRequestProjection,
-} from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 

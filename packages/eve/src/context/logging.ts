@@ -1,6 +1,6 @@
 import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
 
-import { resolvedCoreHost } from "#execution/core-host.js";
+import { resolvedCoreHost } from "#context/core-host.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";

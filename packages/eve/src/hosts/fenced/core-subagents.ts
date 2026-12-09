@@ -16,7 +16,7 @@ import {
   settleContinuationCall,
   type ContinuationDriver,
 } from "#execution/continuation-driver.js";
-import type { HostPorts } from "#execution/core-host.js";
+import type { HostPorts } from "#context/core-host.js";
 import {
   answerOf,
   asksAbout,
@@ -49,7 +49,7 @@ import { resolveAssistantStepText } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { askedCall, openRequests } from "#protocol/session-projection/reader.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";

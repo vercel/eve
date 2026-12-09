@@ -12,7 +12,7 @@ import {
 import { isCardElement } from "#compiled/chat/index.js";
 import type { CardElement, FileUpload } from "#channels/slack/cards.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
 import { setSlackCodeChannelStatus, slackThreadTsParam } from "#channels/slack/code-channel.js";

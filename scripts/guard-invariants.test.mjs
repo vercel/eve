@@ -444,6 +444,11 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["setup/example.ts", 'import("#self-modification/setup.js");', undefined],
     ["client/example.test.ts", 'import("#internal/example.js");', undefined],
     ["client/example.ts", 'const template = `import("#internal/example.js");`;', undefined],
+    ["harness/example.ts", 'import { x } from "#execution/host.js";', 83],
+    ["harness/example.ts", 'import { x } from "#internal/helper.js";', 83],
+    ["harness/example.ts", 'import { x } from "#runtime/registry.js";', 83],
+    ["harness/example.ts", 'import { x } from "#hosts/local/runtime.js";', 83],
+    ["harness/example.ts", 'import type { T } from "#execution/core-host.js";', undefined],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];

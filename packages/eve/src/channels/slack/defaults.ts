@@ -7,7 +7,7 @@ import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import { workingTaskNames } from "#channel/task-card.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
-import { createLogger, formatErrorHint, logError } from "#internal/logging.js";
+import { createLogger, formatErrorHint, logError } from "#context/logging.js";
 import { reviewingResults, waitingOnTasks, withMoreCalls } from "#channels/slack/action-status.js";
 import { slackSessionTargetOf, type SlackApiResponse } from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdForPrincipal } from "#channels/slack/auth.js";

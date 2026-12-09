@@ -2,7 +2,7 @@ import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { GitHubBotNameResolver } from "#channels/github/auth.js";
 import { buildGitHubBinding } from "#channels/github/binding.js";
 import {

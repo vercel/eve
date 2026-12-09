@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { buildSlackBinding } from "#channels/slack/api.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
 import type {

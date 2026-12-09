@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SlackApiResponse } from "#channels/slack/api.js";
 import { createSlackLookupCache } from "#channels/slack/lookup-cache.js";
 

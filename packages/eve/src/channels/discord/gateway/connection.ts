@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { callDiscordApi, type DiscordFetch } from "#channels/discord/api.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 

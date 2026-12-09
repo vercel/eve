@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   type CompactionContext,
   DEFAULT_COMPACTION_THRESHOLD,

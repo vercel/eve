@@ -8,7 +8,7 @@ import { surfaceEvents } from "#channel/surface.js";
 import { renderTextInteraction } from "#channel/resolve-text.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { GitHubApiOptions } from "#channels/github/api.js";
 import type { GitHubBotNameResolver, GitHubChannelCredentials } from "#channels/github/auth.js";
 import { checkoutGitHubRepository } from "#channels/github/checkout.js";

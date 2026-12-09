@@ -1351,6 +1351,13 @@ export function checkDomainImports(file, violations) {
     if (target.startsWith("#testing/") && !from.startsWith(testSupport)) {
       rule = 79;
     }
+    if (
+      from.startsWith("harness/") &&
+      !imp.isTypeOnly &&
+      /^#(?:execution|internal|runtime|hosts)\//.test(target)
+    ) {
+      rule = 83;
+    }
     if (rule !== undefined) {
       push(
         violations,

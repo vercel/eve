@@ -26,7 +26,7 @@ import {
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
-import { coreAttachments, coreHost, type ModelCredentialsPort } from "#execution/core-host.js";
+import { coreAttachments, coreHost, type ModelCredentialsPort } from "#context/core-host.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { enforceBudget, humanInputContext, stopForSignIn } from "#execution/hitl/intake.js";
 import {
@@ -83,7 +83,7 @@ import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js
 import { stripInlineImages } from "#harness/strip-inline-images.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";

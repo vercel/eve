@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { pendingTaskToolCalls } from "#execution/tasks/calls.js";
+import { pendingTaskToolCalls } from "#protocol/task-calls.js";
 
 it("reads task_wait's timeoutSeconds as the milliseconds the turn waits", () => {
   const calls = pendingTaskToolCalls([

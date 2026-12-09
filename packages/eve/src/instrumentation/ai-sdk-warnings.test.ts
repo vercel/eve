@@ -2,7 +2,7 @@ import type { LogWarningsFunction } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureAiSdkWarningLogger } from "#instrumentation/ai-sdk-warnings.js";
-import { setLogRecordSubscriber, type LogRecord } from "#internal/logging.js";
+import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
 
 describe("ensureAiSdkWarningLogger", () => {
   const originalLogger = globalThis.AI_SDK_LOG_WARNINGS;

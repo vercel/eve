@@ -21,7 +21,7 @@ import {
   normalizeInstrumentationChannelKind,
   resolveInstrumentationProjection,
 } from "#internal/instrumentation.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import type {
   InstrumentationRuntimeContext,
   InstrumentationModelStartedInput,

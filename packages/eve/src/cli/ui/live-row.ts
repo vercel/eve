@@ -8,7 +8,7 @@ import {
   PROGRESS_PULSE_GLYPH,
   PROGRESS_PULSE_SEQUENCE,
 } from "#cli/ui/progress-pulse.js";
-import { isLogLevelEnabled } from "#internal/logging.js";
+import { isLogLevelEnabled } from "#context/logging.js";
 
 interface CliLiveRow {
   update(message: string, detail?: string): void;

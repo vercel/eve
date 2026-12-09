@@ -18,7 +18,7 @@ import {
   createPresentedRuntimeActionRequestFromToolCall,
   projectToolLabel,
   type RuntimeActionRequestProjection,
-} from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
 import {
   createRuntimeToolResultFromStepResult,
   createRuntimeToolResultFromToolError,

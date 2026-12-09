@@ -1,7 +1,7 @@
 import {
   INLINE_IMAGE_MEDIA_TYPES,
   type MediaMetadata,
-} from "#internal/attachments/media-metadata.js";
+} from "#shared/attachments/media-metadata.js";
 
 export const SANDBOX_URL_SCHEME = "eve-sandbox:";
 

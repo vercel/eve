@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChannelAdapter, FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { attachmentError } from "#channels/attachment-error.js";
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { mockTool } from "#testing/mocks/mock-tool.js";
