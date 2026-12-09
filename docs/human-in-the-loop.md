@@ -228,11 +228,11 @@ The model calls `ask_question` with `{ question, options? }`:
 
 The user can always type their own answer, so the model never needs an "Other" option. The tool returns:
 
-| Result                           | When                                                      |
-| -------------------------------- | --------------------------------------------------------- |
-| `{ status: "answered", answer }` | The user picked an option (its label) or typed an answer. |
-| `{ interrupted: true }`          | A new message arrived that didn't answer the question.    |
-| `{ status: "unavailable" }`      | The session can't request input.                          |
+| Result                                      | When                                                                                                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ status: "answered", answer, responder }` | Someone picked an option (its label) or typed an answer. `responder` is who answered, when they are signed in; the model checks that they may answer. |
+| `{ interrupted: true }`                     | A new message arrived that didn't answer the question.                                                                                                |
+| `{ status: "unavailable" }`                 | The session can't request input.                                                                                                                      |
 
 Without any asking tool, the model asks in its reply text, and the user's next message carries the answer.
 

@@ -26,7 +26,11 @@ export function toAskQuestionRequest(input: AskQuestionInput): ToolQuestion {
 export function toAskQuestionOutput(answer: ToolAnswer): AskQuestionOutput {
   switch (answer.status) {
     case "answered":
-      return { answer: answer.optionId ?? answer.text ?? "", status: "answered" };
+      return {
+        answer: answer.optionId ?? answer.text ?? "",
+        ...(answer.responder !== undefined && { responder: answer.responder }),
+        status: "answered",
+      };
     case "cancelled":
       return { interrupted: true };
     case "unavailable":

@@ -6,6 +6,7 @@ import {
   type InterruptedOutput,
 } from "#tools/provided/interrupted.js";
 import { defineJsonSchema } from "#tools/schema.js";
+import type { Principal } from "#public/events/index.js";
 
 export const ASK_QUESTION_TOOL_DESCRIPTION = [
   "Ask the user a question and wait for the answer. Use this only when you cannot make good progress without the user's input: to choose between materially different approaches, fill in a missing requirement, or confirm something risky or irreversible. Do not ask for information you can find with your other tools, and do not ask the user to confirm routine steps.",
@@ -15,6 +16,7 @@ export const ASK_QUESTION_TOOL_DESCRIPTION = [
   '- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".',
   '- Do not add an "Other" option; the user can always type their own answer.',
   "- The result's `answer` is the chosen option's label or the user's own words.",
+  "- The result's `responder` is the person who answered. Check that they may answer this question before acting on the answer.",
   "- If the question stopped early because a new message arrived, respond to that message instead.",
   '- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.',
 ].join("\n");
@@ -28,11 +30,12 @@ export interface AskQuestionInput {
 }
 
 /**
- * Result of the `ask_question` tool: the answer, an interruption when a new message arrived first,
- * or `unavailable` when no one can answer in the session.
+ * Result of the `ask_question` tool: the answer and who gave it, an interruption when a new message
+ * arrived first, or `unavailable` when no one can answer in the session. `responder` is absent when
+ * the person who answered is not signed in.
  */
 export type AskQuestionOutput =
-  | { answer: string; status: "answered" }
+  | { answer: string; responder?: Principal; status: "answered" }
   | InterruptedOutput
   | { status: "unavailable" };
 
@@ -91,6 +94,17 @@ const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>({
         answer: {
           type: "string",
           description: "The chosen option's label, or the user's own words.",
+        },
+        responder: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            issuer: { type: "string" },
+            type: { type: "string" },
+          },
+          required: ["id", "type"],
+          additionalProperties: false,
+          description: "The person who answered.",
         },
         status: { type: "string", const: "answered" },
       },

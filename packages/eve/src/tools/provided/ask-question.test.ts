@@ -98,6 +98,15 @@ describe("toAskQuestionOutput", () => {
     });
   });
 
+  it("returns who answered", () => {
+    const responder = { id: "slack:T1:U2", issuer: "slack:T1", type: "user" };
+    expect(toAskQuestionOutput({ optionId: "Blue", responder, status: "answered" })).toEqual({
+      answer: "Blue",
+      responder,
+      status: "answered",
+    });
+  });
+
   it("reports a withdrawn question as interrupted and passes through unavailable", () => {
     expect(toAskQuestionOutput({ status: "cancelled" })).toEqual({ interrupted: true });
     expect(toAskQuestionOutput({ status: "unavailable" })).toEqual({
