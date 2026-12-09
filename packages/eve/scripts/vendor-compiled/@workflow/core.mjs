@@ -162,10 +162,43 @@ function stubCoreQuickJSEntrypoint() {
   };
 }
 
+const STEP_WRITABLE_RETURN = "    return tracked;\n}";
+
+function exposeStepWritableDrain() {
+  let patched = false;
+  return {
+    name: "eve:expose-step-writable-drain",
+    transform(code, id) {
+      if (!id.replaceAll("\\", "/").endsWith("/@workflow/core/dist/flushable-stream.js")) {
+        return null;
+      }
+      if (code.split(STEP_WRITABLE_RETURN).length !== 2) {
+        throw new Error("@workflow/core trackFlushableWritable changed; update the drain patch.");
+      }
+      patched = true;
+      const next = code.replace(
+        STEP_WRITABLE_RETURN,
+        [
+          "    Object.defineProperty(tracked, STREAM_DRAIN_SYMBOL, {",
+          "        value: () => drainFlushableSnapshot(state),",
+          "        enumerable: false,",
+          "        writable: false,",
+          "    });",
+          STEP_WRITABLE_RETURN,
+        ].join("\n"),
+      );
+      return { code: next, map: null };
+    },
+    buildEnd() {
+      if (!patched) throw new Error("@workflow/core step writable drain patch was not applied.");
+    },
+  };
+}
+
 export default {
   packageName: "@workflow/core",
   compiledPath: "@workflow/core",
-  plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint()],
+  plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint(), exposeStepWritableDrain()],
   entries: [
     { entry: "dist/serialization.js", outputPath: "serialization" },
     { entry: "dist/runtime/helpers.js", outputPath: "runtime/helpers" },

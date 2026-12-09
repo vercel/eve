@@ -290,6 +290,7 @@ export interface WrittenEvent {
 
 interface StreamWriter extends SessionEventWriter {
   write(bytes: Uint8Array): Promise<void>;
+  stored(): Promise<void>;
 }
 
 export interface SessionEventDispatcher {
@@ -425,6 +426,14 @@ function sameLine(orphaned: StoredLine, line: StoredLine<SessionEvent, SessionEv
   );
 }
 
+function startsPersonApprovedCall(event: SessionEvent): boolean {
+  return (
+    event.type === "call.started" &&
+    event.data.clearedBy !== undefined &&
+    "interactionId" in event.data.clearedBy
+  );
+}
+
 export function openSessionEventPublisher(input: {
   readonly cancelTurn?: () => void;
   readonly ctx: ContextContainer;
@@ -444,6 +453,7 @@ export function openSessionEventPublisher(input: {
     if (before === undefined) before = copyView(currentView(ctx));
     const at = new Date().toISOString();
     const written: WrittenEvent[] = [];
+    let startsApprovedCall = false;
     const lines = committer.commit(currentView(ctx), publication, nextLinePosition(ctx), at);
     for (const { line, bytes } of lines) {
       const position = nextLinePosition(ctx);
@@ -468,12 +478,14 @@ export function openSessionEventPublisher(input: {
       });
       const lineEvents = eventsOfLine(line, position, at);
       recordPublishedLine(ctx, line, position, lineEvents);
+      if (lineEvents.some(startsPersonApprovedCall)) startsApprovedCall = true;
       const progress = "progress" in line;
       const view = currentView(ctx);
       lineEvents.forEach((event) =>
         written.push({ event, position: event.meta.position, progress, view }),
       );
     }
+    if (startsApprovedCall) await writer.stored();
     await dispatcher.deliver(written);
     return written;
   };
@@ -597,6 +609,7 @@ function createSessionEventDispatcher(input: {
 
 function openSessionEventWriter(sessionWritable: WritableStream<Uint8Array>): StreamWriter {
   const streamWriter = sessionWritable.getWriter();
+  const drain: unknown = Reflect.get(sessionWritable, Symbol.for("WORKFLOW_STREAM_DRAIN"));
 
   let released = false;
   const release = (): void => {
@@ -607,6 +620,12 @@ function openSessionEventWriter(sessionWritable: WritableStream<Uint8Array>): St
   return {
     async write(bytes) {
       await streamWriter.write(bytes).catch((error: unknown) => {
+        throw new SessionStreamWriteError(error);
+      });
+    },
+    async stored() {
+      if (typeof drain !== "function") return;
+      await Promise.resolve(drain.call(sessionWritable)).catch((error: unknown) => {
         throw new SessionStreamWriteError(error);
       });
     },
