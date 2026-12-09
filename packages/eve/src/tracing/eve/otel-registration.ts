@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { join } from "node:path";
 
 import {
   context,
@@ -23,6 +24,7 @@ import {
   traceSessionIdFromContext,
 } from "#tracing/eve/conversation-context.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 
 const REGISTRATION_SPAN_NAME = "eve.otel.registration";
 const REPLAY_DEDUPLICATION_LIMIT = 100_000;
@@ -425,11 +427,22 @@ interface OptionalPeerTracerProxy {
 }
 
 function captureOptionalPeerTracerProxy(): OptionalPeerTracerProxy | undefined {
-  try {
-    const api = require("@opentelemetry/api") as typeof import("@opentelemetry/api");
-    const provider = api.trace.getTracerProvider();
-    return provider instanceof api.ProxyTracerProvider ? provider : undefined;
-  } catch {
-    return undefined;
+  const api = requireOptionalPeerApi();
+  if (api === undefined) return undefined;
+  const provider = api.trace.getTracerProvider();
+  return provider instanceof api.ProxyTracerProvider ? provider : undefined;
+}
+
+function requireOptionalPeerApi(): typeof import("@opentelemetry/api") | undefined {
+  const appRoot = process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV];
+  const requirers =
+    appRoot === undefined || appRoot.length === 0
+      ? [require]
+      : [createRequire(join(appRoot, "package.json")), require];
+  for (const load of requirers) {
+    try {
+      return load("@opentelemetry/api") as typeof import("@opentelemetry/api");
+    } catch {}
   }
+  return undefined;
 }

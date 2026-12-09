@@ -57,6 +57,34 @@ const VERCEL_SANDBOX_DIST_ROOT = join(
   "dist",
 );
 
+async function installDualBuildOpentelemetryApi(appDir: string): Promise<string> {
+  const sourceRoot = dirname(dirname(dirname(require.resolve("@opentelemetry/api"))));
+  const peerRoot = join(appDir, "node_modules", "@opentelemetry", "api");
+  await mkdir(dirname(peerRoot), { recursive: true });
+  await cp(sourceRoot, peerRoot, { recursive: true });
+  const manifestPath = join(peerRoot, "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+    exports?: unknown;
+    version: string;
+  };
+  const previousVersion = manifest.version;
+  for (const variant of ["esm", "esnext", "src"]) {
+    const versionFile = join(peerRoot, "build", variant, "version.js");
+    const source = await readFile(versionFile, "utf8");
+    await writeFile(versionFile, source.replaceAll(previousVersion, "1.10.0"));
+  }
+  // 1.10 ships separate CommonJS and ESM builds; a second physical copy behind
+  // the import condition reproduces the two module instances.
+  await cp(join(peerRoot, "build", "src"), join(peerRoot, "esm-build"), { recursive: true });
+  await writeFile(join(peerRoot, "index.mjs"), 'export * from "./esm-build/index.js";\n');
+  manifest.version = "1.10.0";
+  manifest.exports = {
+    ".": { require: "./build/src/index.js", default: "./index.mjs" },
+  };
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return previousVersion;
+}
+
 function containsSourceMapComment(source: string): boolean {
   return /(?:^|\n)\s*\/\/# sourceMappingURL=/u.test(source);
 }
@@ -319,30 +347,7 @@ type Note = 'request from "./not-an-import"';`,
 
   it("uses an installed @opentelemetry/api 1.10 peer at runtime and falls back to vendored when absent", async () => {
     const appDir = await createTemporaryDirectory("eve-otel-peer-runtime-");
-    const sourceRoot = dirname(dirname(dirname(require.resolve("@opentelemetry/api"))));
-    const peerRoot = join(appDir, "node_modules", "@opentelemetry", "api");
-    await mkdir(dirname(peerRoot), { recursive: true });
-    await cp(sourceRoot, peerRoot, { recursive: true });
-    const manifestPath = join(peerRoot, "package.json");
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
-      exports?: unknown;
-      version: string;
-    };
-    const previousVersion = manifest.version;
-    for (const variant of ["esm", "esnext", "src"]) {
-      const versionFile = join(peerRoot, "build", variant, "version.js");
-      const source = await readFile(versionFile, "utf8");
-      await writeFile(versionFile, source.replaceAll(previousVersion, "1.10.0"));
-    }
-    // 1.10 ships separate CommonJS and ESM builds; a second physical copy behind
-    // the import condition reproduces the two module instances.
-    await cp(join(peerRoot, "build", "src"), join(peerRoot, "esm-build"), { recursive: true });
-    await writeFile(join(peerRoot, "index.mjs"), 'export * from "./esm-build/index.js";\n');
-    manifest.version = "1.10.0";
-    manifest.exports = {
-      ".": { require: "./build/src/index.js", default: "./index.mjs" },
-    };
-    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const previousVersion = await installDualBuildOpentelemetryApi(appDir);
 
     const apiUrl = pathToFileURL(
       join(COMPILED_VENDOR_ROOT, "@opentelemetry", "api", "index.js"),
@@ -426,6 +431,46 @@ type Note = 'request from "./not-an-import"';`,
       globalVersion: previousVersion,
       hasTraceId: true,
     });
+  });
+
+  it("delegates app CommonJS and ESM tracers cached before registerOtelPipeline from a separate dev-worker app root", async () => {
+    const appDir = await createTemporaryDirectory("eve-otel-dev-worker-app-");
+    await installDualBuildOpentelemetryApi(appDir);
+    const registrationUrl = pathToFileURL(
+      join(DIST_SOURCE_ROOT, "tracing", "eve", "otel-registration.js"),
+    ).href;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        [
+          'import { createRequire } from "node:module";',
+          `const appRequire = createRequire(${JSON.stringify(join(appDir, "package.json"))});`,
+          'const appCjsApi = appRequire("@opentelemetry/api");',
+          'const appEsmApi = await import("@opentelemetry/api");',
+          'const cjsCached = appCjsApi.trace.getTracer("cjs-cached");',
+          'const esmCached = appEsmApi.trace.getTracer("esm-cached");',
+          `const { registerOtelPipeline } = await import(${JSON.stringify(registrationUrl)});`,
+          "const endedSpans = [];",
+          "const pipeline = registerOtelPipeline({",
+          '  serviceName: "eve-dev-worker-otel-test",',
+          "  otel: { spanProcessors: [{ forceFlush: async () => {}, onEnd: (span) => endedSpans.push(span.name), onStart: () => {}, shutdown: async () => {} }] },",
+          "});",
+          'cjsCached.startSpan("cjs-cached").end();',
+          'esmCached.startSpan("esm-cached").end();',
+          'appCjsApi.trace.getTracer("late").startSpan("cjs-late").end();',
+          'appEsmApi.trace.getTracer("late").startSpan("esm-late").end();',
+          "await pipeline.forceFlush();",
+          "process.stdout.write(JSON.stringify(endedSpans));",
+        ].join("\n"),
+      ],
+      {
+        cwd: appDir,
+        env: { ...process.env, EVE_DEV_WORKER_APP_ROOT: appDir },
+      },
+    );
+    expect(JSON.parse(stdout)).toEqual(["cjs-cached", "esm-cached", "cjs-late", "esm-late"]);
   });
 
   it("does not generate source maps for vendored packages", async () => {
