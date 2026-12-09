@@ -1,9 +1,7 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { expect } from "vitest";
-import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildSerializedContext(overrides: {
@@ -67,38 +65,6 @@ export function expectSingleTurn(events: readonly SessionStreamEvent[], turnId: 
   expect(new Set(eventTurnIds)).toEqual(new Set([turnId]));
 }
 
-const CALLER_STEP_NAMES = new Set(["notifyTurnCallerStep", "resolveInitialTurnCallerStep"]);
-
-const CONDITIONAL_STEP_NAMES = new Set([
-  "cancelDescendantTurnsStep",
-  "dispatchCoordinationStep",
-  "notifyCancelledTaskCallerStep",
-  "publishDispatchedCallsStep",
-  "terminateChildSessionsStep",
-]);
-
-export async function listCallerStepNames(runId: string): Promise<string[]> {
-  return await listStepNamesIn(runId, CALLER_STEP_NAMES);
-}
-
-export async function listConditionalStepNames(runId: string): Promise<string[]> {
-  return await listStepNamesIn(runId, CONDITIONAL_STEP_NAMES);
-}
-
-async function listStepNamesIn(runId: string, names: ReadonlySet<string>): Promise<string[]> {
-  return (await listStepNames(runId)).filter((name) => names.has(name)).sort();
-}
-
-async function listStepNames(runId: string): Promise<string[]> {
-  const world = await getWorld();
-  const steps = await world.steps.list({
-    pagination: { limit: 1_000 },
-    resolveData: "none",
-    runId,
-  });
-  return steps.data.map((step) => step.stepName.split("//").at(-1) ?? "");
-}
-
 export interface CapturedEventStream {
   dispose(): void;
   nextUntil(
@@ -131,22 +97,6 @@ export async function withTimeout<T>(promise: Promise<T>, label: string): Promis
       clearTimeout(timeout);
     }
   }
-}
-
-export async function expectHookClaims(runId: string, tokens: string[]): Promise<void> {
-  const events = await (
-    await getWorld()
-  ).events.list({
-    runId,
-    pagination: { limit: 1000 },
-    resolveData: "all",
-  });
-  const claims = events.data.flatMap((event) =>
-    event.eventType === "hook_created" ? [event.eventData.token] : [],
-  );
-  expect(claims.filter((token) => !token.startsWith("abrt_")).sort()).toEqual(
-    tokens.map(sessionInboxHookToken).sort(),
-  );
 }
 
 export function handoffFollowUp(acceptedDeploymentId: string, message: string, deliveryId: string) {

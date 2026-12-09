@@ -50,7 +50,7 @@ export type Action = {
 const noAction = z.object({
   findingId: z.string(),
   decision: z.literal("no-action"),
-  reason: z.string().min(1).max(4000),
+  reason: z.string().min(1),
 });
 const hypothesis = z.object({
   findingId: z.string(),
@@ -508,10 +508,14 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
       throw new Error("Analyst decision names a different finding");
     e.status = "rejected";
     delete e.context;
-    e.reason = `No change justified by the evidence: ${declined.data.reason}`;
+    e.reason = `No change justified by the evidence: ${declined.data.reason.slice(0, 4000)}`;
     await save(c, active);
     return { action: "done", lease };
   }
+  if ((parsed as { decision?: unknown } | null)?.decision === "no-action")
+    throw new Error(
+      `Analyst no-action decision needs findingId and a non-empty reason: ${declined.error.issues.map((issue) => `${issue.path.join(".") || "reply"} ${issue.message}`).join("; ")}`,
+    );
   const plan = hypothesis.parse(parsed);
   if (plan.findingId !== e.finding.id)
     throw new Error("Analyst hypothesis names a different finding");

@@ -6,7 +6,9 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -107,11 +109,12 @@ async function writePackageManifest(input: {
   readonly appRoot: string;
   readonly descriptor: ScenarioAppDescriptor;
 }): Promise<void> {
-  const tarballFileName = await resolveScenarioEveTarballFileName();
+  const needsTarball = input.descriptor.installDependencies === true;
+  const tarballFileName = needsTarball ? await resolveScenarioEveTarballFileName() : undefined;
   const packageJson: Record<string, unknown> = {
     dependencies: {
       ai: SCENARIO_AI_PACKAGE_VERSION,
-      [EVE_PACKAGE_NAME]: `file:./${tarballFileName}`,
+      ...(tarballFileName !== undefined && { [EVE_PACKAGE_NAME]: `file:./${tarballFileName}` }),
       ...input.descriptor.dependencies,
     },
     name: input.descriptor.name,
@@ -125,7 +128,9 @@ async function writePackageManifest(input: {
     "utf8",
   );
 
-  await cp(await ensureScenarioEveTarballPath(), join(input.appRoot, tarballFileName));
+  if (tarballFileName !== undefined) {
+    await cp(await ensureScenarioEveTarballPath(), join(input.appRoot, tarballFileName));
+  }
 }
 
 function resolvePackageVersion(packageName: string): string {
@@ -274,8 +279,6 @@ async function resolveOrPackScenarioEveTarball(): Promise<string> {
 }
 
 async function packScenarioEveTarball(): Promise<string> {
-  const cacheRoot = await resolveScenarioWorkerCacheDirectory();
-  const tarballsRoot = join(cacheRoot, "tarballs");
   const packageRoot = resolvePackageRoot();
   const prebuiltEntryPath = join(packageRoot, "dist", "src", "index.js");
 
@@ -285,33 +288,93 @@ async function packScenarioEveTarball(): Promise<string> {
     );
   }
 
-  await rm(tarballsRoot, {
-    force: true,
-    recursive: true,
-  });
-  await mkdir(tarballsRoot, {
-    recursive: true,
-  });
+  const stagedPackageRoot = join(packageRoot, ".package");
+  const [entryStat, manifestStat, stagedManifestStat, stagedRootStat] = await Promise.all([
+    stat(prebuiltEntryPath),
+    stat(join(packageRoot, "package.json")),
+    stat(join(stagedPackageRoot, "package.json")).catch(() => undefined),
+    stat(stagedPackageRoot).catch(() => undefined),
+  ]);
+  const stamp = [
+    Math.trunc(entryStat.mtimeMs),
+    Math.trunc(manifestStat.mtimeMs),
+    Math.trunc(stagedManifestStat?.mtimeMs ?? 0),
+    Math.trunc(stagedRootStat?.mtimeMs ?? 0),
+  ].join("-");
+  const sharedRoot = join(tmpdir(), "eve-scenario-cache", `shared-${stamp}`);
+  await mkdir(sharedRoot, { recursive: true });
 
-  await runPnpmCommand({
-    args: ["pack", "--config.ignore-scripts=true", "--pack-destination", tarballsRoot],
-    cwd: packageRoot,
-  });
+  const findTarball = async (): Promise<string | undefined> => {
+    const entries = await readdir(sharedRoot);
+    const tarballPrefix = EVE_PACKAGE_NAME.replace(/^@/, "").replaceAll("/", "-");
+    const latestTarballName = entries
+      .filter((entry) => entry.startsWith(`${tarballPrefix}-`) && entry.endsWith(".tgz"))
+      .sort((left, right) => left.localeCompare(right))
+      .at(-1);
+    return latestTarballName === undefined ? undefined : join(sharedRoot, latestTarballName);
+  };
 
-  const entries = await readdir(tarballsRoot);
-  const tarballPrefix = EVE_PACKAGE_NAME.replace(/^@/, "").replaceAll("/", "-");
-  const latestTarballName = entries
-    .filter((entry) => entry.startsWith(`${tarballPrefix}-`) && entry.endsWith(".tgz"))
-    .sort((left, right) => left.localeCompare(right))
-    .at(-1);
+  const existing = await findTarball();
+  if (existing !== undefined) return existing;
 
-  if (latestTarballName === undefined) {
-    throw new Error(
-      `Expected pnpm pack to emit a ${tarballPrefix}-*.tgz tarball in "${tarballsRoot}".`,
-    );
+  const lockDir = join(sharedRoot, ".pack.lock");
+  const deadline = Date.now() + 60_000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      await mkdir(lockDir);
+      acquired = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const ready = await findTarball();
+      if (ready !== undefined) return ready;
+      if (Date.now() >= deadline) {
+        await rm(lockDir, { force: true, recursive: true });
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
-  return join(tarballsRoot, latestTarballName);
+  try {
+    const ready = await findTarball();
+    if (ready !== undefined) return ready;
+
+    const stagingDir = await mkdtemp(join(sharedRoot, "staging-"));
+    try {
+      await runPnpmCommand({
+        args: [
+          "pack",
+          "--config.ignore-scripts=true",
+          "--pack-destination",
+          stagingDir,
+          "--config.minimum-release-age=0",
+        ],
+        cwd: packageRoot,
+      });
+
+      const entries = await readdir(stagingDir);
+      const tarballPrefix = EVE_PACKAGE_NAME.replace(/^@/, "").replaceAll("/", "-");
+      const latestTarballName = entries
+        .filter((entry) => entry.startsWith(`${tarballPrefix}-`) && entry.endsWith(".tgz"))
+        .sort((left, right) => left.localeCompare(right))
+        .at(-1);
+
+      if (latestTarballName === undefined) {
+        throw new Error(
+          `Expected pnpm pack to emit a ${tarballPrefix}-*.tgz tarball in "${stagingDir}".`,
+        );
+      }
+
+      const targetPath = join(sharedRoot, latestTarballName);
+      await rename(join(stagingDir, latestTarballName), targetPath);
+      return targetPath;
+    } finally {
+      await rm(stagingDir, { force: true, recursive: true });
+    }
+  } finally {
+    await rm(lockDir, { force: true, recursive: true });
+  }
 }
 
 let cachedScenarioEveTarballFileNamePromise: Promise<string> | null = null;
@@ -323,22 +386,6 @@ async function resolveScenarioEveTarballFileName(): Promise<string> {
   })();
 
   return await cachedScenarioEveTarballFileNamePromise;
-}
-
-let cachedScenarioWorkerCacheDirectoryPromise: Promise<string> | null = null;
-
-async function resolveScenarioWorkerCacheDirectory(): Promise<string> {
-  cachedScenarioWorkerCacheDirectoryPromise ??= (async () => {
-    const workerId = process.env.VITEST_WORKER_ID ?? process.env.VITEST_POOL_ID ?? "main";
-    const root = join(tmpdir(), "eve-scenario-cache", `worker-${workerId}`);
-
-    await mkdir(root, {
-      recursive: true,
-    });
-    return root;
-  })();
-
-  return await cachedScenarioWorkerCacheDirectoryPromise;
 }
 
 async function isFilePresent(path: string): Promise<boolean> {

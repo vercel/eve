@@ -17,7 +17,7 @@ import { join } from "node:path";
 const REAL_MODEL_TAG = "real-model";
 /** The tag that marks evals rebuilding and redeploying a fixture via alias. */
 const REDEPLOY_TAG = "redeploy";
-const LOCAL_REQUIRED_SHARDS = 16;
+const LOCAL_REQUIRED_SHARDS = 8;
 const LOCAL_OPTIONAL_SHARDS = 1;
 const VERCEL_PACKED_SHARDS = 6;
 const VERCEL_STRESS_FIXTURE = "agent-workflow-stress";

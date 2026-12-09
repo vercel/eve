@@ -1,6 +1,6 @@
 // @linux-only: approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -173,8 +173,7 @@ async function withChainRun(
   const stages: Stage[] = [];
 
   await runtime.run(async () => {
-    const run = await startTestSession(
-      "in-process",
+    const run = await startInProcessTestSession(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

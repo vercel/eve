@@ -13,7 +13,7 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -102,7 +102,7 @@ describe("workflowEntry cancelled sign-in", () => {
       });
 
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: { message: "Create an issue." },

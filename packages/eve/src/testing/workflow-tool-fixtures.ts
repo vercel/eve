@@ -10,7 +10,7 @@ import type {
   WorkflowStepToolContext,
   WorkflowToolContext,
 } from "#tools/workflow-definition.js";
-import { stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
+import { ensureTestWorkflowId, stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 import { defineChannel, POST } from "#channels/index.js";
 import {
@@ -435,4 +435,31 @@ export async function echoServeWorkflow(
     count += 1;
     ctx.reply({ count, text: call.input.text });
   }
+}
+
+for (const workflow of [
+  deployServiceWorkflow,
+  authorizedDeployWorkflow,
+  sandboxPrepareWorkflow,
+  sandboxParallelPrepareWorkflow,
+  workflowContextMisuseWorkflow,
+  stepReferenceWorkflow,
+  confirmDeployWorkflow,
+  waitingForCleanupWorkflow,
+  answerWithResponderWorkflow,
+  returnAskAnswerWorkflow,
+  confirmTwoStepsWorkflow,
+  failingDeployWorkflow,
+  reportingDeployWorkflow,
+  holdUntilAbortedWorkflow,
+  askThenRaceWorkflow,
+  receiveDelegatedResultWorkflow,
+  reportCallerWorkflow,
+  failingServeWorkflow,
+  sendThenSleepWorkflow,
+  sendFromStepWorkflow,
+  napWorkflow,
+  echoServeWorkflow,
+]) {
+  ensureTestWorkflowId(workflow);
 }

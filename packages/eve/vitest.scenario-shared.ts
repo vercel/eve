@@ -12,10 +12,11 @@ export const SCENARIO_ALIASES: AliasOptions = [
   },
 ];
 
+export const SCENARIO_TARBALL_GLOBAL_SETUP = ["./test/setup/pack-scenario-tarball.ts"];
+
 export const SCENARIO_TEST_OPTIONS = {
   environment: "node",
   exclude: ["**/node_modules/**"],
-  globalSetup: ["./test/setup/pack-scenario-tarball.ts"],
   server: {
     deps: {
       external: [/[\\/]\.output[\\/]/u, /[\\/]\.vercel[\\/]output[\\/]/u],

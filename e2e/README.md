@@ -146,7 +146,7 @@ alias env (local matrix, plain `eve eval --strict`) the eval skips.
 
 Most fixture agents resolve `EVE_E2E_MODEL`
 through `@eve-e2e/config`, defaulting to `openai/gpt-6.1-sol` for local runs.
-Fixture eval configs use the shared `e2eJudgeModel()` helper, which returns an OpenAI decision-model instance for `openai/gpt-5.6-luna` until CI has access to Jev. The adapter uses Gateway's Responses endpoint and `AI_GATEWAY_API_KEY`, independently of the agent matrix. A bare Luna string targets Gateway's native decision API and is not supported. Deterministic judge coverage in `agent-decide` passes a fixture decision model explicitly.
+Fixture eval configs use the shared `e2eJudgeModel()` helper, which returns an OpenAI decision-model instance for `openai/gpt-5.6-luna` until CI has access to Jev. The adapter uses Gateway's Responses endpoint and `AI_GATEWAY_API_KEY`, independently of the agent matrix. A bare Luna string targets Gateway's native decision API and is not supported. Deterministic judge coverage in `packages/eve/src/models/decide-evals.integration.test.ts` passes a fixture decision model explicitly.
 
 `agent-workflow-stress` uses eve's `mockModel` fixture helper so its 100-turn
 runs stay fast and deterministic. Its concurrent and sequential evals cover
@@ -252,7 +252,7 @@ matrices from the registry:
   weight because they build and deploy more than once.
 
 The short model name identifies the leg in logs; the full ID selects the
-provider model. Numbered job names, such as `e2e-local (shard 03/16)`, identify
+provider model. Numbered job names, such as `e2e-local (shard 03/08)`, identify
 shards by position. Vercel jobs with one fixture use the fixture name.
 The stable aggregate checks, `e2e-local` and `e2e-vercel`, fail if any required
 shard fails. The Postgres world suite reports through `Vercel CI`. Require the

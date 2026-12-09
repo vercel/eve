@@ -3,7 +3,11 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { buildLegEvalCommands, runShardLegs } from "./run-e2e-local-shard.mjs";
+import {
+  buildLegEvalCommands,
+  parseShardConcurrency,
+  runShardLegs,
+} from "./run-e2e-local-shard.mjs";
 
 test("the shard CLI fails rather than passing without any eval legs", () => {
   const runner = fileURLToPath(new URL("./run-e2e-local-shard.mjs", import.meta.url));
@@ -103,7 +107,7 @@ test("buildLegEvalCommands constructs real-model, all, mock, and sharded eval in
   );
 });
 
-test("runShardLegs runs every leg even when one fails, skips evals after prepare failure, and records unique failed dirs", () => {
+test("runShardLegs runs every leg even when one fails, skips evals after prepare failure, and records unique failed dirs", async () => {
   const calls = [];
   const logs = [];
   const legs = [
@@ -141,7 +145,8 @@ test("runShardLegs runs every leg even when one fails, skips evals after prepare
     },
   ];
 
-  const result = runShardLegs(legs, {
+  const result = await runShardLegs(legs, {
+    concurrency: 1,
     junitDir: "/tmp/junit",
     log: (line) => logs.push(line),
     runCommand: (command, args, opts) => {
@@ -178,4 +183,58 @@ test("runShardLegs runs every leg even when one fails, skips evals after prepare
     true,
   );
   assert.ok(logs.some((line) => line.startsWith("::error::e2e-local (prep-fail, mock)")));
+});
+
+test("runShardLegs runs distinct fixture dirs concurrently while serializing legs in the same dir", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const activeDirs = new Set();
+  let sameDirOverlap = false;
+
+  const legs = [
+    {
+      name: "alpha",
+      dir: "e2e/fixtures/alpha",
+      model_name: "openai-sol",
+      model_id: "openai/gpt-6.1-sol",
+      model_evals: "real-model",
+      mock_evals: false,
+    },
+    {
+      name: "alpha",
+      dir: "e2e/fixtures/alpha",
+      model_name: "anthropic-opus",
+      model_id: "anthropic/claude-opus-5.5",
+      model_evals: "real-model",
+      mock_evals: false,
+    },
+    {
+      name: "beta",
+      dir: "e2e/fixtures/beta",
+      model_name: "mock",
+      model_id: "mock",
+      model_evals: "none",
+      mock_evals: true,
+    },
+  ];
+
+  const result = await runShardLegs(legs, {
+    concurrency: 3,
+    junitDir: "/tmp/junit",
+    log: () => {},
+    runCommand: async (_command, _args, opts) => {
+      if (activeDirs.has(opts.cwd)) sameDirOverlap = true;
+      activeDirs.add(opts.cwd);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight -= 1;
+      activeDirs.delete(opts.cwd);
+      return { status: 0, output: `ok:${opts.cwd}\n` };
+    },
+  });
+
+  assert.deepEqual(result.failedLegs, []);
+  assert.equal(sameDirOverlap, false);
+  assert.equal(maxInFlight, 2);
 });

@@ -17,7 +17,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureLogRecords } from "#testing/log-records.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -89,7 +89,7 @@ async function sendCatalogCoreTurn(
 }
 
 async function runSingleTurn(message: string, token: string): Promise<string> {
-  const run = await startTestSession("in-process", {
+  const run = await startInProcessTestSession({
     input: { message },
     kind: "initial",
     ownerDeploymentId: "dpl_inline",

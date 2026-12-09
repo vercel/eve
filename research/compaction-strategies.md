@@ -118,4 +118,4 @@ Owen's [session kernel research](https://github.com/vercel/eve/pull/5644) asks o
 
 ## Real-path test
 
-`e2e/fixtures/agent-compaction-strategy` runs a custom strategy that keeps the latest turn past 20% of the window, plus a manual `session.compact()` eval (`evals/manual.eval.ts`).
+`packages/eve/src/execution/compaction/compaction-evals.integration.test.ts` runs a custom strategy that keeps the latest turn past 20% of the window, plus a manual `session.compact()` eval case.

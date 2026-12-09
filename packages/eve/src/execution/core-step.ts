@@ -58,6 +58,8 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = createLogger("execution.core-step");
 
+const EMPTY_HOST_PORTS: HostPorts = {};
+
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
 export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
@@ -126,6 +128,7 @@ async function settleInterruptedCalls(
 }
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
+  const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
@@ -161,7 +164,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       continuations: input.continuations,
       externalUsage: input.externalUsage,
       handleEvent: publish,
-      hostPorts: input.hostPorts ?? {},
+      hostPorts,
       now: input.now,
       resolveModel: input.resolveModel,
       sessionUsageLimit: input.agent.settings.limits?.sessionUsage,
@@ -353,7 +356,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       stepsRun: slice.stepsRun,
     };
   };
-  return withCoreHost(input.hostPorts ?? {}, execute);
+  return withCoreHost(hostPorts, execute);
 }
 
 async function reactTo(

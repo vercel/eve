@@ -1,0 +1,9 @@
+{
+  "id": "17-fenced-outbox-conflict-refusal",
+  "invariant": "Draining committed session lines refuses to silently drop a committed line when its sequence slot already holds different bytes.",
+  "file": "packages/eve/src/hosts/fenced/session-lines.ts",
+  "find": "if ((await storage.get(key))?.value !== encoded) {",
+  "replace": "if (false) {",
+  "test": "src/hosts/fenced/session-lines.test.ts",
+  "filter": "drains a committed line idempotently but fails loudly when its slot holds a different line"
+}
