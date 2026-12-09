@@ -2,8 +2,8 @@ import type { JsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 
 import { HttpError } from "#channel/http-error.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";

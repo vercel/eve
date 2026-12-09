@@ -77,7 +77,7 @@ import {
   sessionInboxHookToken,
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   endStrandedSession,
   resolveStrandedSessionId,
@@ -99,7 +99,7 @@ import {
   findSessionHookHolder,
   StrandedSessionOwnerError,
 } from "#hosts/workflow/session-inbox/owner.js";
-import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
+import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 const EVE_PACKAGE_INFO = resolveInstalledPackageInfo();
 
 const log = createLogger("execution.workflow-runtime");

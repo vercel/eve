@@ -7,7 +7,7 @@ import type {
   SessionStoreSnapshot,
 } from "#client/session-store-state.js";
 import { StreamDelivery, type Delivery } from "#client/delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type {
   SessionEventStream,
   SessionEventStreamOptions,

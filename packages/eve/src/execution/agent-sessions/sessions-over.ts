@@ -1,5 +1,5 @@
 import { NonRetryableError } from "#shared/run-errors.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import type { SessionCommand, SessionCommandResult } from "#channel/types.js";
 import {
   cancelRemoteSessionTurn,

@@ -246,7 +246,7 @@ it("sends nothing once the channel no longer defines onEvent", async () => {
 });
 
 it("retires the subscription when its session has ended, and fails a send that may be retried", async () => {
-  const { SessionNotActiveError } = await import("#channel/session-not-active-error.js");
+  const { SessionNotActiveError } = await import("#shared/session-not-active-error.js");
   mocks.hooks.add(subscriptionHookToken("binding-1"));
   mocks.send.mockRejectedValueOnce(new SessionNotActiveError());
 

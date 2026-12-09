@@ -6,7 +6,7 @@ import type { ChannelFrom } from "#channel/channel-operations.js";
 import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
 import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   mockChannelContext,
   type ObservedChannelDelivery,

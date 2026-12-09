@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
+import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import {
   EVE_DEV_STATE_DIR_ENV,

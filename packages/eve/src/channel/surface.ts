@@ -14,7 +14,7 @@ import type {
   ChannelEventOf,
   CommittedLine,
 } from "#public/definitions/channel.js";
-import { failureNotice, replyTextOf } from "#channels/reply.js";
+import { failureNotice, replyTextOf } from "#channel/reply.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 
 export interface ChannelSurface<TChannel> {

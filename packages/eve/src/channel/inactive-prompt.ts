@@ -1,4 +1,4 @@
-import { isUnanswerableResponseError } from "#channel/session-not-active-error.js";
+import { isUnanswerableResponseError } from "#shared/session-not-active-error.js";
 import type { Logger } from "#internal/logging.js";
 
 export const INACTIVE_REQUEST_NOTICE =

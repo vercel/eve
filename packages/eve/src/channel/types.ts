@@ -85,8 +85,8 @@ export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
   readonly [key: string]: unknown;
 }
 
-/** Whether a message joins a running turn (`"steer"`) or waits for it to end (`"queue"`). */
-export type TurnMode = "steer" | "queue";
+import type { TurnMode } from "#protocol/turn-mode.js";
+export type { TurnMode };
 
 /**
  * What a steering message does when the running turn runs as another principal.

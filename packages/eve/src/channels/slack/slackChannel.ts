@@ -18,7 +18,7 @@ import type {
   ChannelSource,
 } from "#channel/channel-operations.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import { setChannelBuildMetadata } from "#channel/compiled-channel.js";

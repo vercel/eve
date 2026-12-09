@@ -1,6 +1,6 @@
 import { formatCostUsd } from "#cli/commands/trace-detail.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
-import { clipVisible, stripTerminalControls, visibleLength } from "#cli/ui/terminal-text.js";
+import { clipVisible, stripTerminalControls, visibleLength } from "#setup/cli/terminal-text.js";
 import type { LocalTrace, LocalTraceSpan } from "#tracing/local/trace-reader.js";
 import { compareLocalTraceSpans, isAgentTurnSpan } from "#tracing/local/trace-reader.js";
 import { agentTurnIdentity } from "#tracing/local/inspection.js";

@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runEvalCommand } from "#evals/cli/eval.js";
+import { runEvalCommand } from "#cli/commands/eval.js";
 import type { EveEval } from "#evals/types.js";
 
 vi.mock("#internal/application/paths.js", () => ({
   resolveApplicationRoot: vi.fn(() => "/app"),
 }));
-vi.mock("#cli/dev/environment.js", () => ({
+vi.mock("#internal/development-environment.js", () => ({
   loadDevelopmentEnvironmentFiles: vi.fn(),
 }));
 vi.mock("#evals/runner/discover.js", () => ({
