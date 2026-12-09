@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;

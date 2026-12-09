@@ -33,7 +33,7 @@ import {
   createInstrumentationHandleEvent,
   type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
-import { InMemoryAgentTraceStateStore } from "#internal/testing/in-memory-agent-trace-state-store.js";
+import { InMemoryAgentTraceStateStore } from "#testing/in-memory-agent-trace-state-store.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";

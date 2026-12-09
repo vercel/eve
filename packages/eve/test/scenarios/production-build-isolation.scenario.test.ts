@@ -8,8 +8,8 @@ import type { Readable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { EVE_HEALTH_ROUTE_PATH } from "../../src/protocol/routes.js";
-import { WEATHER_AGENT_DESCRIPTOR } from "../../src/internal/testing/scenario-apps/weather-agent.js";
-import { materializeScenarioApp, useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { WEATHER_AGENT_DESCRIPTOR } from "../../src/testing/scenario-apps/weather-agent.js";
+import { materializeScenarioApp, useScenarioApp } from "../../src/testing/scenario-app.js";
 
 const scenarioApp = useScenarioApp();
 const PROCESS_DEADLINE_MS = 180_000;

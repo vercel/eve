@@ -16,8 +16,8 @@ import {
 } from "#cli/dev/tui/runner.js";
 import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const MODEL_GLOBAL = "__eveInProcessDevModel";
@@ -153,7 +153,7 @@ export default defineTool({
 `;
     const toolOutputs: string[] = [];
     let callCount = 0;
-    const { toolCallStreamResult } = await import("#internal/testing/approval-resume.js");
+    const { toolCallStreamResult } = await import("#testing/approval-resume.js");
     const model = markMockModel(
       new MockLanguageModelV4({
         doStream: async (options: LanguageModelV4CallOptions) => {

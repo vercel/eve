@@ -1,11 +1,11 @@
-import { type ReadFileInput, executeReadFileOnSandbox } from "#execution/sandbox/read-file.js";
+import { type ReadFileInput, executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
 import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { basename } from "node:path";
 
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
-import { resolveAbsoluteFilePath } from "#execution/sandbox/require-sandbox.js";
+import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
 import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 import { defineJsonSchema } from "#tools/schema.js";
 

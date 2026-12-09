@@ -3,7 +3,7 @@ import { jsonSchema } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createDurableSessionValues } from "#execution/durable-session-store.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
+import { createTestKernel } from "#testing/kernel.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createCodexSubscriptionModel } from "./model.js";
 

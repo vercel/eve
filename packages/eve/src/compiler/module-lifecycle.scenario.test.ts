@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 describe("authored module lifecycle", () => {
   const scenarioApp = useScenarioApp();

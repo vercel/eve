@@ -46,7 +46,7 @@ vi.mock("#internal/vercel/project-link.js", () => ({
   readVercelProjectLink: vi.fn(),
 }));
 
-vi.mock("#internal/workflow/runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getWorld: async () => ({ getDeploymentId: async () => "dpl_test" }),
 }));
 

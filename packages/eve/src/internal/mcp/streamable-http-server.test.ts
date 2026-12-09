@@ -13,7 +13,7 @@ import {
   MCP_REQUEST_BODY_MAX_BYTES,
   McpToolOperationError,
 } from "#internal/mcp/streamable-http-server.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25";
 const MCP_PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion";

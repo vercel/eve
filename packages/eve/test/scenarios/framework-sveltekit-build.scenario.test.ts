@@ -3,9 +3,9 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createSvelteKitEveServiceDescriptor } from "../../src/internal/testing/scenario-apps/sveltekit-eve-service.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { createSvelteKitEveServiceDescriptor } from "../../src/testing/scenario-apps/sveltekit-eve-service.js";
+import { useScenarioApp } from "../../src/testing/scenario-app.js";
+import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
 
 const scenarioApp = useScenarioApp();
 

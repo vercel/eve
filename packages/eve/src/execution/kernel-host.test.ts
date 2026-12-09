@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { runCoreStep } from "#execution/core-step.js";
 import { writeTurnState } from "#harness/session-machine/state.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
-import { withOpenTurn } from "#internal/testing/session-machine.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { withOpenTurn } from "#testing/session-machine.js";
 
 describe("kernel continuation dispatch", () => {
   it.each([

@@ -6,7 +6,7 @@ import {
   numberedOptions,
   recordingFetch,
   type ShownMessage,
-} from "#internal/testing/channel-conformance/harness.js";
+} from "#testing/channel-conformance/harness.js";
 
 const API_KEY = "recall-conformance-api-key";
 const SECRET = `whsec_${Buffer.from("recall-conformance-secret").toString("base64")}`;

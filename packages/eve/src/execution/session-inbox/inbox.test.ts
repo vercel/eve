@@ -1,4 +1,4 @@
-import { workflowInboxTransport } from "#execution/session-inbox/workflow-transport.js";
+import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-transport.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";

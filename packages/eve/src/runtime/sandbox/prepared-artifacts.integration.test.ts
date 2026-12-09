@@ -10,7 +10,7 @@ import {
   writeSandboxPreparedArtifactsManifest,
 } from "#runtime/sandbox/prepared-artifacts.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

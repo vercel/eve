@@ -3,10 +3,10 @@ import { jsonSchema, type LanguageModel, type ModelMessage } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessSession } from "#harness/types.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { eachEvent } from "#testing/session-machine.js";
 
 const usage = {
   inputTokens: {

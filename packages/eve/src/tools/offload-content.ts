@@ -1,4 +1,4 @@
-import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
+import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import { isObject } from "#shared/guards.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import {

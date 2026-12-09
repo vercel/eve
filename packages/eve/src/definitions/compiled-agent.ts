@@ -7,7 +7,7 @@ import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
-} from "#execution/local/code-workflows.js";
+} from "#hosts/local/code-workflows.js";
 import { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";

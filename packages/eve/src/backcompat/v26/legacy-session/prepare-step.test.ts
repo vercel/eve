@@ -2,7 +2,7 @@ import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareLegacySessionStep } from "./prepare-step.js";
 const mocks = vi.hoisted(() => ({ run: vi.fn(), hydrate: vi.fn(), encryption: vi.fn() }));
-vi.mock("#internal/workflow/runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getWorld: async () => ({ runs: { get: mocks.run }, getDeploymentId: async () => "new" }),
   resolveRunEncryptionKey: mocks.encryption,
 }));

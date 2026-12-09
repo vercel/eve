@@ -1,12 +1,12 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import * as sdk from "#internal/workflow/index.js";
-import * as sdkRuntime from "#internal/workflow/runtime.js";
+import * as sdk from "#hosts/workflow/runtime/index.js";
+import * as sdkRuntime from "#hosts/workflow/runtime/runtime.js";
 
 import * as api from "./api.ts";
 import * as workflow from "./index.ts";
 
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof sdkRuntime>()),
   resumeHook: vi.fn(),
 }));

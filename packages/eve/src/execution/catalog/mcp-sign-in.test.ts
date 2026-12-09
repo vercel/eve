@@ -18,7 +18,7 @@ import type { ConnectionRegistry } from "#runtime/connections/registry-types.js"
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 
-import { catalogBundle, nativeCatalog } from "#internal/testing/catalog-fixtures.js";
+import { catalogBundle, nativeCatalog } from "#testing/catalog-fixtures.js";
 import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
 import { runConnectionEventAction } from "./connection-entry.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";

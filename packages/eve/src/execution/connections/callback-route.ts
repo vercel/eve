@@ -1,7 +1,7 @@
 import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import { resumeRunnableHook } from "#execution/session-inbox/owner.js";
+import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
 
 import type { RouteContext } from "#public/definitions/channel.js";
 import { buildAuthorizationCallbackPage } from "#runtime/connections/authorization-callback-page.js";

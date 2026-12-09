@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { Conversation } from "#client/conversation.js";
 import type { SessionStoreSnapshot } from "#client/session-store-state.js";
-import { stampTestEvent, testTurnFacts } from "#internal/testing/events.js";
+import { stampTestEvent, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 import { conversationView, tuiSessionData } from "./conversation-view.js";

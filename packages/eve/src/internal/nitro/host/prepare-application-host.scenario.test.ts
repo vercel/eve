@@ -8,7 +8,7 @@ import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
 } from "#internal/application/build-workspace.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import {
   prepareProductionApplicationHost,
   refreshProductionCompiledArtifacts,

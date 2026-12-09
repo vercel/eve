@@ -2,10 +2,7 @@
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
-import {
-  startTestSession,
-  type TestSessionHostKind,
-} from "#internal/testing/test-session-hosts.js";
+import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError, simulateReadableStream, type LanguageModel } from "ai";
@@ -17,7 +14,7 @@ import { conversationOf } from "#client/conversation.js";
 import type { EveToolPart } from "#client/message-types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
-import { workflowToolRunWorkflowReference } from "#execution/workflow-references.js";
+import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -29,15 +26,11 @@ import {
 } from "#instrumentation/providers.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { toAiSdkLanguageModel } from "#internal/runtime-model.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import {
-  textStreamResult,
-  toolCallsStreamResult,
-  usage,
-} from "#internal/testing/approval-resume.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { getWorld, start } from "#internal/workflow/runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult, usage } from "#testing/approval-resume.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import { readSessionEventHistory } from "#execution/session-event-stream.js";
@@ -58,7 +51,7 @@ import {
   answerWithResponderWorkflow,
   holdUntilAbortedWorkflow,
   receiveDelegatedResultWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
+} from "#testing/workflow-tool-fixtures.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 

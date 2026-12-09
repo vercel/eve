@@ -16,7 +16,7 @@ import {
   dynamicTools,
   evaluationError,
   definitionSession,
-} from "#internal/testing/definition-session.js";
+} from "#testing/definition-session.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineRemoteAgent } from "#public/definitions/remote-agent.js";

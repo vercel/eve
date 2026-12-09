@@ -9,9 +9,9 @@ import {
 import { isObject } from "#shared/guards.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { walkCauseChain } from "#shared/errors.js";
-import { cancelRun, getWorld } from "#internal/workflow/runtime.js";
-import { terminateChildSessionsStep } from "#execution/terminate-child-sessions-step.js";
-import { settleCancelledTurn } from "#execution/settle-cancelled-turn-step.js";
+import { cancelRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { terminateChildSessionsStep } from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
+import { settleCancelledTurn } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import type { PreparedLegacySession } from "./prepare-step.js";
 
 export async function interruptLegacySessionStep(prepared: PreparedLegacySession) {

@@ -8,4 +8,4 @@ export type {
   DockerSandboxPullPolicy,
   DockerSandboxSession,
 } from "#public/sandbox/docker-sandbox.js";
-export { DEFAULT_EVE_GIT_SANDBOX_IMAGE } from "#execution/sandbox/bindings/eve-image.js";
+export { DEFAULT_EVE_GIT_SANDBOX_IMAGE } from "#sandbox/runtime/bindings/eve-image.js";

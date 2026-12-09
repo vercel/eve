@@ -10,7 +10,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 
 const createAppRoot = useTemporaryAppRoots();

@@ -16,8 +16,8 @@ import {
   subagentTool,
   toolMap,
   workflowTool,
-} from "#internal/testing/catalog-fixtures.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+} from "#testing/catalog-fixtures.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 import { writeDefinitionsState } from "#definitions/cached-slot.js";
 import { evaluateStepValues } from "#definitions/harness/stack.js";
@@ -29,7 +29,7 @@ import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#
 import { always } from "#tools/approval/policies.js";
 
 import type { StepCatalog } from "./step-catalog.js";
-import { labelCallbacks } from "#internal/testing/tool-labels.js";
+import { labelCallbacks } from "#testing/tool-labels.js";
 
 const CHILD = { rootSessionId: "root-session" };
 

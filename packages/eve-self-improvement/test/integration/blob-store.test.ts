@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { BlobPreconditionFailedError } from "@vercel/blob";
 import { BlobStore, blobObjects, type BlobObjects } from "../../extension/lib/blob-store.js";
@@ -286,18 +286,23 @@ test("Blob purges expired unindexed bodies after interrupted index cleanup", asy
 test("Blob paginated windows cap real samples and report truncation honestly", async () => {
   const { db, objects } = fixture();
   for (let i = 0; i < 10001; i++) {
-    const value = observation(i, { at: epoch }),
+    const value = observation(i, { at: epoch - i }),
       expiresAt = epoch + DAY;
-    const index = `${db.prefix}index/2026-11-15/${epoch}_${expiresAt}_${digest(value.id)}.json`;
+    const index = `${db.prefix}index/2026-11-15/${epoch - i}_${expiresAt}_${digest(value.id)}.json`;
     objects.values.set(index, { text: "{}", etag: String(++objects.version) });
     objects.values.set(`${db.prefix}observations/${digest(value.id)}.json`, {
       text: JSON.stringify({ value, expiresAt, index }),
       etag: String(++objects.version),
     });
   }
-  const result = await db.observations(epoch - 1, epoch + 1);
+  const result = await db.observations(epoch - 10001, epoch + 1);
   assert.equal(result.values.length, 10000);
   assert.equal(result.complete, false);
+  assert.equal(result.values[0]!.at, epoch - 9999);
+  assert.equal(result.values.at(-1)!.at, epoch);
+  assert.deepEqual(result.reasons, [
+    `Turn telemetry read the newest 10000 of 10001 observations; those before ${new Date(epoch - 9999).toISOString()} were not read`,
+  ]);
 });
 test("Blob adapter uses private origin reads and guarded writes/deletes, without hiding auth failures", async () => {
   const calls: any[] = [];
@@ -460,15 +465,23 @@ test("Blob observations retries transient GET failures and degrades cleanly on p
   assert.equal(recovered.complete, true);
   assert.equal(recovered.values.length, 3);
 
+  class BlobServiceRateLimited extends Error {}
   objects.read = async (path: string) => {
-    if (path === obs2Path) throw new Error("Persistent GET failure");
+    if (path === obs2Path) throw new BlobServiceRateLimited("Persistent GET failure");
     return originalRead(path);
   };
   objects.values.set(obs3Path, { text: "{not-json", etag: String(++objects.version) });
 
+  const warn = mock.method(console, "warn", () => {});
   const degraded = await db.observations(0, epoch + 1);
+  warn.mock.restore();
   assert.equal(degraded.complete, false);
   assert.deepEqual(degraded.values, [observation(1, { at: epoch })]);
+  assert.deepEqual(degraded.reasons, [
+    "Turn telemetry could not read 2 of 3 observations: 1× BlobServiceRateLimited, 1× unmatched body",
+  ]);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.ok(!JSON.stringify(warn.mock.calls[0]!.arguments).includes("Persistent GET failure"));
 });
 test("the Blob ledger creates one pseudonymization key on first use and keeps it", async () => {
   const { objects, db } = fixture();

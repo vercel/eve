@@ -18,7 +18,7 @@ import {
 import {
   useTemporaryAppRoots,
   useTemporaryDirectories,
-} from "../../src/internal/testing/use-temporary-app-roots.js";
+} from "../../src/testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();

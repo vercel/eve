@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { isSessionStateIdleForHandoff } from "#execution/session/handoff-state.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import {
   positionState,
   withOpenTurn,
   withPublished,
   withQueuedInput,
-} from "#internal/testing/session-machine.js";
+} from "#testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function checkpoint(session: Pick<HarnessSession, "state">) {

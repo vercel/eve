@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { createCoreAgent, defineTool } from "#embed/core-agent.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { foldingHandler } from "#internal/testing/session-machine.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { foldingHandler } from "#testing/session-machine.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { defineHarness, defineInternalHarness, type Harness } from "#shared/harness-definition.js";
 import {
@@ -14,7 +14,7 @@ import {
   openaiWithFetch,
   textReply,
   turn,
-} from "#internal/testing/openai-responses.js";
+} from "#testing/openai-responses.js";
 import { withoutInjected } from "#public/experimental/compaction/injected.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";

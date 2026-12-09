@@ -1,4 +1,4 @@
-import { getSessionSkillsRoot, runInternalCommand } from "#execution/sandbox/internal-shell.js";
+import { getSessionSkillsRoot, runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 const MODEL_HOME_ROOT = "$HOME";
