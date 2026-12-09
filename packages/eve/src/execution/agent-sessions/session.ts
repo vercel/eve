@@ -387,6 +387,7 @@ class RunAgentSession implements AgentSession {
         key: this.#key,
         model: this.#options.model,
         name: this.#name,
+        ...(this.#options.reasoning !== undefined && { reasoning: this.#options.reasoning }),
         toolName: from.toolName,
       });
       opened = { address, context, key: this.#key };

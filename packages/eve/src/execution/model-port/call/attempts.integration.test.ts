@@ -4,7 +4,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SandboxKey } from "#context/keys.js";
+import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
@@ -584,5 +584,43 @@ describe("image rejection recovery", () => {
       }),
     );
     expect(fileCounts).toEqual([2, 0, 1]);
+  });
+
+  it("applies AgentSessionRuntimeOverridesKey.reasoning over reference/agent reasoning while letting length-truncation recovery lower it", async () => {
+    const seenReasoning: Array<unknown> = [];
+    const doStream = vi.fn<MockLanguageModelV3["doStream"]>(async (options) => {
+      seenReasoning.push((options as { readonly reasoning?: unknown }).reasoning);
+      if (seenReasoning.length === 1) {
+        return streamOf([
+          { type: "stream-start", warnings: [] },
+          { id: "r", type: "reasoning-start" },
+          { delta: "Still working through the outline.", id: "r", type: "reasoning-delta" },
+          { id: "r", type: "reasoning-end" },
+          { finishReason: { raw: "max_tokens", unified: "length" }, type: "finish", usage },
+        ]);
+      }
+      return streamOf(reply("Finished."));
+    });
+
+    const ctx = new ContextContainer();
+    ctx.set(AgentSessionRuntimeOverridesKey, { reasoning: "xhigh" });
+    const kernel = createTestKernel({
+      agent: { model: { id: "anthropic/claude-opus-5.5", reasoning: "medium" }, reasoning: "high" },
+      handleEvent: async () => {},
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      tools: new Map(),
+    });
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:reasoning-precedence",
+      history: [],
+      sessionId: "reasoning-precedence",
+    };
+
+    const result = await contextStorage.run(ctx, () =>
+      kernel(session, { message: "Summarize the release checklist." }),
+    );
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Finished." } });
+    expect(seenReasoning).toEqual(["xhigh", "low"]);
   });
 });

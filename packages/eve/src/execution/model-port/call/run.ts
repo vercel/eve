@@ -7,7 +7,7 @@ import {
   type TypedToolCall,
 } from "ai";
 
-import { AuthKey, HistoryStateKey } from "#context/keys.js";
+import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
@@ -759,7 +759,10 @@ export async function runModelStep(
             ...(requestProviderOptions !== undefined && { requestProviderOptions }),
             session,
           }),
-        reasoning: reference.reasoning ?? agentSettings(runtime).reasoning,
+        reasoning:
+          runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+          reference.reasoning ??
+          agentSettings(runtime).reasoning,
         runtimeContext,
         telemetry: attemptInstrumentation?.telemetry,
         tools: effectiveTools,
