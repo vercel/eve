@@ -262,4 +262,34 @@ describe("parentModel with sourceModelResolver", () => {
       'is no longer a resolver function in "tools/agent.ts"',
     );
   });
+
+  it("keeps the given reference in restore mode before the resolver slot is evaluated instead of falling through to agentModel", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(AgentSessionRuntimeOverridesKey, {
+      model: {
+        contextWindowTokens: 1_000_000,
+        id: "anthropic/claude-opus-5.5",
+        reasoning: "high",
+        source: toolSource,
+        sourceModelResolver: true,
+      },
+    });
+    const contribution = parentModel.contribute({
+      container: ctx,
+      history: undefined,
+      keep: async () => undefined,
+      signal: new AbortController().signal,
+    });
+
+    const choice = await chooseModel(
+      [{ model: () => ({ reference: { id: "openai/gpt-5.4" } }) }, contribution],
+      ctx,
+    );
+    expect(choice?.reference).toMatchObject({
+      contextWindowTokens: 1_000_000,
+      id: "anthropic/claude-opus-5.5",
+      reasoning: "high",
+      sourceModelResolver: true,
+    });
+  });
 });

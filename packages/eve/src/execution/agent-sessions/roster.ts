@@ -22,11 +22,17 @@ import {
   resolveSessionAgent,
 } from "#runtime/sessions/runtime-context-keys.js";
 import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+} from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { SubagentSandboxGraph } from "#subagents/tool.js";
-import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
+import type {
+  AgentSessionModelSelection,
+  AgentSessionOptions,
+} from "#tools/workflow-definition.js";
 import { readAgentToolModels, type AgentToolModelsConfig } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
@@ -34,10 +40,9 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
 
-export interface AgentSessionRuntimeSelection {
-  readonly model?: AgentSessionModelSelection;
-  readonly reasoning?: AgentReasoningDefinition;
-}
+const VALID_REASONING_LIST = ["provider-default", ...EXPLICIT_REASONING_LEVELS]
+  .map((level) => JSON.stringify(level))
+  .join(", ");
 
 export interface AgentRoster {
   resolveAction(callId: string, input: AgentActionInput): RuntimeAgentDispatchRequest;
@@ -49,7 +54,7 @@ export interface AgentRoster {
   ): SessionRuntimeConfig;
   runtimeOverrides(
     name: string,
-    selection: AgentSessionRuntimeSelection,
+    selection: AgentSessionOptions,
     toolName?: string,
   ): Promise<AgentSessionRuntimeOverrides>;
   readonly graph?: SubagentSandboxGraph;
@@ -96,15 +101,15 @@ export function compiledAgentRoster(
     async runtimeOverrides(name, selection, toolName) {
       if (selection.reasoning !== undefined && !isAgentReasoningDefinition(selection.reasoning)) {
         throw new NonRetryableError(
-          `Invalid reasoning effort ${JSON.stringify(selection.reasoning)}. Expected one of "provider-default", "none", "minimal", "low", "medium", "high", "xhigh".`,
+          `Invalid reasoning effort ${JSON.stringify(selection.reasoning)}. Expected one of ${VALID_REASONING_LIST}.`,
         );
-      }
-      const tool = await loadAgentModelsTool(bundle, toolName);
-      if (tool !== undefined) {
-        return await resolveAgentToolOverrides(bundle, tool, selection);
       }
       if (selection.model === undefined) {
         return { reasoning: selection.reasoning };
+      }
+      const tool = await loadAgentModelsTool(bundle, toolName);
+      if (tool !== undefined) {
+        return await resolveAgentToolOverrides(bundle, tool, selection.model, selection.reasoning);
       }
       const modelReasoning =
         typeof selection.model === "object" && selection.model !== null
@@ -175,17 +180,14 @@ async function loadAgentModelsTool(
 async function resolveAgentToolOverrides(
   bundle: CompiledBundle,
   { definition, models }: AgentModelsTool,
-  selection: AgentSessionRuntimeSelection,
+  model: AgentSessionModelSelection,
+  reasoning: AgentReasoningDefinition | undefined,
 ): Promise<AgentSessionRuntimeOverrides> {
   if (models.kind === "static") {
-    if (selection.model === undefined) {
-      return { reasoning: selection.reasoning };
-    }
-    const option =
-      typeof selection.model === "string" ? models.options.get(selection.model) : undefined;
+    const option = typeof model === "string" ? models.options.get(model) : undefined;
     if (option === undefined) {
       throw new NonRetryableError(
-        `The "${definition.name}" tool has no model ${JSON.stringify(selection.model)}. Use one of its agent({ models }) keys, or omit model to use the current model.`,
+        `The "${definition.name}" tool has no model ${JSON.stringify(model)}. Use one of its agent({ models }) keys, or omit model to use the current model.`,
       );
     }
     let reference: RuntimeModelReference;
@@ -203,50 +205,35 @@ async function resolveAgentToolOverrides(
       }
       throw error;
     }
-    const boundReference =
-      typeof selectionModel(option.selection) === "string"
-        ? reference
-        : {
-            ...reference,
-            source: toolModuleSource(definition),
-            sourceModelOption: option.key,
-          };
     return {
-      model: boundReference,
-      ...(selection.reasoning !== undefined && { reasoning: selection.reasoning }),
+      model:
+        typeof selectionModel(option.selection) === "string"
+          ? reference
+          : {
+              ...reference,
+              source: toolModuleSource(definition),
+              sourceModelOption: option.key,
+            },
+      ...(reasoning !== undefined && { reasoning }),
     };
   }
 
-  if (selection.model === undefined) {
-    return { reasoning: selection.reasoning };
-  }
-  if (typeof selection.model !== "string") {
+  if (typeof model !== "string") {
     throw new NonRetryableError(
       `The "${definition.name}" tool expects model to be an AI Gateway model ID or model name string.`,
     );
   }
   const resolved = await resolveOpenAgentModel({
-    model: selection.model,
+    model,
     modelMetadata: bundle.modelMetadata,
-    reasoning: selection.reasoning,
+    reasoning,
     toolName: definition.name,
   });
-  const reference: RuntimeModelReference = {
-    ...(resolved.contextWindowTokens !== undefined && {
-      contextWindowTokens: resolved.contextWindowTokens,
-    }),
-    id: resolved.id,
-    reasoning: resolved.reasoning,
-  };
-  if (models.kind === "any") {
-    return { model: reference };
-  }
   return {
-    model: {
-      ...reference,
-      source: toolModuleSource(definition),
-      sourceModelResolver: true,
-    },
+    model:
+      models.kind === "resolver"
+        ? { ...resolved, source: toolModuleSource(definition), sourceModelResolver: true }
+        : resolved,
   };
 }
 

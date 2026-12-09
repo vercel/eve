@@ -8,13 +8,12 @@ import type { DynamicModelContext } from "#dynamic/definition.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import { formatLanguageModelGatewayId, isRuntimeLanguageModel } from "#internal/runtime-model.js";
-import { isDefinedModel } from "#models/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {
   loadDynamicRuntimeModelDefinition,
   resolveRuntimeModelSelection,
   shouldMockAuthoredRuntimeModels,
+  type RuntimeModelSelectionDefaults,
 } from "#runtime/agent/resolve-model.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
@@ -29,6 +28,7 @@ import {
 import { decideModel } from "./combine.js";
 import {
   authoredEvaluate,
+  publicContext,
   type Contribution,
   type Definition,
   type DefinitionContext,
@@ -87,33 +87,48 @@ function modelDefinition(
 ): Definition {
   return {
     contribute: (ctx) => ({
-      model: async () => {
-        const kept = await ctx.keep(
-          async (evaluation) => {
-            const result = await input.choose(evaluation);
-            try {
-              return await keptModel(result, modelMetadata);
-            } catch (error) {
-              throw new DynamicModelSelectionError(error);
-            }
-          },
-          { choosesModel: true },
-        );
-        const value = kept?.value as ModelSlotValue | null | undefined;
-        if (value === null || value === undefined) return undefined;
-        return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
-      },
+      model: () =>
+        keepModelChoice(ctx, async (evaluation) => ({
+          modelMetadata,
+          result: await input.choose(evaluation),
+        })),
     }),
     id: input.id,
     label: input.label,
   };
 }
 
+async function keepModelChoice(
+  ctx: DefinitionContext,
+  evaluate: (evaluation: InternalContext) => Promise<{
+    readonly defaults?: RuntimeModelSelectionDefaults;
+    readonly modelMetadata: () => Promise<ModelMetadata>;
+    readonly result: unknown;
+  }>,
+): Promise<ModelChoice | undefined> {
+  const kept = await ctx.keep(
+    async (evaluation) => {
+      const { defaults, modelMetadata, result } = await evaluate(evaluation);
+      try {
+        return await keptModel(result, modelMetadata, defaults);
+      } catch (error) {
+        throw new DynamicModelSelectionError(error);
+      }
+    },
+    { choosesModel: true },
+  );
+  const value = kept?.value as ModelSlotValue | null | undefined;
+  if (value === null || value === undefined) return undefined;
+  return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
+}
+
 async function keptModel(
   result: unknown,
   modelMetadata: () => Promise<ModelMetadata>,
+  defaults?: RuntimeModelSelectionDefaults,
 ): Promise<Kept> {
   const selection = await resolveRuntimeModelSelection({
+    defaults,
     durability: "live",
     modelMetadata,
     selection: result as PublicAgentDynamicModelResult,
@@ -174,7 +189,7 @@ export const parentModel: Definition = {
       const reference = givenModel(ctx.container);
       if (reference === undefined) return undefined;
       if (reference.sourceModelResolver !== true) return { reference };
-      return await resolveParentModelResolver(ctx, reference);
+      return (await resolveParentModelResolver(ctx, reference)) ?? { reference };
     },
   }),
   id: "eve.model.parent",
@@ -185,38 +200,34 @@ async function resolveParentModelResolver(
   ctx: DefinitionContext,
   reference: RuntimeModelReference,
 ): Promise<ModelChoice | undefined> {
-  const kept = await ctx.keep(
-    async (evaluation) => {
-      const bundle = compiledBundleOf(ctx.container);
-      if (bundle === undefined) {
-        throw new DynamicModelSelectionError(
-          new Error(
-            `Cannot resolve agent({ models }) resolver for "${reference.id}" without a compiled agent bundle.`,
-          ),
-        );
-      }
-      const resolve = await loadAgentToolModelResolver(bundle, reference);
-      const selection: AgentToolResolvedModelSelection = {
-        model: reference.id,
-        reasoning: reference.reasoning ?? "provider-default",
-        ...(reference.contextWindowTokens !== undefined && {
-          modelContextWindowTokens: reference.contextWindowTokens,
-        }),
-      };
-      const result = await authoredEvaluate((dynCtx: DynamicModelContext) =>
-        resolve(selection, dynCtx),
-      )(evaluation);
-      try {
-        return await keptModel(applyResolverDefaults(result, reference), bundle.modelMetadata);
-      } catch (error) {
-        throw new DynamicModelSelectionError(error);
-      }
-    },
-    { choosesModel: true },
-  );
-  const value = kept?.value as ModelSlotValue | null | undefined;
-  if (value === null || value === undefined) return undefined;
-  return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
+  return await keepModelChoice(ctx, async (evaluation) => {
+    const bundle = compiledBundleOf(ctx.container);
+    if (bundle === undefined) {
+      throw new DynamicModelSelectionError(
+        new Error(
+          `Cannot resolve agent({ models }) resolver for "${reference.id}" without a compiled agent bundle.`,
+        ),
+      );
+    }
+    const resolve = await loadAgentToolModelResolver(bundle, reference);
+    const selection: AgentToolResolvedModelSelection = {
+      model: reference.id,
+      reasoning: reference.reasoning ?? "provider-default",
+      ...(reference.contextWindowTokens !== undefined && {
+        modelContextWindowTokens: reference.contextWindowTokens,
+      }),
+    };
+    const result = await resolve(selection, publicContext(evaluation) as DynamicModelContext);
+    return {
+      defaults: {
+        contextWindowTokens: reference.contextWindowTokens,
+        id: reference.id,
+        reasoning: reference.reasoning,
+      },
+      modelMetadata: bundle.modelMetadata,
+      result,
+    };
+  });
 }
 
 async function loadAgentToolModelResolver(
@@ -260,42 +271,4 @@ async function loadAgentToolModelResolver(
     );
   }
   return models.resolve;
-}
-
-function applyResolverDefaults(result: unknown, reference: RuntimeModelReference): unknown {
-  if (result === null || result === undefined) return result;
-  let selectionObject: Record<string, unknown> | undefined;
-  let model: unknown;
-  if (typeof result === "string" || isRuntimeLanguageModel(result) || isDefinedModel(result)) {
-    model = result;
-  } else if (typeof result === "object" && !Array.isArray(result) && "model" in result) {
-    selectionObject = result as Record<string, unknown>;
-    model = selectionObject.model;
-  } else {
-    return result;
-  }
-  const returnedId = returnedModelId(model);
-  const needsContextWindow =
-    reference.contextWindowTokens !== undefined &&
-    returnedId === reference.id &&
-    selectionObject?.modelContextWindowTokens === undefined;
-  const needsReasoning =
-    reference.reasoning !== undefined && selectionObject?.reasoning === undefined;
-  if (!needsContextWindow && !needsReasoning) return result;
-  return {
-    ...(selectionObject ?? { model }),
-    ...(needsContextWindow && { modelContextWindowTokens: reference.contextWindowTokens }),
-    ...(needsReasoning && { reasoning: reference.reasoning }),
-  };
-}
-
-function returnedModelId(model: unknown): string | undefined {
-  if (typeof model === "string") return model;
-  if (isDefinedModel(model)) return model.id;
-  if (isRuntimeLanguageModel(model)) {
-    return model.provider.split(".")[0] === "gateway"
-      ? model.modelId
-      : formatLanguageModelGatewayId(model);
-  }
-  return undefined;
 }

@@ -397,6 +397,8 @@ describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () 
   }
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.advanceTimersByTime(16 * 60 * 1000);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(JSON.stringify(gatewayCatalogPayload), { status: 200 })),
@@ -406,6 +408,7 @@ describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () 
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -444,7 +447,7 @@ describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () 
     });
   });
 
-  it("fails before creating a child session with candidate suggestions on ambiguous queries", async () => {
+  it("fails before creating a child session with candidate suggestions on ambiguous queries or unsupported reasoning", async () => {
     const attempt = openAgentSessionStep({
       ...message,
       model: "opus",
@@ -454,6 +457,17 @@ describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () 
 
     await expect(attempt).rejects.toBeInstanceOf(NonRetryableError);
     await expect(attempt).rejects.toThrow("anthropic/claude-opus-5.5 (Claude Opus 5.5)");
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    const badReasoning = openAgentSessionStep({
+      ...message,
+      model: "opus 4.8",
+      name: "agent",
+      reasoning: "xhigh",
+      toolName: "agent",
+    });
+    await expect(badReasoning).rejects.toBeInstanceOf(NonRetryableError);
+    await expect(badReasoning).rejects.toThrow("Supported reasoning levels: low, high");
     expect(mocks.createSession).not.toHaveBeenCalled();
   });
 

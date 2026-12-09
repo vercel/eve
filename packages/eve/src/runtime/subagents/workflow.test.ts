@@ -310,7 +310,23 @@ it("forwards model and reasoning when opening the root copy and allows repeating
     },
   });
   await settle();
-  expect(agent.read).toEqual(["Review the release plan.", "Check it against the Friday freeze."]);
+  agent.turns[1]?.(turnEnded({ kind: "succeeded", output: "Freeze check passed." }));
+  await settle();
+  started.control.apply({
+    ...fridayCheck,
+    call: {
+      ...fridayCheck.call,
+      callId: "call-3",
+      input: { message: "Confirm sign-off." },
+      sequence: 2,
+    },
+  });
+  await settle();
+  expect(agent.read).toEqual([
+    "Review the release plan.",
+    "Check it against the Friday freeze.",
+    "Confirm sign-off.",
+  ]);
 
   started.control.apply({ kind: "end", reason: "The session ended." });
   await started.outcome;

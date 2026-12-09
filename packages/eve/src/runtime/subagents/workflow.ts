@@ -17,7 +17,7 @@ export interface AgentModelsToolInput extends AgentToolInput {
   /** Model key, AI Gateway model ID, or model name for a new task. */
   readonly model?: string;
   /** Reasoning effort for a new task when configured with open-ended model selection. */
-  readonly reasoning?: NonNullable<AgentSessionOptions["reasoning"]>;
+  readonly reasoning?: Exclude<NonNullable<AgentSessionOptions["reasoning"]>, "provider-default">;
 }
 
 type AgentToolCall = WorkflowServeCall<AgentToolInput>;

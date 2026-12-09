@@ -1,9 +1,10 @@
 import type { LanguageModel } from "ai";
 import { isDefinedModel } from "#models/definition.js";
-import type {
-  AgentReasoningDefinition,
-  EveLanguageModel,
-  PublicAgentTurnModelDefinition,
+import {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+  type EveLanguageModel,
+  type PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
 
 export function formatLanguageModelGatewayId(model: PublicAgentTurnModelDefinition): string {
@@ -49,6 +50,7 @@ export function toAiSdkLanguageModel(model: string | EveLanguageModel): Language
 export function isAgentReasoningDefinition(value: unknown): value is AgentReasoningDefinition {
   return (
     typeof value === "string" &&
-    ["provider-default", "none", "minimal", "low", "medium", "high", "xhigh"].includes(value)
+    (value === "provider-default" ||
+      (EXPLICIT_REASONING_LEVELS as readonly string[]).includes(value))
   );
 }

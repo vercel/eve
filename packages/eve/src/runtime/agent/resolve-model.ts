@@ -235,7 +235,14 @@ export async function loadDynamicRuntimeModelDefinition(input: {
   return authoredModel;
 }
 
+export interface RuntimeModelSelectionDefaults {
+  readonly contextWindowTokens?: number;
+  readonly id: string;
+  readonly reasoning?: import("#shared/agent-definition.js").AgentReasoningDefinition;
+}
+
 export async function resolveRuntimeModelSelection(input: {
+  readonly defaults?: RuntimeModelSelectionDefaults;
   readonly durability: "durable" | "live";
   readonly modelMetadata: () => Promise<ModelMetadata>;
   readonly selection: PublicAgentDynamicModelResult;
@@ -267,12 +274,17 @@ export async function resolveRuntimeModelSelection(input: {
     throw invalidSelectionError(error);
   }
 
+  const reasoning = selection.reasoning ?? input.defaults?.reasoning;
+  const defaultContextWindow = (id: string): number | undefined =>
+    input.defaults?.id === id ? input.defaults.contextWindowTokens : undefined;
+
   const selectedModel = selection.model;
   if (typeof selectedModel === "string") {
     const id = formatLanguageModelGatewayId(selectedModel);
     if (promptCache !== undefined && !isAnthropicGatewayId(id)) throw gatewayPromptCacheError(id);
+    const knownContextWindow = selection.modelContextWindowTokens ?? defaultContextWindow(id);
     const entry =
-      selection.modelContextWindowTokens === undefined
+      knownContextWindow === undefined
         ? await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
             lookupCatalogModelBySlug(metadata, id),
           )
@@ -280,11 +292,11 @@ export async function resolveRuntimeModelSelection(input: {
     return {
       reference: {
         id,
-        contextWindowTokens: selection.modelContextWindowTokens ?? entry!.contextWindowTokens,
+        contextWindowTokens: knownContextWindow ?? entry!.contextWindowTokens,
         maxOutputTokens: entry?.maxOutputTokens,
         promptCache,
         providerOptions,
-        reasoning: selection.reasoning,
+        reasoning,
       },
     };
   }
@@ -299,6 +311,7 @@ export async function resolveRuntimeModelSelection(input: {
   if (isDefinedModel(selectedModel)) {
     const contextWindowTokens =
       selection.modelContextWindowTokens ??
+      defaultContextWindow(selectedModel.id) ??
       (
         await lookupModelMetadata(input.modelMetadata, selectedModel.id, (metadata) =>
           lookupCatalogModelBySlug(metadata, selectedModel.id),
@@ -312,7 +325,7 @@ export async function resolveRuntimeModelSelection(input: {
         credentialed: true,
         promptCache,
         providerOptions,
-        reasoning: selection.reasoning,
+        reasoning,
       },
     };
   }
@@ -327,7 +340,7 @@ export async function resolveRuntimeModelSelection(input: {
     throw gatewayPromptCacheError(formattedId);
   }
   let id = routesThroughGateway ? selectedModel.modelId : formattedId;
-  let contextWindowTokens = selection.modelContextWindowTokens;
+  let contextWindowTokens = selection.modelContextWindowTokens ?? defaultContextWindow(id);
   let maxOutputTokens: number | undefined;
   if (contextWindowTokens === undefined) {
     const entry = await lookupModelMetadata(input.modelMetadata, id, (metadata) =>
@@ -352,7 +365,7 @@ export async function resolveRuntimeModelSelection(input: {
       maxOutputTokens,
       promptCache,
       providerOptions,
-      reasoning: selection.reasoning,
+      reasoning,
     },
   };
 }

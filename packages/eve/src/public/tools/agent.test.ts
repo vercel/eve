@@ -45,6 +45,7 @@ describe("agent", () => {
       .model.description;
     expect(description).toContain('"openai/gpt-6-sol": Difficult reasoning');
     expect(description).toContain('"haiku": Cheap lookups');
+    expect(schema).not.toHaveProperty("properties.reasoning");
   });
 
   it("never offers a configured tool to subagents", () => {
@@ -85,16 +86,15 @@ describe("agent", () => {
     ]);
   });
 
-  it("keeps static models schema free of reasoning", () => {
-    const tool = agent({ models: { "openai/gpt-6-sol": "Difficult reasoning" } });
-    expect(serializeInputSchema(tool.inputSchema)).not.toHaveProperty("properties.reasoning");
-  });
-
   it.each([
-    ["wildcard", "*" as const, "any" as const],
+    ["wildcard", "*" as AgentToolModels, "any" as const],
     [
       "resolver callback",
-      (selection: { readonly model: string }) => selection.model,
+      ((selection, ctx) => ({
+        model: selection.model,
+        modelOptions: { providerOptions: { gateway: { user: ctx.session.id } } },
+        reasoning: selection.reasoning,
+      })) as AgentToolModels,
       "resolver" as const,
     ],
   ])(
@@ -126,22 +126,6 @@ describe("agent", () => {
       expect(schema).not.toHaveProperty("properties.model.enum");
     },
   );
-
-  it("accepts a typed AgentToolModels variable and contextually types resolver callbacks with required reasoning", () => {
-    const models: AgentToolModels = "*";
-    expect(readAgentToolModels(agent({ models }))?.kind).toBe("any");
-
-    const tool = agent({
-      models: (selection, ctx) => ({
-        model: selection.model,
-        modelOptions: {
-          providerOptions: { gateway: { user: ctx.session.id } },
-        },
-        reasoning: selection.reasoning,
-      }),
-    });
-    expect(readAgentToolModels(tool)?.kind).toBe("resolver");
-  });
 
   it("rejects empty and malformed models and unknown options", () => {
     expect(() => agent({ models: {} })).toThrow("at least one model");

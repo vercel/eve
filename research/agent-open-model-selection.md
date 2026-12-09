@@ -1,5 +1,5 @@
 ---
-issue: TBD
+issue: "#7479"
 status: implemented
 last_updated: "2026-12-08"
 ---

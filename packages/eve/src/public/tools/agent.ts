@@ -3,6 +3,8 @@ import {
   agentModelsServeWorkflow,
   type AgentModelsToolInput,
 } from "#runtime/subagents/workflow.js";
+import { EXPLICIT_REASONING_LEVELS } from "#shared/agent-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import {
   attachAgentToolModels,
   parseAgentToolModels,
@@ -55,8 +57,6 @@ export interface AgentToolOptions<TModels extends AgentToolModels = AgentToolMod
   readonly models?: TModels;
 }
 
-const OPEN_REASONING_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
-
 /**
  * The root agent's `agent` tool, which delegates a subtask to a copy of the root agent.
  *
@@ -107,63 +107,39 @@ export function agent(options: AgentToolOptions = {}): AgentTool | AgentModelsTo
   }
   if (options.models === undefined) return agentTool;
   const models = parseAgentToolModels(options.models);
-  if (models.kind === "static") {
-    const keys = [...models.options.keys()];
-    const choices = [...models.options.values()]
-      .map((option) => `${JSON.stringify(option.key)}: ${option.description}`)
-      .join("\n");
-    const inputSchema = defineJsonSchema<AgentModelsToolInput>({
-      type: "object",
-      properties: {
-        message: {
+  const isStatic = models.kind === "static";
+  const properties: Record<string, JsonObject> = {
+    message: {
+      type: "string",
+      description: "The message to send to the agent, with everything it needs to do the work.",
+    },
+    model: isStatic
+      ? {
           type: "string",
-          description: "The message to send to the agent, with everything it needs to do the work.",
-        },
-        model: {
+          enum: [...models.options.keys()],
+          description: `Model for a new task. Omit it to use your current model. When continuing a task, omit it or use the task's original model. Models:\n${[
+            ...models.options.values(),
+          ]
+            .map((option) => `${JSON.stringify(option.key)}: ${option.description}`)
+            .join("\n")}`,
+        }
+      : {
           type: "string",
-          enum: keys,
-          description: `Model for a new task. Omit it to use your current model. When continuing a task, omit it or use the task's original model. Models:\n${choices}`,
+          description:
+            'AI Gateway model ID or model name for a new task (for example, "anthropic/claude-opus-5.5" or "opus 5.5"). Omit it to use your current model. Omit it when continuing a task.',
         },
-      },
-      required: ["message"],
-      additionalProperties: false,
-    });
-    return attachAgentToolModels(
-      frameworkTool(
-        defineWorkflowTool({
-          availableInSubagents: false,
-          description: [
-            "Delegate an independent, self-contained subtask to a copy of yourself, optionally on another model.",
-            "Prefer doing routine file reads, targeted edits, and test runs directly; delegate only when isolated exploration, a different model, or genuinely independent work saves effort.",
-            "A task keeps the model it started with.",
-            "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
-          ].join(" "),
-          inputSchema,
-          serve: agentModelsServeWorkflow,
-        }),
-      ),
-      models,
-    );
+  };
+  if (!isStatic) {
+    properties.reasoning = {
+      type: "string",
+      enum: [...EXPLICIT_REASONING_LEVELS],
+      description:
+        "Reasoning effort for a new task. Omit it for the default reasoning effort. Omit it when continuing a task.",
+    };
   }
   const inputSchema = defineJsonSchema<AgentModelsToolInput>({
     type: "object",
-    properties: {
-      message: {
-        type: "string",
-        description: "The message to send to the agent, with everything it needs to do the work.",
-      },
-      model: {
-        type: "string",
-        description:
-          'AI Gateway model ID or model name for a new task (for example, "anthropic/claude-opus-5.5" or "opus 5.5"). Omit it to use your current model. Omit it when continuing a task.',
-      },
-      reasoning: {
-        type: "string",
-        enum: [...OPEN_REASONING_LEVELS],
-        description:
-          "Reasoning effort for a new task. Omit it for the default reasoning effort. Omit it when continuing a task.",
-      },
-    },
+    properties,
     required: ["message"],
     additionalProperties: false,
   });
@@ -172,9 +148,9 @@ export function agent(options: AgentToolOptions = {}): AgentTool | AgentModelsTo
       defineWorkflowTool({
         availableInSubagents: false,
         description: [
-          "Delegate an independent, self-contained subtask to a copy of yourself, optionally on another model or reasoning effort.",
+          `Delegate an independent, self-contained subtask to a copy of yourself, optionally on another model${isStatic ? "" : " or reasoning effort"}.`,
           "Prefer doing routine file reads, targeted edits, and test runs directly; delegate only when isolated exploration, a different model, or genuinely independent work saves effort.",
-          "A task keeps the model and reasoning effort it started with.",
+          `A task keeps the model${isStatic ? "" : " and reasoning effort"} it started with.`,
           "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
         ].join(" "),
         inputSchema,
