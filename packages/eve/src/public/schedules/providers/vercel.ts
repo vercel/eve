@@ -1,6 +1,5 @@
 import type {
   Schedule as VercelSchedule,
-  SchedulesClient,
   UpdateScheduleParams,
 } from "#compiled/@vercel/schedules/index.js";
 
@@ -75,13 +74,22 @@ export function vercelScheduleProvider(
       const page = await (await client(context.abortSignal)).list(params);
       return { cursor: page.cursor, data: page.data.map(fromVercelSchedule) };
     },
-    async get(context, name) {
+    async get(context, name, options = {}) {
       const response = await getScheduleOrNull(
         await client(context.abortSignal),
         name,
         context.namespace,
+        options.payload === true,
       );
-      return response === null ? null : fromVercelSchedule(response);
+      if (response === null) return null;
+      const record = fromVercelSchedule(response);
+      if (options.payload !== true) return record;
+      const dispatched = response.payload as { readonly payload?: unknown } | undefined;
+      if (dispatched?.payload === undefined)
+        throw new Error(
+          `The Vercel Schedules API returned no payload for schedule "${name}". Reading a payload needs GET /v1/schedules/:name?include=payload.`,
+        );
+      return { ...record, payload: dispatched.payload };
     },
     async update(context, name, patch) {
       const expression = patch.expression;
@@ -123,15 +131,23 @@ export function vercelScheduleProvider(
   return provider;
 }
 
-async function createClient(
-  options: VercelScheduleProviderOptions,
-  signal: AbortSignal,
-): Promise<SchedulesClient> {
+type VercelScheduleWithPayload = VercelSchedule & { readonly payload?: unknown };
+
+async function createClient(options: VercelScheduleProviderOptions, signal: AbortSignal) {
   assertSupportedVercelEnvironment();
   const { SchedulesClient } = await import("#compiled/@vercel/schedules/index.js");
   signal.throwIfAborted();
   const fetchImpl = options.fetch ?? fetch;
-  return new SchedulesClient({
+  class PayloadSchedulesClient extends SchedulesClient {
+    getWithPayload(params: { readonly name: string; readonly namespace: string }) {
+      const query = new URLSearchParams({ namespace: params.namespace, include: "payload" });
+      return this.request<VercelScheduleWithPayload>(
+        "GET",
+        `/v1/schedules/${encodeURIComponent(params.name)}?${query}`,
+      );
+    }
+  }
+  return new PayloadSchedulesClient({
     ...options,
     headers: VERCEL_SCHEDULES_CLIENT_HEADERS,
     fetch: (input, init) => fetchImpl(input, { ...init, signal }),
@@ -212,12 +228,15 @@ function fromVercelSchedule(schedule: VercelSchedule): ScheduleRecord {
 }
 
 async function getScheduleOrNull(
-  client: SchedulesClient,
+  client: Awaited<ReturnType<typeof createClient>>,
   name: string,
   namespace: string,
-): Promise<VercelSchedule | null> {
+  includePayload: boolean,
+): Promise<VercelScheduleWithPayload | null> {
   try {
-    return await client.get({ name, namespace });
+    return includePayload
+      ? await client.getWithPayload({ name, namespace })
+      : await client.get({ name, namespace });
   } catch (error) {
     if (isNotFoundError(error)) return null;
     throw error;
